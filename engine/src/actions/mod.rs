@@ -39,6 +39,7 @@ use crate::formats::actors::ActorKind;
 use crate::formats::rhs::{Rhs, RhsGroup};
 use crate::gamedata::GameData;
 use crate::scene::{Scene, Sprite, SpriteKind};
+use crate::save::codec::{BinReader, BinWriter};
 use stats::{PcStats, Stats};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -643,66 +644,35 @@ impl Order {
     pub fn uses_no_charge(self) -> bool {
         matches!(self, Order::Whistle | Order::Strangle)
     }
-
-    pub(crate) fn tag(self) -> u8 {
-        match self {
-            Order::Punch => 0,
-            Order::Shoot => 1,
-            Order::Tie => 2,
-            Order::Carry => 3,
-            Order::Sword => 4,
-            Order::Search => 5,
-            Order::Pickpocket => 6,
-            Order::Revive => 7,
-            Order::Heal => 8,
-            Order::ThrowApple => 9,
-            Order::Catapult => 10,
-            Order::ThrowPurse => 11,
-            Order::EatMeat => 12,
-            Order::Whistle => 13,
-            Order::ThrowNet => 14,
-            Order::ThrowWasps => 15,
-            Order::SetAle => 16,
-            Order::Strangle => 17,
-            Order::Shield => 20,
-            Order::LegUp => 21,
-            Order::Disguise => 22,
-            Order::Spy => 23,
-            Order::Finish => 24,
-        }
-    }
-
-    pub(crate) fn from_tag(tag: u8) -> anyhow::Result<Self> {
-        Ok(match tag {
-            0 => Order::Punch,
-            1 => Order::Shoot,
-            2 => Order::Tie,
-            3 => Order::Carry,
-            4 => Order::Sword,
-            5 => Order::Search,
-            6 => Order::Pickpocket,
-            7 => Order::Revive,
-            8 => Order::Heal,
-            9 => Order::ThrowApple,
-            10 => Order::Catapult,
-            11 => Order::ThrowPurse,
-            12 => Order::EatMeat,
-            13 => Order::Whistle,
-            14 => Order::ThrowNet,
-            15 => Order::ThrowWasps,
-            16 => Order::SetAle,
-            17 => Order::Strangle,
-            20 => Order::Shield,
-            21 => Order::LegUp,
-            22 => Order::Disguise,
-            23 => Order::Spy,
-            24 => Order::Finish,
-            t => anyhow::bail!("unknown Order tag {t}"),
-        })
-    }
 }
 
-/// Kind of a flying projectile.
+// Both directions use the same save tags, independent of declaration order.
+macro_rules! save_tags {
+    ($ty:ident { $($variant:ident = $tag:literal),+ $(,)? }) => {
+        impl $ty {
+            pub(crate) fn tag(self) -> u8 {
+                match self { $(Self::$variant => $tag,)+ }
+            }
+
+            pub(crate) fn from_tag(tag: u8) -> anyhow::Result<Self> {
+                match tag {
+                    $($tag => Ok(Self::$variant),)+
+                    t => anyhow::bail!("unknown {} tag {t}", stringify!($ty)),
+                }
+            }
+        }
+    };
+}
+
+save_tags!(Order {
+    Punch = 0, Shoot = 1, Tie = 2, Carry = 3, Sword = 4, Search = 5, Pickpocket = 6,
+    Revive = 7, Heal = 8, ThrowApple = 9, Catapult = 10, ThrowPurse = 11, EatMeat = 12,
+    Whistle = 13, ThrowNet = 14, ThrowWasps = 15, SetAle = 16, Strangle = 17,
+    Shield = 20, LegUp = 21, Disguise = 22, Spy = 23, Finish = 24,
+});
+save_tags!(NoiseKind { Punch = 0, Bowstring = 1, ArrowImpact = 2, BodyDrop = 3, Sword = 4, Cry = 5 });
+save_tags!(Missile { Arrow = 0, Apple = 1, Stone = 2, Purse = 3, Net = 4, Nest = 5, Coin = 6 });
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Missile {
     Arrow,
@@ -1929,13 +1899,27 @@ impl Scene {
         Ok(())
     }
 
-    /// Stand up if need be and play the throw of `order`.
-    fn throw_steps(&mut self, h: usize, order: Order, face: Option<usize>, effect: Effect) {
-        let mut steps = VecDeque::new();
-        if self.crouched(h) {
+    fn stand_up(steps: &mut VecDeque<Step>, crouched: bool) {
+        if crouched {
             steps.push_back(Step::Play { anim: ids::STAND_UP, face: None, effect: Effect::None });
             steps.push_back(Step::SetCrouched(false));
         }
+    }
+
+    fn bow_steps(steps: &mut VecDeque<Step>, target: usize) {
+        let face = Some(target);
+        for (anim, effect) in [
+            (ids::BOW_DRAW, Effect::None),
+            (ids::BOW_SHOOT, Effect::Shoot(target)),
+            (ids::BOW_PUT_AWAY, Effect::None),
+        ] {
+            steps.push_back(Step::Play { anim, face, effect });
+        }
+    }
+
+    fn throw_steps(&mut self, h: usize, order: Order, face: Option<usize>, effect: Effect) {
+        let mut steps = VecDeque::new();
+        Self::stand_up(&mut steps, self.crouched(h));
         steps.push_back(Step::Play { anim: item_anim(order), face, effect });
         self.start_steps(h, steps);
     }
@@ -2766,29 +2750,8 @@ impl Scene {
         self.can_shoot_target(h, target)?;
         let crouched = self.crouched(h);
         let mut steps = VecDeque::new();
-        if crouched {
-            steps.push_back(Step::Play {
-                anim: ids::STAND_UP,
-                face: None,
-                effect: Effect::None,
-            });
-            steps.push_back(Step::SetCrouched(false));
-        }
-        steps.push_back(Step::Play {
-            anim: ids::BOW_DRAW,
-            face: Some(target),
-            effect: Effect::None,
-        });
-        steps.push_back(Step::Play {
-            anim: ids::BOW_SHOOT,
-            face: Some(target),
-            effect: Effect::Shoot(target),
-        });
-        steps.push_back(Step::Play {
-            anim: ids::BOW_PUT_AWAY,
-            face: Some(target),
-            effect: Effect::None,
-        });
+        Self::stand_up(&mut steps, crouched);
+        Self::bow_steps(&mut steps, target);
         self.start_steps(h, steps);
         Ok(())
     }
@@ -2851,47 +2814,33 @@ impl Scene {
         order: Order,
         target: usize,
     ) -> Result<(), &'static str> {
-        if order == Order::Shield {
-            return self.order_shield(h, None, (target != h).then_some(target));
-        }
-        if order == Order::LegUp {
-            return self.order_legup(h);
-        }
-        if order == Order::Disguise {
-            return self.order_disguise(h);
-        }
-        if order == Order::Spy {
-            return self.order_spy(h);
+        use Order::*;
+        match order {
+            Shield => return self.order_shield(h, None, (target != h).then_some(target)),
+            LegUp => return self.order_legup(h),
+            Disguise => return self.order_disguise(h),
+            Spy => return self.order_spy(h),
+            _ => {}
         }
         self.can_order(h, order, target)?;
         let crouched = self.crouched(h);
         let mut steps = VecDeque::new();
-        let stand = |steps: &mut VecDeque<Step>| {
-            if crouched {
-                steps.push_back(Step::Play {
-                    anim: ids::STAND_UP,
-                    face: None,
-                    effect: Effect::None,
-                });
-                steps.push_back(Step::SetCrouched(false));
-            }
-        };
-        // A crouched hero sneaks up to his target and gets up only there: `FUN_004a0020` walks with
-        // order 0x10 in posture 10, 6 otherwise [bin].
-        match order {
-            Order::Punch => {
-                steps.push_back(Step::Approach {
-                    target,
-                    reach: PUNCH_REACH,
-                });
+        let stand = |steps: &mut VecDeque<Step>| Self::stand_up(steps, crouched);
+        let mut approach = |reach, anim, effect| {
+            steps.push_back(Step::Approach { target, reach });
+            if order != Search || anim == ids::SEARCH_BODY {
                 stand(&mut steps);
-                steps.push_back(Step::Play {
-                    anim: ids::PUNCH,
-                    face: Some(target),
-                    effect: Effect::Punch(target),
-                });
             }
-            Order::Shoot => {
+            steps.push_back(Step::Play { anim, face: Some(target), effect });
+        };
+        match order {
+            Punch => approach(PUNCH_REACH, ids::PUNCH, Effect::Punch(target)),
+            Tie => approach(self.tie_reach(h), ids::TIE_UP, Effect::Tie(target)),
+            Finish => approach(FINISH_REACH, ids::FINISH_OFF, Effect::Finish(target)),
+            Carry => approach(BODY_REACH, self.take_body_anim(h), Effect::Lift(target)),
+            Pickpocket => approach(BODY_REACH, ids::PICKPOCKET, Effect::Pickpocket(target)),
+            Strangle => approach(STRANGLE_REACH, ids::STRANGLE, Effect::Strangle(target)),
+            Shoot => {
                 // Out of bow range (the `FUN_0047b760` test, [`Self::target_in_bow_range`]):
                 // walk up first **[eng]** (Game.exe refuses the shot); `shoot_walk_stop` previews it.
                 stand(&mut steps);
@@ -2901,60 +2850,9 @@ impl Scene {
                         reach: self.shoot_range_at(h, target),
                     });
                 }
-                steps.push_back(Step::Play {
-                    anim: ids::BOW_DRAW,
-                    face: Some(target),
-                    effect: Effect::None,
-                });
-                steps.push_back(Step::Play {
-                    anim: ids::BOW_SHOOT,
-                    face: Some(target),
-                    effect: Effect::Shoot(target),
-                });
-                steps.push_back(Step::Play {
-                    anim: ids::BOW_PUT_AWAY,
-                    face: Some(target),
-                    effect: Effect::None,
-                });
+                Self::bow_steps(&mut steps, target);
             }
-            Order::Tie => {
-                steps.push_back(Step::Approach {
-                    target,
-                    reach: self.tie_reach(h),
-                });
-                stand(&mut steps);
-                steps.push_back(Step::Play {
-                    anim: ids::TIE_UP,
-                    face: Some(target),
-                    effect: Effect::Tie(target),
-                });
-            }
-            Order::Finish => {
-                steps.push_back(Step::Approach {
-                    target,
-                    reach: FINISH_REACH,
-                });
-                stand(&mut steps);
-                steps.push_back(Step::Play {
-                    anim: ids::FINISH_OFF,
-                    face: Some(target),
-                    effect: Effect::Finish(target),
-                });
-            }
-            Order::Carry => {
-                steps.push_back(Step::Approach {
-                    target,
-                    reach: BODY_REACH,
-                });
-                stand(&mut steps);
-                steps.push_back(Step::Play {
-                    // Little John / MerryManC: order 185 (element 0x65, `legup.rs`) [bin].
-                    anim: self.take_body_anim(h),
-                    face: Some(target),
-                    effect: Effect::Lift(target),
-                });
-            }
-            Order::Sword => {
+            Sword => {
                 if self.melee_fatigue(h) >= sword::FATIGUE_LIMIT {
                     self.enter_exhausted(h);
                     return Err("exhausted");
@@ -2991,44 +2889,16 @@ impl Scene {
                     effect: Effect::Sword(target, slot),
                 });
             }
-            Order::Search => {
+            Search => {
                 let t = AnimTable::new(self.sprites[h].object());
                 let anim = if crouched && t.has(ids::SEARCH_BODY_CROUCHED) {
                     ids::SEARCH_BODY_CROUCHED
                 } else {
                     ids::SEARCH_BODY
                 };
-                steps.push_back(Step::Approach {
-                    target,
-                    reach: BODY_REACH,
-                });
-                if anim == ids::SEARCH_BODY {
-                    stand(&mut steps);
-                }
-                steps.push_back(Step::Play {
-                    anim,
-                    face: Some(target),
-                    effect: Effect::Search(target),
-                });
+                approach(BODY_REACH, anim, Effect::Search(target));
             }
-            Order::Pickpocket => {
-                steps.push_back(Step::Approach {
-                    target,
-                    reach: BODY_REACH,
-                });
-                stand(&mut steps);
-                steps.push_back(Step::Play {
-                    anim: ids::PICKPOCKET,
-                    face: Some(target),
-                    effect: Effect::Pickpocket(target),
-                });
-            }
-            Order::Revive => {
-                steps.push_back(Step::Approach {
-                    target,
-                    reach: REVIVE_REACH,
-                });
-                stand(&mut steps);
+            Revive => {
                 let table = AnimTable::new(self.sprites[h].object());
                 let anim = if table.has(ids::WAKE_COMRADE) {
                     ids::WAKE_COMRADE
@@ -3037,21 +2907,14 @@ impl Scene {
                 } else {
                     ids::CROUCH_DOWN
                 };
-                steps.push_back(Step::Play {
-                    anim,
-                    face: Some(target),
-                    effect: Effect::Revive(target),
-                });
+                approach(REVIVE_REACH, anim, Effect::Revive(target));
             }
-            // The click handlers post the throw element at once without an approach
-            // (`FUN_004df7b0` / `FUN_004dfb50`), gated by `[+0x471a]` ← `FUN_004a16c0` range check
-            // (apple 345.9, catapult stone 230.6) [bin].
-            Order::ThrowApple | Order::Catapult => {
+            ThrowApple | Catapult => {
                 if !self.in_throw_range(h, order, self.feet_of(target), Some(target)) {
                     return Err("out of range");
                 }
                 stand(&mut steps);
-                let kind = if order == Order::Catapult {
+                let kind = if order == Catapult {
                     Missile::Stone
                 } else {
                     Missile::Apple
@@ -3066,10 +2929,10 @@ impl Scene {
                     },
                 });
             }
-            Order::ThrowPurse | Order::ThrowNet | Order::ThrowWasps => {
+            ThrowPurse | ThrowNet | ThrowWasps => {
                 return Err("needs a ground point");
             }
-            Order::SetAle => {
+            SetAle => {
                 // Order 323 when crouched is played as 248 (case 0x31 of 0x496510) [bin].
                 let crouched = self.crouched(h)
                     && AnimTable::new(self.sprites[h].object()).has(ids::SET_ALE_CROUCHED);
@@ -3086,31 +2949,19 @@ impl Scene {
                     effect: Effect::SetAle,
                 });
             }
-            Order::Strangle => {
-                steps.push_back(Step::Approach {
-                    target,
-                    reach: STRANGLE_REACH,
-                });
-                stand(&mut steps);
-                steps.push_back(Step::Play {
-                    anim: ids::STRANGLE,
-                    face: Some(target),
-                    effect: Effect::Strangle(target),
-                });
-            }
-            Order::EatMeat | Order::Whistle => {
+            EatMeat | Whistle => {
                 stand(&mut steps);
                 steps.push_back(Step::Play {
                     anim: item_anim(order),
                     face: None,
-                    effect: if order == Order::Whistle {
+                    effect: if order == Whistle {
                         Effect::Whistle
                     } else {
                         Effect::Eat
                     },
                 });
             }
-            Order::Heal => {
+            Heal => {
                 let anim = if target == h {
                     ids::HEAL_SELF
                 } else {
@@ -3127,9 +2978,14 @@ impl Scene {
                     effect: Effect::Heal(target),
                 });
             }
-            Order::Shield | Order::LegUp | Order::Disguise | Order::Spy => unreachable!("handled above"),
+            Shield | LegUp | Disguise | Spy => unreachable!("handled above"),
         }
         self.start_steps(h, steps);
+        self.lock_melee(h, target, order);
+        Ok(())
+    }
+
+    fn lock_melee(&mut self, h: usize, target: usize, order: Order) {
         if self.actions.auto_continue_melee
             && matches!(order, Order::Sword | Order::Punch)
             && self.is_hostile_npc(target)
@@ -3142,7 +2998,6 @@ impl Scene {
             };
             hero.melee_lock = Some((target, order, ready_at));
         }
-        Ok(())
     }
 
     /// Execute a specific sword strike `slot` on `target`, arming auto-continue melee if enabled.
@@ -3166,14 +3021,7 @@ impl Scene {
             .map_or(PUNCH_REACH, |p| p.reach(slot).1 * 0.8);
         let crouched = self.crouched(h);
         let mut steps = VecDeque::new();
-        if crouched {
-            steps.push_back(Step::Play {
-                anim: ids::STAND_UP,
-                face: None,
-                effect: Effect::None,
-            });
-            steps.push_back(Step::SetCrouched(false));
-        }
+        Self::stand_up(&mut steps, crouched);
         steps.push_back(Step::Approach { target, reach });
         steps.push_back(Step::Play {
             anim,
@@ -3181,17 +3029,7 @@ impl Scene {
             effect: Effect::Sword(target, slot),
         });
         self.start_steps(h, steps);
-        if self.actions.auto_continue_melee
-            && self.is_hostile_npc(target)
-            && let Some(hero) = self.actions.heroes.get_mut(&h)
-        {
-            let ready_at = if hero.steps.is_empty() && hero.running.is_none() {
-                self.actions.now + AUTO_MELEE_CADENCE_TICKS
-            } else {
-                0
-            };
-            hero.melee_lock = Some((target, Order::Sword, ready_at));
-        }
+        self.lock_melee(h, target, Order::Sword);
         Ok(())
     }
 
@@ -5921,10 +5759,7 @@ impl Scene {
             return self.pick_up_bonus(h, bonus);
         }
         let mut steps = VecDeque::new();
-        if crouched && is_net {
-            steps.push_back(Step::Play { anim: ids::STAND_UP, face: None, effect: Effect::None });
-            steps.push_back(Step::SetCrouched(false));
-        }
+        Self::stand_up(&mut steps, crouched && is_net);
         steps.push_back(Step::Play { anim, face: sprite, effect: Effect::PickUp(bonus) });
         self.start_steps(h, steps);
         true
@@ -6628,7 +6463,7 @@ impl Scene {
 
 impl Actions {
     /// Serialize all mutable action/combat state (heroes, NPCs, projectiles, events, stimuli, RNG).
-    pub fn serialize_state(&self, w: &mut crate::save::codec::BinWriter) {
+    pub fn serialize_state(&self, w: &mut BinWriter) {
         w.u64(self.now);
         w.u32(self.rng);
         w.vec(&self.arrow_sprites, |w, &s| w.usize(s));
@@ -6639,14 +6474,14 @@ impl Actions {
                 for a in h.ammo {
                     w.u16(a);
                 }
-                w.opt(h.carrying.as_ref(), |w, &c| w.usize(c));
+                w.optional_index(h.carrying);
                 w.i32(h.health);
                 w.u16(h.max_health);
                 w.u16(h.ko_meter);
                 w.u16(h.ko_countdown);
                 w.u16(h.ko_period);
                 w.opt(h.state.as_ref(), write_npc_state);
-                w.opt(h.sword.as_ref(), |w, &s| w.usize(s));
+                w.optional_index(h.sword);
                 w.opt(h.recover_at.as_ref(), |w, &t| w.u64(t));
                 w.usize(h.next_strike);
                 w.deque(&h.steps, |w, st| match *st {
@@ -6658,7 +6493,7 @@ impl Actions {
                     Step::Play { anim, face, effect } => {
                         w.u8(1);
                         w.u16(anim);
-                        w.opt(face.as_ref(), |w, &f| w.usize(f));
+                        w.optional_index(face);
                         write_effect(w, effect);
                     }
                     Step::SetCrouched(c) => {
@@ -6696,18 +6531,18 @@ impl Actions {
                         w.f32_pair(pt.pos);
                         w.usize(pt.area);
                         w.u16(pt.layer);
-                        w.opt(pt.link.as_ref(), |w, &l| w.usize(l));
+                        w.optional_index(pt.link);
                     });
                     w.bool(*running);
                 });
                 w.u64(h.knock_grace_until);
-                w.opt(h.auto_counter.as_ref(), |w, &c| w.usize(c));
+                w.optional_index(h.auto_counter);
                 w.opt(h.melee_lock.as_ref(), |w, &(t, o, r)| {
                     w.usize(t);
                     w.u8(o.tag());
                     w.u64(r);
                 });
-                w.opt(h.netted.as_ref(), |w, &s| w.usize(s));
+                w.optional_index(h.netted);
             },
         );
         w.hash_map_sorted(
@@ -6722,22 +6557,22 @@ impl Actions {
                 w.u16(n.ko_scale);
                 write_npc_state(w, &n.state);
                 w.bool(n.tied);
-                w.opt(n.carried_by.as_ref(), |w, &c| w.usize(c));
+                w.optional_index(n.carried_by);
                 w.u8(n.dir);
                 w.i32(n.money);
                 w.bool(n.is_civilian);
                 // Save version 6: net, apple mark, drunkenness.
-                w.opt(n.netted.as_ref(), |w, &s| w.usize(s));
+                w.optional_index(n.netted);
                 w.u64(n.apple_until);
                 w.u8(n.drunk);
                 w.opt(n.last.as_ref(), |w, &p| w.f32_pair(p));
                 w.f32_pair(n.vel);
                 w.opt(n.recover_at.as_ref(), |w, &t| w.u64(t));
-                w.opt(n.sword.as_ref(), |w, &s| w.usize(s));
+                w.optional_index(n.sword);
                 w.since(36, |w| w.bool(n.bent));
                 w.deque(&n.acts, |w, act| {
                     w.u16(act.anim);
-                    w.opt(act.face.as_ref(), |w, &f| w.usize(f));
+                    w.optional_index(act.face);
                     write_npc_effect(w, act.effect);
                 });
                 w.opt(n.running.as_ref(), |w, rn| {
@@ -6751,7 +6586,7 @@ impl Actions {
             },
         );
         w.vec(&self.projectiles, |w, p| {
-            w.u8(missile_tag(p.kind));
+            w.missile(p.kind);
             w.usize(p.sprite);
             w.usize(p.shooter);
             w.usize(p.target);
@@ -6787,7 +6622,7 @@ impl Actions {
         });
         w.vec(&self.stimuli.hits, |w, &(v, s)| {
             w.usize(v);
-            w.opt(s.as_ref(), |w, &x| w.usize(x));
+            w.optional_index(s);
         });
         // Item stimuli (save version 5; height z added in v30).
         w.vec(&self.stimuli.heard, |w, h| {
@@ -6800,7 +6635,7 @@ impl Actions {
                 HeardKind::Purse => 1,
                 HeardKind::Apple => 2,
             });
-            w.opt(h.to.as_ref(), |w, &t| w.usize(t));
+            w.optional_index(h.to);
         });
         w.vec(&self.stimuli.exhausted, |w, &s| w.usize(s));
         w.vec(&self.stimuli.arrow_hits, |w, a| {
@@ -6864,7 +6699,7 @@ impl Actions {
     /// Restore mutable action/combat state on top of an [`attach`]-initialized `Actions`.
     pub fn restore_state(
         &mut self,
-        r: &mut crate::save::codec::BinReader<'_>,
+        r: &mut BinReader<'_>,
     ) -> anyhow::Result<()> {
         self.now = r.u64()?;
         self.rng = r.u32()?;
@@ -6872,14 +6707,14 @@ impl Actions {
         let hero_entries = r.vec(|r| {
             let k = r.usize()?;
             let ammo = [r.u16()?, r.u16()?, r.u16()?];
-            let carrying = r.opt(|r| r.usize())?;
+            let carrying = r.optional_index()?;
             let health = r.i32()?;
             let max_health = r.u16()?;
             let ko_meter = r.u16()?;
             let ko_countdown = r.u16()?;
             let ko_period = r.u16()?;
             let state = r.opt(read_npc_state)?;
-            let sword = r.opt(|r| r.usize())?;
+            let sword = r.optional_index()?;
             let recover_at = r.opt(|r| r.u64())?;
             let next_strike = r.usize()?;
             let steps = r.deque(|r| {
@@ -6890,7 +6725,7 @@ impl Actions {
                     },
                     1 => Step::Play {
                         anim: r.u16()?,
-                        face: r.opt(|r| r.usize())?,
+                        face: r.optional_index()?,
                         effect: read_effect(r)?,
                     },
                     2 => Step::SetCrouched(r.bool()?),
@@ -6928,15 +6763,15 @@ impl Actions {
                         pos: r.f32_pair()?,
                         area: r.usize()?,
                         layer: r.u16()?,
-                        link: r.opt(|r| r.usize())?,
+                        link: r.optional_index()?,
                     })
                 })?;
                 Ok((path, r.bool()?))
             })?;
             let knock_grace_until = r.u64()?;
-            let auto_counter = r.opt(|r| r.usize())?;
+            let auto_counter = r.optional_index()?;
             let melee_lock = r.opt(|r| Ok((r.usize()?, Order::from_tag(r.u8()?)?, r.u64()?)))?;
-            let netted = r.opt(|r| r.usize())?;
+            let netted = r.optional_index()?;
             Ok((
                 k,
                 (
@@ -7016,11 +6851,11 @@ impl Actions {
                 ko_scale: r.u16()?,
                 state: read_npc_state(r)?,
                 tied: r.bool()?,
-                carried_by: r.opt(|r| r.usize())?,
+                carried_by: r.optional_index()?,
                 dir: r.u8()?,
                 money: r.i32()?,
                 is_civilian: r.bool()?,
-                netted: r.opt(|r| r.usize())?,
+                netted: r.optional_index()?,
                 apple_until: r.u64()?,
                 drunk: r.u8()?,
                 wasp_stings: prev.map_or(items::STING_FLAILS as u16, |p| p.wasp_stings),
@@ -7031,12 +6866,12 @@ impl Actions {
                 last: r.opt(|r| r.f32_pair())?,
                 vel: r.f32_pair()?,
                 recover_at: r.opt(|r| r.u64())?,
-                sword: r.opt(|r| r.usize())?,
+                sword: r.optional_index()?,
                 bent: r.since(36, |r| r.bool())?.unwrap_or(false),
                 acts: r.deque(|r| {
                     Ok(NpcAct {
                         anim: r.u16()?,
-                        face: r.opt(|r| r.usize())?,
+                        face: r.optional_index()?,
                         effect: read_npc_effect(r)?,
                     })
                 })?,
@@ -7056,7 +6891,7 @@ impl Actions {
         self.npcs = npc_entries.into_iter().collect();
         self.projectiles = r.vec(|r| {
             Ok(Projectile {
-                kind: read_missile(r)?,
+                kind: r.missile()?,
                 sprite: r.usize()?,
                 shooter: r.usize()?,
                 target: r.usize()?,
@@ -7084,7 +6919,7 @@ impl Actions {
                     game_type: r.u8()?,
                 })
             })?,
-            hits: r.vec(|r| Ok((r.usize()?, r.opt(|r| r.usize())?)))?,
+            hits: r.vec(|r| Ok((r.usize()?, r.optional_index()?)))?,
             heard: r.vec(|r| {
                 Ok(Heard {
                     pos: r.f32_pair()?,
@@ -7097,7 +6932,7 @@ impl Actions {
                         2 => HeardKind::Apple,
                         t => anyhow::bail!("unknown HeardKind tag {t}"),
                     },
-                    to: r.opt(|r| r.usize())?,
+                    to: r.optional_index()?,
                 })
             })?,
             exhausted: r.vec(|r| r.usize())?,
@@ -7147,7 +6982,7 @@ impl Actions {
     }
 }
 
-fn write_npc_state(w: &mut crate::save::codec::BinWriter, s: &NpcState) {
+fn write_npc_state(w: &mut BinWriter, s: &NpcState) {
     match *s {
         NpcState::Active => w.u8(0),
         NpcState::KnockedOut { until } => {
@@ -7158,7 +6993,7 @@ fn write_npc_state(w: &mut crate::save::codec::BinWriter, s: &NpcState) {
     }
 }
 
-fn read_npc_state(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<NpcState> {
+fn read_npc_state(r: &mut BinReader<'_>) -> anyhow::Result<NpcState> {
     Ok(match r.u8()? {
         0 => NpcState::Active,
         1 => NpcState::KnockedOut { until: r.u64()? },
@@ -7167,7 +7002,7 @@ fn read_npc_state(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<N
     })
 }
 
-fn write_effect(w: &mut crate::save::codec::BinWriter, e: Effect) {
+fn write_effect(w: &mut BinWriter, e: Effect) {
     match e {
         Effect::None => w.u8(0),
         Effect::Punch(v) => {
@@ -7218,7 +7053,7 @@ fn write_effect(w: &mut crate::save::codec::BinWriter, e: Effect) {
         }
         Effect::Throw { kind, target, at } => {
             w.u8(11);
-            w.u8(missile_tag(kind));
+            w.missile(kind);
             w.usize(target);
             w.i32(at.0);
             w.i32(at.1);
@@ -7237,32 +7072,7 @@ fn write_effect(w: &mut crate::save::codec::BinWriter, e: Effect) {
     }
 }
 
-fn missile_tag(m: Missile) -> u8 {
-    match m {
-        Missile::Arrow => 0,
-        Missile::Apple => 1,
-        Missile::Stone => 2,
-        Missile::Purse => 3,
-        Missile::Net => 4,
-        Missile::Nest => 5,
-        Missile::Coin => 6,
-    }
-}
-
-fn read_missile(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Missile> {
-    Ok(match r.u8()? {
-        0 => Missile::Arrow,
-        1 => Missile::Apple,
-        2 => Missile::Stone,
-        3 => Missile::Purse,
-        4 => Missile::Net,
-        5 => Missile::Nest,
-        6 => Missile::Coin,
-        t => anyhow::bail!("unknown Missile tag {t}"),
-    })
-}
-
-fn read_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Effect> {
+fn read_effect(r: &mut BinReader<'_>) -> anyhow::Result<Effect> {
     Ok(match r.u8()? {
         0 => Effect::None,
         1 => Effect::Punch(r.usize()?),
@@ -7276,7 +7086,7 @@ fn read_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Effe
         9 => Effect::Revive(r.usize()?),
         10 => Effect::Heal(r.usize()?),
         11 => Effect::Throw {
-            kind: read_missile(r)?,
+            kind: r.missile()?,
             target: r.usize()?,
             at: (r.i32()?, r.i32()?),
         },
@@ -7291,7 +7101,7 @@ fn read_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Effe
     })
 }
 
-fn write_npc_effect(w: &mut crate::save::codec::BinWriter, e: NpcEffect) {
+fn write_npc_effect(w: &mut BinWriter, e: NpcEffect) {
     match e {
         NpcEffect::None => w.u8(0),
         NpcEffect::Strike { target, slot } => {
@@ -7318,7 +7128,7 @@ fn write_npc_effect(w: &mut crate::save::codec::BinWriter, e: NpcEffect) {
     }
 }
 
-fn read_npc_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<NpcEffect> {
+fn read_npc_effect(r: &mut BinReader<'_>) -> anyhow::Result<NpcEffect> {
     Ok(match r.u8()? {
         0 => NpcEffect::None,
         1 => NpcEffect::Strike {
@@ -7333,308 +7143,84 @@ fn read_npc_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<
     })
 }
 
-fn write_action_event(w: &mut crate::save::codec::BinWriter, ev: &ActionEvent) {
-    use ActionEvent as E;
-    match *ev {
-        E::Hit {
-            tick,
-            target,
-            source,
-            hit,
-        } => {
-            w.u8(0);
-            w.u64(tick);
-            w.usize(target);
-            w.opt(source.as_ref(), |w, &s| w.usize(s));
-            w.u16(hit.health);
-            w.u16(hit.ko);
-        }
-        E::KnockedOut {
-            tick,
-            target,
-            until,
-        } => {
-            w.u8(1);
-            w.u64(tick);
-            w.usize(target);
-            w.u64(until);
-        }
-        E::Died { tick, target } => {
-            w.u8(2);
-            w.u64(tick);
-            w.usize(target);
-        }
-        E::WokeUp { tick, target } => {
-            w.u8(3);
-            w.u64(tick);
-            w.usize(target);
-        }
-        E::Tied { tick, target, by } => {
-            w.u8(4);
-            w.u64(tick);
-            w.usize(target);
-            w.usize(by);
-        }
-        E::PickedUp { tick, target, by } => {
-            w.u8(5);
-            w.u64(tick);
-            w.usize(target);
-            w.usize(by);
-        }
-        E::Dropped { tick, target, by } => {
-            w.u8(6);
-            w.u64(tick);
-            w.usize(target);
-            w.usize(by);
-        }
-        E::Noise {
-            tick,
-            pos,
-            kind,
-            radius,
-            source,
-        } => {
-            w.u8(7);
-            w.u64(tick);
-            w.f32_pair(pos);
-            w.u8(match kind {
-                NoiseKind::Punch => 0,
-                NoiseKind::Bowstring => 1,
-                NoiseKind::ArrowImpact => 2,
-                NoiseKind::BodyDrop => 3,
-                NoiseKind::Sword => 4,
-                NoiseKind::Cry => 5,
-            });
-            w.f32(radius);
-            w.usize(source);
-        }
-        E::ArrowShot { tick, by, target } => {
-            w.u8(8);
-            w.u64(tick);
-            w.usize(by);
-            w.usize(target);
-        }
-        E::ArrowLanded { tick, pos, hit } => {
-            w.u8(9);
-            w.u64(tick);
-            w.f32_pair(pos);
-            w.opt(hit.as_ref(), |w, &h| w.usize(h));
-        }
-        E::Crouched {
-            tick,
-            hero,
-            crouched,
-        } => {
-            w.u8(10);
-            w.u64(tick);
-            w.usize(hero);
-            w.bool(crouched);
-        }
-        E::Cancelled { tick, hero } => {
-            w.u8(11);
-            w.u64(tick);
-            w.usize(hero);
-        }
-        E::Strike {
-            tick,
-            by,
-            target,
-            slot,
-            health,
-            ko,
-            parried,
-        } => {
-            w.u8(12);
-            w.u64(tick);
-            w.usize(by);
-            w.usize(target);
-            w.usize(slot);
-            w.u16(health);
-            w.u16(ko);
-            w.bool(parried);
-        }
-        E::Awakened { tick, target, by } => {
-            w.u8(13);
-            w.u64(tick);
-            w.usize(target);
-            w.usize(by);
-        }
-        E::Stole {
-            tick,
-            target,
-            by,
-            amount,
-        } => {
-            w.u8(14);
-            w.u64(tick);
-            w.usize(target);
-            w.usize(by);
-            w.i32(amount);
-        }
-        E::Healed {
-            tick,
-            target,
-            by,
-            amount,
-        } => {
-            w.u8(15);
-            w.u64(tick);
-            w.usize(target);
-            w.usize(by);
-            w.i32(amount);
-        }
-        E::MissileLanded {
-            tick,
-            kind,
-            pos,
-            hit,
-        } => {
-            w.u8(16);
-            w.u64(tick);
-            w.u8(missile_tag(kind));
-            w.f32_pair(pos);
-            w.opt(hit.as_ref(), |w, &h| w.usize(h));
-        }
-        E::Whistled { tick, by } => {
-            w.u8(17);
-            w.u64(tick);
-            w.usize(by);
-        }
-        E::Splash { tick, pos } => {
-            w.u8(19);
-            w.u64(tick);
-            w.f32_pair(pos);
-        }
-        E::Exhausted { tick, sprite } => {
-            w.u8(18);
-            w.u64(tick);
-            w.usize(sprite);
-        }
+impl BinWriter {
+    fn optional_index(&mut self, index: Option<usize>) {
+        self.opt(index.as_ref(), |w, &i| w.usize(i));
+    }
+
+    fn damage(&mut self, hit: Hit) {
+        self.u16(hit.health);
+        self.u16(hit.ko);
+    }
+
+    fn noise_kind(&mut self, kind: NoiseKind) {
+        self.u8(kind.tag());
+    }
+
+    fn missile(&mut self, kind: Missile) {
+        self.u8(kind.tag());
     }
 }
 
-fn read_action_event(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<ActionEvent> {
-    use ActionEvent as E;
-    Ok(match r.u8()? {
-        0 => E::Hit {
-            tick: r.u64()?,
-            target: r.usize()?,
-            source: r.opt(|r| r.usize())?,
-            hit: Hit {
-                health: r.u16()?,
-                ko: r.u16()?,
-            },
-        },
-        1 => E::KnockedOut {
-            tick: r.u64()?,
-            target: r.usize()?,
-            until: r.u64()?,
-        },
-        2 => E::Died {
-            tick: r.u64()?,
-            target: r.usize()?,
-        },
-        3 => E::WokeUp {
-            tick: r.u64()?,
-            target: r.usize()?,
-        },
-        4 => E::Tied {
-            tick: r.u64()?,
-            target: r.usize()?,
-            by: r.usize()?,
-        },
-        5 => E::PickedUp {
-            tick: r.u64()?,
-            target: r.usize()?,
-            by: r.usize()?,
-        },
-        6 => E::Dropped {
-            tick: r.u64()?,
-            target: r.usize()?,
-            by: r.usize()?,
-        },
-        7 => {
-            let tick = r.u64()?;
-            let pos = r.f32_pair()?;
-            let kind = match r.u8()? {
-                0 => NoiseKind::Punch,
-                1 => NoiseKind::Bowstring,
-                2 => NoiseKind::ArrowImpact,
-                3 => NoiseKind::BodyDrop,
-                4 => NoiseKind::Sword,
-                5 => NoiseKind::Cry,
-                t => anyhow::bail!("unknown NoiseKind tag {t}"),
-            };
-            let radius = r.f32()?;
-            let source = r.usize()?;
-            E::Noise {
-                tick,
-                pos,
-                kind,
-                radius,
-                source,
+impl BinReader<'_> {
+    fn optional_index(&mut self) -> anyhow::Result<Option<usize>> {
+        self.opt(|r| r.usize())
+    }
+
+    fn damage(&mut self) -> anyhow::Result<Hit> {
+        Ok(Hit { health: self.u16()?, ko: self.u16()? })
+    }
+
+    fn noise_kind(&mut self) -> anyhow::Result<NoiseKind> {
+        NoiseKind::from_tag(self.u8()?)
+    }
+
+    fn missile(&mut self) -> anyhow::Result<Missile> {
+        Missile::from_tag(self.u8()?)
+    }
+}
+
+// Event fields follow the tick in wire order. Each codec names a reader/writer pair.
+macro_rules! event_codec {
+    ($($tag:literal => $event:ident { $($field:ident: $codec:ident),+ }),+ $(,)?) => {
+        fn write_action_event(w: &mut BinWriter, ev: &ActionEvent) {
+            match *ev {
+                $(ActionEvent::$event { tick, $($field),+ } => {
+                    w.u8($tag);
+                    w.u64(tick);
+                    $(w.$codec($field);)+
+                })+
             }
         }
-        8 => E::ArrowShot {
-            tick: r.u64()?,
-            by: r.usize()?,
-            target: r.usize()?,
-        },
-        9 => E::ArrowLanded {
-            tick: r.u64()?,
-            pos: r.f32_pair()?,
-            hit: r.opt(|r| r.usize())?,
-        },
-        10 => E::Crouched {
-            tick: r.u64()?,
-            hero: r.usize()?,
-            crouched: r.bool()?,
-        },
-        11 => E::Cancelled {
-            tick: r.u64()?,
-            hero: r.usize()?,
-        },
-        12 => E::Strike {
-            tick: r.u64()?,
-            by: r.usize()?,
-            target: r.usize()?,
-            slot: r.usize()?,
-            health: r.u16()?,
-            ko: r.u16()?,
-            parried: r.bool()?,
-        },
-        13 => E::Awakened {
-            tick: r.u64()?,
-            target: r.usize()?,
-            by: r.usize()?,
-        },
-        14 => E::Stole {
-            tick: r.u64()?,
-            target: r.usize()?,
-            by: r.usize()?,
-            amount: r.i32()?,
-        },
-        15 => E::Healed {
-            tick: r.u64()?,
-            target: r.usize()?,
-            by: r.usize()?,
-            amount: r.i32()?,
-        },
-        16 => E::MissileLanded {
-            tick: r.u64()?,
-            kind: read_missile(r)?,
-            pos: r.f32_pair()?,
-            hit: r.opt(|r| r.usize())?,
-        },
-        17 => E::Whistled {
-            tick: r.u64()?,
-            by: r.usize()?,
-        },
-        18 => E::Exhausted {
-            tick: r.u64()?,
-            sprite: r.usize()?,
-        },
-        19 => E::Splash { tick: r.u64()?, pos: r.f32_pair()? },
-        t => anyhow::bail!("unknown ActionEvent tag {t}"),
-    })
+
+        fn read_action_event(r: &mut BinReader<'_>) -> anyhow::Result<ActionEvent> {
+            Ok(match r.u8()? {
+                $($tag => ActionEvent::$event { tick: r.u64()?, $($field: r.$codec()?),+ },)+
+                t => anyhow::bail!("unknown ActionEvent tag {t}"),
+            })
+        }
+    };
+}
+
+event_codec! {
+    0 => Hit { target: usize, source: optional_index, hit: damage },
+    1 => KnockedOut { target: usize, until: u64 },
+    2 => Died { target: usize },
+    3 => WokeUp { target: usize },
+    4 => Tied { target: usize, by: usize },
+    5 => PickedUp { target: usize, by: usize },
+    6 => Dropped { target: usize, by: usize },
+    7 => Noise { pos: f32_pair, kind: noise_kind, radius: f32, source: usize },
+    8 => ArrowShot { by: usize, target: usize },
+    9 => ArrowLanded { pos: f32_pair, hit: optional_index },
+    10 => Crouched { hero: usize, crouched: bool },
+    11 => Cancelled { hero: usize },
+    12 => Strike { by: usize, target: usize, slot: usize, health: u16, ko: u16, parried: bool },
+    13 => Awakened { target: usize, by: usize },
+    14 => Stole { target: usize, by: usize, amount: i32 },
+    15 => Healed { target: usize, by: usize, amount: i32 },
+    16 => MissileLanded { kind: missile, pos: f32_pair, hit: optional_index },
+    17 => Whistled { by: usize },
+    18 => Exhausted { sprite: usize },
+    19 => Splash { pos: f32_pair },
 }

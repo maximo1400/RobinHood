@@ -1009,53 +1009,7 @@ impl Scene {
         else {
             return 0;
         };
-        let (taken, rest) = self.legup_take_moves(who, exit_area, exit_pos, run);
-        let (taken2, rest) = self.disguise_take_moves(&rest, exit_area, exit_pos, run);
-        let taken = taken + taken2;
-        let who = &rest[..];
-        let Some(nav) = self.nav.as_ref() else {
-            return taken;
-        };
-        let targets = crate::orders::group_targets(nav, exit_area, exit_pos, who.len());
-        let mut n = 0;
-        let mut moved = Vec::new();
-        for (&i, &(area, goal)) in who.iter().zip(&targets) {
-            if self.hero_down(i) || self.hero_netted(i) {
-                continue;
-            }
-            let s = &self.sprites[i];
-            let Some(m) = s.motion.as_deref() else {
-                continue;
-            };
-            let (start_area, start) = m.plan_from();
-            let from_area = start_area.or_else(|| nav.resolve(start, Some(m.layer), 32).map(|r| r.0));
-            let Some(fa) = from_area else { continue };
-            let caps = self.caps_of(i);
-            let Some(path) = nav.find_path_through_passage(fa, start, enter_link, exit_link, area, goal, caps) else {
-                continue;
-            };
-            let rhs = s.rhs.clone();
-            let obj = &rhs.objects[s.object];
-            let table = AnimTable::new(obj);
-            let s = &mut self.sprites[i];
-            let m = s.motion.as_deref_mut().unwrap();
-            if m.follow(path, run, obj, &table) {
-                n += 1;
-                s.anim = m.anim;
-                s.anim_hold = false;
-                moved.push(i);
-            } else if s.anim != m.anim {
-                sync_motion(s);
-            }
-        }
-        for i in moved {
-            self.world.targets.cancel_pending(Some(i));
-            if self.world.bonuses.pending.is_some_and(|(bh, _)| bh == i) {
-                self.world.bonuses.pending = None;
-            }
-            self.drop_paused_walk(i);
-        }
-        n + taken
+        self.move_group(who, exit_area, exit_pos, run, Some((enter_link, exit_link)))
     }
 
     /// Order heroes `who` to walk (or run) to map point `target`. Returns how many got a path.
@@ -1085,14 +1039,19 @@ impl Scene {
 
     /// Order heroes `who` to point `tp` inside walk area `ta`.
     pub fn order_move_into(&mut self, who: &[usize], ta: usize, tp: (f32, f32), run: bool) -> usize {
-        // In a leg-up, Little John leaves the stance / the rider jumps or gets off first (`crate::actions::legup`).
+        self.move_group(who, ta, tp, run, None)
+    }
+
+    fn move_group(
+        &mut self, who: &[usize], ta: usize, tp: (f32, f32), run: bool, passage: Option<(usize, usize)>,
+    ) -> usize {
         let (taken, rest) = self.legup_take_moves(who, ta, tp, run);
         // Out of the beggar disguise (247) / up from a listen (253) first (`crate::actions::disguise`).
         let (taken2, rest) = self.disguise_take_moves(&rest, ta, tp, run);
         let taken = taken + taken2;
         let who = &rest[..];
         let Some(nav) = self.nav.as_ref() else {
-            return 0;
+            return if passage.is_some() { taken } else { 0 };
         };
         let targets = crate::orders::group_targets(nav, ta, tp, who.len());
         let mut n = 0;
@@ -1112,9 +1071,11 @@ impl Scene {
             let Some(fa) = from_area else { continue };
             // PCs cross jumps / climbing walls only with the skill (`crate::nav::Caps`).
             let caps = self.caps_of(i);
-            let Some(path) = nav.find_path_caps(fa, start, area, goal, caps) else {
-                continue;
+            let path = match passage {
+                Some((enter, exit)) => nav.find_path_through_passage(fa, start, enter, exit, area, goal, caps),
+                None => nav.find_path_caps(fa, start, area, goal, caps),
             };
+            let Some(path) = path else { continue };
             let rhs = s.rhs.clone();
             let obj = &rhs.objects[s.object];
             let table = AnimTable::new(obj);
@@ -1886,12 +1847,8 @@ fn sync_feet(s: &mut Sprite) {
 
 /// Copy a hero's motion state into the plain sprite fields (position, group, idle clock).
 fn sync_motion(s: &mut Sprite) {
+    sync_feet(s);
     let Some(m) = s.motion.as_deref() else { return };
-    let a = s.rhs.objects[s.object].anchor;
-    s.pos = m.feet();
-    // Jump arcs lift the sprite above its feet; doors into buildings hide it (`crate::climb`).
-    s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32 - m.climb.lift.round() as i32);
-    s.sort_y = s.pos.1;
     s.group = m.group;
     s.anim = m.anim;
     if let Some(v) = m.climb.vis_change {
