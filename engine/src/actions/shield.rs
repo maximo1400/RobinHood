@@ -213,7 +213,7 @@ impl Scene {
     }
 
     /// FUN_0046dae0 [inf: `+0x98` default]
-    pub fn shield_walkers(&self) -> HashMap<usize, ShieldWalk> {
+    pub fn shield_walkers(&self) -> BTreeMap<usize, ShieldWalk> {
         self.actions
             .shields
             .raised

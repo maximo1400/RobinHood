@@ -31,7 +31,7 @@ use crate::gamedata::GameData;
 use crate::scene::{Scene, Sprite, SpriteKind};
 use crate::save::codec::{BinReader, BinWriter};
 use stats::{PcStats, Stats};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 /// Ground distance of one screen pixel in y (`1 / ISO_Y`, as in the game's distance checks).
@@ -873,8 +873,8 @@ struct Projectile {
 
 #[derive(Debug, Clone)]
 pub struct Actions {
-    pub heroes: HashMap<usize, Hero>,
-    pub npcs: HashMap<usize, Npc>,
+    pub heroes: BTreeMap<usize, Hero>,
+    pub npcs: BTreeMap<usize, Npc>,
     events: Vec<ActionEvent>,
     projectiles: Vec<Projectile>,
     arrow_sprites: Vec<usize>,
@@ -890,65 +890,65 @@ pub struct Actions {
     /// 0x55dbb0 0x438710 [bin]
     pub difficulty: u8,
     /// Per-sprite direct arrow damage from `profile.cpf` section 2 (`0x4502e0`, `+0x02`).
-    ranged_damage: HashMap<usize, u16>,
+    ranged_damage: BTreeMap<usize, u16>,
     /// Per-soldier base melee skill (`profile.cpf` section 4 `+0x3e`, `vfunc +0x124` = `0x4a1cc0`).
-    soldier_skills: HashMap<usize, u16>,
+    soldier_skills: BTreeMap<usize, u16>,
     /// Per-soldier base ranged skill (`profile.cpf` section 4 `+0x3c`, `vfunc +0x128` = `0x4a5ba0`).
-    soldier_ranged_skills: HashMap<usize, u16>,
+    soldier_ranged_skills: BTreeMap<usize, u16>,
     /// Per-soldier base tactical/intel skill (`profile.cpf` section 4 `+0x32`, `0x438600`).
-    soldier_intel_skills: HashMap<usize, u16>,
+    soldier_intel_skills: BTreeMap<usize, u16>,
     /// FUN_00438cb0 0x438eb6 [bin]
-    soldier_quick_skills: HashMap<usize, u16>,
+    soldier_quick_skills: BTreeMap<usize, u16>,
     /// 0x43cd09 [bin]
-    soldier_ai_roles: HashMap<usize, u32>,
+    soldier_ai_roles: BTreeMap<usize, u32>,
     /// Per-soldier flags byte (`profile.cpf` section 4 `+0x5c`: bit `0x10` selects 150 px vs
     /// 300 px seek radius in `0x43cd21..0x43cd44`) [bin].
-    soldier_flags: HashMap<usize, u8>,
+    soldier_flags: BTreeMap<usize, u8>,
     /// Per-soldier curiosity (`profile.cpf` section 4 `+0x56`; `FUN_00438cb0` cases 0xd / 0xe) [bin].
-    soldier_curiosity: HashMap<usize, u16>,
+    soldier_curiosity: BTreeMap<usize, u16>,
     /// Per-soldier unscaled base health (`profile.cpf` section 4 `+0x30`, `0x4a1d00` / `0x435ec6`).
-    soldier_base_health: HashMap<usize, u16>,
+    soldier_base_health: BTreeMap<usize, u16>,
     /// FUN_005c1dd0 [bin]
-    soldier_tier: HashMap<usize, u32>,
+    soldier_tier: BTreeMap<usize, u32>,
     /// FUN_00569f40 [bin]
     ranged_profiles: Vec<stats::RangedProfile>,
     /// Per-actor 0-based index into [`Self::ranged_profiles`] (`PC +0x44 - 1` / `soldier +0x4c - 1`) [bin].
-    actor_ranged: HashMap<usize, usize>,
+    actor_ranged: BTreeMap<usize, usize>,
     /// Sprites that are enemy soldiers (`vfunc +0x130 == 1`, eligible for `0x438710` scaling).
     enemy_soldiers: std::collections::HashSet<usize>,
     /// Per-PC melee skill (`profile.cpf` section 3 `+0x38`, `vfunc +0x124` = `0x48f9b0`) [bin].
-    pc_skills: HashMap<usize, u16>,
+    pc_skills: BTreeMap<usize, u16>,
     /// 0x48f9d0 0x4a1cf0 [bin]
-    endurance: HashMap<usize, u16>,
+    endurance: BTreeMap<usize, u16>,
     /// FUN_005c1fb0 FUN_00471b00 FUN_00481d40 [bin]
-    melee_fatigue: HashMap<usize, u16>,
+    melee_fatigue: BTreeMap<usize, u16>,
     /// Characters currently panting in order `0x65` (anim `101`, `FUN_00481d40`): maps sprite index
     /// to minimum animation end tick; drains `-5/tick` and holds until `melee_fatigue == 0` [bin].
-    exhausted: HashMap<usize, u64>,
+    exhausted: BTreeMap<usize, u64>,
     /// Last feet and velocity (px per tick) of each hero, for the lead of arrows (transient).
-    hero_track: HashMap<usize, ((f32, f32), (f32, f32))>,
+    hero_track: BTreeMap<usize, ((f32, f32), (f32, f32))>,
     rng: u32,
     pub items: items::Items,
     pub shields: shield::Shields,
     /// NPCs that just got up from a knock-down fall: no new knock-down before this tick (transient,
     /// like `Hero::knock_grace_until`) **[inf]**.
-    npc_knock_grace: HashMap<usize, u64>,
+    npc_knock_grace: BTreeMap<usize, u64>,
     pub disguise: disguise::Disguises,
     /// 0x45d840 0x479b84 0x471e54 0x482203 [bin]
     pub invulnerable: std::collections::BTreeSet<usize>,
     /// 0x51d480 0x51d4b0 [bin]
-    pub experience: HashMap<usize, stats::Experience>,
+    pub experience: BTreeMap<usize, stats::Experience>,
     /// 0x49fcbb [bin]
     pub level_ups: u32,
     /// Per-PC ranged skill (`profile.cpf` section 3 `+0x36`, `vfunc +0x128` = `0x48f9c0`) **[bin]**.
-    pc_ranged_skills: HashMap<usize, u16>,
+    pc_ranged_skills: BTreeMap<usize, u16>,
 }
 
 impl Default for Actions {
     fn default() -> Self {
         Self {
-            heroes: HashMap::new(),
-            npcs: HashMap::new(),
+            heroes: BTreeMap::new(),
+            npcs: BTreeMap::new(),
             events: Vec::new(),
             projectiles: Vec::new(),
             arrow_sprites: Vec::new(),
@@ -961,33 +961,33 @@ impl Default for Actions {
             target_arrow_hits: Vec::new(),
             auto_continue_melee: true,
             difficulty: 1,
-            ranged_damage: HashMap::new(),
-            soldier_skills: HashMap::new(),
-            soldier_ranged_skills: HashMap::new(),
-            soldier_intel_skills: HashMap::new(),
-            soldier_quick_skills: HashMap::new(),
-            soldier_ai_roles: HashMap::new(),
-            soldier_flags: HashMap::new(),
-            soldier_curiosity: HashMap::new(),
-            soldier_base_health: HashMap::new(),
-            soldier_tier: HashMap::new(),
+            ranged_damage: BTreeMap::new(),
+            soldier_skills: BTreeMap::new(),
+            soldier_ranged_skills: BTreeMap::new(),
+            soldier_intel_skills: BTreeMap::new(),
+            soldier_quick_skills: BTreeMap::new(),
+            soldier_ai_roles: BTreeMap::new(),
+            soldier_flags: BTreeMap::new(),
+            soldier_curiosity: BTreeMap::new(),
+            soldier_base_health: BTreeMap::new(),
+            soldier_tier: BTreeMap::new(),
             ranged_profiles: Vec::new(),
-            actor_ranged: HashMap::new(),
+            actor_ranged: BTreeMap::new(),
             enemy_soldiers: std::collections::HashSet::new(),
-            pc_skills: HashMap::new(),
-            endurance: HashMap::new(),
-            melee_fatigue: HashMap::new(),
-            exhausted: HashMap::new(),
-            hero_track: HashMap::new(),
+            pc_skills: BTreeMap::new(),
+            endurance: BTreeMap::new(),
+            melee_fatigue: BTreeMap::new(),
+            exhausted: BTreeMap::new(),
+            hero_track: BTreeMap::new(),
             rng: 0,
             items: items::Items::default(),
             shields: shield::Shields::default(),
-            npc_knock_grace: HashMap::new(),
+            npc_knock_grace: BTreeMap::new(),
             disguise: disguise::Disguises::default(),
             invulnerable: std::collections::BTreeSet::new(),
-            experience: HashMap::new(),
+            experience: BTreeMap::new(),
             level_ups: 0,
-            pc_ranged_skills: HashMap::new(),
+            pc_ranged_skills: BTreeMap::new(),
         }
     }
 }
@@ -1850,7 +1850,7 @@ impl Scene {
         self.scaled_skill(i, &self.actions.soldier_skills).unwrap_or(100)
     }
 
-    fn scaled_skill(&self, i: usize, skills: &HashMap<usize, u16>) -> Option<u16> {
+    fn scaled_skill(&self, i: usize, skills: &BTreeMap<usize, u16>) -> Option<u16> {
         let &base = skills.get(&i)?;
         Some(if self.is_enemy_soldier(i) {
             sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 2.0, 100)
@@ -5617,7 +5617,7 @@ impl Actions {
         w.u64(self.now);
         w.u32(self.rng);
         w.vec(&self.arrow_sprites, |w, &s| w.usize(s));
-        w.hash_map_sorted(
+        w.btree_map(
             &self.heroes,
             |w, &k| w.usize(k),
             |w, h| {
@@ -5688,7 +5688,7 @@ impl Actions {
                 w.optional_index(h.netted);
             },
         );
-        w.hash_map_sorted(
+        w.btree_map(
             &self.npcs,
             |w, &k| w.usize(k),
             |w, n| {
@@ -5798,14 +5798,14 @@ impl Actions {
             w.usize(s);
         });
         w.u8(self.difficulty);
-        w.hash_map_sorted(&self.melee_fatigue, |w, &k| w.usize(k), |w, &v| w.u16(v));
-        w.hash_map_sorted(&self.exhausted, |w, &k| w.usize(k), |w, &v| w.u64(v));
-        w.hash_map_sorted(&self.npc_knock_grace, |w, &k| w.usize(k), |w, &v| w.u64(v));
+        w.btree_map(&self.melee_fatigue, |w, &k| w.usize(k), |w, &v| w.u16(v));
+        w.btree_map(&self.exhausted, |w, &k| w.usize(k), |w, &v| w.u64(v));
+        w.btree_map(&self.npc_knock_grace, |w, &k| w.usize(k), |w, &v| w.u64(v));
         self.disguise.serialize(w);
         // Invulnerable characters (`+0x496`, cheat IMMUNITY).
         w.vec(&self.invulnerable.iter().copied().collect::<Vec<_>>(), |w, &k| w.usize(k));
         // v16: experience objects (`+0x1c4`) and hero level-ups.
-        w.hash_map_sorted(&self.experience, |w, &k| w.usize(k), |w, e| {
+        w.btree_map(&self.experience, |w, &k| w.usize(k), |w, e| {
             for s in 0..2 {
                 w.i32(e.level[s]);
                 w.u32(e.progress[s]);

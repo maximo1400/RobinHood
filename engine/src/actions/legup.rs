@@ -1140,8 +1140,8 @@ impl Scene {
     }
 
     /// FUN_00468f40 [bin]
-    pub fn gait_overrides(&self) -> HashMap<usize, u16> {
-        let mut out = HashMap::new();
+    pub fn gait_overrides(&self) -> BTreeMap<usize, u16> {
+        let mut out = BTreeMap::new();
         for (&h, x) in &self.actions.heroes {
             if x.carrying.is_some()
                 && let Some(c) = self.carry_anims(h)
