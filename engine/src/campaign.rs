@@ -2437,7 +2437,7 @@ impl Campaign {
     }
 
     /// The member's training level: its best skill (archery only for bow users).
-    fn training_level(&self, b: usize) -> i32 {
+    pub(crate) fn training_level(&self, b: usize) -> i32 {
         let m = &self.band[b];
         if self.member_can_archery(b) { m.exp[0].max(m.exp[1]) } else { m.exp[0] }
     }

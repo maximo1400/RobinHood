@@ -1073,6 +1073,16 @@ impl Scene {
         self.order_move_into(who, ta, tp, run)
     }
 
+    /// Dry run of a single-hero destination for formation and ranged previews [eng].
+    pub fn can_walk_to(&self, h: usize, area: usize, goal: (f32, f32)) -> bool {
+        let Some(nav) = self.nav.as_ref() else { return false };
+        let Some(m) = self.sprites[h].motion.as_deref() else { return false };
+        let (from, start) = m.plan_from();
+        let from = from.or_else(|| nav.resolve(start, Some(m.layer), 32).map(|p| p.0));
+        !self.hero_down(h) && !self.hero_netted(h)
+            && from.is_some_and(|a| nav.find_path_caps(a, start, area, goal, self.caps_of(h)).is_some())
+    }
+
     /// Order heroes `who` to point `tp` inside walk area `ta`.
     pub fn order_move_into(&mut self, who: &[usize], ta: usize, tp: (f32, f32), run: bool) -> usize {
         // In a leg-up, Little John leaves the stance / the rider jumps or gets off first (`crate::actions::legup`).

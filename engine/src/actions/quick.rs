@@ -176,7 +176,11 @@ impl QuickCommand {
                 scene.world.scrolls.scrolls.get(scroll).map(|s| MarkerAnchor::Point(s.x as f32, s.y as f32))
             }
             Self::Mount { base, .. } => sprite(base),
-            Self::Drop { hero } | Self::Crouch { hero, .. } | Self::Door { hero, .. } => sprite(hero),
+            Self::Door { link, .. } => {
+                let door = scene.nav.as_ref()?.links.get(link)?;
+                Some(MarkerAnchor::Point(door.a.pos.0, door.a.pos.1))
+            }
+            Self::Drop { hero } | Self::Crouch { hero, .. } => sprite(hero),
         }
     }
 }
@@ -306,6 +310,8 @@ pub const MARKER_BLINK_PERIOD: u64 = 10;
 pub struct QuickMarker {
     pub hero: usize,
     pub slot: usize,
+    /// [eng] Position in the active queue, distinct from the three stored plans.
+    pub sequence: Option<usize>,
     /// `PICC 0x10` frame.
     pub icon: u16,
     pub anchor: MarkerAnchor,
@@ -385,6 +391,13 @@ impl QuickActions {
         let blink_on = tick % MARKER_BLINK_PERIOD >= MARKER_BLINK_PERIOD / 2;
         let is_hero = |i: usize| scene.actions.heroes.contains_key(&i);
         let mut out = Vec::new();
+        for &hero in selected {
+            for (i, c) in self.playback.get(&hero).into_iter().flatten().enumerate() {
+                if let Some(anchor) = c.anchor(scene) {
+                    out.push(QuickMarker { hero, slot: 0, sequence: Some(i + 1), icon: c.icon(is_hero), anchor, shadow: false });
+                }
+            }
+        }
         for (&h, slots) in &self.slots {
             for (s, list) in slots.iter().enumerate() {
                 let hovered = hover.is_some_and(|(hh, hs)| hs == s && hh.is_none_or(|hh| hh == h));
@@ -394,7 +407,7 @@ impl QuickActions {
                 for c in list {
                     if let Some(anchor) = c.anchor(scene) {
                         let shadow = matches!(c, QuickCommand::MoveInto { run: true, .. });
-                        out.push(QuickMarker { hero: h, slot: s, icon: c.icon(is_hero), anchor, shadow });
+                        out.push(QuickMarker { hero: h, slot: s, sequence: None, icon: c.icon(is_hero), anchor, shadow });
                     }
                 }
             }
@@ -538,6 +551,13 @@ impl QuickActions {
                 || scene.sprites.get(hero).and_then(|s| s.motion.as_deref()).is_some_and(|m| m.is_moving())
                 || scene.hero_transitioning(hero)
         })
+    }
+
+    /// [eng] Wait for any current order, including a directly issued one.
+    pub fn append(&mut self, command: QuickCommand) {
+        let h = command.hero();
+        self.issued.insert(h);
+        self.playback.entry(h).or_default().push_back(command);
     }
 
     fn next_when(&mut self, mut is_busy: impl FnMut(usize) -> bool) -> Vec<QuickCommand> {
@@ -715,6 +735,19 @@ mod tests {
 
     fn mv(hero: usize, x: f32) -> QuickCommand {
         QuickCommand::Move { hero, target: (x, 0.0), run: false }
+    }
+
+    #[test]
+    fn append_waits_for_a_direct_order_and_preserves_fifo() {
+        let mut q = QuickActions::default();
+        q.append(mv(1, 50.));
+        q.append(mv(1, 80.));
+        assert!(q.next_when(|_| true).is_empty());
+        assert_eq!(q.next_when(|_| false), [mv(1, 50.)]);
+        assert!(q.next_when(|_| true).is_empty());
+        assert_eq!(q.next_when(|_| false), [mv(1, 80.)]);
+        q.abort(1);
+        assert!(!q.is_playing());
     }
 
     #[test]

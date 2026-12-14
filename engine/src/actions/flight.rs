@@ -255,7 +255,7 @@ fn prism_hit(p: &Prism, a: P3, b: P3) -> Option<(f32, Face)> {
 }
 
 impl Scene {
-    fn flight_ground(&self, p: (f32, f32), area: Option<usize>) -> P3 {
+    pub(super) fn flight_ground(&self, p: (f32, f32), area: Option<usize>) -> P3 {
         let q = self.ai.lift_in(area, p);
         (q[0], q[1], q[2])
     }

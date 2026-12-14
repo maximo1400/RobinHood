@@ -20,7 +20,7 @@ use crate::ui::UiAction;
 use crate::ui::assets::{
     BTN_SCROLL_DOWN, BTN_SCROLL_UP, BTTN_MENU, BTTN_MOVIE_INTRO, BTTN_MOVIE_OUTRO, CUR_DEFAULT,
     CUR_HOVER_UI, NPTF_BAR, PIC_CAMPAIGN_SCROLL, PIC_CREDITS_ROLL, PIC_DIVIDER, PIC_MAIN_SPLASH,
-    PIC_MENU_COLUMN, PIC_PAUSE_SCROLL, PIC_WIDE_SCROLL, RDO_WAX, RectI, SFX_CLICK, SFX_CONFIRM,
+    PIC_MENU_COLUMN, PIC_PAUSE_SCROLL, PIC_WIDE_SCROLL, RectI, SFX_CLICK, SFX_CONFIRM,
     SFX_HOVER, SFX_MISSION_SLIDER, SLID_OPTIONS, UiTextures, WidgetState, draw_centered_in_rect,
     find_slot, menu_text,
 };
@@ -142,11 +142,11 @@ impl UiScale {
 
     fn label(self) -> &'static str {
         match self {
-            UiScale::Auto => "UI size: auto",
-            UiScale::X1 => "UI size: 1x",
-            UiScale::X1_25 => "UI size: 1.25x",
-            UiScale::X1_5 => "UI size: 1.5x",
-            UiScale::X2 => "UI size: 2x",
+            UiScale::Auto => "Auto",
+            UiScale::X1 => "1x",
+            UiScale::X1_25 => "1.25x",
+            UiScale::X1_5 => "1.5x",
+            UiScale::X2 => "2x",
         }
     }
 }
@@ -158,31 +158,31 @@ pub const MAX_COMMENTS_FREQUENCY: u8 = 9;
 /// Credits scroll speed in pixels per second (`Game.exe` `0x52fcf7`: 1 px per 20 ms = 50 px/s) **[obs]**.
 pub const CREDITS_SCROLL_PX_PER_SEC: f32 = 50.0;
 
-/// Cheats screen geometry (same 568 px scroll as Options): first row, row pitch, Back button.
+/// Cheats screen geometry (same 592 px scroll as Options): first row, row pitch, Back button.
 const CHEAT_ROW_Y: i32 = 72;
 const CHEAT_ROW_STEP: i32 = 37;
 const CHEAT_BTN_W: i32 = 150;
 
 /// Options scroll geometry (`MenuScreen::Options`): the original's `PIC 0xa2` scroll is 3-sliced
-/// to 568 px (`notes/hud-menus.md`), so the whole panel fits the 800x600 minimum window. Offsets
+/// to 592 px (`notes/hud-menus.md`), so the whole panel fits the 800x600 minimum window. Offsets
 /// are from the panel top [eng: rows packed to fit].
 const OPT_W: i32 = 520;
-const OPT_H: i32 = 568;
+const OPT_H: i32 = 592;
 const OPT_SLIDER_Y: i32 = 90;
 const OPT_SLIDER_STEP: i32 = 26;
-const OPT_GFX_Y: i32 = 236;
+const OPT_GFX_Y: i32 = 230;
 /// Graphics toggles: two columns of [`OPT_TOGGLE_ROWS`] (4 rows since "HD backgrounds" [eng]).
-const OPT_TOGGLE_Y: i32 = 256;
+const OPT_TOGGLE_Y: i32 = 252;
 const OPT_TOGGLE_STEP: i32 = 28;
 const OPT_TOGGLE_ROWS: i32 = 4;
 const OPT_TOGGLE_X0: i32 = 40;
 const OPT_TOGGLE_COL_W: i32 = 220;
-const OPT_DIFF_Y: i32 = 372;
-/// The Cheats row (was the texture-filter row before settings v6).
-const OPT_CHEATS_Y: i32 = 412;
-const OPT_KEYS_Y: i32 = 452;
-const OPT_ACTIONS_Y: i32 = 494;
-const OPT_HELP_Y: i32 = 538;
+const OPT_DIFF_Y: i32 = 368;
+/// UI scale and zoom share one row.
+const OPT_SCALE_Y: i32 = 406;
+const OPT_KEYS_Y: i32 = 444;
+const OPT_ACTIONS_Y: i32 = 482;
+const OPT_HELP_Y: i32 = 524;
 
 /// Persistent audio/graphics/difficulty/keyset settings edited in [`MenuScreen::Options`] /
 /// [`MenuScreen::Shortcuts`].
@@ -1419,15 +1419,19 @@ impl Menu {
         }
     }
 
+    fn shortcut_rows_visible(&self) -> usize {
+        (((self.last_view.1 - 64).min(620) - 256) / 39).clamp(1, 10) as usize
+    }
+
     fn scroll_shortcuts(&mut self, delta: isize) {
-        let max_rows = 10usize;
+        let max_rows = self.shortcut_rows_visible();
         let max_scroll = NUM_ACTIVE_KEYS.saturating_sub(max_rows);
         self.shortcuts_scroll = (self.shortcuts_scroll as isize + delta)
             .clamp(0, max_scroll as isize) as usize;
     }
 
     fn ensure_shortcut_visible(&mut self) {
-        let max_rows = 10usize;
+        let max_rows = self.shortcut_rows_visible();
         if self.shortcuts_selected < self.shortcuts_scroll {
             self.shortcuts_scroll = self.shortcuts_selected;
         } else if self.shortcuts_selected >= self.shortcuts_scroll + max_rows {
@@ -1619,7 +1623,7 @@ impl Menu {
                     });
                 }
 
-                // Graphics toggles: two columns of four rows (the original scroll is 568 px tall,
+                // Graphics toggles: two columns of four rows (the original scroll is 592 px tall,
                 // which a single column of seven no longer fits next to the 800x600 minimum) [eng].
                 let toggle_defs = [
                     (ToggleId::TransparentShadows, self.label_or(sys, 48, "Transparent shadows"), self.settings.transparent_shadows),
@@ -1636,14 +1640,14 @@ impl Menu {
                     toggles.push(ToggleSpec {
                         id,
                         label,
-                        rect: RectI::new(col_x + OPT_TOGGLE_COL_W - 50, py + OPT_TOGGLE_Y + row * OPT_TOGGLE_STEP, 44, OPT_TOGGLE_STEP),
+                        rect: RectI::new(col_x + OPT_TOGGLE_COL_W - 41, py + OPT_TOGGLE_Y + row * OPT_TOGGLE_STEP + 5, 18, 18),
                         checked,
                     });
                 }
 
                 let diff_y = py + OPT_DIFF_Y;
-                let dbw = 128;
-                let dx0 = px + (pw - (dbw * 3 + 20)) / 2;
+                let dbw = 100;
+                let dx0 = px + 148;
                 for (i, (idx, fb, d)) in [
                     (34, "Easy", Difficulty::Easy),
                     (35, "Medium", Difficulty::Medium),
@@ -1662,23 +1666,23 @@ impl Menu {
                 }
 
                 // UI size and zoom range [eng], then Cheats [eng]: the codes of the F11 console
-                // as buttons, while a mission runs. Same columns as the difficulty row.
+                // as buttons, while a mission runs. Use the last free graphics cell.
                 buttons.push(BtnSpec {
-                    rect: RectI::new(dx0, py + OPT_CHEATS_Y, dbw, 34),
+                    rect: RectI::new(dx0, py + OPT_SCALE_Y, 120, 34),
                     label: self.settings.ui_scale.label().to_string(),
                     action: BtnAction::CycleUiScale,
                     enabled: true,
                     selected: false,
                 });
                 buttons.push(BtnSpec {
-                    rect: RectI::new(dx0 + dbw + 10, py + OPT_CHEATS_Y, dbw, 34),
-                    label: if self.settings.wide_zoom { "Zoom: far" } else { "Zoom: classic" }.to_string(),
+                    rect: RectI::new(px + 348, py + OPT_SCALE_Y, 120, 34),
+                    label: if self.settings.wide_zoom { "Far" } else { "Classic" }.to_string(),
                     action: BtnAction::ToggleWideZoom,
                     enabled: true,
                     selected: false,
                 });
                 buttons.push(BtnSpec {
-                    rect: RectI::new(dx0 + 2 * (dbw + 10), py + OPT_CHEATS_Y, dbw, 34),
+                    rect: RectI::new(px + 276, py + OPT_TOGGLE_Y + 3 * OPT_TOGGLE_STEP, 180, 26),
                     label: "Cheats...".to_string(),
                     action: BtnAction::OpenCheats,
                     enabled: self.return_screen == MenuScreen::Pause,
@@ -1686,13 +1690,13 @@ impl Menu {
                 });
 
                 let ks_y = py + OPT_KEYS_Y;
-                let kbw = 132;
-                let gap = 5;
-                let kx0 = px + (pw - (kbw * 3 + gap * 2)) / 2;
+                let kbw = dbw;
+                let gap = 10;
+                let kx0 = dx0;
                 for (i, (idx, fb, ks)) in [
                     (0, "Modern", KeySet::Wasd),
                     (0, "Original", KeySet::Default1),
-                    (0, "Original numpad", KeySet::Default2),
+                    (0, "Numpad", KeySet::Default2),
                 ]
                 .into_iter()
                 .enumerate()
@@ -1717,11 +1721,7 @@ impl Menu {
                     enabled: true,
                     selected: false,
                 });
-                let custom_lbl = if self.settings.key_set == KeySet::UserDefined {
-                    self.label_or(sys, 23, "User defined")
-                } else {
-                    self.label_or(sys, 20, "Shortcuts")
-                };
+                let custom_lbl = self.label_or(sys, 20, "Shortcuts");
                 buttons.push(BtnSpec {
                     rect: RectI::new(ax0 + abw + agap, act_y, abw, 39),
                     label: custom_lbl,
@@ -2109,10 +2109,10 @@ impl Menu {
                 let list_x = px + 28;
                 let list_w = panel_w - 92;
                 let list_y = py + 118;
-                let list_h = panel_h - 210;
+                let list_h = panel_h - 256;
                 let row_h = 34;
                 let gap = 5;
-                let max_rows = ((list_h / (row_h + gap)).max(1) as usize).min(10);
+                let max_rows = self.shortcut_rows_visible();
                 let end = (self.shortcuts_scroll + max_rows).min(NUM_ACTIVE_KEYS);
                 for (slot_i, idx) in (self.shortcuts_scroll..end).enumerate() {
                     shortcut_rows.push((
@@ -2348,7 +2348,7 @@ impl Menu {
     fn options_help_target(&self, layout: &ScreenLayout, px: i32) -> Option<OptionHelp> {
         let (mx, my) = self.mouse_pos;
         for tg in &layout.toggles {
-            let row = RectI::new(tg.rect.x + 50 - OPT_TOGGLE_COL_W, tg.rect.y, OPT_TOGGLE_COL_W - 6, tg.rect.h);
+            let row = RectI::new(tg.rect.x + 41 - OPT_TOGGLE_COL_W, tg.rect.y, OPT_TOGGLE_COL_W - 6, tg.rect.h);
             if row.contains(mx, my) {
                 return Some(OptionHelp::Toggle(tg.id));
             }
@@ -2399,7 +2399,7 @@ impl Menu {
         let (pw, ph) = (OPT_W, OPT_H);
         let px = (vw - pw) / 2;
         let py = ((vh - ph) / 2).max(0);
-        // Wide scroll 0xa2 (496 px wide) 3-sliced to the original's 568 px height
+        // Wide scroll 0xa2 (496 px wide) 3-sliced to the 592 px height
         let scroll_x = (vw - 496) / 2;
         let _ = tex.draw_vertical_parchment(canvas, sys, PIC_WIDE_SCROLL, scroll_x, py, ph as u32)?;
 
@@ -2446,14 +2446,41 @@ impl Menu {
         for tg in &layout.toggles {
             if let Some(lf) = label_font {
                 let label = fit_line(lf, &tg.label, OPT_TOGGLE_COL_W - 58);
-                tr.draw_line(canvas, lf, &label, tg.rect.x + 50 - OPT_TOGGLE_COL_W + 4, tg.rect.y + 6)?;
+                tr.draw_line(canvas, lf, &label, tg.rect.x + 41 - OPT_TOGGLE_COL_W + 4, tg.rect.y + 1)?;
             }
             let state = if self.hover == Some(HoverTarget::Toggle(tg.id)) {
                 WidgetState::Hover
             } else {
                 WidgetState::Normal
             };
-            let _ = tex.draw_rdo(canvas, sys, RDO_WAX, tg.checked, state, (tg.rect.x, tg.rect.y - 6))?;
+            // [eng] The original wax seal is taller than one row.
+            let (x, y) = (tg.rect.x as f32, tg.rect.y as f32);
+            let r = FRect::new(x, y, 18., 18.);
+            canvas.set_draw_color(if state == WidgetState::Hover {
+                Color::RGB(255, 238, 173)
+            } else if tg.checked {
+                Color::RGB(51, 87, 60)
+            } else {
+                Color::RGB(226, 197, 144)
+            });
+            canvas.fill_rect(r)?;
+            canvas.set_draw_color(Color::RGB(88, 53, 24));
+            canvas.draw_rect(r)?;
+            if tg.checked {
+                if state != WidgetState::Hover {
+                    canvas.set_draw_color(Color::RGB(255, 228, 135));
+                }
+                for d in [0., 1.] {
+                    canvas.draw_line((x+3., y+8.+d), (x+7., y+12.+d))?;
+                    canvas.draw_line((x+7., y+12.+d), (x+14., y+4.+d))?;
+                }
+            }
+        }
+        if let Some(f) = label_font {
+            for (label, x, y) in [("Difficulty", 54, OPT_DIFF_Y), ("UI size", 54, OPT_SCALE_Y),
+                ("Zoom", 286, OPT_SCALE_Y), ("Keys", 54, OPT_KEYS_Y)] {
+                tr.draw_line(canvas, f, label, px+x, py+y+(34-f.height as i32)/2)?;
+            }
         }
 
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
@@ -2462,7 +2489,7 @@ impl Menu {
         if let Some(lf) = label_font {
             let help = self.options_help_target(layout, px).map(option_help).filter(|t| !t.is_empty());
             let text = help.unwrap_or("Point at an option for a short explanation.");
-            let lines = crate::text::wrap_text(lf, text, pw - 120);
+            let lines = crate::text::wrap_text(lf, text, pw - 98);
             let y0 = py + OPT_HELP_Y;
             for (i, line) in lines.iter().take(2).enumerate() {
                 let w = lf.measure_line(line);
@@ -3091,6 +3118,13 @@ impl Menu {
         }
 
         if let Some(sf) = list_font {
+            for (i, text) in [
+                "V + right click queues an order. Double left click empty ground to deselect.",
+                "Drag ground with a group for a line. Shift + drag selects a box.",
+                "Heal by clicking a portrait. Press Shield again to lower it.",
+            ].into_iter().enumerate() {
+                draw_centered_in_rect(canvas, tr, sf, text, RectI::new(px + 16, py + panel_h - 141 + 18*i as i32, panel_w - 32, 18))?;
+            }
             let status = self
                 .shortcuts_status
                 .as_deref()
@@ -3702,13 +3736,17 @@ mod tests {
         let l = menu.layout(&sys);
         assert_eq!(l.sliders.len(), 5);
         assert_eq!(l.toggles.len(), 7);
+        let font = sys.font("MenuButtonEnabled").unwrap();
+        for b in &l.buttons {
+            assert!(font.measure_line(&b.label) <= b.rect.w - 18, "clipped label {}", b.label);
+        }
         let py = (600 - OPT_H) / 2;
         assert!(py >= 0 && py + OPT_HELP_Y + 30 <= 600);
         let rects: Vec<RectI> = l
             .sliders
             .iter()
             .map(|s| s.rect)
-            .chain(l.toggles.iter().map(|t| RectI::new(t.rect.x + 50 - OPT_TOGGLE_COL_W, t.rect.y, OPT_TOGGLE_COL_W - 6, t.rect.h)))
+            .chain(l.toggles.iter().map(|t| RectI::new(t.rect.x + 41 - OPT_TOGGLE_COL_W, t.rect.y, OPT_TOGGLE_COL_W - 6, t.rect.h)))
             .chain(l.buttons.iter().map(|b| b.rect))
             .collect();
         for r in &rects {

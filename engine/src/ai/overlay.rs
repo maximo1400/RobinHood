@@ -1,6 +1,7 @@
 //! F1 overlay of the AI: sight cones (coloured by main state), suspicion meter, substate name,
 //! hearing ring and current route target.
 
+use crate::render::stroke;
 use super::perception::Y_STRETCH;
 use super::{Ai, Role, main_state, sub};
 use crate::render::Camera;
@@ -47,7 +48,7 @@ pub fn draw_with_alpha<T: RenderTarget>(
             let v = ai.view(scene, i);
             let c = state_color(n.main, n.role);
             // Cone on the ground plane (drawn at the feet), y de-stretched back to screen.
-            let steps = 16;
+            let steps = 40;
             let mut pts = vec![cam.to_screen(feet.0, feet.1)];
             for k in 0..=steps {
                 let a = v.angle - v.half_angle + 2.0 * v.half_angle * k as f32 / steps as f32;
@@ -64,7 +65,7 @@ pub fn draw_with_alpha<T: RenderTarget>(
             canvas.set_draw_color(Color::RGB(c.r, c.g, c.b));
             let mut outline = pts.clone();
             outline.push(pts[0]);
-            canvas.draw_lines(outline.as_slice())?;
+            stroke(canvas, outline.as_slice())?;
             if !alpha_fov {
                 // Non-alpha mode: mid-range arc and center sight line so cone depth stays legible
                 // without alpha-blending the interior.
@@ -76,18 +77,18 @@ pub fn draw_with_alpha<T: RenderTarget>(
                         feet.1 - 0.5 * v.range * a.cos() / Y_STRETCH,
                     ));
                 }
-                canvas.draw_lines(mid_arc.as_slice())?;
+                stroke(canvas, mid_arc.as_slice())?;
                 let center_tip = cam.to_screen(
                     feet.0 + v.range * v.angle.sin(),
                     feet.1 - v.range * v.angle.cos() / Y_STRETCH,
                 );
-                canvas.draw_line(pts[0], center_tip)?;
+                stroke(canvas, &[pts[0], center_tip])?;
             }
         }
         // Route target.
         if let Some(g) = n.goal {
             canvas.set_draw_color(Color::RGB(0, 200, 255));
-            canvas.draw_line(cam.to_screen(feet.0, feet.1), cam.to_screen(g.0, g.1))?;
+            stroke(canvas, &[cam.to_screen(feet.0, feet.1), cam.to_screen(g.0, g.1)])?;
         }
         // Meter bar and substate above the head.
         let head = cam.to_screen(feet.0, feet.1 - 80.0);

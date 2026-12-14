@@ -2058,6 +2058,18 @@ pub fn shoot_walk_preview(
     p: (f32, f32),
     tick: u64,
 ) -> Option<(usize, usize, (f32, f32))> {
+    let (h, v) = shoot_walk_pair(scene, selected, armed, p, tick)?;
+    Some((h, v, scene.shoot_walk_stop(h, v)?))
+}
+
+/// Shooter and target of [`shoot_walk_preview`], without the search for the spot (a few ms).
+pub fn shoot_walk_pair(
+    scene: &Scene,
+    selected: &[usize],
+    armed: Option<Order>,
+    p: (f32, f32),
+    tick: u64,
+) -> Option<(usize, usize)> {
     if armed != Some(Order::Shoot) || pick_hero(scene, p, tick).is_some() {
         return None;
     }
@@ -2065,7 +2077,7 @@ pub fn shoot_walk_preview(
     let v = pick_npc(scene, p, tick)?;
     let h = scene.armed_hero(selected, Order::Shoot).unwrap_or(lead);
     scene.can_order(h, Order::Shoot, v).ok()?;
-    Some((h, v, scene.shoot_walk_stop(h, v)?))
+    Some((h, v))
 }
 
 /// Like [`context_cursor`], with `modifier` (`Shift` held for tie-up / forced pickpocket).
@@ -2175,7 +2187,7 @@ pub fn context_cursor_with_modifier(
         return match scene.npc_context_order(h, v, modifier) {
             Ok(order @ (Order::Tie | Order::Finish | Order::Search | Order::Carry)) => {
                 if scene.can_order(h, order, v).is_ok() {
-                    CursorKind::Interact
+                    if order == Order::Finish { CursorKind::Attack } else { CursorKind::Interact }
                 } else {
                     CursorKind::Cancel
                 }
@@ -4321,7 +4333,8 @@ mod tests {
         for t in 1..20 {
             scene.step(t);
         }
-        // The route may detour, so only check that the walk-up started.
+        // The drawn stop must be the endpoint even if the route detours.
+        assert_eq!(scene.sprites[robin].motion.as_ref().unwrap().path.last().unwrap().pos, stop);
         assert!(scene.actions.heroes[&robin].busy() && scene.feet_of(robin) != rf, "Robin walks up");
         scene.cancel_actions(&[robin]);
 

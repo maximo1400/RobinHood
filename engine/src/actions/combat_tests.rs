@@ -107,6 +107,7 @@ fn distant_shot_walks_into_range_before_playing_the_bow_attack() {
         .map(|(_, i)| i)
         .expect("mission has no reachable target beyond bow range");
     assert!(!s.target_in_bow_range(h, v));
+    let preview = s.shoot_walk_stop(h, v).expect("reachable clear firing spot");
     s.order_action(h, Order::Shoot, v).unwrap();
     assert!(
         s.actions.heroes[&h].busy(),
@@ -135,7 +136,10 @@ fn distant_shot_walks_into_range_before_playing_the_bow_attack() {
         "{:?}",
         seen[0]
     );
-    assert!(ground_dist(s.feet_of(h), s.feet_of(v)) <= SHOOT_RANGE);
+    // The bow uses 1.33 for y, not the steeper walking metric.
+    assert!(s.target_in_bow_range(h, v));
+    assert!(bow_dist(s.feet_of(h), preview) < 1., "stopped at {:?}, preview {preview:?}", s.feet_of(h));
+    assert!(bow_dist(s.feet_of(h), s.feet_of(v)) > 0.95 * s.shoot_range_at(h, v));
 }
 
 #[test]
