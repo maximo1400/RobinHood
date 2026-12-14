@@ -95,7 +95,6 @@ fn distant_shot_walks_into_range_before_playing_the_bow_attack() {
         .filter(|(_, n)| !n.down())
         .filter_map(|(&i, _)| {
             let mover = s.sprites[i].motion.as_deref()?;
-            // Out of bow range = the `bow_dist` metric (`Scene::target_in_bow_range`, R43).
             let distance = bow_dist(hero_mover.pos, mover.pos);
             (distance >= s.shoot_range_at(h, i)
                 && nav
@@ -136,7 +135,6 @@ fn distant_shot_walks_into_range_before_playing_the_bow_attack() {
         "{:?}",
         seen[0]
     );
-    // The bow uses 1.33 for y, not the steeper walking metric.
     assert!(s.target_in_bow_range(h, v));
     assert!(bow_dist(s.feet_of(h), preview) < 1., "stopped at {:?}, preview {preview:?}", s.feet_of(h));
     assert!(bow_dist(s.feet_of(h), s.feet_of(v)) > 0.95 * s.shoot_range_at(h, v));
@@ -191,8 +189,7 @@ fn sword_profiles_and_resolution() {
     let d = gd.read(&["DATA", "Configuration", "profile.cpf"]).unwrap();
     let st = Stats::parse(&d).unwrap();
     assert_eq!(st.swords.len(), 27);
-    // Profile numbers are 1-based (`FUN_0047ab00(number - 1)`): Robin (forest) 1 → record 0, Robin
-    // in town 2 → record 1, Will 4 → record 3 (sweeps of type 6), a sword soldier 15 → record 14.
+    // FUN_0047ab00
     assert_eq!(st.pc("RobinHood").unwrap().sword, 1);
     assert_eq!(st.pc("RobinTown").unwrap().sword, 2);
     assert_eq!(st.pc("WillScarlet").unwrap().sword, 4);
@@ -206,14 +203,12 @@ fn sword_profiles_and_resolution() {
         (50, 70)
     );
     assert!(st.swords[3].strikes[7].kind == 6 && st.swords[3].strikes[8].side == 1);
-    // Every strike action maps to a slot and back.
     for a in 67..=75 {
         assert_eq!(
             sword::anim_of_strike(sword::strike_of_anim(a).unwrap()),
             Some(a)
         );
     }
-    // A soldier (profile 15: front / back parry 30) turns a frontal blow when the roll is ≤ 30.
     let soldier: &SwordProfile = &st.swords[15];
     let ctx = StrikeCtx {
         slot: 1,
@@ -227,7 +222,6 @@ fn sword_profiles_and_resolution() {
     assert!(o.parried && o.health == 0);
     let o = sword::resolve(robin, Some(soldier), ctx, || 31);
     assert_eq!((o.health, o.ko, o.parried), (50, 0, false));
-    // From the side (sector 2..5: +0x10 = 0) it always lands.
     let o = sword::resolve(
         robin,
         Some(soldier),
@@ -238,7 +232,6 @@ fn sword_profiles_and_resolution() {
         || 1,
     );
     assert_eq!(o.health, 50);
-    // A crouched victim is only reached by the low strikes 0xc / 0xd.
     assert!(
         sword::resolve(
             robin,
@@ -265,7 +258,6 @@ fn sword_fight_robin_vs_soldier() {
     let v = soldier(&s, 2);
     place_near(&mut s, h, v, 45.0);
     let g = s.ai.npc_of(v).unwrap();
-    // The soldier has spotted Robin and attacks; Robin answers once the soldier has swung.
     let hp = s.feet_of(h);
     let n = &mut s.ai.npcs[g];
     (
@@ -331,7 +323,6 @@ fn sword_fight_robin_vs_soldier() {
     assert!(seen[loser].contains(&ids::HIT) || seen[loser].len() > 2);
 }
 
-/// A guard sees a knocked-out comrade, runs to him, kneels and wakes him, and raises the alarm.
 #[test]
 fn guard_finds_body_and_raises_the_alarm() {
     let Some(gd) = test_game_data() else { return };
@@ -349,7 +340,6 @@ fn guard_finds_body_and_raises_the_alarm() {
         },
     );
     let g = s.ai.npc_of(guard).unwrap();
-    // The guard stands 90..120 px from the body on a connected walk area, facing it.
     let bp = s.feet_of(body);
     let b_area = s.sprites[body].motion.as_deref().and_then(|m| m.area).unwrap();
     let b_layer = s.sprites[body].motion.as_deref().map_or(0, |m| m.layer);
@@ -366,8 +356,6 @@ fn guard_finds_body_and_raises_the_alarm() {
         let nav = s.nav.as_ref()?;
         let cand = (bp.0 + dx, bp.1 + dy);
         let (a, p) = nav.resolve(cand, Some(b_layer), 16)?;
-        // On the body's own walk area: a spot 120 px away behind a wall can be a long walk
-        // round (H02: through a building from area 2).
         if ground_dist(p, bp) >= 60.0
             && a == b_area
             && nav
@@ -425,12 +413,10 @@ fn guard_finds_body_and_raises_the_alarm() {
         "guard anims {:?}",
         seen[0]
     );
-    // The woken soldier gets up.
     run(&mut s, &mut t, 40, &[], &mut []);
     assert_eq!(s.npc_state(body), Some(NpcState::Active));
 }
 
-/// A crossbowman who has spotted a hero shoots him from range: draw, shoot (arrow), the hero is hit.
 #[test]
 fn crossbowman_shoots_a_hero() {
     let Some(gd) = test_game_data() else { return };
@@ -473,7 +459,6 @@ fn crossbowman_shoots_a_hero() {
     s.ai.area_prism.clear();
     let cb = s.ai.npcs[g].sprite;
     let h = s.heroes()[0];
-    // Out of a mission-start ambush pose (posture 0x15 / 0x16 is unseen).
     if s.ambush_posture(h) {
         s.sprites[h].anim = crate::anim::ids::STAND;
         s.sprites[h].motion.as_deref_mut().unwrap().anim = crate::anim::ids::STAND;
@@ -516,7 +501,7 @@ fn crossbowman_shoots_a_hero() {
         seen[0]
     );
     assert!(hit, "arrow missed the hero");
-    // Crossbowman direct damage in `profile.cpf` section 2 record 3 (`0x4502e0`, file +0x26) is 20.
+    // 0x4502e0
     assert_eq!(s.arrow_damage_of(cb), 20);
     assert_eq!(
         s.actions.heroes[&h].health,
@@ -524,7 +509,6 @@ fn crossbowman_shoots_a_hero() {
     );
 }
 
-/// A carrier remains visible to guards and can be attacked while carrying a body.
 #[test]
 fn guard_sees_and_attacks_hero_carrying_a_body() {
     let Some(gd) = test_game_data() else { return };
@@ -642,8 +626,7 @@ fn guard_sees_and_attacks_hero_carrying_a_body() {
     assert_eq!(s.sprites[body].anim, ids::BODY_DROPPED);
 }
 
-/// Little John (skill 24) wakes a punched-out Robin with the context action: walk to 40 px, play 189,
-/// Robin's KO meter goes to 0 at the key frame and he gets up (49). Robin cannot do it for John.
+/// Robin cannot do it for John.
 #[test]
 fn hero_revives_a_knocked_out_teammate() {
     let Some(gd) = test_game_data() else { return };
@@ -687,7 +670,6 @@ fn hero_revives_a_knocked_out_teammate() {
     assert_eq!(s.can_order(robin, Order::Revive, john), Err("cannot revive"));
 }
 
-/// A guard wakes a knocked-out (and a tied) comrade with anim 189: meter to 0, the body gets up.
 #[test]
 fn guard_wakes_a_knocked_out_comrade() {
     let Some(gd) = test_game_data() else { return };
@@ -725,7 +707,6 @@ fn guard_wakes_a_knocked_out_comrade() {
     }
 }
 
-/// H01_Lin_VL with the AI off, Robin, and a visible "Guard A00" (halberd, profile number 12 → record 11).
 fn h01_guard_a00() -> Option<(Scene, usize, usize)> {
     let gd = test_game_data()?;
     let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
@@ -750,7 +731,6 @@ fn h01_guard_a00() -> Option<(Scene, usize, usize)> {
     Some((s, h, g))
 }
 
-/// Guard A00 has damage on his strikes once the 1-based profile number is honoured, and hurts Robin.
 #[test]
 fn guard_a00_hurts_robin_in_h01() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
@@ -784,10 +764,7 @@ fn guard_a00_hurts_robin_in_h01() {
     assert!(hero.health < before || hero.ko_meter > 0 || s.is_down(h));
 }
 
-/// Against a crouched Robin the guard is offered his normal strikes plus the low strikes 59 / 60
-/// (`FUN_00485240(0)` ignores the crouch; each stance turn posts 0x37 / 0x38). A low strike connects
-/// (code 0 of `FUN_0047e7d0`) but a crouched victim takes nothing; the same slot at a standing target posts
-/// nothing.
+/// FUN_00485240 FUN_0047e7d0
 #[test]
 fn guard_low_strike_reaches_crouched_robin() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
@@ -848,14 +825,11 @@ fn guard_low_strike_reaches_crouched_robin() {
     assert_eq!((o.health, o.ko), (1, 0));
 }
 
-/// Knock-down strikes (`sword::knocks_down`: types 2 / 4 / 6, slot 9) on the shipped profiles: every melee
-/// soldier record has them in slots 7 and 8, the ranged records have none with any effect.
 #[test]
 fn soldier_profiles_have_knock_down_sweeps() {
     let Some(gd) = test_game_data() else { return };
     let d = gd.read(&["DATA", "Configuration", "profile.cpf"]).unwrap();
     let all = SwordProfile::parse_all(&d).unwrap();
-    // Records (number − 1) of the halberd, sword, officer, knight, rider and boss soldiers.
     for r in [11, 13, 14, 15, 16, 17] {
         let p = &all[r];
         assert!(
@@ -924,10 +898,8 @@ fn guard_sweep_floors_crouched_robin() {
     assert_eq!(blow, Some((0, 0)), "the sweep itself deals nothing");
     assert_eq!(s.actions.heroes[&h].health, before);
     assert!(events.iter().any(|e| matches!(e, ActionEvent::Crouched { hero, crouched: false, .. } if *hero == h)));
-    // No get-up is queued: he still lies 200 ticks later.
     run(&mut s, &mut t, 200, &[h, g], &mut seen);
     assert!(s.hero_lying(h), "Robin anims {:?}", seen[0]);
-    // S (get up) stands him up with 103.
     s.order_crouch(h, false).unwrap();
     for _ in 0..200 {
         run(&mut s, &mut t, 1, &[h, g], &mut seen);
@@ -937,7 +909,6 @@ fn guard_sweep_floors_crouched_robin() {
     }
     assert!(!s.hero_floored(h) && !s.crouched(h) && !s.hero_down(h), "anims {:?}", seen[0]);
     assert!(seen[0].contains(&ids::SWORD_DAZED) || seen[0].contains(&ids::GET_UP), "anims {:?}", seen[0]);
-    // Standing again, he is hit normally.
     let strikes = s.usable_strikes(g);
     let mut hurt = false;
     for k in 0..40 {
@@ -955,8 +926,6 @@ fn guard_sweep_floors_crouched_robin() {
     assert!(hurt, "Robin was not hurt after getting up");
 }
 
-/// With the AI on, a guard fighting a crouched Robin eventually floors and hurts him: crouching is no
-/// melee immunity.
 #[test]
 fn ai_guard_beats_crouched_robin() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
@@ -967,7 +936,6 @@ fn ai_guard_beats_crouched_robin() {
     let mut seen = vec![vec![], vec![]];
     run(&mut s, &mut t, 20, &[h, g], &mut seen);
     assert!(s.crouched(h));
-    // The guard already fights him (a crouched hero next to an unaware guard is not seen).
     let ai = s.ai.npcs.iter().position(|n| n.sprite == g).expect("guard AI");
     let hp = s.feet_of(h);
     {
@@ -978,7 +946,6 @@ fn ai_guard_beats_crouched_robin() {
     let before = s.actions.heroes[&h].health;
     let (mut floored, mut hurt) = (false, false);
     for _ in 0..3000 {
-        // The player keeps him crouched whenever he can.
         if !s.hero_floored(h) && !s.crouched(h) && !s.actions.heroes[&h].busy() && !s.hero_down(h) {
             let _ = s.order_crouch(h, true);
         }
@@ -994,14 +961,12 @@ fn ai_guard_beats_crouched_robin() {
     assert!(hurt, "crouched Robin never hurt; guard anims {:?}", seen[1]);
 }
 
-/// A sweep on a *standing* hero floors him too (`FUN_00483d90`, sprite posture 1 → pseudo-order 315 =
-/// anim 44). With KO points landed and no knock-out the get-up 49 follows on its own; without them he
-/// lies until an order, and a walk order first gets him up, then he walks on.
+/// With KO points landed and no knock-out the get-up 49 follows on its own; without them he lies until an
+/// order, and a walk order first gets him up, then he walks on.
+/// FUN_00483d90
 #[test]
 fn sweep_floors_standing_hero() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
-    // Guard A00's own sweep deals no KO points; a shipped profile with a knock-down strike worth
-    // 1..69 KO points (no knock-out on a fresh hero) covers the other case.
     let own = s.actions.npcs[&g].sword.unwrap();
     let own_sweep = (0..9).find(|&k| sword::knocks_down(&s.actions.swords[own], k)).expect("no sweep");
     let ko_case = s.actions.swords.iter().enumerate().find_map(|(i, p)| {
@@ -1021,7 +986,6 @@ fn sweep_floors_standing_hero() {
             _ => (own, own_sweep),
         };
         s.actions.npcs.get_mut(&g).unwrap().sword = Some(prof);
-        // Fresh, standing, healthy Robin within reach.
         {
             let x = s.actions.heroes.get_mut(&h).unwrap();
             (x.health, x.ko_meter, x.state) = (100, 0, Some(NpcState::Active));
@@ -1063,7 +1027,6 @@ fn sweep_floors_standing_hero() {
             run(&mut s, &mut t, 150, &[h], &mut seen);
             assert!(s.hero_lying(h), "anims {:?}", seen[0]);
             assert!(!seen[0].contains(&ids::GET_UP));
-            // A walk order: get up first, then walk.
             let from = s.feet_of(h);
             let to = (from.0 + 60.0, from.1);
             let walked = s.order_move(&[h], to, false) > 0;
@@ -1082,14 +1045,12 @@ fn sweep_floors_standing_hero() {
     assert!(ko_case.is_some() && with_ko, "the sweep never floored Robin with KO points");
 }
 
-/// An NPC is floored by a hero's knock-down strike as well (the soldier and generic-human vtables hold
-/// `FUN_00483d90` at `+0xb4`): 44, then up again (49).
+/// FUN_00483d90
 #[test]
 fn sweep_floors_standing_soldier() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
     let p = s.sword_of(g).unwrap().clone();
     let sweep = (0..9).find(|&k| sword::knocks_down(&p, k)).expect("no sweep");
-    // Robin uses the guard's own profile here (the NPC's reaction is what is checked).
     let sw = s.actions.npcs[&g].sword;
     s.actions.heroes.get_mut(&h).unwrap().sword = sw;
     let mut t = 1;
@@ -1113,7 +1074,6 @@ fn sweep_floors_standing_soldier() {
     assert!(!s.npc_busy(g), "anims {:?}", seen[0]);
 }
 
-/// H09_Not_VL with the AI off: Marian (heal item 16 in slot 2, 12 charges, anims 217 / 238) and Robin.
 fn h09_marian() -> Option<(Scene, usize, usize)> {
     let gd = test_game_data()?;
     let mut s = Scene::load(&gd, "H09_Not_VL").unwrap();
@@ -1133,8 +1093,6 @@ fn run_until_idle(s: &mut Scene, h: usize, t: &mut u64, seen: &mut [Vec<u16>], w
     }
 }
 
-/// Marian heals a wounded, knocked-out Robin: walk to 45 px, play 217, +75 health capped at 100, KO
-/// meter 0 (he gets up), one charge used. Armed through her action slot (G/H/J).
 #[test]
 fn healer_heals_a_wounded_teammate() {
     let Some((mut s, m, r)) = h09_marian() else { return };
@@ -1168,19 +1126,16 @@ fn healer_heals_a_wounded_teammate() {
     assert_eq!(s.actions.heroes[&r].health, 100, "capped at 100");
     assert!(!s.hero_down(r), "the KO meter went to 0; robin anims {:?}", seen[1]);
     assert_eq!(s.actions.heroes[&m].heal_charges(), charges - 1);
-    // A smaller wound: + 75 exactly.
     s.actions.heroes.get_mut(&r).unwrap().health = 10;
     s.order_action(m, Order::Heal, r).unwrap();
     run_until_idle(&mut s, m, &mut t, &mut seen, &[m, r]);
     assert_eq!(s.actions.heroes[&r].health, 85);
     assert_eq!(s.actions.heroes[&m].heal_charges(), charges - 2);
-    // No charges left: refused.
     let slot = 1;
     s.actions.heroes.get_mut(&m).unwrap().ammo[slot] = 0;
     assert_eq!(s.can_order(m, Order::Heal, r), Err("no charges"));
 }
 
-/// Marian heals herself: the same order on herself plays 238 in place.
 #[test]
 fn healer_heals_herself() {
     let Some((mut s, m, _r)) = h09_marian() else { return };
@@ -1208,7 +1163,6 @@ fn non_healer_cannot_heal() {
     assert_eq!(s.actions.heroes[&m].health, 30);
 }
 
-/// Robin walking at least 80 px on the H01 map near Guard A00, or None if no such walk is found.
 fn walking_robin(s: &mut Scene, h: usize, g: usize) -> Option<(f32, f32)> {
     place_near(s, h, g, 120.0);
     let from = s.feet_of(h);
@@ -1225,8 +1179,7 @@ fn walking_robin(s: &mut Scene, h: usize, g: usize) -> Option<(f32, f32)> {
     None
 }
 
-/// A blow on a walking hero pauses the walk: the hit reaction 40 plays, then he walks on (the damage
-/// element, class 5, suspends the move element, class 8: `FUN_0046ad00` code 2) [bin].
+/// FUN_0046ad00 [bin]
 #[test]
 fn hit_reaction_pauses_the_walk() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
@@ -1251,7 +1204,6 @@ fn hit_reaction_pauses_the_walk() {
     assert!(ground_dist(s.feet_of(h), at) > 20.0, "anims {:?}", seen[0]);
 }
 
-/// A new order during the hit reaction replaces the paused walk.
 #[test]
 fn new_order_replaces_the_paused_walk() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
@@ -1269,8 +1221,6 @@ fn new_order_replaces_the_paused_walk() {
     assert!(ground_dist(s.feet_of(h), from) < 10.0, "anims {:?}", seen[0]);
 }
 
-/// A sweep floors a walking hero; once the fall ends he gets up and walks on (S05: a crouched Little
-/// John given a walk order was swept and then lay forever).
 #[test]
 fn swept_walker_gets_up_and_walks_on() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
@@ -1292,7 +1242,6 @@ fn swept_walker_gets_up_and_walks_on() {
     assert!(ground_dist(s.feet_of(h), at) > 20.0, "anims {:?}", seen[0]);
 }
 
-/// The knock-down state (fall, get-up, paused walk) survives a save / load.
 #[test]
 fn knock_down_state_round_trips_save() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
@@ -1353,8 +1302,6 @@ fn move_while_floored_or_knocked_out_never_loops_fall_getup() {
     let mut t = 1u64;
     let mut seen = vec![vec![]];
 
-    // Part A: Hero is knocked flat; repeatedly spam move orders while down AND have the guard keep
-    // swinging sweeps at him while he rises. The grace window lets him rise once and walk away.
     s.knock_flat(h, g, false);
     assert!(s.hero_floored(h));
     let mut get_up_starts = 0usize;
@@ -1405,7 +1352,6 @@ fn move_while_floored_or_knocked_out_never_loops_fall_getup() {
 #[test]
 fn idle_standing_hero_auto_faces_and_counterattacks_hostile_melee() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
-    // Place Robin standing idle, facing directly AWAY from the guard.
     place_near(&mut s, h, g, 35.0);
     let (pa, pt) = (s.feet_of(g), s.feet_of(h));
     let toward_guard = dir_from_vector(pa.0 - pt.0, pa.1 - pt.1);
@@ -1413,13 +1359,10 @@ fn idle_standing_hero_auto_faces_and_counterattacks_hostile_melee() {
     s.face_dir(h, away_dir);
     assert_eq!(s.dir_of(h), away_dir);
 
-    // Guard swings a non-knockdown melee strike (slot 0).
     s.drain_action_events();
     s.strike(g, h, 0);
-    // Robin immediately turned to face the guard before/on the blow.
     assert_eq!(s.dir_of(h), toward_guard, "idle hero did not turn to face attacker");
 
-    // Step forward and confirm Robin automatically swings back at the guard.
     let mut t = 1u64;
     let mut seen = vec![vec![]];
     let mut countered = false;
@@ -1436,7 +1379,6 @@ fn idle_standing_hero_auto_faces_and_counterattacks_hostile_melee() {
     }
     assert!(countered, "idle hero did not auto-counterattack: anims {:?}", seen[0]);
 
-    // A crouched hero does NOT auto-counterattack when struck.
     s.cancel_actions(&[h]);
     s.order_crouch(h, true).unwrap();
     run(&mut s, &mut t, 30, &[h], &mut seen);
@@ -1460,12 +1402,10 @@ fn idle_standing_hero_auto_faces_and_counterattacks_hostile_melee() {
 #[test]
 fn auto_continue_melee_keeps_swinging_sword_and_punch_with_natural_cadence() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
-    // High health + zero AI intervention keeps the guard standing across multiple swings.
     s.actions.npcs.get_mut(&g).unwrap().health = 800;
     place_near(&mut s, h, g, 28.0);
     s.drain_action_events();
 
-    // Safeguard 2 + 4: Order::Sword continues swinging as Sword at >= AUTO_MELEE_CADENCE_TICKS gap.
     s.order_action(h, Order::Sword, g).unwrap();
     let mut t = 1u64;
     let mut seen = vec![vec![]];
@@ -1499,8 +1439,8 @@ fn auto_continue_melee_keeps_swinging_sword_and_punch_with_natural_cadence() {
         seen[0]
     );
 
-    // Safeguard 2: Order::Punch preserves Punch (never upgrades to Sword kills) and repeats on
-    // still-conscious enemies. High guard health makes KO scale slowly so 2+ punches happen.
+    // Safeguard 2: Order::Punch preserves Punch (never upgrades to Sword kills) and repeats on still-conscious
+    // enemies.
     s.cancel_actions(&[h]);
     let n = s.actions.npcs.get_mut(&g).unwrap();
     n.health = 2000;
@@ -1546,8 +1486,6 @@ fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
     place_near(&mut s, h, g, 28.0);
     s.drain_action_events();
 
-    // Safeguard 1: Enemy moves out past AUTO_MELEE_MAX_RANGE (70px) after first swing -> stop,
-    // no chase into ambushes.
     s.order_action(h, Order::Sword, g).unwrap();
     let mut t = 1u64;
     let mut seen = vec![vec![]];
@@ -1579,7 +1517,6 @@ fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
         "hero swung at enemy beyond AUTO_MELEE_MAX_RANGE"
     );
 
-    // Safeguard 3: Instant cancel on move / crouch / cancel during the cadence pause.
     place_near(&mut s, h, g, 28.0);
     s.order_action(h, Order::Sword, g).unwrap();
     for _ in 0..60 {
@@ -1596,7 +1533,6 @@ fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
     assert!(moved);
     assert!(s.actions.heroes[&h].melee_lock.is_none(), "move order did not clear melee_lock");
 
-    // Re-arm and cancel via crouch.
     place_near(&mut s, h, g, 28.0);
     s.order_action(h, Order::Sword, g).unwrap();
     for _ in 0..60 {
@@ -1611,7 +1547,6 @@ fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
     s.order_crouch(h, false).unwrap();
     run(&mut s, &mut t, 30, &[h], &mut seen);
 
-    // Options toggle off (`auto_continue_melee = false`): executes single swing only.
     s.actions.auto_continue_melee = false;
     place_near(&mut s, h, g, 28.0);
     s.drain_action_events();
@@ -1671,11 +1606,7 @@ fn sword_gesture_selects_and_fires_matching_strike_slot() {
     }
 }
 
-
-
-/// A sword-stance knock-down with a KO meter over 40 gets up with 110 and then staggers dazed with
-/// 103 before he can act again (`FUN_00483d90` `0x483f1e..0x483f77`, review R26 P3-2); at 40 or
-/// under, 110 alone.
+/// FUN_00483d90 0x483f1e..0x483f77
 #[test]
 fn sword_knock_down_with_ko_over_40_is_dazed_after_getting_up() {
     for (ko, dazed) in [(60u16, true), (40, false)] {
@@ -1707,8 +1638,7 @@ fn sword_knock_down_with_ko_over_40_is_dazed_after_getting_up() {
     }
 }
 
-/// `FUN_0047ac90` measures the blow in plain map pixels: a guard 36 px up the screen is hit, though
-/// he is further than the reach on the ground.
+/// FUN_0047ac90
 #[test]
 fn punch_reach_is_measured_on_the_map() {
     let Some(gd) = test_game_data() else { return };
@@ -1734,14 +1664,10 @@ fn punch_reach_is_measured_on_the_map() {
     assert!(s.is_down(v), "the blow fell short");
 }
 
-/// Regression (round 49): punching a guard walking away must close/lead instead of stopping at
-/// `PUNCH_REACH` and whiffing every key frame.
 #[test]
 fn punch_pursues_and_lands_on_walking_guard() {
     let Some(gd) = test_game_data() else { return };
     let mut s = Scene::load(&gd, "H09_Not_VL").unwrap();
-    // Step 40 ticks (same warmup as `rhsmoke --hunt`) and pick a patrolling guard walking a
-    // straight segment > 80 px (`H09_Not_VL` npc 115 was a hunt case).
     let h = hero(&s, "RobinHood");
     let mut t = 0u64;
     let mut seen = vec![vec![]];
@@ -1770,7 +1696,6 @@ fn punch_pursues_and_lands_on_walking_guard() {
             s.ai.set_locked(os, true);
         }
     }
-    // Place hero ~28 px directly behind the walking guard (the exact distance that used to whiff forever).
     let (gp, gdir, glayer) = {
         let m = s.sprites[v].motion.as_deref().unwrap();
         (m.pos, m.dir, m.layer)
@@ -1799,9 +1724,6 @@ fn punch_pursues_and_lands_on_walking_guard() {
     assert!(s.is_down(v), "punch whiffed endlessly behind walking guard");
 }
 
-/// Regression (round 49): retiring archers turn back over multiple ticks in `(4, 0xb6)` instead of
-/// snapping 180° in 0 ticks, and a sword-capable hero running after a retiring crossbowman closes
-/// in and finishes the fight.
 #[test]
 fn sword_pursues_retiring_crossbowman_and_retire_turn_steps_facing() {
     let Some(gd) = test_game_data() else { return };
@@ -1845,9 +1767,7 @@ fn sword_pursues_retiring_crossbowman_and_retire_turn_steps_facing() {
     assert!(s.npc_disabled(v), "hero failed to defeat retiring ranged guard (saw_retire_turn={saw_retire_turn})");
 }
 
-/// Round 51: `FUN_0046dae0` / `FUN_0046bea0` (walk element 0x15 with a target): he aims again every
-/// 25 ticks at the place where the target is now, steps 1.2 times as far on the way, and within
-/// 2 x the stop distance the walking target gets `EVENT-STOP`: (3, 0xfc), standing, for 100 ticks.
+/// FUN_0046dae0 FUN_0046bea0
 #[test]
 fn punch_walk_stops_a_walking_guard() {
     let Some(gd) = test_game_data() else { return };
@@ -1877,7 +1797,6 @@ fn punch_walk_stops_a_walking_guard() {
         s.sprites[os].hidden = true;
         s.ai.set_locked(os, true);
     }
-    // 120 px behind him: Robin is not there before the second aim.
     let (gp, gdir, glayer) = s.sprites[v].motion.as_deref().map(|m| (m.pos, m.dir, m.layer)).unwrap();
     let back = items::dir_offset((gdir + 8) & 15, 120.0);
     let hp = (gp.0 + back.0, gp.1 + back.1);
@@ -1916,8 +1835,7 @@ fn punch_walk_stops_a_walking_guard() {
     assert!(s.is_down(v), "never hit");
 }
 
-/// `EVENT-STOP` (`0x42ed93`): 100 ticks in (3, 0xfc), then a look around; not for a man a script
-/// holds or one who fights.
+/// 0x42ed93
 #[test]
 fn event_stop_holds_a_guard_for_100_ticks() {
     let Some(gd) = test_game_data() else { return };
@@ -1954,8 +1872,7 @@ fn event_stop_holds_a_guard_for_100_ticks() {
     assert_eq!(s.ai.npcs[g].sub, sub::WONDERING_LOOKING_1);
 }
 
-/// Round 54: `Scene::pursue` must not engage a guard standing on a wall high above the hero
-/// (`FUN_0047c600`: same area or height difference <= 40 px).
+/// FUN_0047c600
 #[test]
 fn pursue_does_not_engage_guard_across_wall_height() {
     let Some(gd) = test_game_data() else { return };
@@ -2000,8 +1917,6 @@ fn pursue_does_not_engage_guard_across_wall_height() {
     );
 }
 
-/// Round 54: a crouched bow hero on raised ground stands up before walking into range and fires
-/// instead of cancelling at the firing spot (where crouched aim height is 15 px lower).
 #[test]
 fn crouched_bow_hero_on_raised_ground_stands_up_and_shoots() {
     let Some(gd) = test_game_data() else { return };
@@ -2075,8 +1990,6 @@ fn crouched_bow_hero_on_raised_ground_stands_up_and_shoots() {
     assert!(tested, "no raised-ground spot found");
 }
 
-/// Round 54: `firing_spot` evaluates sloped/ramped ground (e.g. Leicester bridge `S02_Lei_MP`) instead
-/// of discarding both height-refinement iterations when `q.2` shifts with `y`.
 #[test]
 fn shoot_walk_finds_spot_on_sloped_ramp() {
     let Some(gd) = test_game_data() else { return };
@@ -2114,8 +2027,7 @@ fn shoot_walk_finds_spot_on_sloped_ramp() {
     assert!(bow_dist(stop, s.feet_of(gs)) > 200.0, "stop {stop:?} should not collapse close to target");
 }
 
-/// Round 55 (`FUN_0047ac90`): a punch that finds nobody in reach does nothing and ends the order. Only
-/// "Auto-continue melee" makes the hero try again.
+/// FUN_0047ac90
 #[test]
 fn missed_punch_ends_the_order() {
     for auto in [false, true] {
@@ -2150,8 +2062,7 @@ fn missed_punch_ends_the_order() {
     }
 }
 
-/// Round 55 (`FUN_0047c600`): a hero has a melee opponent once he strikes at him sword in hand, not on the
-/// way there.
+/// FUN_0047c600
 #[test]
 fn sword_opponent_counts_from_arrival() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };

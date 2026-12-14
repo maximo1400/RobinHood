@@ -1,20 +1,10 @@
-//! Combat-relevant numbers from `DATA/Configuration/profile.cpf` (record layouts: `FUN_00569f40`
-//! for section 2 ranged profiles, `FUN_00565490` for section 3 player characters, `FUN_0056a7d0`
-//! for section 4 soldier types; see `notes/actions.md`).
-//!
-//! The record walk mirrors [`crate::formats::profile::Profiles::parse`], but keeps the numeric fields
-//! that parser skips.
+//! Combat fields of profile.cpf, sections 2–4. See notes/actions.md.
+//! Game.exe FUN_00569f40 FUN_00565490 FUN_0056a7d0
 
 use crate::formats::reader::Reader;
 use anyhow::Result;
 
-/// One 81-byte ranged weapon record from `profile.cpf` section 2 (`FUN_00569f40`, `FUN_00450040`).
-///
-/// Shipped records (`profile.cpf`, 1-based references in PC `+0x44` / soldier `+0x4c`) [bin + data]:
-/// - `0` (Robin): direct range 250 / dmg 100, arc enabled, arc range 400 / dmg 100.
-/// - `1` (Marian, MerryManA, MerryManBow): direct range 250 / dmg 75, no arc.
-/// - `2` (enemy Archer): direct range 250 / dmg 10, arc enabled, arc range 400 / dmg 10.
-/// - `3` (enemy Crossbowman): direct range 400 / dmg 20, no arc.
+/// FUN_00569f40 FUN_00450040 [bin + data]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RangedProfile {
     /// `+0x00`: maximum direct-shot range (`FUN_00450070(0)`).
@@ -34,7 +24,7 @@ pub struct RangedProfile {
 }
 
 impl RangedProfile {
-    /// Parse one 81-byte record (`FUN_00569f40` `0x56a056..0x56a150`) [bin].
+    /// FUN_00569f40 0x56a056..0x56a150 [bin]
     pub fn parse(r: &mut Reader) -> Result<RangedProfile> {
         fn accuracy(r: &mut Reader) -> Result<[[u16; 3]; 6]> {
             let mut table = [[0; 3]; 6];
@@ -64,7 +54,7 @@ impl RangedProfile {
         })
     }
 
-    /// Maximum shooting range (`FUN_004500a0`): `arc_range` when `has_arc`, else `direct_range` [bin].
+    /// FUN_004500a0 [bin]
     pub fn max_range(&self) -> u16 {
         if self.has_arc {
             self.arc_range
@@ -73,12 +63,12 @@ impl RangedProfile {
         }
     }
 
-    /// Whether a shot at `dist` uses the arc trajectory (`FUN_004504b0` + `has_arc`) [bin].
+    /// FUN_004504b0 [bin]
     pub fn is_arc(&self, dist: f32) -> bool {
         self.has_arc && dist > f32::from(self.direct_range)
     }
 
-    /// Damage dealt by a direct or arc shot (`0x4502e0`) [bin].
+    /// 0x4502e0 [bin]
     pub fn damage(&self, is_arc: bool) -> u16 {
         if is_arc {
             self.arc_damage
@@ -87,7 +77,7 @@ impl RangedProfile {
         }
     }
 
-    /// Hit chance percentage (`0..=100`) at distance `dist` with ranged skill `skill` (`FUN_004500c0`) [bin].
+    /// FUN_004500c0 [bin]
     pub fn hit_chance(&self, skill: u16, dist: u32) -> u32 {
         let arc = dist > u32::from(self.direct_range);
         let max_r = if arc {
@@ -117,27 +107,19 @@ impl RangedProfile {
             &self.direct_accuracy
         };
         let lerp_int = |x0: f32, x1: f32, y0: f32, y1: f32, x: f32| -> f32 {
-            // `0x450300`: y0 + ((y1 - y0) / |int(x1 - x0)|) * |int(x - x0)|
+            // 0x450300
             let dx = ((x1 - x0) as i32).abs().max(1) as f32;
             let t = ((x - x0) as i32).abs() as f32;
             y0 + ((y1 - y0) / dx) * t
         };
         let v0 = lerp_int(lo, hi, f32::from(tbl[r0][c0]), f32::from(tbl[r1][c0]), pct as f32);
         let v1 = lerp_int(lo, hi, f32::from(tbl[r0][c1]), f32::from(tbl[r1][c1]), pct as f32);
-        // `0x4502ac`: interpolates between c0 and c1 across 0..100 with `skill`.
+        // 0x4502ac
         lerp_int(0.0, 100.0, v0, v1, f32::from(skill)).max(0.0) as u32
     }
 }
 
-/// Arrow flight duration in 40 ms ticks and arc peak height (`FUN_0047bb60` + `FUN_004b4260`) [bin].
-///
-/// - Direct shots (`!is_arc`): `height = 0.001`, `gravity = 0.1`,
-///   `steps = 1 + floor(dist * 0.003)` (`0x47bd5d` / `0x47c04e`: `fmul -0.003f`, `1 - ftol(...)`).
-///   In `FUN_004b4260` (`0x4b42c4`), `steps == 1` produces 1 segment (4 ticks); `steps >= 2`
-///   produces `steps + 1` segments × 4 ticks (`0x4b52b2`).
-/// - Arc shots (`is_arc`): `height = max(1.0, dist * 0.1)` (`0x677b74`), `gravity = 0.9`
-///   (`0x47bc1a`), `steps = 2 * n` where `n` is the smallest integer with
-///   `sum_{k=1..=n} k * gravity * 16.02 >= height`; `ticks = (steps + 1) * 4`.
+/// FUN_0047bb60 FUN_004b4260 [bin] 0x47bd5d 0x47c04e 0x4b42c4 0x4b52b2 0x677b74 0x47bc1a
 pub fn arrow_flight(dist: f32, is_arc: bool) -> (u64, f32) {
     if is_arc {
         let height = (dist * 0.1).max(1.0);
@@ -152,7 +134,7 @@ pub fn arrow_flight(dist: f32, is_arc: bool) -> (u64, f32) {
         let segs = if steps == 1 { 1 } else { steps + 1 };
         (u64::from(segs) * 4, height)
     } else {
-        // `0x47bd5d`: `1 - (int)(dist * -0.003f)` = `1 + floor(dist * 0.003)` for dist >= 0.
+        // 0x47bd5d
         let neg = (dist.max(0.0) * -0.003) as i32;
         let steps = (1 - neg).max(1) as u32;
         let segs = if steps == 1 { 1 } else { steps + 1 };
@@ -160,13 +142,10 @@ pub fn arrow_flight(dist: f32, is_arc: bool) -> (u64, f32) {
     }
 }
 
-/// A player character's action slots, ammunition, skills and health.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PcStats {
-    /// Character `.rhs` stem.
     pub rhs: String,
-    /// Action slots `+0x48`, `+0x4c`, `+0x50` (item / action numbers; 0 = empty). The punch checks
-    /// for item 3 in these slots (`FUN_0049d4f0(3)`), which only Little John has.
+    /// FUN_0049d4f0
     pub slots: [u32; 3],
     /// Ammunition of each slot (`+0x54`, `+0x56`, `+0x58`); Robin: 12 arrows in slot 1.
     pub ammo: [u16; 3],
@@ -182,18 +161,13 @@ pub struct PcStats {
     /// `+0x36`: ranged skill returned by PC vfunc `+0x128` (`0x48f9c0`: Robin 100, Marian 20,
     /// MerryManA 10) [bin + data].
     pub ranged_skill: u16,
-    /// `+0x38`: melee skill returned by PC vfunc `+0x124` (`0x48f9b0`: Little John 30,
-    /// Robin/Will/Marian/MerryManB 20, Tuck/Stuteley/MerryManA/C 1) [bin + data].
+    /// 0x48f9b0 [bin + data]
     pub melee_skill: u16,
-    /// `+0x3a`: endurance returned by PC vfunc `+0x12c` (`0x48f9d0`: Will 100, Little John 70,
-    /// Robin 50, Marian 30, Stuteley/MerryMen 20, Tuck 10) [bin + data].
+    /// 0x48f9d0 [bin + data]
     pub endurance: u16,
-    /// `+0x35`: named hero (Robin, RobinTown, Little John, Tuck, Stuteley, Will, Marian; not the Merry
-    /// Men). PC vfunc `+0xf8` (`0x48f9e0`) returns it; only these are saved by a four-leaved clover
-    /// (`0x49fa20`) [bin + data].
+    /// 0x48f9e0 0x49fa20 [bin + data]
     pub named: bool,
-    /// `+0x8e`: knock-out recovery period, returned by the PC vfunc `+0xc0` (`0x49ff60`, profile record
-    /// `[+0x5fc]+0x8e`). 64 for every PC in the shipped file [bin + data].
+    /// 0x49ff60 [bin + data]
     pub ko_period: u16,
 }
 
@@ -207,7 +181,6 @@ impl PcStats {
     }
 }
 
-/// Section 4, indexed by BORG type_idx.
 #[derive(Debug, Clone)]
 pub struct SoldierStats {
     pub health: u16,
@@ -231,9 +204,8 @@ pub struct Stats {
     pub pcs: Vec<PcStats>,
     pub soldiers: Vec<SoldierStats>,
     pub civilian_kind: Vec<u32>,
-    /// `profile.cpf` section 1.
     pub swords: Vec<super::sword::SwordProfile>,
-    /// `profile.cpf` section 2 (`FUN_00569f40`: ranged range, damage and accuracy tables) [bin + data].
+    /// FUN_00569f40 [bin + data]
     pub ranged_profiles: Vec<RangedProfile>,
 }
 
@@ -342,8 +314,7 @@ impl Stats {
         self.ranged_profiles.get(idx)
     }
 
-    /// True if civilian section-6 record (`OILE.type_idx`) is a VIP (`kind == 5`, `FUN_00470ce0`:
-    /// `[profile + 0x30] == 5`), which tears Stuteley's net (`0x4b0fa1`) [bin].
+    /// FUN_00470ce0 0x4b0fa1 [bin]
     pub fn civilian_is_vip(&self, profile_index: u32) -> bool {
         usize::try_from(profile_index)
             .ok()
@@ -352,30 +323,15 @@ impl Stats {
     }
 }
 
-/// Experience progress points awarded for an arrow that brings its victim's health to 0
-/// (`0x4739a0..0x4739af`: `shooter->vfunc +0xc8(1, 0x14)`, gated by victim `vfunc +0x48` =
-/// `0x470160`: `health <= 0`) **[bin]**.
+/// 0x4739a0..0x4739af 0x470160 [bin]
 pub const ARROW_KILL_XP: u32 = 20;
-/// Base experience points for a sword blow that brings its victim's health to 0
-/// (`0x47e89b..0x47e8d1`: `ebp = 0x14`, plus the victim-over-attacker combat level gap) **[bin]**.
+/// 0x47e89b..0x47e8d1 [bin]
 pub const MELEE_KILL_XP: u32 = 20;
 
-/// A character's experience object (vtable `0x6790bc`, 0x14 bytes, actor `+0x1c4`) **[bin]**:
-/// `[combat, archery]` levels at `+0x8 / +0x10` and sub-level progress at `+0x4 / +0xc`.
-///
-/// - PCs (`0x51d480`): combat = section 3 `+0x38`, archery = section 3 `+0x36`; in a campaign the
-///   PC's `+0x1c4` *is* the band member (`0x55bc90` → `0x51d480`), so Sherwood training and
-///   in-mission gains share one object.
-/// - Soldiers (`0x51d4b0`, `0x4a20d9`): combat = section 4 `+0x3e`, archery = section 4 `+0x3c`.
-///
-/// The levels are not the skills of `vfunc +0x124 / +0x128` (those read the static profile record,
-/// `0x48f9b0` / `0x48f9c0`): the archery level scales a missed arrow's scatter (`0x47bee9`) and the
-/// combat levels set the melee kill award (`0x47e89b`).
+/// 0x6790bc [bin] 0x51d480 0x55bc90 0x51d4b0 0x4a20d9 0x48f9b0 0x48f9c0 0x47bee9 0x47e89b
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Experience {
-    /// `[combat, archery]` levels (`0..=100`).
     pub level: [i32; 2],
-    /// `[combat, archery]` sub-level progress points.
     pub progress: [u32; 2],
 }
 
@@ -384,9 +340,7 @@ impl Experience {
         Self { level: [combat, archery], progress: [0, 0] }
     }
 
-    /// `FUN_0051d4e0(skill, points)` **[bin]**: add `points` to the progress; below level 100 every
-    /// 100 points raise the level by one (capped at 100) and the remainder is kept. Returns `true`
-    /// when the level changed (PC `0x49fc80` then scores `AddCampaignValue(2, 100)`).
+    /// FUN_0051d4e0 [bin] 0x49fc80
     pub fn add(&mut self, skill: usize, points: u32) -> bool {
         if skill >= 2 {
             return false;
@@ -401,16 +355,14 @@ impl Experience {
         self.level[skill] != before
     }
 
-    /// Sword-kill award of `0x47e89b` **[bin]**: `20`, plus `victim − attacker` combat levels when
-    /// the victim's level is higher.
+    /// 0x47e89b [bin]
     pub fn melee_kill_points(attacker_combat: i32, victim_combat: i32) -> u32 {
-        // Unsigned compare (`jbe 0x47e8c3`).
+        // 0x47e8c3
         MELEE_KILL_XP + (victim_combat as u32).saturating_sub(attacker_combat as u32)
     }
 }
 
-/// Velocity scatter scale of a missed arrow (`0x47bee9..0x47bf08`): `1.0 − 0.01 · archery_level`
-/// (`[0x67749c] = 1.0`, `[0x677b6c] = 0.01`) **[bin]**.
+/// 0x47bee9..0x47bf08 0x67749c 0x677b6c [bin]
 pub fn miss_scatter_scale(archery_level: i32) -> f32 {
     1.0 - 0.01 * archery_level as f32
 }
@@ -425,10 +377,8 @@ mod tests {
         let mut e = Experience::new(20, 98);
         assert!(!e.add(1, ARROW_KILL_XP));
         assert_eq!((e.level[1], e.progress[1]), (98, 20));
-        // 20 + 250 = 270 points: +2 levels, remainder 70.
         assert!(e.add(1, 250));
         assert_eq!((e.level[1], e.progress[1]), (100, 70));
-        // At level 100 the progress only accumulates.
         assert!(!e.add(1, 500));
         assert_eq!((e.level[1], e.progress[1]), (100, 570));
         assert!(!e.add(2, 100));
@@ -440,12 +390,10 @@ mod tests {
 
     #[test]
     fn arrow_flight_matches_fun_0047bb60_and_004b4260() {
-        // Direct shots: 1 + floor(d * 0.003) steps -> 1 seg (4 ticks) below 333.33, 3 segs (12 ticks) at 334..666.
         assert_eq!(arrow_flight(0.0, false), (4, 0.001));
         assert_eq!(arrow_flight(220.0, false), (4, 0.001));
         assert_eq!(arrow_flight(333.0, false), (4, 0.001));
         assert_eq!(arrow_flight(350.0, false), (12, 0.001));
-        // Arc shots: height = max(1, 0.1 * d), g = 0.9 * 16.02 = 14.418 -> n=2 (sum=43.25) for d=250..400 -> 5 segs = 20 ticks.
         assert_eq!(arrow_flight(260.0, true), (20, 26.0));
         assert_eq!(arrow_flight(400.0, true), (20, 40.0));
     }
@@ -457,7 +405,6 @@ mod tests {
         let st = Stats::parse(&raw).unwrap();
         assert_eq!(st.ranged_profiles.len(), 4);
 
-        // Record 0 (Robin): direct 250/100, arc 400/100.
         let r0 = &st.ranged_profiles[0];
         assert_eq!((r0.direct_range, r0.direct_damage, r0.has_arc, r0.arc_range, r0.arc_damage), (250, 100, true, 400, 100));
         assert_eq!(r0.max_range(), 400);
@@ -468,21 +415,18 @@ mod tests {
         assert_eq!(r0.hit_chance(100, 400), 50);
         assert_eq!(r0.hit_chance(100, 401), 0);
 
-        // Record 1 (Marian / MerryManA / MerryManBow): direct 250/75, no arc.
         let r1 = &st.ranged_profiles[1];
         assert_eq!((r1.direct_range, r1.direct_damage, r1.has_arc), (250, 75, false));
         assert_eq!(r1.max_range(), 250);
         assert!(!r1.is_arc(300.0));
 
-        // Record 2 (enemy Archer): direct 250/10, arc 400/10.
         let r2 = &st.ranged_profiles[2];
         assert_eq!((r2.direct_range, r2.direct_damage, r2.has_arc, r2.arc_range, r2.arc_damage), (250, 10, true, 400, 10));
 
-        // Record 3 (enemy Crossbowman): direct 400/20, no arc.
         let r3 = &st.ranged_profiles[3];
         assert_eq!((r3.direct_range, r3.direct_damage, r3.has_arc), (400, 20, false));
 
-        // PC skills and ranged references (`FUN_00565490`).
+        // FUN_00565490
         let robin = st.pc("RobinHood").unwrap();
         assert_eq!((robin.ranged, robin.ranged_skill, robin.melee_skill, robin.endurance), (1, 100, 20, 50));
         let marian = st.pc("LadyMarian").unwrap();
@@ -490,7 +434,6 @@ mod tests {
         let lj = st.pc("LittleJohn").unwrap();
         assert_eq!((lj.ranged, lj.melee_skill, lj.endurance), (0, 30, 70));
 
-        // Soldier ranged & rank/tier (`+0x58`: 0 regular, 1 officer, 2 knight/merryman).
         assert_eq!(st.soldiers[0].tier, 0); // Guard A00
         assert_eq!(st.soldiers[18].tier, 1); // Officier B00
         assert_eq!(st.soldiers[52].tier, 2); // Knight02

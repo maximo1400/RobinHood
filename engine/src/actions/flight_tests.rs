@@ -2,7 +2,6 @@ use super::super::tests::{hero, place_near, run, soldier};
 use super::*;
 use crate::gamedata::test_game_data;
 
-/// Robin, a master archer, 200 px east of a lone-standing soldier on an empty flat map.
 fn range() -> Option<(Scene, usize, usize)> {
     let gd = test_game_data()?;
     let mut s = Scene::load(&gd, "H02_Not_EC").unwrap();
@@ -16,7 +15,6 @@ fn range() -> Option<(Scene, usize, usize)> {
     Some((s, h, v))
 }
 
-/// Box of height `top` between ground x `x0..x1`, 200 px deep around `y`.
 fn wall(s: &mut Scene, x0: f32, x1: f32, y: f32, top: f32) {
     let ground = vec![(x0, y - 100.0), (x1, y - 100.0), (x1, y + 100.0), (x0, y + 100.0)];
     let plane = |r| crate::ai::perception::Plane { p: 0.0, q: 0.0, r };
@@ -55,7 +53,6 @@ fn landed(evs: &[ActionEvent]) -> ((f32, f32), Option<usize>) {
         .expect("the arrow never landed")
 }
 
-/// The `.rhm` missions, sorted.
 fn missions(gd: &crate::gamedata::GameData) -> Vec<String> {
     let dir = gd.find(&["DATA", "Levels"]).expect("Levels dir");
     let names = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string());
@@ -106,8 +103,6 @@ fn crouched_archer_stands_up_to_shoot() {
     assert!(pos(ids::STAND_UP) < pos(ids::BOW_DRAW) && pos(ids::BOW_DRAW) < pos(ids::BOW_SHOOT));
 }
 
-/// Foot knights and riders (swordprofile `+0x14` = 100) turn every arrow aside; full armour is
-/// flown through, and whoever stands behind is hit.
 #[test]
 fn knights_turn_arrows_aside_and_armour_lets_them_pass() {
     let Some((mut s, h, v)) = range() else { return };
@@ -118,7 +113,6 @@ fn knights_turn_arrows_aside_and_armour_lets_them_pass() {
         assert_eq!(landed(&evs), (s.feet_of(v), None));
     }
     assert_eq!(s.health_of(v), hp);
-    // Each tumbles from the man to the ground by him, turning, and lies still there.
     let p = *s.actions.projectiles.last().unwrap();
     let at = p.landed.unwrap();
     let poses: Vec<_> = (at..at + 30).map(|t| tumble(&p, t).unwrap()).collect();
@@ -150,18 +144,15 @@ fn range_grows_downhill_only() {
     let Some((mut s, h, v)) = range() else { return };
     let r = s.shoot_range_at(h, v);
     let area = s.sprites[h].motion.as_deref().unwrap().area.unwrap();
-    // Robin on a 100 px high roof, just past the flat range from the soldier.
     place_near(&mut s, h, v, r + 10.0);
     assert!(!s.target_in_bow_range(h, v));
     let p = s.feet_of(v);
     wall(&mut s, p.0 + r - 50.0, p.0 + r + 50.0, p.1 + 100.0, 100.0);
     s.ai.area_prism.insert(area, vec![0]);
-    // Same area, so both stand up there: no bonus.
     assert!(!s.target_in_bow_range(h, v));
     s.sprites[v].motion.as_deref_mut().unwrap().area = None;
     let q = s.foot3(h);
     assert_eq!(q.2, 100.0);
-    // Level in ground coordinates: the roof lifts Robin's feet 100 px up the screen.
     s.sprites[h].motion.as_deref_mut().unwrap().pos.1 -= 100.0;
     let sp = &mut s.sprites[h];
     sp.pos = sp.motion.as_deref().unwrap().feet();
@@ -178,7 +169,7 @@ fn moving_targets_are_led() {
     assert!((moving.0 - still.0 - 2.0).abs() < 1e-3 && (moving.1 - still.1 - 4.0).abs() < 1e-3);
 }
 
-/// The closed form equals `FUN_004b44b0`'s loop.
+/// FUN_004b44b0
 #[test]
 fn flight_follows_the_original_steps() {
     for (gravity, g) in [(G_DIRECT, -1.602), (G_ARC, -14.418)] {
@@ -293,7 +284,7 @@ fn walls_stop_throws() {
         let (at, hit) = came_down(&fly_out(&mut s), k).unwrap_or_else(|| panic!("{k:?} never landed"));
         assert_eq!(hit, None, "{k:?}");
         assert!(at.0 >= p.0 + 104.0, "{k:?} at {at:?}, wall at {}", p.0 + 105.0);
-        // Nets and nests bounce off and fall to the ground (`FUN_004f3510`).
+        // FUN_004f3510
         if matches!(k, Missile::Net | Missile::Nest) {
             assert!(s.actions.now > start + 8 && (at.1 - p.1).abs() < 40.0, "{k:?} at {at:?}");
         }
@@ -305,8 +296,7 @@ fn walls_stop_throws() {
     }
 }
 
-/// Water (material 5) swallows missiles with a splash, and a purse is not thrown there
-/// (`FUN_004b8860(…, 1)`, `FUN_004dd410`).
+/// FUN_004b8860 FUN_004dd410
 #[test]
 fn water_swallows_missiles() {
     let Some((mut s, h, v)) = range() else { return };
@@ -360,7 +350,6 @@ fn purse_refusals() {
     assert_eq!(s.can_throw_at(net, Order::ThrowNet, at), Ok(()));
 }
 
-/// Neither bow nor throws on a ladder or a climbing wall (stairs are fine), nor in a building.
 #[test]
 fn no_missiles_from_ladders_and_buildings() {
     let Some((mut s, h, v)) = range() else { return };
@@ -382,8 +371,7 @@ fn no_missiles_from_ladders_and_buildings() {
     assert_eq!(s.can_order(h, Order::Shoot, v), Err("inside a building"));
 }
 
-/// A wasp looks 7 ticks ahead: ten blocked headings in a row kill it (`FUN_004bc660`), so nobody is
-/// stung through a wall.
+/// FUN_004bc660
 #[test]
 fn wasps_do_not_cross_walls() {
     let Some((mut s, h, v)) = range() else { return };
@@ -412,7 +400,6 @@ fn wasps_do_not_cross_walls() {
     }
 }
 
-/// A bouncing missile and a splash survive a save.
 #[test]
 fn bounced_net_survives_a_save() {
     let Some((mut s, h, v)) = range() else { return };
@@ -434,7 +421,6 @@ fn bounced_net_survives_a_save() {
     assert!(back.events.iter().any(|e| matches!(e, ActionEvent::Splash { tick: 3, .. })));
 }
 
-/// Put hero `h` on walk area `area` at `p`.
 fn put(s: &mut Scene, h: usize, p: (f32, f32), area: usize) {
     let layer = s.nav.as_ref().unwrap().areas[area].layer;
     let sp = &mut s.sprites[h];
@@ -445,7 +431,6 @@ fn put(s: &mut Scene, h: usize, p: (f32, f32), area: usize) {
     sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
 }
 
-/// Whether `h`'s arrow from where he stands meets `BOOM` target sprite `t`.
 fn arrow_meets(s: &mut Scene, h: usize, t: usize) -> bool {
     s.sprites[h].anim = if s.shoots_arc(h, t) { ids::BOW_SHOOT_ARC } else { ids::BOW_SHOOT };
     let (from, to) = (s.sprites[h].pos, s.sprites[t].pos);
@@ -457,8 +442,6 @@ fn arrow_meets(s: &mut Scene, h: usize, t: usize) -> bool {
     (1..=ticks).any(|k| Scene::on_line(f.at(from, end, ticks, k - 1), f.at(from, end, ticks, k), aim).is_some())
 }
 
-/// Every shipped `BOOM` target with the arrow flag can be hit from a spot in range the hero can walk
-/// to from his start.
 #[test]
 fn shipped_arrow_targets_can_be_hit() {
     let Some(gd) = test_game_data() else { return };
@@ -512,7 +495,7 @@ fn shipped_arrow_targets_can_be_hit() {
     assert!(tested > 20, "{tested}");
 }
 
-/// H07's man in the pillory (flags 0x44) is hit by apples, not by stones (`FUN_004b8000`).
+/// FUN_004b8000
 #[test]
 fn apples_hit_flagged_targets() {
     use crate::world::TARGET_FLAG_APPLE;
@@ -525,7 +508,7 @@ fn apples_hit_flagged_targets() {
     s.world.targets.targets[k].active = true;
     s.sprites[t].hidden = false;
     let h = s.heroes()[0];
-    // The man himself stands on the same spot and is tested first (`FUN_004b7b30` before `FUN_004b8000`).
+    // FUN_004b7b30 FUN_004b8000
     let man = s.actions.npcs.keys().copied().find(|&n| s.sprites[n].pos == s.sprites[t].pos).expect("the man");
     s.sprites[man].hidden = true;
     let aim = s.target_aim(t);
@@ -542,21 +525,15 @@ fn apples_hit_flagged_targets() {
     }
 }
 
-/// A purse whose trajectory slams into the vertical side of an obstacle with `WOAW_HAS_AREA` (e.g. a
-/// castle wall with a walkway on top) must be refused; and coins scattered from a purse landing on the
-/// ground underneath an elevated walk area must stay on the ground rather than flying up onto the overhang.
 #[test]
 fn purse_refuses_side_of_walkable_wall_and_coins_stay_on_ground_under_overhang() {
     let Some((mut s, h, v)) = range() else { return };
     let p = s.feet_of(v);
     let at = (p.0 + 120.0, p.1);
     assert_eq!(s.can_throw_at(h, Order::ThrowPurse, at), Ok(()));
-    // Wall with WOAW_HAS_AREA (walkway on top) just in front of `at`: the purse hits the
-    // vertical side over walkable ground (`patched == true` so `end.obstacle == Some(k)`).
     let mid = (p.0 + 125.0, p.1);
     wall(&mut s, mid.0 - 5.0, mid.0 + 5.0, mid.1, 400.0);
     s.ai.prisms[0].flags |= WOAW_HAS_AREA;
-    // Match `level.obstacles.len()` so `obstacles()` reports `Some(0)` like a real level.
     s.level.obstacles.truncate(1);
     let (f, from, ..) = s.throw_path(h, Missile::Purse, usize::MAX, at);
     let end = s.flight_end(&f, from);
@@ -569,7 +546,6 @@ fn purse_refuses_side_of_walkable_wall_and_coins_stay_on_ground_under_overhang()
         "purse hitting side of a walkable wall must be refused"
     );
 
-    // Coins under an overhang: add a layer-1 walk area directly over `at` mapped to a z=100 prism.
     s.ai.prisms.clear();
     s.ai.area_prism.clear();
     let spot = (p.0 + 120.0, p.1);
@@ -585,7 +561,6 @@ fn purse_refuses_side_of_walkable_wall_and_coins_stay_on_ground_under_overhang()
         idx
     };
     s.ai.area_prism.insert(upper_area, vec![0]);
-    // Land a purse on the ground (`z = 0`) right under the overhang.
     let purse = Projectile {
         kind: Missile::Purse,
         sprite: usize::MAX,
@@ -627,8 +602,7 @@ fn ground_throw_does_not_extend_a_distant_platform_across_the_street() {
     assert_eq!(s.flight_ground((p.0 + 550.0, p.1), Some(area)).2, 40.0);
 }
 
-/// Playtest B7 **[eng, user choice]**: a teammate near the shooter lets the arrow pass; one far down
-/// the line is hit as in `FUN_004b7b30`.
+/// [eng, user choice] FUN_004b7b30
 #[test]
 fn teammate_beside_the_shooter_lets_the_arrow_pass() {
     for (d, passes) in [(50.0, true), (170.0, false)] {
@@ -637,7 +611,6 @@ fn teammate_beside_the_shooter_lets_the_arrow_pass() {
         let mate = s.heroes().into_iter().find(|&o| o != h).expect("second hero");
         place_near(&mut s, mate, v, 220.0 - d);
         let (pos, _) = landed(&shoot(&mut s, h, v).0);
-        // Will may turn the arrow aside with his sword; it stops at him either way.
         assert_eq!(pos, s.feet_of(if passes { v } else { mate }), "{d} px ahead");
     }
 }

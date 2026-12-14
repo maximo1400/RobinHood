@@ -1,23 +1,15 @@
-//! Character occlusion (FACE masks), night/fog tint and shadow maths, as done by Game.exe.
-//! Pure functions on RGB565 sprite buffers; no SDL. Findings and addresses: `notes/rendering.md`.
-//!
-//! Draw order in the original (`FUN_005bba00`, per character frame):
-//! 1. unpack the frame into a 16-bit buffer, tinted for night/fog (`FUN_00504cd0` → `FUN_005046e0`);
-//! 2. clear the pixels covered by every FACE mask the character stands behind (`FUN_005bbf20`), or
-//!    turn them into a 1-pixel silhouette outline when the outline option is on (`FUN_005bc3c0`);
-//! 3. blit; pixels equal to the shadow colour darken the destination (`FUN_005ec5f0` →
-//!    `FUN_00622550`), every other non-key pixel is copied.
+//! RGB565 tint, FACE occlusion and shadows in draw order. See notes/rendering.md.
+//! Game.exe FUN_005bba00 FUN_00504cd0 FUN_005046e0 FUN_005bbf20 FUN_005bc3c0 FUN_005ec5f0 FUN_00622550
 
 use crate::formats::level::{FaceMask, Level, point_in_poly};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
 
-/// `FUN_005ef320` for a 16-bit (RGB565) display.
+/// FUN_005ef320
 pub const fn rgb565(r: u8, g: u8, b: u8) -> u16 {
     (((r as u16 & 0xf8) << 5 | (g as u16 & 0xfc)) << 3) | (b as u16 >> 3)
 }
 
-/// Lighting modes (FOOT `mode`, `+0x4ad0`) that change the rendering. The test in `FUN_004c7d50`
-/// is an equality, not a bit test.
+/// FUN_004c7d50
 pub const MODE_FOG: u32 = 2;
 pub const MODE_NIGHT: u32 = 4;
 
@@ -29,12 +21,10 @@ pub struct Tint {
     pub color: u16,
 }
 
-/// Night: tint mode 1, 50 % toward RGB(0, 30, 60).
 pub const NIGHT_TINT: Tint = Tint { keep: 50, color: rgb565(0, 30, 60) };
-/// Fog: tint mode 2, 60 % kept, 40 % toward white.
 pub const FOG_TINT: Tint = Tint { keep: 60, color: 0xFFFF };
 
-/// Character tint for a mission lighting mode (`FUN_004c7d50`: mode 2 → tint 2, mode 4 → tint 1).
+/// FUN_004c7d50
 pub fn tint_for_mode(mode: u32) -> Option<Tint> {
     match mode {
         MODE_FOG => Some(FOG_TINT),
@@ -43,8 +33,7 @@ pub fn tint_for_mode(mode: u32) -> Option<Tint> {
     }
 }
 
-/// Exact `FUN_005046e0` arithmetic (16-bit branch). Keys are left alone. Green keeps only its top
-/// five bits (`>> 5 & 0x3e`), as in the original.
+/// FUN_005046e0
 pub fn tint_pixel(c: u16, t: Tint) -> u16 {
     if matches!(c, KEY_TRANSPARENT | KEY_TRANSPARENT_ALT | KEY_SHADOW) {
         return c;
@@ -58,10 +47,7 @@ pub fn tint_pixel(c: u16, t: Tint) -> u16 {
     (g | r | b) as u16
 }
 
-/// Shadow colour `+0x4aa6` set in `FUN_004c0510`: the value the loader substitutes for the 0x001F key
-/// (`FUN_005e3919`, palettes via `FUN_00504b80`). It is only *visible* where a sprite is drawn with
-/// a plain colour-keyed blit (map elements whose FLIM flag `+0xa8` is 0); translucent blits use it
-/// as a marker only.
+/// FUN_004c0510 FUN_005e3919 FUN_00504b80
 pub fn shadow_color(mode: u32) -> u16 {
     match mode {
         MODE_FOG => rgb565(0x55, 0x4d, 0x5a),
@@ -70,13 +56,12 @@ pub fn shadow_color(mode: u32) -> u16 {
     }
 }
 
-/// Shadow strength in percent: `*(DAT_006c0b1c + 0x48)`, set to 40 in `FUN_00503ba0`.
+/// DAT_006c0b1c FUN_00503ba0
 pub const SHADOW_PERCENT: u32 = 40;
-/// Destination multiplier out of 256 (`FUN_005ec5f0`: `(100 - pct) * 256 / 100` = 153).
+/// FUN_005ec5f0
 pub const SHADOW_FACTOR: u32 = (100 - SHADOW_PERCENT) * 256 / 100;
 
-/// `FUN_00622028`/`FUN_00622550` (MMX `pmulhw`): each RGB565 channel of the destination is
-/// multiplied by `SHADOW_FACTOR / 256`, rounding down.
+/// FUN_00622028 FUN_00622550
 pub fn darken(dst: u16) -> u16 {
     let d = dst as u32;
     let r = ((d >> 11) * SHADOW_FACTOR) >> 8;
@@ -85,7 +70,6 @@ pub fn darken(dst: u16) -> u16 {
     ((r << 11) | (g << 5) | b) as u16
 }
 
-/// A FACE mask decoded to packed bits, ready to apply.
 #[derive(Debug, Clone)]
 pub struct DecodedMask {
     pub x: i32,
@@ -115,14 +99,8 @@ impl DecodedMask {
     }
 }
 
-/// Indices of the masks a character hides behind (`FUN_004ede00`, draw mode 0): same layer, flag
-/// bit 0, mask rectangle intersects the frame rectangle, and the feet are above the `front`
-/// polyline (`FUN_005243a0`).
-///
-/// Confirmed in `Game.exe`: `FUN_004ede00` NEVER tests the `back` polyline (`flags & 2`,
-/// `FUN_00524530`). The `back` polyline is registered separately on the level's special layer
-/// (`level+0x3e9c`, `FUN_004eddb0`) and tested only by `FUN_004ee120` (draw modes 1/2, see
-/// [`masks_hiding_3d`]).
+/// Confirmed in `Game.exe`: `FUN_004ede00` NEVER tests the `back` polyline (`flags & 2`, `FUN_00524530`).
+/// FUN_005243a0 FUN_004eddb0 FUN_004ee120
 pub fn masks_hiding(level: &Level, layer: u16, frame: (i32, i32, i32, i32), feet: (f32, f32)) -> Vec<usize> {
     let (fx, fy, fw, fh) = frame;
     level
@@ -142,17 +120,13 @@ pub fn masks_hiding(level: &Level, layer: u16, frame: (i32, i32, i32, i32), feet
         .collect()
 }
 
-/// `FUN_004e9570` with DARK zones: is the point inside a zone of this layer enabled in `mode`?
+/// FUN_004e9570
 pub fn in_lit_zone(level: &Level, mode: u32, layer: u16, p: (f32, f32)) -> bool {
     level.dark_zones.iter().any(|z| z.layer == layer && z.modes & mode != 0 && point_in_poly(&z.poly, p.0, p.1))
 }
 
-/// Apply one mask to a `w × h` sprite buffer whose top-left is at map `(fx, fy)`.
-///
-/// Without `outline`: covered pixels become transparent (`FUN_005bbf20`). With `outline`
-/// (`FUN_005bc3c0`): a covered pixel becomes the outline colour when it and its right neighbour
-/// differ and one of them is transparent (shadow counts as transparent), else transparent. The
-/// right neighbour is not tested for the last column of the covered run, as in the original.
+/// Without `outline`: covered pixels become transparent (`FUN_005bbf20`).
+/// FUN_005bc3c0
 pub fn apply_mask(buf: &mut [u16], w: i32, h: i32, fx: i32, fy: i32, m: &DecodedMask, outline: Option<u16>) {
     let (ox, oy) = (m.x - fx, m.y - fy);
     let x0 = ox.max(0);
@@ -199,11 +173,8 @@ mod tests {
 
     #[test]
     fn tint_math() {
-        // white at night: r = 31*50/100 + 0 = 15, g = (62*50/100 + 6*50/100)=31+3=34 -> &0x3e = 34,
-        // b = 15 + 7*50/100 = 15+3 = 18.
         let c = tint_pixel(0xFFFF, NIGHT_TINT);
         assert_eq!((c >> 11, (c >> 5) & 0x3f, c & 0x1f), (15, 34, 18));
-        // black in fog: 40 % toward white.
         let c = tint_pixel(0x0000, FOG_TINT);
         assert_eq!((c >> 11, (c >> 5) & 0x3f, c & 0x1f), (12, 24, 12));
         assert_eq!(tint_pixel(KEY_SHADOW, FOG_TINT), KEY_SHADOW);
@@ -218,7 +189,6 @@ mod tests {
 
     #[test]
     fn mask_clears_and_outlines() {
-        // 4x1 sprite: T X X T ; mask covers all 4 pixels.
         let m = DecodedMask { x: 10, y: 5, w: 4, h: 1, stride: 1, bits: vec![0xF0] };
         let mut b = vec![KEY_TRANSPARENT, 0x1234, 0x1234, KEY_TRANSPARENT];
         apply_mask(&mut b, 4, 1, 10, 5, &m, None);
@@ -226,7 +196,6 @@ mod tests {
         let mut b = vec![KEY_TRANSPARENT, 0x1234, 0x1234, KEY_TRANSPARENT];
         apply_mask(&mut b, 4, 1, 10, 5, &m, Some(0xF800));
         assert_eq!(b, vec![0xF800, KEY_TRANSPARENT, 0xF800, KEY_TRANSPARENT]);
-        // offset: mask starts 2 px right of the sprite and only covers bit 0 (its column 0).
         let m = DecodedMask { x: 12, y: 5, w: 8, h: 1, stride: 1, bits: vec![0x80] };
         let mut b = vec![1, 2, 3, 4];
         apply_mask(&mut b, 4, 1, 10, 5, &m, None);
@@ -235,7 +204,7 @@ mod tests {
 
     #[test]
     fn draw_mode_0_ignores_back_polyline() {
-        // FUN_004ede00 tests only the front edge.
+        // FUN_004ede00
         let mut level = Level::default();
         level.masks.push(FaceMask {
             layer: 0,

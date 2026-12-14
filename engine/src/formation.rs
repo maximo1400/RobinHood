@@ -105,7 +105,6 @@ pub fn line(scene: &Scene, heroes: &[usize], a: Vec2, b: Vec2) -> Option<Vec<Spo
         })?;
         spots.push((hero, area, q));
     }
-    // A crossing strictly increases the sum of the two distances.
     for i in 0..spots.len() {
         for j in i + 1..spots.len() {
             let (h, ah, p) = spots[i];

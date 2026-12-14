@@ -1,33 +1,19 @@
-//! Movement orders for player characters (see `notes/movement.md`).
-//!
-//! Confirmed from Game.exe:
-//! * The move animation is the order's action: 6 walk, 10 run (`RecordMove` 0x5740b0). The sprite
-//!   plays `table[anim] + facing` (`FUN_005b86b0` → `FUN_005b8050`).
-//! * Frames advance as in `FUN_005b7820` (a frame lasts `duration + 1` ticks); when a frame starts the
-//!   character moves |extra| × speed pixels (`FUN_005bdc20`).
-//! * Turn rate (`0x55f0f0` / `0x55f140` / `0x55f210`, called before `FUN_005b86b0` in `FUN_00464b20`) [bin]:
-//!   normal walking turns 1/16 step per tick toward wanted facing (`diff = (wanted - dir) & 15`,
-//!   `+1` when `diff < 8`, `-1` when `diff >= 8`); fast turns (`0x55f140`, element `0x1c`) step 2/16;
-//!   inertial turns (`0x55f210`, `[sprite+0x102] != 0`) ramp momentum ±1/tick to ±2 before turning 1/16.
-//!   When current facing `+0xd8` still differs from wanted `+0xda` after stepping, `FUN_005b86b0`
-//!   multiplies stride by `0.6` (`[0x679e40]`) clamped up to `0.7` (`[0x677db8]`).
-//! * Arrived (order state 2 in `FUN_00467a50`): the character switches to action 0 (idle).
+//! Movement and turning. Stride depends on facing after the turn. See notes/movement.md.
+//! Movement — 0x5740b0 FUN_005b86b0 FUN_005b8050 FUN_005b7820 FUN_005bdc20
+//! Turn and arrival — 0x55f0f0 0x55f140 0x55f210 FUN_00464b20 [bin] 0x679e40 0x677db8 FUN_00467a50
 
 use crate::anim::{self, AnimTable, dir_from_vector, ids};
 use crate::formats::rhs::RhsObject;
 use crate::nav::{NavMesh, PathPoint, Vec2};
 
-/// Speed factor of a plain move order (`param_5` of `FUN_005b86b0`, `0x464d96` = `1.0f`) [bin].
+/// FUN_005b86b0 0x464d96 [bin]
 pub const SPEED: f32 = 1.0;
-/// Movement stride multiplier while still turning (`FUN_005b86b0` `0x5b8ac7`, `[0x679e40]`) [bin].
+/// FUN_005b86b0 0x5b8ac7 0x679e40 [bin]
 pub const TURN_SPEED_FACTOR: f32 = 0.6;
-/// Minimum stride while still turning (`FUN_005b86b0` `0x5b8ad5..0x5b8ae9`, `[0x677db8]`) [bin].
+/// FUN_005b86b0 0x5b8ad5..0x5b8ae9 0x677db8 [bin]
 pub const TURN_MIN_STEP: f32 = 0.7;
 
-/// Advance `current` facing (0..15) one tick toward `wanted` (`0x55f0f0`, `RHObjPosition::StepTurn`) [bin].
-///
-/// Normal walking / turning steps 1/16 clockwise when `(wanted - current) & 15 < 8`, and 1/16
-/// counter-clockwise when `>= 8` (exact 180° `diff == 8` turns counter-clockwise: `cmp dx, 8; jae`).
+/// 0x55f0f0 [bin]
 pub fn step_turn(current: u8, wanted: u8) -> u8 {
     let cur = current & 15;
     let diff = wanted.wrapping_sub(cur) & 15;
@@ -40,36 +26,25 @@ pub fn step_turn(current: u8, wanted: u8) -> u8 {
     }
 }
 
-/// A player character that can be ordered around.
 #[derive(Debug, Clone)]
 pub struct Mover {
-    /// Exact map position of the feet.
     pub pos: Vec2,
-    /// Walk area (index into [`NavMesh::areas`]) and layer the character stands on.
     pub area: Option<usize>,
     pub layer: u16,
-    /// Current facing (0 = up, clockwise).
     pub dir: u8,
-    /// Remaining path; `path[next]` is the point walked to.
     pub path: Vec<PathPoint>,
     pub next: usize,
     pub running: bool,
-    /// Stride factor of the order (`FUN_00412240`, 5th argument of `FUN_005b86b0`); 1 for all but
-    /// patrol men keeping their places (`ai::patrol`).
+    /// FUN_00412240 FUN_005b86b0
     pub speed: f32,
-    /// Animation played and its group.
     pub anim: u16,
     pub group: usize,
     /// Frame index and tick counter inside it (`+0x186` / `+0x188`); `u16::MAX` = just reset.
     pub frame: usize,
     pub frame_tick: u16,
-    /// Tick the current (idle) animation started at (idle loops are played from the clock).
     pub anim_start: u64,
-    /// Ticks simulated.
     pub ticks: u64,
-    /// Crouched: moves sneak-walking (16) and idles crouched (14); a run order gets up (`crate::actions`).
     pub crouched: bool,
-    /// Door / stairs / ladder / jump in progress ([`crate::climb`]).
     pub climb: crate::climb::ClimbState,
 }
 
@@ -104,7 +79,6 @@ impl Mover {
         (self.pos.0.round() as i32, self.pos.1.round() as i32)
     }
 
-    /// Remaining waypoints including the current position (for the overlay).
     pub fn remaining_path(&self) -> Vec<Vec2> {
         if !self.is_moving() {
             return Vec::new();
@@ -112,17 +86,14 @@ impl Mover {
         std::iter::once(self.pos).chain(self.path[self.next..].iter().map(|p| p.pos)).collect()
     }
 
-    /// Start following `path` (from the current position). Returns false if the path is empty.
     pub fn follow(&mut self, path: Vec<PathPoint>, running: bool, obj: &RhsObject, table: &AnimTable) -> bool {
         if path.is_empty() {
             return false;
         }
         self.speed = SPEED;
-        // A new order interrupts lock picking; the door stays locked [inf].
+        // [inf]
         let was_picking = self.climb.pick.take().is_some();
         if self.climb.transit.is_some() {
-            // Mid-crossing: `path` was planned from the far end ([`Mover::plan_from`]); keep crossing
-            // and let `crate::climb::step` pick the path up where the link lands.
             self.path = path;
             self.next = 0;
             if running {
@@ -136,7 +107,6 @@ impl Mover {
         let first_far = path.iter().position(|p| dist(p.pos, self.pos) > 0.5).unwrap_or(path.len());
         self.path = path;
         self.next = first_far;
-        // Standing on a door / lift stop / jump end already: cross it first.
         if first_far > 0 && first_far < self.path.len() && self.path[first_far - 1].link.is_some() {
             self.climb.at_link = Some(first_far - 1);
         }
@@ -154,7 +124,6 @@ impl Mover {
         self.running = running;
         let anim = self.move_anim(table);
         self.running = anim == ids::RUN;
-        // Hidden in a bush: keep the pose, `step` plays the way out first (`crate::actions::bush`).
         if (anim != self.anim || self.frame_tick == u16::MAX) && !crate::actions::bush::holds_pose(self) {
             self.set_anim(anim, obj, table);
         }
@@ -170,10 +139,6 @@ impl Mover {
         }
     }
 
-    /// Drop a door / ladder / jump in progress on the spot (knocked out or killed mid-crossing) and
-    /// forget the order. The character keeps standing where it is if that is inside a walk area of
-    /// its layer, else it is put on the nearest one (else on the crossing's far end). Returns true
-    /// when a crossing was cancelled.
     pub fn cancel_transit(&mut self, nav: Option<&NavMesh>) -> bool {
         let Some(t) = self.climb.transit.take() else {
             return false;
@@ -198,7 +163,6 @@ impl Mover {
         true
     }
 
-    /// Walk, run or sneak anim for the current order.
     pub fn move_anim(&self, table: &AnimTable) -> u16 {
         let sneak = crate::actions::ids::CROUCH_WALK;
         if self.running && table.has(ids::RUN) {
@@ -210,14 +174,12 @@ impl Mover {
         }
     }
 
-    /// Stop where the character stands and go idle (a door, ladder or jump in progress is finished first).
     pub fn stop(&mut self, obj: &RhsObject, table: &AnimTable) {
         if let Some(t) = &self.climb.transit {
             let end = t.end_idx();
             if self.path.get(end) == Some(t.end()) {
                 self.path.truncate(end + 1);
             } else {
-                // Re-ordered mid-crossing: the old index is stale; stop on the landing point.
                 self.path = vec![PathPoint { link: None, ..*t.end() }];
                 self.next = 0;
             }
@@ -255,7 +217,6 @@ impl Mover {
         if !self.is_moving() {
             return;
         }
-        // Inside a bush (orders 134–136): come out first (order 137, `crate::actions::bush`).
         if crate::actions::bush::exit_before_move(self, obj, table) {
             return;
         }
@@ -271,7 +232,6 @@ impl Mover {
             return;
         }
         let target = self.path[self.next].pos;
-        // In a lift shaft: stairs walk, or climb up/down facing the ladder (mode 2).
         let mut mode2 = false;
         let mut fixed = None;
         let base = self.move_anim(table);
@@ -286,8 +246,7 @@ impl Mover {
         if want != self.anim {
             self.set_anim(want, obj, table);
         }
-        // Facing: `FUN_00464b20` calls `0x55f0f0` (1/16 step/tick, CCW at 180°) BEFORE `FUN_005b86b0`,
-        // which then checks `dir != wanted` (`0x5b8aa5`) to apply the ×0.6 / min 0.7 turning penalty [bin].
+        // FUN_00464b20 0x55f0f0 FUN_005b86b0 0x5b8aa5 [bin]
         let wanted = fixed.unwrap_or_else(|| dir_from_vector(target.0 - self.pos.0, target.1 - self.pos.1));
         if fixed.is_some() {
             self.dir = wanted;
@@ -352,7 +311,6 @@ impl Mover {
         }
     }
 
-    /// Ticks of one pass of the current group.
     pub(crate) fn group_ticks(&self, obj: &RhsObject) -> u64 {
         obj.groups.get(self.group).map_or(0, anim::group_ticks)
     }
@@ -418,7 +376,7 @@ pub struct ClickTracker {
     last: Option<(u64, f32, f32)>,
 }
 
-/// Windows default double-click time **[inf]** (the game uses the system's double click).
+/// [inf]
 pub const DOUBLE_CLICK_MS: u64 = 500;
 
 impl ClickTracker {
@@ -439,22 +397,18 @@ mod tests {
     #[test]
     fn step_turn_matches_0x55f0f0_including_180_ccw() {
         assert_eq!(step_turn(0, 0), 0);
-        // Short CW arcs (diff 1..=7) step +1.
         assert_eq!(step_turn(0, 1), 1);
         assert_eq!(step_turn(0, 7), 1);
         assert_eq!(step_turn(14, 3), 15);
-        // Exact 180° (diff == 8) turns CCW (`cmp dx, 8; jae` at `0x55f11b`).
+        // 0x55f11b
         assert_eq!(step_turn(0, 8), 15);
         assert_eq!(step_turn(4, 12), 3);
-        // Short CCW arcs (diff 9..=15) step -1.
         assert_eq!(step_turn(0, 9), 15);
         assert_eq!(step_turn(0, 15), 15);
         assert_eq!(step_turn(2, 15), 1);
     }
 
-    /// On real `RobinHood.rhs` walk data: a 1/16 turn finishes inside `step_turn` before
-    /// `FUN_005b86b0` checks `dir != wanted`, so stride is unpenalized; a 4/16 turn leaves
-    /// `dir != wanted` and applies `(step * 0.6).max(0.7)`.
+    /// FUN_005b86b0
     #[test]
     fn mover_step_turn_penalty_matches_post_step_check() {
         let Some(gd) = test_game_data() else { return };

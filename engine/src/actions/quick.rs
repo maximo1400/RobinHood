@@ -1,45 +1,10 @@
-//! QuickActions: orders planned ahead for each hero and launched later in one go.
-//!
-//! Decoded from `Game.exe` (see `notes/actions.md`, "QuickActions"):
-//! - Every PC owns **3 QuickAction slots** (`+0x514[3]` order sequence, `+0x520[3]` prefix
-//!   sequence, `+0x52c[3]` simple-action type, `+0x538[3]` icon; `FUN_004d2300(pc, slot)` = slot
-//!   filled; saved with the PC by `0x493da0`) [bin].
-//! - "Save QuickAction" (`FUN_00513ff0`) enters **plan mode** (`HUD +0x59`, global `0x6c12b6`) on
-//!   the first slot that no selected hero uses (`FUN_00514470`, slot 0 when all three are used);
-//!   pressing it again while planning moves to the next slot, `(slot + 1) % 3` (msg 9) [bin].
-//!   While planning, orders given to the selected heroes are stored in that slot instead of being
-//!   carried out [bin: slot setter `0x490cd0` replaces the slot's sequence; inf: per-order append].
-//! - Launching (`FUN_004904c0`, msg 1) checks every stored order first and, if all can still be
-//!   done, posts the whole sequence to the hero and **empties the slot** (QuickActions are one-shot);
-//!   otherwise it keeps the slot and reports failure (msg 2) [bin]. Launching or clearing ends plan
-//!   mode (msg 6 posted by the msg 1/3/4 handlers `0x4dc4cd..0x4dc6c0`) [bin].
-//! - Horn click / double tap of "Start QuickActions" = msg 1 with no hero: launch **slot 0 of every
-//!   hero** ("Launch each character's first QuickAction", `TEXT 0xf443b[287]`); a single tap launches
-//!   slot 0 of the lead selected hero after a 250 ms double-tap window (`FUN_00519c70`) [bin].
-//! - Clear: msg 3 clears one slot (horn right click: slot 0 of everyone), msg 4 clears all three
-//!   slots (of one hero, or of everyone); a clover save clears the hero's 3 slots (`0x49facc`) [bin].
-//! - **One order per plan** [bin]: every order handler that sees plan mode (`0x4d7880` moves,
-//!   `0x4df070..0x4e1630` item handlers, `0x48be40` context, `0x4d21b0` crouch / get up,
-//!   `0x4ccad0` character click) stores its order with the PC vfunc `+0x170` (= the slot setter
-//!   `0x490cd0`, PC vtable slot `0x677f6c`) and then posts HUD msg 6 (`FUN_00549250(6, pc)` →
-//!   `0x513150`: `HUD +0x59 = 0`), so plan mode ends after the click that planned it.
-//! - **Markers** (`+0x538[3]`) [bin]: each planned order posts a titbit of type 3 (`FUN_005c2ec0`
-//!   type 3, depth `+1000.1`) whose id goes into `+0x538[slot]`; its sub-type is the slot's icon,
-//!   a frame of `DEFAULT.RES PICC 0x10` (titbit sprite group 6). Anchored on the target character
-//!   (bottom 50 px above his feet, centred) or on a map point (centred). A cross-layer move adds a
-//!   drop-shadow copy (type 0x11, shifted 3 px). The portrait slot button reads the icon back with
-//!   `0x5c7fb0` (and the shadow flag with `0x5c8780`).
-//! - **Preview** (msg 0xa, `0x5c77f0`) [bin]: the draw (`FUN_005c3fc0` case 3) shows a marker
-//!   when its owner PC is selected, or, whatever the selection, while its shown flag (`+0x30`) is
-//!   set by msg 0xa (horn / slot button hover); shown that way it blinks (drawn only while the
-//!   titbit manager's counter `+0xa4` is ≥ 5).
-//! - **Simple actions** (`+0x52c[3]`) [bin]: type 1 = crouch (`FUN_0046b9e0`, element 0x4d,
-//!   icon 5), type 2 = get up (`FUN_0046bab0`, element 0x4e, icon 4) — msg 0x25 (`0x4d21b0`) stores
-//!   them for every selected PC through `0x490d50`; type 3 = a click on a character
-//!   (`0x4ccad0` / `0x4cd600` → `0x490da0`: target `+0x544`, param `+0x550` = 1), re-played at launch
-//!   through the character's click vfunc `+0x20` (icon `0x31` for an NPC, `0x35` for a PC). Launch
-//!   (`0x4904c0`) runs them at once, without the sequence check; a refused type 3 keeps the slot
-//!   (msg 2). Engine: [`QuickCommand::Crouch`] and [`QuickCommand::Context`] ([`QuickCommand::simple_type`]).
+//! Plan three orders per hero and launch them together. See QuickActions in notes/actions.md.
+//! Slots — FUN_004d2300 0x493da0
+//! Planning and launch — [bin] FUN_00513ff0 0x6c12b6 FUN_00514470 0x490cd0 FUN_004904c0 0x4dc4cd..0x4dc6c0
+//!   0xf443b FUN_00519c70 0x49facc
+//! Order handlers — 0x4d7880 0x4df070..0x4e1630 0x48be40 0x4d21b0 0x4ccad0 0x677f6c FUN_00549250 0x513150
+//! Marker preview — FUN_005c2ec0 0x5c7fb0 0x5c8780 0x5c77f0 FUN_005c3fc0
+//! Simple actions — FUN_0046b9e0 FUN_0046bab0 0x490d50 0x4cd600 0x490da0 0x4904c0
 
 use super::Order;
 use crate::save::codec::{BinReader, BinWriter};
@@ -48,36 +13,25 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// QuickAction slots per hero (`+0x514[3]`, the portrait's three `TEXT [286]` buttons).
 pub const QUICK_SLOTS: usize = 3;
-/// Orders one slot may hold (engine bound; the original list is unbounded) **[eng]**.
+/// [eng]
 const MAX_SLOT_COMMANDS: usize = 32;
-/// Double-tap window of the "Start QuickActions" key (`0x519d58`: `GetTickCount() > t + 0xfa`) [bin].
+/// 0x519d58 [bin]
 pub const DOUBLE_TAP_MS: u64 = 250;
 
-/// One order stored in a QuickAction slot. Every command belongs to a single hero.
 #[derive(Debug, Clone, PartialEq)]
 pub enum QuickCommand {
     Move { hero: usize, target: (f32, f32), run: bool },
     Action { hero: usize, order: Order, target: usize },
     Context { hero: usize, target: usize, modifier: bool },
     Collect { hero: usize, scroll: usize },
-    /// An armed item aimed at a ground point (purse, net, wasps, shield point) or used on oneself
-    /// (whistle, food, ale, leg-up, disguise, spy): `at` is the clicked map point.
     ActionAt { hero: usize, order: Order, at: (f32, f32) },
-    /// An armed bow, apple or stone aimed at a `BOOM` target (`targets` index).
     ShootTarget { hero: usize, order: Order, target: usize },
-    /// Walk to and pick up a bonus.
     Bonus { hero: usize, bonus: usize },
-    /// Put down the carried body.
     Drop { hero: usize },
-    /// Crouch (true) or get up (false).
     Crouch { hero: usize, crouch: bool },
-    /// Walk to `target` in walk area `area` (a jump-arrow / ladder click, possibly on another layer).
     MoveInto { hero: usize, area: usize, target: (f32, f32), run: bool },
-    /// Walk through door link `link`.
     Door { hero: usize, link: usize, run: bool },
-    /// Walk to and use `BOOM` target `target` (lever, kick, handle…).
     Interact { hero: usize, target: usize },
-    /// Climb onto Little John `base`'s cupped hands.
     Mount { hero: usize, base: usize },
 }
 
@@ -100,12 +54,10 @@ impl QuickCommand {
         }
     }
 
-    /// Marker icon: frame of `DEFAULT.RES PICC 0x10` posted as the sub-type of the order's type-3
-    /// titbit (see the module docs for the handlers). `is_hero(i)` tells a PC from an NPC.
     pub fn icon(&self, is_hero: impl Fn(usize) -> bool) -> u16 {
         use icon::*;
         match *self {
-            // Door marker positions are inferred [inf].
+            // [inf]
             Self::Move { run, .. } | Self::MoveInto { run, .. } | Self::Door { run, .. } => {
                 if run {
                     RUN
@@ -133,9 +85,7 @@ impl QuickCommand {
 }
 
 impl QuickCommand {
-    /// Marker anchor: the target character for orders on someone, the map point for moves and
-    /// ground throws, the hero himself for orders on oneself [bin: `FUN_005c2ec0` actor / point
-    /// arguments of the handlers]; `None` when the target has gone.
+    /// [bin: `FUN_005c2ec0` actor / point arguments of the handlers]
     pub fn anchor(&self, scene: &Scene) -> Option<MarkerAnchor> {
         let sprite = |i: usize| (i < scene.sprites.len()).then_some(MarkerAnchor::Sprite(i));
         match *self {
@@ -167,76 +117,74 @@ impl QuickCommand {
     }
 }
 
-/// `DEFAULT.RES PICC 0x10`: the QuickAction marker / slot icons (titbit sprite group 6,
-/// `FUN_005c2570`; `FUN_005c3fc0` case 3 selects group 6, frame = titbit sub-type) [bin + data].
+/// FUN_005c2570 FUN_005c3fc0 [bin + data]
 pub const PICC_QUICK_ICONS: u32 = 0x10;
 
-/// Marker icons (`PICC 0x10` frames). `[bin]` = the sub-type passed to `FUN_005c2ec0` by the
-/// handler named; `[inf]` = no plan-mode handler traced for that engine command, art matched by eye.
+/// [bin] FUN_005c2ec0 [inf]
 pub mod icon {
-    /// Walk destination (`0x4d7880`, speed ≠ 10) [bin].
+    /// 0x4d7880 [bin]
     pub const WALK: u16 = 0;
-    /// Run destination (`0x4d7880`, speed 10) [bin].
+    /// 0x4d7880 [bin]
     pub const RUN: u16 = 1;
-    /// Get up: simple type 2 (`0x4d21b0`) [bin].
+    /// 0x4d21b0 [bin]
     pub const GET_UP: u16 = 4;
-    /// Crouch: simple type 1 (`0x4d21b0`) [bin].
+    /// 0x4d21b0 [bin]
     pub const CROUCH: u16 = 5;
-    /// Collect a scroll **[inf]**.
+    /// [inf]
     pub const SCROLL: u16 = 6;
-    /// Use a `BOOM` target (the original asks the target, `FUN_004bb0a0`) **[inf]**.
+    /// FUN_004bb0a0 [inf]
     pub const INTERACT: u16 = 7;
-    /// Ale (item 12, `FUN_004e0030`, element 0x68) [bin].
+    /// FUN_004e0030 [bin]
     pub const ALE: u16 = 8;
-    /// Catapult stone (item 5, `FUN_004dfb50`, element 0x59) [bin].
+    /// FUN_004dfb50 [bin]
     pub const CATAPULT: u16 = 10;
-    /// Knock-out punch (items 2 / 3, `FUN_004e0550`, element 0x56) [bin]; plain punch **[inf]**.
+    /// FUN_004e0550 [bin] [inf]
     pub const PUNCH: u16 = 0xc;
-    /// Sword attack **[inf]**.
+    /// [inf]
     pub const SWORD: u16 = 0xd;
-    /// Bow shot (item 1, `FUN_004df070`, element 0x23) [bin]; `BOOM` shots **[inf]**.
+    /// FUN_004df070 [bin] [inf]
     pub const SHOOT: u16 = 0xe;
-    /// Shield (items 6 / 7, `FUN_004e0fb0`) [bin].
+    /// FUN_004e0fb0 [bin]
     pub const SHIELD: u16 = 0x15;
-    /// Spy (item 15, `FUN_004e0bf0`) [bin].
+    /// FUN_004e0bf0 [bin]
     pub const SPY: u16 = 0x18;
-    /// Strangle (item 8, `FUN_004df330`, element 0x73) [bin].
+    /// FUN_004df330 [bin]
     pub const STRANGLE: u16 = 0x19;
-    /// Net (item 17, `FUN_004dfe70`) [bin].
+    /// FUN_004dfe70 [bin]
     pub const NET: u16 = 0x1a;
-    /// Wasps' nest (item 19, `FUN_004dfcf0`) [bin].
+    /// FUN_004dfcf0 [bin]
     pub const WASPS: u16 = 0x1d;
-    /// Purse (item 4, `FUN_004df950`) [bin].
+    /// FUN_004df950 [bin]
     pub const PURSE: u16 = 0x1e;
-    /// Pick up a bonus **[inf]**.
+    /// [inf]
     pub const BONUS: u16 = 0x1f;
-    /// Finishing blow (`0x48c209`, element 0x45) [bin].
+    /// 0x48c209 [bin]
     pub const FINISH: u16 = 0x0b;
-    /// Tie up a knocked-out character (`0x48be40`, element 0x72) [bin].
+    /// 0x48be40 [bin]
     pub const TIE: u16 = 0x20;
-    /// Eat (items 13 / 14, `FUN_004e14a0`, element 0x69) [bin].
+    /// FUN_004e14a0 [bin]
     pub const EAT: u16 = 0x21;
-    /// Imitate a beggar (item 18, `FUN_004e09d0`, element 0x61) [bin].
+    /// FUN_004e09d0 [bin]
     pub const BEGGAR: u16 = 0x22;
-    /// Take up a body (`FUN_00483500`, element 0x65) [bin]; also shown for putting it down **[inf]**.
+    /// FUN_00483500 [bin] [inf]
     pub const CARRY: u16 = 0x27;
-    /// Apple (item 11, `FUN_004df7b0`, element 0x58) [bin].
+    /// FUN_004df7b0 [bin]
     pub const APPLE: u16 = 0x25;
-    /// Pick a pocket **[inf]**.
+    /// [inf]
     pub const PICKPOCKET: u16 = 0x26;
-    /// Loot a body (`0x48c065`, element 0x55) [bin].
+    /// 0x48c065 [bin]
     pub const SEARCH: u16 = 0x33;
-    /// Whistle (item 20, `FUN_004e1630`, element 0x75) [bin].
+    /// FUN_004e1630 [bin]
     pub const WHISTLE: u16 = 0x2c;
-    /// Heal (item 16, `FUN_004df550`, element 0x57) [bin].
+    /// FUN_004df550 [bin]
     pub const HEAL: u16 = 0x2d;
-    /// Click on an NPC: simple type 3 (`0x4ccad0`) [bin].
+    /// 0x4ccad0 [bin]
     pub const CLICK_NPC: u16 = 0x31;
-    /// Wake a teammate (`FUN_00483500`, element 0x4b) [bin].
+    /// FUN_00483500 [bin]
     pub const REVIVE: u16 = 0x28;
-    /// Leg-up (item 10, `FUN_004e0d80`, element 0x5d) [bin]; climbing onto the hands **[inf]**.
+    /// FUN_004e0d80 [bin] [inf]
     pub const LEG_UP: u16 = 0x34;
-    /// Click on a PC: simple type 3 (`0x4ccad0`) [bin].
+    /// 0x4ccad0 [bin]
     pub const CLICK_PC: u16 = 0x35;
 }
 
@@ -269,50 +217,40 @@ fn order_icon(order: Order) -> u16 {
     }
 }
 
-/// Where a QuickAction marker sits (`FUN_005c3fc0` case 3) [bin].
+/// FUN_005c3fc0 [bin]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MarkerAnchor {
-    /// Map point (feet coordinates): the icon is centred on it.
     Point(f32, f32),
     /// Character sprite: the icon is centred horizontally, its bottom 50 px above his feet
     /// (`FUN_005fc3c0(w / 2, h + 50)`).
     Sprite(usize),
 }
 
-/// Bottom of an actor-anchored marker above the feet (`0x5c5960`: `h + 0x32`) [bin].
+/// 0x5c5960 [bin]
 pub const MARKER_ABOVE_FEET: f32 = 50.0;
-/// Shift of a marker's drop-shadow copy (titbit type 0x11, `FUN_005fc3c0(3.0, 0)`) [bin].
+/// FUN_005fc3c0 [bin]
 pub const MARKER_SHADOW_DX: f32 = 3.0;
-/// Blink of a marker shown by hover (msg 0xa): drawn while the titbit manager counter `+0xa4` is
-/// ≥ 5 [bin]; the counter's period (10 draws) is **[inf]**.
+/// [bin] [inf]
 pub const MARKER_BLINK_PERIOD: u64 = 10;
 
-/// One QuickAction marker to draw on the map.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QuickMarker {
     pub hero: usize,
     pub slot: usize,
-    /// [eng] Position in the active queue, distinct from the three stored plans.
+    /// [eng]
     pub sequence: Option<usize>,
-    /// `PICC 0x10` frame.
     pub icon: u16,
     pub anchor: MarkerAnchor,
-    /// Cross-layer destination: a drop-shadow copy is drawn too (type 0x11).
     pub shadow: bool,
 }
 
-/// Per-hero QuickAction slots, plan mode and the queues of launched sequences.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct QuickActions {
     slots: BTreeMap<usize, [Vec<QuickCommand>; QUICK_SLOTS]>,
     /// Slot being planned (`HUD +0x355c` while `+0x59` is set).
     planning: Option<usize>,
-    /// Heroes whose planned slot already received an order in this plan session (the first one
-    /// replaces the slot's previous content, the next ones are appended).
     fresh: BTreeSet<usize>,
-    /// Launched sequences, one queue per hero; the heroes run in parallel.
     playback: BTreeMap<usize, VecDeque<QuickCommand>>,
-    /// Heroes that were given the head of their queue and are still carrying it out.
     issued: BTreeSet<usize>,
     /// Time (ms) of a "Start QuickActions" tap waiting for a possible second tap.
     pending_tap: Option<u64>,
@@ -332,43 +270,36 @@ impl PartialEq for Transient {
 }
 
 impl QuickActions {
-    /// Slot currently being planned.
     pub fn planning(&self) -> Option<usize> {
         self.planning
     }
 
-    /// Whether hero `h` has something in slot `slot` (`FUN_004d2300`).
+    /// FUN_004d2300
     pub fn has(&self, h: usize, slot: usize) -> bool {
         self.slots.get(&h).is_some_and(|s| s.get(slot).is_some_and(|c| !c.is_empty()))
     }
 
-    /// The three slots of hero `h`, filled or not.
     pub fn filled(&self, h: usize) -> [bool; QUICK_SLOTS] {
         std::array::from_fn(|i| self.has(h, i))
     }
 
-    /// Icon of each of hero `h`'s three slots (`None` = empty): the sub-type of the slot's marker,
-    /// read back by the portrait slot button (`0x5c7fb0(+0x538[slot])`) [bin]. A slot holding
-    /// several engine commands shows its last one's **[eng]**.
+    /// 0x5c7fb0 [bin] [eng]
     pub fn icons(&self, h: usize, is_hero: impl Fn(usize) -> bool) -> [Option<u16>; QUICK_SLOTS] {
         std::array::from_fn(|s| {
             self.slots.get(&h).and_then(|sl| sl[s].last()).map(|c| c.icon(&is_hero))
         })
     }
 
-    /// End plan mode once a planned click has stored its orders (HUD msg 6, posted by every
-    /// plan-mode order handler right after the slot setter) [bin]. Called once per frame, after
-    /// the input of the frame was handled, so a click that plans an order for several selected
-    /// heroes (moves, crouch / get up) fills all their slots first.
+    /// Called once per frame, after the input of the frame was handled, so a click that plans an order for
+    /// several selected heroes (moves, crouch / get up) fills all their slots first.
+    /// [bin]
     pub fn settle(&mut self) {
         if std::mem::take(&mut self.clicked.0) {
             self.end_plan();
         }
     }
 
-    /// Markers to draw this frame (`FUN_005c3fc0` case 3) [bin]: every slot of the selected heroes,
-    /// plus, blinking, the slot hovered on the HUD (msg 0xa: `hover = (Some(hero), slot)` for a
-    /// portrait slot button, `(None, 0)` for the horn = slot 0 of every hero).
+    /// FUN_005c3fc0 [bin]
     pub fn markers(&self, scene: &Scene, selected: &[usize], hover: Option<(Option<usize>, usize)>, tick: u64) -> Vec<QuickMarker> {
         let blink_on = tick % MARKER_BLINK_PERIOD >= MARKER_BLINK_PERIOD / 2;
         let is_hero = |i: usize| scene.actions.heroes.contains_key(&i);
@@ -397,7 +328,7 @@ impl QuickActions {
         out
     }
 
-    /// Any hero has a first QuickAction: the horn is shown (`0x5140e3..0x51412e`) [bin].
+    /// 0x5140e3..0x51412e [bin]
     pub fn any_first(&self) -> bool {
         self.slots.keys().any(|&h| self.has(h, 0))
     }
@@ -406,8 +337,7 @@ impl QuickActions {
         self.playback.values().any(|q| !q.is_empty()) || !self.issued.is_empty()
     }
 
-    /// "Save QuickAction" key (`FUN_00513ff0`): enter plan mode on the first slot no selected hero
-    /// uses, or move on to the next slot when already planning. Returns the planned slot.
+    /// FUN_00513ff0
     pub fn plan_key(&mut self, selected: &[usize]) -> usize {
         let slot = match self.planning {
             Some(s) => (s + 1) % QUICK_SLOTS,
@@ -419,20 +349,17 @@ impl QuickActions {
         slot
     }
 
-    /// Plan slot `slot` (a portrait slot button clicked while planning, msg 9).
     pub fn plan_slot(&mut self, slot: usize) {
         self.planning = Some(slot.min(QUICK_SLOTS - 1));
         self.fresh.clear();
     }
 
-    /// Leave plan mode (msg 6).
     pub fn end_plan(&mut self) {
         self.planning = None;
         self.fresh.clear();
     }
 
     /// While planning, store `command` in its hero's planned slot instead of carrying it out.
-    /// Returns false when not planning (the caller then executes the order normally).
     pub fn plan(&mut self, command: QuickCommand) -> bool {
         let Some(slot) = self.planning else { return false };
         let h = command.hero();
@@ -447,9 +374,8 @@ impl QuickActions {
         true
     }
 
-    /// Launch slot `slot` of hero `h` (`FUN_004904c0`): every order is checked with `valid` first;
-    /// if one can no longer be done the slot is kept and false is returned (msg 2). Otherwise the
-    /// sequence replaces the hero's running QuickAction queue and the slot is emptied. Ends plan mode.
+    /// On successful validation the sequence replaces the hero's running QuickAction queue and the slot is emptied.
+    /// FUN_004904c0
     pub fn launch(&mut self, h: usize, slot: usize, mut valid: impl FnMut(&QuickCommand) -> bool) -> bool {
         self.end_plan();
         if !self.has(h, slot) {
@@ -473,7 +399,6 @@ impl QuickActions {
         heroes.into_iter().filter(|&h| self.launch(h, slot, &mut valid)).count()
     }
 
-    /// Clear slot `slot` of hero `h`, or of every hero when `h` is `None` (msg 3). Ends plan mode.
     pub fn clear_slot(&mut self, h: Option<usize>, slot: usize) {
         self.end_plan();
         for (_, s) in self.slots.iter_mut().filter(|(k, _)| h.is_none_or(|h| **k == h)) {
@@ -483,7 +408,6 @@ impl QuickActions {
         }
     }
 
-    /// Clear the three slots of hero `h`, or of every hero (msg 4). Ends plan mode.
     pub fn clear_all(&mut self, h: Option<usize>) {
         self.end_plan();
         match h {
@@ -494,16 +418,13 @@ impl QuickActions {
         }
     }
 
-    /// A clover save empties the hero's three slots (`0x49facc..0x49fb2a`: msg 3 for slots 0..=2) and
-    /// stops what he was carrying out.
+    /// 0x49facc..0x49fb2a
     pub fn forget_hero(&mut self, h: usize) {
         self.slots.remove(&h);
         self.playback.remove(&h);
         self.issued.remove(&h);
     }
 
-    /// "Start QuickActions" tap at `now_ms`. A second tap within [`DOUBLE_TAP_MS`] returns true:
-    /// launch every hero's first QuickAction now. A single tap is resolved by [`Self::take_single_tap`].
     pub fn start_tap(&mut self, now_ms: u64) -> bool {
         match self.pending_tap.take() {
             Some(t) if now_ms <= t + DOUBLE_TAP_MS => true,
@@ -514,7 +435,6 @@ impl QuickActions {
         }
     }
 
-    /// The double-tap window of a single tap has run out: launch the lead hero's first QuickAction.
     pub fn take_single_tap(&mut self, now_ms: u64) -> bool {
         if self.pending_tap.is_some_and(|t| now_ms > t + DOUBLE_TAP_MS) {
             self.pending_tap = None;
@@ -523,10 +443,6 @@ impl QuickActions {
         false
     }
 
-    /// Next commands to carry out: the head of each hero's queue once he has finished the previous one.
-    /// A hero still sitting down / getting up out of a disguise, kneeling for a listen or going in or
-    /// out of a leg-up ([`Scene::hero_transitioning`]) has not finished: those anims hold a deferred
-    /// walk with no steps and no path.
     pub fn next(&mut self, scene: &Scene) -> Vec<QuickCommand> {
         self.next_when(|hero| {
             scene.actions.heroes.get(&hero).is_some_and(|h| h.busy())
@@ -535,8 +451,8 @@ impl QuickActions {
         })
     }
 
-    /// [eng] Wait for any current order, including a directly issued one.
     /// A double right-click upgrades the last queued walk/door to run instead of duplicating it.
+    /// [eng]
     pub fn append(&mut self, command: QuickCommand) {
         let h = command.hero();
         self.issued.insert(h);
@@ -586,17 +502,13 @@ impl QuickActions {
         out
     }
 
-    /// Stop hero `h`'s running QuickAction: one of its orders failed, or the player gave him a
-    /// direct order (the sequence sits in the PC's own order queue, `FUN_004904c0` → `0x58a3d0`,
-    /// which a new order replaces **[inf]**).
+    /// FUN_004904c0 0x58a3d0 [inf]
     pub fn abort(&mut self, h: usize) {
         self.playback.remove(&h);
         self.issued.remove(&h);
     }
 
-    /// Mission save (v13): the three slots of every hero (the original saves them with the PC,
-    /// `0x493da0`), plan mode, and the launched sequences still being carried out. The
-    /// "Start QuickActions" double-tap window is wall-clock UI state and is not saved.
+    /// 0x493da0
     pub(crate) fn serialize_state(&self, w: &mut BinWriter) {
         let slots: Vec<(&usize, &[Vec<QuickCommand>; QUICK_SLOTS])> = self.slots.iter().collect();
         w.vec(&slots, |w, (h, s)| {
@@ -780,12 +692,11 @@ mod tests {
         assert!(q.plan(mv(1, 2.0)));
         assert!(q.plan(mv(2, 3.0)));
         assert_eq!(q.filled(1), [true, false, false]);
-        // Next press: the next slot (msg 9), a fresh plan.
         assert_eq!(q.plan_key(&[1, 2]), 1);
         assert!(q.plan(mv(1, 4.0)));
         assert_eq!(q.filled(1), [true, true, false]);
         q.end_plan();
-        // Entering plan mode again picks the first slot no selected hero uses (`FUN_00514470`).
+        // FUN_00514470
         assert_eq!(q.plan_key(&[1]), 2);
         q.end_plan();
         assert_eq!(q.plan_key(&[2]), 1);
@@ -905,7 +816,6 @@ mod tests {
         assert_eq!(q.plan_key(&[1, 2]), 0);
         q.settle();
         assert_eq!(q.planning(), Some(0), "nothing planned yet: plan mode stays");
-        // One click: a group move stores an order for both heroes, then msg 6.
         q.plan(mv(1, 1.0));
         q.plan(mv(2, 1.0));
         q.settle();

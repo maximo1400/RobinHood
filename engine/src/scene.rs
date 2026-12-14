@@ -17,35 +17,23 @@ use std::rc::Rc;
 
 /// Length of one game/animation tick in seconds: 40 ms (Game.exe frame limiter, see `anim`).
 pub const TICK_SECONDS: f64 = anim::TICK_MS as f64 / 1000.0;
-/// Extra map-space margin around a rendered sprite, to make its visible bounds forgiving to click.
 pub const PICK_TOLERANCE: f32 = 5.0;
 
-/// Smallest on-screen pick radius of a character when zoomed out **[eng]**: within this many
-/// window pixels of its body line (feet → head) a character is picked even off its pixels.
+/// [eng]
 pub const PICK_CHARACTER_PX: f32 = 24.0;
-/// Smallest on-screen pick radius of a scroll, bonus, interactive target or door **[eng]**
-/// (around the centre of its drawn frame / outline).
+/// [eng]
 pub const PICK_ITEM_PX: f32 = 20.0;
-/// At this zoom and above, picks are exactly the drawn sprites (no slack; playtest: hitboxes
-/// must match the sprites).
 pub const PICK_EXACT_ZOOM: f32 = 1.0;
-/// At this zoom and below, the full minimum pick radii apply; in between they grow linearly.
 pub const PICK_FULL_SLACK_ZOOM: f32 = 0.75;
 
-/// Zoom-dependent extra pick reach for clicks and the context cursor **[eng]**
-/// ([`Scene::set_pick_zoom`], `game::near_pick`): far zoom shrinks sprites to a few pixels, so
-/// small things get a minimum on-screen pick size. Map-space radii; zero = exact picks only.
+/// [eng]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PickSlack {
-    /// Radius around a character's body line.
     pub character: f32,
-    /// Radius around the centre of an item / object.
     pub item: f32,
 }
 
 impl PickSlack {
-    /// Slack for camera `zoom`: none at [`PICK_EXACT_ZOOM`] and above, the full
-    /// [`PICK_CHARACTER_PX`] / [`PICK_ITEM_PX`] on screen from [`PICK_FULL_SLACK_ZOOM`] down.
     pub fn for_zoom(zoom: f32) -> PickSlack {
         let z = zoom.max(0.05);
         let ramp = ((PICK_EXACT_ZOOM - z) / (PICK_EXACT_ZOOM - PICK_FULL_SLACK_ZOOM)).clamp(0.0, 1.0);
@@ -72,26 +60,17 @@ pub fn sprite_centre_distance(sprite: &Sprite, frame_sizes: &[(u16, u16)], p: (f
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpriteKind {
-    /// FLIM element: frame top-left = element pos + frame offset (anchor not applied).
     Element,
-    /// TUPO/POUF background patch, placed like an element.
     Patch,
-    /// Character: the object's anchor (feet, usually 150,150 on a 300×300 canvas) sits at pos.
     Hero,
-    /// Other character actor (TOTO PC, OILE civilian, BORG soldier), placed like a hero.
     Actor,
-    /// BOOM target/prop: anchored like a character (pos - anchor), whether its .rhs is in Characters/ or
-    /// Animations/<mode>/ (`chariot05` wreck, drawbridge mechanisms) **[obs, visual]**.
+    /// [obs, visual]
     Target,
-    /// SKRO scroll (`Characters/BONUS_parchment.rhs`), anchored like a character.
     Scroll,
-    /// ZORG bonus pickup (`Characters/BONUS_*.rhs` or `RELIC_*.rhs`).
     Bonus,
-    /// TING mobile cart (`Animations/<mode>/chariot*.rhs`), placed relative to cart position.
     Cart,
 }
 
-/// One placed, animated sprite.
 #[derive(Clone)]
 pub struct Sprite {
     pub kind: SpriteKind,
@@ -99,28 +78,17 @@ pub struct Sprite {
     pub rhs: Rc<Rhs>,
     pub object: usize,
     pub group: usize,
-    /// Map position from the level/mission data.
     pub pos: (i32, i32),
-    /// Map position of the object canvas origin (pos, or pos − anchor for characters).
     pub origin: (i32, i32),
-    /// Depth-sort key (map y of the sprite's ground line); smaller is drawn first.
     pub sort_y: i32,
-    /// Animation id the sprite plays (`group` is its facing-`dir` group).
     pub anim: u16,
-    /// Patrol movement along a mission path (characters only).
     pub walk: Option<Rc<Walk>>,
-    /// Not drawn (script: deactivated, removed or invisible).
     pub hidden: bool,
-    /// Tick at which the current animation started (script-set animations; 0 = map clock).
     pub anim_start: u64,
-    /// Hold the last frame once the animation has played (script `PlayAnimFreeze`).
     pub anim_hold: bool,
-    /// Player-ordered movement (heroes only; see `orders`). While it moves it drives position,
-    /// facing and frame; when idle the sprite fields above are kept in sync with it.
     pub motion: Option<Box<Mover>>,
 }
 
-/// A character walking a mission path in the walk animation.
 pub struct Walk {
     pub route: Route,
     pub stride: Stride,
@@ -137,7 +105,6 @@ pub struct WalkState {
     pub group: usize,
 }
 
-/// A bank frame placed on the map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placement {
     pub bank_frame: u32,
@@ -229,24 +196,14 @@ impl Sprite {
         }
     }
 
-    /// Head point on the map (screen-space y, i.e. world y − z) at `tick` (`FUN_00478e50` →
-    /// `FUN_00478c20`) [bin]. The game's head point is the 3-D feet `(x, y, z)` raised by the
-    /// posture (`sprite+0x8c`): standing `z + 45` (`z + 60` instead for a rider, vfunc `+0xf4`, `rider`),
-    /// crouched (8/10/0x14/0x16) `z + 25`, posture 0x10 `z + 85`. Lying (3/0x11/0x12) it is the
-    /// canvas origin `sprite+0x1c` plus the current `.rhs` group `point` (in-memory group `+8`,
-    /// `FUN_005bdd30`; read by `FUN_005bfef0`) with `z + 5` added to both y and z, so on screen it
-    /// is exactly canvas origin + point: the head lies 24 px (x) / 11 px (y) from the feet, opposite
-    /// the facing (e.g. `Guard A00` anim 48) [bin + data]. Groups whose point is `(0,0)` (no
-    /// point authored) fall back to the feet − 5 [inf].
+    /// FUN_00478e50 FUN_00478c20 [bin] FUN_005bdd30 FUN_005bfef0 [bin + data] [inf]
     pub fn head_point_at(&self, tick: u64, lying: bool, crouched: bool, rider: bool) -> Option<(f32, f32)> {
         let (o, g) = self.canvas_at(tick)?;
         let a = self.object().anchor;
         let feet = ((o.0 + a.0 as i32) as f32, (o.1 + a.1 as i32) as f32);
         if lying {
             let authored = |g: &RhsGroup| g.point != (0, 0) && g.point != a;
-            // The engine holds the fall anim (44, whose last frame is the anim-48 pose) where the
-            // game has moved on to 48 (`FUN_0047ac60` titbit gate: action 0x30 / 0x6c / 0x73); only
-            // those lying groups carry a head point, so take the one with the same facing [inf].
+            // FUN_0047ac60 [inf]
             let lying_group = || {
                 let obj = self.object();
                 let gi = obj.groups.iter().position(|x| std::ptr::eq(x, g))?;
@@ -270,16 +227,15 @@ impl Sprite {
     }
 }
 
-/// Head heights above the feet (`FUN_00478c20`, `0x478c20`) [bin].
+/// FUN_00478c20 0x478c20 [bin]
 pub const HEAD_Z_STANDING: f32 = 45.0;
 /// Standing head height of a rider (`vfunc +0xf4` true, `0x478c20` tail: `z + 60` instead of 45) [bin].
 pub const HEAD_Z_RIDER: f32 = 60.0;
 pub const HEAD_Z_CROUCHED: f32 = 25.0;
 pub const HEAD_Z_LYING: f32 = 5.0;
-/// Lying anims whose groups carry the head `point` (0x30 lying on the back, 0x6c) [data].
+/// [data]
 const LYING_HEAD_ANIMS: [u16; 2] = [48, 0x6c];
 
-/// Whether map point `p` lies inside the frame rectangle used by the renderer, with a forgiving margin.
 pub fn sprite_contains_point(
     sprite: &Sprite,
     frame_sizes: &[(u16, u16)],
@@ -299,8 +255,6 @@ pub fn sprite_contains_point(
         && p.1 <= placement.y as f32 + h as f32 + tolerance
 }
 
-/// Pickups own their drawn pixels (including the scroll's shaded base). Only
-/// the zoomed-out proximity pass in `near_pick` should reach outside the frame.
 pub(crate) fn pickup_hit(
     sprite: &Sprite,
     frame_sizes: &[(u16, u16)],
@@ -319,8 +273,8 @@ pub(crate) fn pickup_hit(
     })
 }
 
-/// The shared sprite bank and every frame's `(width, height)`. Without a bank (missing or unmappable
-/// `.bks`), the sizes still come from the `.dic` index so frame-rectangle picking keeps working.
+/// Without a bank (missing or unmappable `.bks`), the sizes still come from the `.dic` index so frame-rectangle
+/// picking keeps working.
 fn open_sprite_frames(
     gd: &GameData,
     warnings: &mut Vec<String>,
@@ -343,12 +297,8 @@ fn open_sprite_frames(
     }
 }
 
-/// A reachable jump / climb landing: `(walk area, landing point, upwards)`.
 pub type Crossing = (usize, (f32, f32), bool);
 
-/// Depth-sort key for a map element: background ground animations (`flags[2] == 0, z == 0`, empty
-/// baseline polygon — e.g. river/water animations) sort behind all characters; otherwise its
-/// baseline polygon if present, else its anchor, else its bottom.
 fn element_sort_y(e: &Element, obj: &RhsObject) -> i32 {
     if e.poly.is_empty() && e.flags[2] == 0 && e.z == 0 {
         i32::MIN + 1
@@ -367,58 +317,34 @@ pub struct Scene {
     pub level: Level,
     pub backdrop: Image565,
     pub backdrop_path: PathBuf,
-    /// Dimensions from `robinhood.dic`, used to hit-test the exact frame rectangle drawn by SDL.
     pub frame_sizes: Vec<(u16, u16)>,
-    /// Sprite bank pixels for the pixel-exact cursor pick (`FUN_005b9e30`); `None` if the bank
-    /// could not be opened (the pick then falls back to a body box).
+    /// FUN_005b9e30
     pub bank: Option<Rc<crate::formats::bank::SpriteBank>>,
     pub sprites: Vec<Sprite>,
-    /// Decoded BOYZ actors (empty if profile.cpf could not be read).
     pub actors: Vec<Actor>,
-    /// Non-fatal problems (missing .rhs files/objects).
     pub warnings: Vec<String>,
-    /// Walk areas, pathfinder graph, doors and lifts (`None` if the graph could not be built).
     pub nav: Option<NavMesh>,
-    /// Guard and civilian AI (`crate::ai`): drives the NPC movers, see `Ai::step`.
     pub ai: crate::ai::Ai,
-    /// Hero actions, NPC health / knocked-out / dead states, arrows (`crate::actions`).
     pub actions: crate::actions::Actions,
-    /// Interactive world objects (`crate::world`: scrolls, carts, bushes, patches).
     pub world: crate::world::WorldObjects,
-    /// Active script repulsive points `(pos, radius, strength, kind)` (`#224`/`#227`).
     pub repulsive_points: Vec<((f32, f32), f32, f32, i32)>,
-    /// Grey silhouette sprite set (`DATA/Characters/Blip00.rhs`, object `"Blip 00"`) drawn for
-    /// blipped NPCs in city missions (`FUN_005bd050` / `FUN_005b5de0` when `sprite+0x194 != 0`) [obs].
+    /// FUN_005bd050 FUN_005b5de0 [obs]
     pub blip_rhs: Option<Rc<Rhs>>,
     blip_table: Option<AnimTable>,
-    /// Per-sprite blipped state (`actor+8` / `sprite+0x194`), parallel to [`Self::sprites`].
-    /// Starts `true` on city-level (`!level.forest`) non-ally soldiers and civilians [obs].
+    /// [obs]
     blipped: Vec<bool>,
-    /// Per-sprite index into [`Self::actors`], parallel to [`Self::sprites`].
     sprite_actor: Vec<Option<usize>>,
-    /// Per-sprite ambient animation class, parallel to [`Self::sprites`]: `Some(true)` for a FLIM
-    /// element from a `*fx.rhs` file (Options "Effect animations", `TEXT [49]`), `Some(false)` for
-    /// other FLIM elements ("Background animations", `[50]`), `None` for everything else. The split
-    /// by file name is **[inf]**: the original's consumer of the `RHGraphicConfig` toggles is not
-    /// decoded.
+    /// [inf]
     ambient_fx: Vec<Option<bool>>,
-    /// Options "Background animations" (`MenuSettings::background_animations`): when off, map-clock
-    /// background element loops hold their first frame **[inf]**.
+    /// [inf]
     pub background_animations: bool,
-    /// Options "Effect animations" (`MenuSettings::effect_animations`): when off, map-clock `*fx`
-    /// element loops hold their first frame **[inf]**.
+    /// [inf]
     pub effect_animations: bool,
-    /// UI pick slack for the current camera zoom **[eng]** ([`Self::set_pick_zoom`]); not saved.
+    /// [eng]
     pub pick_slack: PickSlack,
-    /// Sprites the script hides (removed, in a scripted building, carried, taken): refreshed by
-    /// `ScriptRuntime::apply`, not saved. Tells them from heroes inside a building.
     pub script_absent: std::collections::BTreeSet<usize>,
-    /// Campaign band money (`Campaign::money`, campaign value 1) carried into the mission when
-    /// running inside a campaign, or `None` in standalone missions. Beggars test [`Self::band_money`].
     pub campaign_money: Option<i32>,
-    /// `TIMELESS` cheat **[eng]** (`ui::console`): time stops for everyone but the heroes. While
-    /// set, [`Self::step`] skips the NPC AI, leaves non-hero movers where they are and postpones
-    /// knocked-out recovery. Not saved (a loaded mission starts with time running).
+    /// [eng]
     pub timeless: bool,
 }
 
@@ -427,8 +353,6 @@ impl Scene {
         Scene::load_with_team(gd, mission_name, None)
     }
 
-    /// Load a mission whose free SCOT start points (`last = 0`) take `team` (`.rhs` stems, the team
-    /// chosen in the campaign, see `campaign::assign_team`); `None` = the viewer's default team.
     pub fn load_with_team(
         gd: &GameData,
         mission_name: &str,
@@ -536,7 +460,6 @@ impl Scene {
                 Vec::new()
             }
         };
-        // SCOT start points: the `last` byte fixes a hero, the rest get a default team (see anim::assign_heroes).
         let lasts = gd
             .read(&["DATA", "Levels", &format!("{stem}.rhm")])
             .and_then(|d| anim::scot_last_bytes(&d))
@@ -593,10 +516,7 @@ impl Scene {
             let Some(stem) = a.rhs.as_deref() else {
                 continue;
             };
-            // TOTO actors are `RHPC` player characters (factory `0x4a0f10`): `FUN_004d8460` files
-            // every element of type `& 0xf == 0xc` — SCOT heroes and TOTO PCs alike — into the
-            // level PC list `+0x4940` [bin]. They are heroes the player controls once present
-            // (e.g. S01's Stutely and merry men, untied → `Activate` + `AddPCToGang`), not NPCs.
+            // 0x4a0f10 FUN_004d8460 [bin]
             if a.kind == ActorKind::Pc {
                 let label = format!("{stem} ({})", a.class_code.as_deref().unwrap_or("toto"));
                 let req = CharReq {
@@ -646,7 +566,6 @@ impl Scene {
                 continue;
             }
             let object = a.object.as_deref().unwrap_or("");
-            // Targets: Characters/ first, then Animations/<mode>/; both anchored at pos - anchor.
             let rhs = match loader.character_rhs(stem) {
                 Some(r) if r.object(object).is_some() => r,
                 _ => match loader.map_rhs(stem) {
@@ -667,9 +586,6 @@ impl Scene {
             else {
                 continue;
             };
-            // Map-file targets are anchored too: the Emb wreck `chariot05` (anchor 400,300) lands
-            // on the road next to its ZORG gold only at pos - anchor, as the TING cart element
-            // offset (= -anchor) does; element anchoring put it off the map's south edge.
             let origin = (pos.0 - obj.anchor.0 as i32, pos.1 - obj.anchor.1 as i32);
             let sort_y = a.poly.iter().map(|p| p.1 as i32).min().unwrap_or(pos.1);
             sprites.push(Sprite {
@@ -703,7 +619,6 @@ impl Scene {
         blipped.resize(sprites.len(), false);
         sprite_actor.resize(sprites.len(), None);
         ambient_fx.resize(sprites.len(), None);
-        // Stable sort: equal keys keep data order, preserving parallel blip/actor tables.
         let mut order: Vec<usize> = (0..sprites.len()).collect();
         order.sort_by_key(|&i| sprites[i].sort_y);
         let mut opt_sprites: Vec<Option<Sprite>> = sprites.into_iter().map(Some).collect();
@@ -741,7 +656,6 @@ impl Scene {
             campaign_money: None,
             timeless: false,
         };
-        // NPCs get movers and RAIL patrols (`crate::ai`).
         let rhm = gd
             .read(&["DATA", "Levels", &format!("{stem}.rhm")])
             .unwrap_or_default();
@@ -750,12 +664,10 @@ impl Scene {
         scene.world.scrolls.approach = scene.scroll_approaches();
         scene.world.beggars =
             crate::world::BeggarSystem::from_actors(&scene.actors, &scene.sprite_actor);
-        // Combat stats, hero slots and the arrow sprite pool (`crate::actions`).
         crate::actions::attach(&mut scene, gd);
         Ok(scene)
     }
 
-    /// Indices of the player characters that take orders.
     pub fn heroes(&self) -> Vec<usize> {
         (0..self.sprites.len())
             .filter(|&i| {
@@ -772,35 +684,26 @@ impl Scene {
         self.sprites.get(i).and_then(|s| s.motion.as_deref()).is_some_and(|m| m.climb.inside) && !self.script_absent.contains(&i)
     }
 
-    /// Hero `i` can be commanded: visible, or inside a building. In Game.exe a PC in a house stays in
-    /// the PC list (only its area changes), so it keeps its portrait and its selection.
     pub fn hero_in_play(&self, i: usize) -> bool {
         self.sprites.get(i).is_some_and(|s| !s.hidden) || self.inside_building(i)
     }
 
-    /// Whether sprite `i` is a TOTO (`RHPC` level element) player character rather than a SCOT
-    /// start hero. The RHPC factory (`0x4a0f10`) gives a TOTO PC its own member object (a fresh
-    /// one, or for a unique profile `+0x35` the campaign's registered one, `0x455ce0`); it never
-    /// takes a deployed band member's state, and joins the gang only through `AddPCToGang`
-    /// (`0x57afe0` → `0x4522e0`) **[bin]**.
+    /// Whether sprite `i` is a TOTO (`RHPC` level element) player character rather than a SCOT start hero.
+    /// 0x4a0f10 0x455ce0 0x57afe0 0x4522e0 [bin]
     pub fn is_toto_pc(&self, i: usize) -> bool {
         self.actor_of_sprite(i).is_some_and(|a| a.kind == ActorKind::Pc)
     }
 
-    /// The SCOT start heroes in play ([`Self::hero_in_play`]): the deployed band members, the only heroes the campaign's
-    /// band↔hero pairing applies to (review R36 H1).
     pub fn campaign_heroes(&self) -> Vec<usize> {
         self.heroes().into_iter().filter(|&h| !self.is_toto_pc(h)).collect()
     }
 
-    /// Hero selected when the mission starts: the first visible SCOT start hero, else the first
-    /// visible hero **[eng]** (review R36 M1).
+    /// [eng]
     pub fn start_hero(&self) -> Option<usize> {
         let heroes = self.heroes();
         heroes.iter().copied().find(|&h| !self.is_toto_pc(h)).or(heroes.first().copied())
     }
 
-    /// Front-most hero or NPC whose rendered frame covers `p` (the same ordering as `placements`).
     pub(crate) fn character_at(&self, p: (f32, f32), tick: u64) -> Option<usize> {
         self.actions
             .heroes
@@ -826,12 +729,10 @@ impl Scene {
         self.actions.heroes.contains_key(&i).then_some(i)
     }
 
-    /// Whose door locks character `i` is held to ([`door_user`]).
     pub fn door_user_of(&self, i: usize) -> crate::nav::DoorUser {
         door_user(&self.actions, &self.ai, i)
     }
 
-    /// Movement capabilities of character `i`: PCs by their skills, everyone else doors/stairs/ladders.
     fn caps_of(&self, i: usize) -> crate::nav::Caps {
         self.actions
             .heroes
@@ -840,9 +741,8 @@ impl Scene {
             .map_or(crate::nav::Caps::ALL, |st| crate::nav::Caps::from_skills(&st.skills))
     }
 
-    /// Jump or climb landing near map point `p` that hero `h` can reach through a PPPP jump or a ladder /
-    /// climbing wall: `(area, landing point, upwards)`. Used for the jump-arrow cursor and right-click jumps,
-    /// since a plain click resolves onto the hero's own layer.
+    /// Used for the jump-arrow cursor and right-click jumps, since a plain click resolves onto the hero's own
+    /// layer.
     pub fn crossing_at(&self, h: usize, p: (f32, f32)) -> Option<Crossing> {
         const RADIUS: f32 = 40.0;
         let nav = self.nav.as_ref()?;
@@ -873,14 +773,7 @@ impl Scene {
         best.map(|b| b.1)
     }
 
-    /// Door or gate link under map point `p`: a `FARM` door whose outline polygon (the drawn door
-    /// frame rising from its threshold) contains `p`. The FARM loader `FUN_0051b2a0` keeps a door's
-    /// trigger sector (`door+0xac`) only when that polygon has points (`FUN_00610f30` = point
-    /// count); the 120 polygon-less kind-0 doors are invisible connectors (bridges, open passages,
-    /// NPC-only shortcuts) and show no door or padlock cursor **[obs data; cursor hit test inf]**.
-    /// A door whose trigger sector was switched off by `SetDoorActivation` (#191) is not hot either:
-    /// the sector query `FUN_004e89d0` behind the mouse pick `FUN_004debf0` skips inactive sectors
-    /// **[obs]** (`Link::trigger_active`).
+    /// FUN_0051b2a0 FUN_00610f30 [obs data; cursor hit test inf] FUN_004e89d0 FUN_004debf0 [obs]
     pub fn door_at(&self, p: (f32, f32)) -> Option<usize> {
         self.door_hit(p).or_else(|| match crate::game::near_pick(self, p, self.actions.now) {
             Some(crate::game::NearPick::Door(l)) => Some(l),
@@ -888,7 +781,6 @@ impl Scene {
         })
     }
 
-    /// Door links whose trigger outline is hot (see [`Self::door_at`]): `(link, outline)`.
     pub(crate) fn hot_doors(&self) -> impl Iterator<Item = (usize, &[crate::formats::level::Point])> + '_ {
         let nav = self.nav.as_ref();
         self.level
@@ -906,7 +798,6 @@ impl Scene {
             })
     }
 
-    /// Door link whose outline contains `p` (no slack).
     pub(crate) fn door_hit(&self, p: (f32, f32)) -> Option<usize> {
         let nav = self.nav.as_ref()?;
         self.level
@@ -928,11 +819,7 @@ impl Scene {
             .map(|(i, _)| i)
     }
 
-    /// A PC-locked (`+0x8c`, #186) `FARM` door frame under map point `p` that has no nav link (its side A
-    /// lies off every walk area; single-door houses such as H01 gates 20 / 28 are linked to their
-    /// building's interior since round 41 and go through [`Self::door_at`]): its trigger sector is still
-    /// picked when active (`FUN_004e89d0` / `FUN_004debf0`), so the cursor shows the padlock
-    /// **[obs pick; padlock choice inf]**. Doors with a nav link are handled by [`Self::door_at`].
+    /// FUN_004e89d0 FUN_004debf0 [obs pick; padlock choice inf]
     pub fn locked_door_frame_at(&self, p: (f32, f32)) -> Option<usize> {
         let nav = self.nav.as_ref()?;
         let patches = &self.world.patches;
@@ -951,9 +838,8 @@ impl Scene {
             .map(|(di, _)| di)
     }
 
-    /// Send heroes `who` through door link `link` to its far side. Returns how many got a path.
-    /// Refused (0) for a door whose trigger sector is deactivated (`SetDoorActivation` #191): the
-    /// original never picks it, so the click-through-door order (`0x4cc6a0`) can't be issued **[obs]**.
+    /// Refused (0) for a door whose trigger sector is deactivated (`SetDoorActivation` #191): the original
+    /// never picks it, so the click-through-door order (`0x4cc6a0`) can't be issued **[obs]**.
     pub fn order_through_door(&mut self, who: &[usize], link: usize, run: bool) -> usize {
         let Some(l) = self.nav.as_ref().and_then(|n| n.links.get(link)).cloned() else {
             return 0;
@@ -966,10 +852,7 @@ impl Scene {
         };
         let near_a = (m.pos.0 - l.a.pos.0).hypot(m.pos.1 - l.a.pos.1) <= (m.pos.0 - l.b.pos.0).hypot(m.pos.1 - l.b.pos.1);
         let far = if m.area == Some(l.a.area) || (m.area != Some(l.b.area) && near_a) { l.b } else { l.a };
-        // A two-door building passage (e.g. Leicester's sacristy secret corridor in S02, gates 25
-        // and 26) clicked from outside takes the heroes straight through to the other exit instead
-        // of leaving them hidden inside the interior node **[eng]**. Single-door houses and
-        // multi-door halls still enter the interior as before.
+        // [eng]
         if l.kind == crate::nav::LinkKind::BuildingDoor
             && far.area == l.b.area
             && let Some(exit_link) = self.other_open_building_exit(link, l.b.area)
@@ -979,8 +862,6 @@ impl Scene {
         self.order_move_into(who, far.area, far.pos, run)
     }
 
-    /// When building interior `interior_area` has exactly one other open, active `BuildingDoor`
-    /// besides `enter_link` (and `enter_link` itself is open to PCs), return that exit link.
     fn other_open_building_exit(&self, enter_link: usize, interior_area: usize) -> Option<usize> {
         let nav = self.nav.as_ref()?;
         let open_pc = crate::nav::DoorUser::Pc { pick: false };
@@ -998,8 +879,6 @@ impl Scene {
         exits.next().is_none().then_some(first)
     }
 
-    /// Order heroes `who` through a two-door building passage (`enter_link` → interior → `exit_link`
-    /// → spread around `exit_link.a.pos`).
     fn order_through_passage(&mut self, who: &[usize], enter_link: usize, exit_link: usize, run: bool) -> usize {
         let Some((exit_area, exit_pos)) = self
             .nav
@@ -1012,22 +891,18 @@ impl Scene {
         self.move_group(who, exit_area, exit_pos, run, Some((enter_link, exit_link)))
     }
 
-    /// Order heroes `who` to walk (or run) to map point `target`. Returns how many got a path.
     pub fn order_move(&mut self, who: &[usize], target: (f32, f32), run: bool) -> usize {
         let Some(nav) = self.nav.as_ref() else {
             return 0;
         };
-        // `FUN_004debf0` → `FUN_004e9760` / `FUN_004e9920`: the clicked floor is the first layer,
-        // scanning top-down, with a sector under the point; the hero's own layer plays no part
-        // [bin]. A click on a Sherwood treehouse platform therefore targets the platform (the hero
-        // climbs up), not the ground under it.
+        // FUN_004debf0 FUN_004e9760 FUN_004e9920 [bin]
         let Some((ta, tp)) = nav.resolve(target, None, 32) else {
             return 0;
         };
         self.order_move_into(who, ta, tp, run)
     }
 
-    /// Dry run of a single-hero destination for formation and ranged previews [eng].
+    /// [eng]
     pub fn can_walk_to(&self, h: usize, area: usize, goal: (f32, f32)) -> bool {
         let Some(nav) = self.nav.as_ref() else { return false };
         let Some(m) = self.sprites[h].motion.as_deref() else { return false };
@@ -1037,7 +912,6 @@ impl Scene {
             && from.is_some_and(|a| nav.find_path_caps(a, start, area, goal, self.caps_of(h)).is_some())
     }
 
-    /// Order heroes `who` to point `tp` inside walk area `ta`.
     pub fn order_move_into(&mut self, who: &[usize], ta: usize, tp: (f32, f32), run: bool) -> usize {
         self.move_group(who, ta, tp, run, None)
     }
@@ -1046,7 +920,6 @@ impl Scene {
         &mut self, who: &[usize], ta: usize, tp: (f32, f32), run: bool, passage: Option<(usize, usize)>,
     ) -> usize {
         let (taken, rest) = self.legup_take_moves(who, ta, tp, run);
-        // Out of the beggar disguise (247) / up from a listen (253) first (`crate::actions::disguise`).
         let (taken2, rest) = self.disguise_take_moves(&rest, ta, tp, run);
         let taken = taken + taken2;
         let who = &rest[..];
@@ -1064,12 +937,9 @@ impl Scene {
             let Some(m) = s.motion.as_deref() else {
                 continue;
             };
-            // Mid-crossing the new path starts where the door / ladder / jump lands, not on the side
-            // being left (`Mover::plan_from`).
             let (start_area, start) = m.plan_from();
             let from_area = start_area.or_else(|| nav.resolve(start, Some(m.layer), 32).map(|r| r.0));
             let Some(fa) = from_area else { continue };
-            // PCs cross jumps / climbing walls only with the skill (`crate::nav::Caps`).
             let caps = self.caps_of(i);
             let path = match passage {
                 Some((enter, exit)) => nav.find_path_through_passage(fa, start, enter, exit, area, goal, caps),
@@ -1090,7 +960,6 @@ impl Scene {
                 sync_motion(s);
             }
         }
-        // The new order replaces a walk paused by a blow (`crate::actions`) or pending target/bonus walk.
         for i in moved {
             self.world.targets.cancel_pending(Some(i));
             if self.world.bonuses.pending.is_some_and(|(bh, _)| bh == i) {
@@ -1101,7 +970,6 @@ impl Scene {
         n + taken
     }
 
-    /// Stop heroes `who` where they stand.
     pub fn order_stop(&mut self, who: &[usize]) {
         for &i in who {
             if self.hero_down(i) {
@@ -1132,8 +1000,6 @@ impl Scene {
 
     /// Advance ordered movement by one 40 ms tick (`tick` = the clock after this step).
     pub fn step(&mut self, tick: u64) {
-        // NPC AI first: it sets the paths the movers below follow. `TIMELESS` stops it, holds
-        // every non-hero mover and keeps knocked-out NPCs down (their wake-up tick slides).
         if self.timeless {
             for n in self.actions.npcs.values_mut() {
                 if let crate::actions::NpcState::KnockedOut { until } = &mut n.state {
@@ -1150,7 +1016,7 @@ impl Scene {
             .collect();
         let down: Vec<bool> = (0..self.sprites.len()).map(|i| self.hero_down(i)).collect();
         let shield_walkers = self.shield_walkers();
-        // Carry walk 187 / leg-up walk 201 (`FUN_00468f40`, `crate::actions::legup`).
+        // FUN_00468f40
         let gaits = self.gait_overrides();
         let mut unlocked = Vec::new();
         for (i, s) in self.sprites.iter_mut().enumerate() {
@@ -1163,8 +1029,6 @@ impl Scene {
                 continue;
             }
             if down[i] {
-                // A knocked-out or dead hero lies where he fell: a door / ladder / jump in progress is
-                // dropped on the spot, and the KO / death anim (`crate::actions`) is left alone.
                 m.ticks = tick;
                 m.path.clear();
                 m.next = 0;
@@ -1191,7 +1055,7 @@ impl Scene {
                 }
             }
             match shield_walkers.get(&i) {
-                // Walking with the shield up (`crate::actions::shield`, case 305 of 0x496510).
+                // 0x496510
                 Some(&w) => crate::actions::shield::step_mover(m, obj, &table, w),
                 None => match gaits.get(&i).filter(|_| m.climb.pick.is_none()) {
                     Some(&a) => crate::actions::legup::step_gait(m, obj, &table, a),
@@ -1201,8 +1065,7 @@ impl Scene {
             unlocked.extend(m.climb.unlocked.take());
             sync_motion(s);
         }
-        // Picked locks: all four flags go, the door is open to everybody from now on (`FUN_00496510`
-        // case 0x2f: `+0x8c`, `+0x8e`, `+0x8d`, `+0x8f` = 0) [bin].
+        // FUN_00496510 [bin]
         for li in unlocked {
             if let Some(nav) = self.nav.as_mut()
                 && let Some(di) = nav.door_of_link(li)
@@ -1212,53 +1075,41 @@ impl Scene {
                 }
             }
         }
-        // Hero actions, arrows, knocked-out timers (`crate::actions`).
         self.step_actions(tick);
-        // Little John's leg-up (`crate::actions::legup`).
         self.step_legup(tick);
-        // Stuteley's beggar disguise and Marian's listen (`crate::actions::disguise`).
         self.step_disguise(tick);
-        // Hiding in a bush, orders 134–137 (`crate::actions::bush`).
         self.step_bush(tick);
         for (target_sprite, shooter_sprite) in self.drain_target_arrow_hits() {
             self.world
                 .targets
                 .on_arrow_hit_sprite(target_sprite, shooter_sprite);
         }
-        // World objects: scrolls/bonuses/targets pickup and mobile carts (`crate::world`).
         let mut world = std::mem::take(&mut self.world);
         world.step(tick, &mut self.sprites, self.nav.as_mut());
         self.world = world;
         self.apply_collected_bonuses();
     }
 
-    /// Nearest `BUSH` hiding spot at map point `p` (within `BUSH_RADIUS`), ignoring layer.
     pub fn bush_at(&self, p: (f32, f32)) -> Option<usize> {
         self.world.bushes.bush_at(p, None)
     }
 
-    /// Nearest `BUSH` hiding spot at map point `p` on `layer`.
     pub fn bush_at_layer(&self, p: (f32, f32), layer: u16) -> Option<usize> {
         self.world.bushes.bush_at(p, Some(layer))
     }
 
-    /// True when map point `p` lies inside a `BUSH` hiding spot (for AI stealth checks).
     pub fn is_in_bush(&self, p: (f32, f32), layer: Option<u16>) -> bool {
         self.world.bushes.is_in_bush(p, layer)
     }
 
-    /// Index of the `NLIP` archery path polygon containing map point `p`, if any.
     pub fn archery_at(&self, p: (f32, f32)) -> Option<usize> {
         self.world.bushes.archery_at(p)
     }
 
-    /// Uncollected visible `SKRO` scroll under map point `p`.
     pub fn scroll_at(&self, p: (f32, f32)) -> Option<usize> {
         self.scroll_at_tick(p, self.actions.now)
     }
 
-    /// Scroll under map point `p` at `tick`, using the same frame and bounds as the renderer, or
-    /// the nearest one within the zoomed-out pick slack (`game::near_pick`).
     pub fn scroll_at_tick(&self, p: (f32, f32), tick: u64) -> Option<usize> {
         self.scroll_hit(p, tick).or_else(|| match crate::game::near_pick(self, p, tick) {
             Some(crate::game::NearPick::Scroll(i)) => Some(i),
@@ -1266,17 +1117,15 @@ impl Scene {
         })
     }
 
-    /// Scroll whose frame covers `p` (no slack).
     pub(crate) fn scroll_hit(&self, p: (f32, f32), tick: u64) -> Option<usize> {
         self.world.scrolls.scroll_at(p, &self.sprites, &self.frame_sizes, self.bank.as_deref(), tick)
     }
 
-    /// Set the UI pick slack from the camera zoom ([`PickSlack::for_zoom`]) **[eng]**.
+    /// [eng]
     pub fn set_pick_zoom(&mut self, zoom: f32) {
         self.pick_slack = PickSlack::for_zoom(zoom);
     }
 
-    /// Order `hero` to walk to and collect `scroll_idx` (or pick up immediately if already in reach).
     pub fn order_collect_scroll(&mut self, hero: usize, scroll_idx: usize) -> bool {
         self.world.targets.cancel_pending(Some(hero));
         let Some(s) = self.world.scrolls.scrolls.get(scroll_idx) else {
@@ -1286,9 +1135,7 @@ impl Scene {
             return false;
         }
         let target = (s.x as f32, s.y as f32);
-        // `FUN_004b26a0` (scroll vtable `0x678898` `+0x20`): walk onto the scroll's own point on its
-        // own area and layer (element 0x15, reach 6 / 16 crouched), then take it (element 0x54) [bin].
-        // A hero below a treehouse platform has to climb up to it.
+        // FUN_004b26a0 0x678898 [bin]
         if let Some((a, q)) = self.world.scrolls.approach_of(scroll_idx) {
             if self.hero_down(hero) || self.sprites.get(hero).is_none_or(|h| h.kind != SpriteKind::Hero || h.hidden) {
                 return false;
@@ -1325,13 +1172,10 @@ impl Scene {
         self.world.scrolls.drain_events()
     }
 
-    /// Uncollected visible `ZORG` bonus under map point `p`.
     pub fn bonus_at(&self, p: (f32, f32)) -> Option<usize> {
         self.bonus_at_tick(p, self.actions.now)
     }
 
-    /// Bonus under map point `p` at `tick`, using the same frame and bounds as the renderer, or
-    /// the nearest one within the zoomed-out pick slack (`game::near_pick`).
     pub fn bonus_at_tick(&self, p: (f32, f32), tick: u64) -> Option<usize> {
         self.bonus_hit(p, tick).or_else(|| match crate::game::near_pick(self, p, tick) {
             Some(crate::game::NearPick::Bonus(i)) => Some(i),
@@ -1339,12 +1183,10 @@ impl Scene {
         })
     }
 
-    /// Bonus whose frame covers `p` (no slack).
     pub(crate) fn bonus_hit(&self, p: (f32, f32), tick: u64) -> Option<usize> {
         self.world.bonuses.bonus_at(p, &self.sprites, &self.frame_sizes, self.bank.as_deref(), tick)
     }
 
-    /// Order `hero` to walk to and pick up `bonus_idx` (or bend down at once if already in reach).
     pub fn order_collect_bonus(&mut self, hero: usize, bonus_idx: usize) -> bool {
         self.world.targets.cancel_pending(Some(hero));
         let Some(b) = self.world.bonuses.bonuses.get(bonus_idx) else {
@@ -1368,13 +1210,10 @@ impl Scene {
         }
     }
 
-    /// Visible active `BOOM` target under map point `p` at `self.actions.now`.
     pub fn target_at(&self, p: (f32, f32)) -> Option<usize> {
         self.target_at_tick(p, self.actions.now)
     }
 
-    /// Visible active `BOOM` target under map point `p` at `tick`, or the nearest interactive /
-    /// shootable one within the zoomed-out pick slack (`game::near_pick`).
     pub fn target_at_tick(&self, p: (f32, f32), tick: u64) -> Option<usize> {
         self.target_hit(p, tick).or_else(|| match crate::game::near_pick(self, p, tick) {
             Some(crate::game::NearPick::Target(i)) => Some(i),
@@ -1382,12 +1221,10 @@ impl Scene {
         })
     }
 
-    /// Target whose frame or outline covers `p` (no slack).
     pub(crate) fn target_hit(&self, p: (f32, f32), tick: u64) -> Option<usize> {
         self.world.targets.target_at(p, &self.sprites, &self.frame_sizes, self.bank.as_deref(), tick)
     }
 
-    /// True if hero sprite `hero` has `profile.cpf` skill `skill`.
     pub fn hero_has_skill(&self, hero: usize, skill: u32) -> bool {
         self.actions
             .heroes
@@ -1396,7 +1233,6 @@ impl Scene {
             .is_some_and(|st| st.has_skill(skill))
     }
 
-    /// Resolve the walk-up interaction kind for `BOOM` target `target` with `hero`.
     pub fn target_interact_kind(
         &self,
         hero: usize,
@@ -1407,7 +1243,6 @@ impl Scene {
             .interact_kind(target, |sk| self.hero_has_skill(hero, sk), false)
     }
 
-    /// Order `hero` to walk to and interact with `BOOM` `target_idx` using `kind`.
     pub fn order_interact_target(
         &mut self,
         hero: usize,
@@ -1425,8 +1260,7 @@ impl Scene {
                 return false;
             }
         }
-        // `FUN_004bb3a0`: walk onto the target's own point on its own area (`FUN_00582640`, element
-        // 0x14 within the reach), then the action [bin].
+        // FUN_004bb3a0 FUN_00582640 [bin]
         let reach = crate::world::target_reach(self.sprites[hero].motion.as_deref().is_some_and(|m| m.crouched));
         let interact_now = |s: &mut Scene| {
             s.cancel_actions(&[hero]);
@@ -1457,10 +1291,7 @@ impl Scene {
         }
     }
 
-    /// Walk point of each `BOOM` target (`TargetSystem::approach`): its `(x, y)` on its own walk area
-    /// (`+0x24`, area `+0xe0`, layer `+0xde`, as `FUN_004bb3a0` passes them to `FUN_00582640`) [bin],
-    /// snapped to the nearest free point of that area when it lies off the polygon (the H01 rope
-    /// hangs on the tower-room wall) **[inf: how element 0x14 ends a walk to an off-area point]**.
+    /// FUN_004bb3a0 FUN_00582640 [bin] [inf: how element 0x14 ends a walk to an off-area point]
     fn target_approaches(&self) -> Vec<Option<(usize, (f32, f32))>> {
         let Some(nav) = self.nav.as_ref() else { return Vec::new() };
         self.world
@@ -1476,9 +1307,7 @@ impl Scene {
             .collect()
     }
 
-    /// Walk point of each `SKRO` scroll (`ScrollSystem::approach`): its `(x, y)` on its own walk
-    /// area (record `area` → `+0xe0`, layer `+0xde`, `FUN_004ba030`) as `FUN_004b26a0` walks to it
-    /// [bin], snapped to the nearest free point of that area (as for `BOOM` targets) **[inf]**.
+    /// FUN_004ba030 FUN_004b26a0 [bin] [inf]
     fn scroll_approaches(&self) -> Vec<Option<(usize, (f32, f32))>> {
         let Some(nav) = self.nav.as_ref() else { return Vec::new() };
         self.world
@@ -1514,8 +1343,7 @@ impl Scene {
             && !self.sprites.get(sprite).is_none_or(|s| s.hidden)
     }
 
-    /// Available band money (`FUN_00452030(1)`): `campaign_money + actions.purse` (floored at 0)
-    /// during a campaign, or the mission-local `actions.purse` in standalone missions.
+    /// FUN_00452030
     pub fn band_money(&self) -> i32 {
         match self.campaign_money {
             Some(base) => base.saturating_add(self.actions.purse).max(0),
@@ -1523,8 +1351,7 @@ impl Scene {
         }
     }
 
-    /// Cursor over beggar `sprite` for `hero` (`FUN_00470f70`): `Some(true)` = give money (`0x67`),
-    /// `Some(false)` = purse too light (`0x68`), `None` = not a beggar deal (generic cursor) [obs].
+    /// FUN_00470f70 [obs]
     pub fn beggar_cursor(&self, hero: usize, sprite: usize) -> Option<bool> {
         let b = self.world.beggars.is_beggar(sprite)
             && self.named_hero(hero)
@@ -1532,12 +1359,7 @@ impl Scene {
         b.then_some(self.band_money() >= crate::world::BEGGAR_PRICE)
     }
 
-    /// Scroll that NPC `npc` holds (`AttachScrollToNPC`, `+0x500`) and `hero` could take by talking
-    /// to it (`FUN_0048af40` `0x48b1b0` + `FUN_0048be40` `+0x500` branch, element `0xaf`): any live,
-    /// conscious, unblipped, non-disabled NPC — including allied or hostile soldiers (`0x4a4aa0`
-    /// `0x4a4bf6` delegates `+0x500 != 0` to `0x48af40`; `0x4a4c30` `0x4a4d51` falls through to
-    /// `0x48be40` whenever `+0x500 != 0`, after refusing armoured bosses `vfunc +0xf8` for non-Robin
-    /// heroes `vfunc +0x168`) [C].
+    /// FUN_0048af40 0x48b1b0 FUN_0048be40 0x4a4aa0 0x4a4bf6 0x48af40 0x4a4c30 0x4a4d51 0x48be40
     pub fn npc_scroll_for(&self, hero: usize, npc: usize) -> Option<usize> {
         let scroll = self.world.beggars.held_scroll(npc)?;
         let npc_st = self.actions.npcs.get(&npc)?;
@@ -1556,10 +1378,7 @@ impl Scene {
         ok.then_some(scroll)
     }
 
-    /// Order `hero` to walk up to `npc` and take the scroll it holds (element `0xaf`; approach
-    /// [`crate::world::NPC_SCROLL_REACH`]). During the hand-over the NPC stops and faces the hero
-    /// (`FUN_0048be40` elements `0x7f` LockAI + `0x1b` TurnTo + `0x80` UnlockAI). The scroll is
-    /// then taken like a ground pickup (`ScrollEvent::Collected` → script `IsTaken`) [C].
+    /// FUN_0048be40
     pub fn order_take_npc_scroll(&mut self, hero: usize, npc: usize) -> Result<(), &'static str> {
         let scroll = self.npc_scroll_for(hero, npc).ok_or("holds no scroll to take")?;
         self.world.targets.cancel_pending(Some(hero));
@@ -1588,16 +1407,8 @@ impl Scene {
         }
     }
 
-    /// Right click of `hero` on NPC `npc`, the beggar / held-scroll front of the context action
-    /// (`FUN_00470e50` and `FUN_0048be40`'s `+0x500` branch). Returns `None` when neither applies
-    /// and the generic context order should run:
-    /// * an NPC holding a scroll (`AttachScrollToNPC`) hands it over, beggars included, whatever the
-    ///   purse (`+0x500` is tested first) [obs];
-    /// * a standing beggar facing a named hero (the give-money cursor `0x67` / `0x68`) is paid,
-    ///   or, with under 50 in the band purse, nothing happens: `FUN_00470e50` returns 0 without
-    ///   falling back to the generic action (`0x470ec3`) [obs]. Never a pickpocket or a punch.
-    ///
-    /// `modifier` (Shift) skips both, like the cursor.
+    /// Never a pickpocket or a punch.
+    /// FUN_00470e50 FUN_0048be40 [obs] 0x470ec3
     pub fn order_beggar_or_scroll(
         &mut self,
         hero: usize,
@@ -1616,7 +1427,7 @@ impl Scene {
         None
     }
 
-    /// Order `hero` to give `beggar` 50 gold for information (element `0x71` → order 125) [obs].
+    /// [obs]
     pub fn order_give_money(&mut self, hero: usize, beggar: usize) -> Result<(), &'static str> {
         if !self.world.beggars.is_beggar(beggar) {
             return Err("not a beggar");
@@ -1641,8 +1452,7 @@ impl Scene {
         Ok(())
     }
 
-    /// Order 125's key frame: the purse loses 50 and the beggar sells his information
-    /// (case `0x11` of `FUN_00496510` → `FUN_00471090`) [obs]. Called from `crate::actions`.
+    /// FUN_00496510 FUN_00471090 [obs]
     pub(crate) fn beggar_paid(&mut self, hero: usize, beggar: usize) {
         let price = crate::world::BEGGAR_PRICE;
         let near = crate::actions::ground_dist(self.feet_of(hero), self.feet_of(beggar))
@@ -1670,12 +1480,12 @@ impl Scene {
             bark,
             priority,
         });
-        // The beggar answers with order `0x109` (anim 265) facing the hero, then idles [obs].
+        // [obs]
         self.npc_beggar_thanks(beggar, hero);
     }
 
     fn apply_collected_bonuses(&mut self) {
-        // Walk-to-collect orders that arrived: the hero takes what he can (`0x49795b`).
+        // 0x49795b
         for (hero, bonus) in self.world.bonuses.take_arrivals() {
             self.start_pick_up(hero, bonus);
         }
@@ -1708,9 +1518,6 @@ impl Scene {
             self.cancel_actions(&[hero]);
             return Some(true);
         }
-        // An approach point within `approach` on the hero's own layer comes first: a wall mechanism
-        // (H01 drawbridge rope, inside the tower room on layer 2) lies outside every walk area, and
-        // the nearest free point overall can be on the ground below it (layer 0).
         let own = hs.motion.as_deref().and_then(|m| {
             let nav = self.nav.as_ref()?;
             nav.areas
@@ -1743,7 +1550,6 @@ impl Scene {
         (self.order_move(&[hero], destination, false) > 0).then_some(false)
     }
 
-    /// Display `scroll_idx`'s text via `engine/src/text/`.
     pub fn show_scroll_text(
         &self,
         scroll_idx: usize,
@@ -1755,7 +1561,6 @@ impl Scene {
             .show_scroll_text(scroll_idx, &self.mission_name, text_sys, popups)
     }
 
-    /// Switch a `TUPO`/`POUF` patch on/off (draw state, `FACE` cells, `WOAW` obstacles, `FARM` doors).
     pub fn set_patch_active(&mut self, patch_idx: usize, active: bool, tick: u64) -> bool {
         self.world.patches.set_patch_active(
             patch_idx,
@@ -1766,7 +1571,7 @@ impl Scene {
         )
     }
 
-    /// `ActivatePatch` (#145, `0x550150`) semantics: on if off, off again only when repeatable.
+    /// 0x550150
     pub fn activate_patch(&mut self, patch_idx: usize, tick: u64) -> Option<bool> {
         self.world
             .patches
@@ -1787,7 +1592,6 @@ impl Scene {
         self.world.patches.is_patch_active(patch_idx)
     }
 
-    /// Open or close a `FARM` gate/door directly (updating `NavMesh` reachability).
     pub fn set_gate_open(&mut self, gate_idx: usize, open: bool) -> bool {
         self.world
             .patches
@@ -1822,9 +1626,7 @@ impl Scene {
 
 }
 
-/// Whose door locks character `i` is held to ([`crate::nav::DoorUser`]): heroes by their skills,
-/// everyone else by class and mount. `ai` is passed apart because [`Scene::step`] takes it out of the scene
-/// while it runs.
+/// `ai` is passed apart because [`Scene::step`] takes it out of the scene while it runs.
 pub(crate) fn door_user(actions: &crate::actions::Actions, ai: &crate::ai::Ai, i: usize) -> crate::nav::DoorUser {
     use crate::nav::{Caps, DoorUser};
     if let Some(h) = actions.heroes.get(&i) {
@@ -1836,7 +1638,6 @@ pub(crate) fn door_user(actions: &crate::actions::Actions, ai: &crate::ai::Ai, i
     if actions.npcs.get(&i).is_some_and(|n| n.rider) { DoorUser::Rider } else { DoorUser::Soldier }
 }
 
-/// Copy only a mover's feet into the sprite (the anim is left to `crate::actions`).
 fn sync_feet(s: &mut Sprite) {
     let Some(m) = s.motion.as_deref() else { return };
     let a = s.rhs.objects[s.object].anchor;
@@ -1845,7 +1646,6 @@ fn sync_feet(s: &mut Sprite) {
     s.sort_y = s.pos.1;
 }
 
-/// Copy a hero's motion state into the plain sprite fields (position, group, idle clock).
 fn sync_motion(s: &mut Sprite) {
     sync_feet(s);
     let Some(m) = s.motion.as_deref() else { return };
@@ -1860,13 +1660,11 @@ fn sync_motion(s: &mut Sprite) {
 }
 
 impl Scene {
-    /// Whether sprite `sprite_idx` is currently blipped (drawn as a `Blip 00` grey silhouette,
-    /// `actor+8` / `sprite+0x194`) [obs].
+    /// [obs]
     pub fn is_blipped(&self, sprite_idx: usize) -> bool {
         self.blipped.get(sprite_idx).copied().unwrap_or(false)
     }
 
-    /// Update the blipped state of `sprite_idx` (e.g. from `UnBlip`, `RecordUnBlip`, or hero sight).
     pub fn set_blipped(&mut self, sprite_idx: usize, blipped: bool) {
         if sprite_idx >= self.blipped.len() {
             if !blipped || sprite_idx >= self.sprites.len() {
@@ -1877,14 +1675,12 @@ impl Scene {
         self.blipped[sprite_idx] = blipped;
     }
 
-    /// Mission actor record that spawned `sprite_idx`, if any.
     pub fn actor_of_sprite(&self, sprite_idx: usize) -> Option<&Actor> {
         let ai = self.sprite_actor.get(sprite_idx).copied().flatten()?;
         self.actors.get(ai)
     }
 
-    /// Bank frame placement for `sprite_idx` at `tick`, swapping to `Blip00.rhs` (`"Blip 00"`)
-    /// while the sprite is blipped (`FUN_005b5de0` / `FUN_005b5e00`, `sprite+0x194 != 0`) [obs].
+    /// FUN_005b5de0 FUN_005b5e00 [obs]
     pub fn sprite_placement_at(&self, sprite_idx: usize, tick: u64) -> Option<Placement> {
         let s = self.sprites.get(sprite_idx)?;
         if self.is_blipped(sprite_idx)
@@ -1900,8 +1696,7 @@ impl Scene {
         s.placement_at(tick)
     }
 
-    /// True when sprite `sprite_idx` is a map-clock FLIM element loop (`anim_start == 0`, not
-    /// script-driven) whose Options animation toggle is off: it holds its first frame **[inf]**.
+    /// [inf]
     pub fn ambient_frozen(&self, sprite_idx: usize) -> bool {
         let Some(Some(fx)) = self.ambient_fx.get(sprite_idx).copied() else {
             return false;
@@ -1910,13 +1705,11 @@ impl Scene {
         !on && self.sprites[sprite_idx].anim_start == 0
     }
 
-    /// Ambient animation class of sprite `sprite_idx` (see [`Self::ambient_fx`]).
     pub fn ambient_class(&self, sprite_idx: usize) -> Option<bool> {
         self.ambient_fx.get(sprite_idx).copied().flatten()
     }
 
-    /// Head point of character `sprite_idx` at `tick` (`FUN_00478e50`): lying when knocked out, dead
-    /// or tied, crouched when its mover is crouched. See [`Sprite::head_point_at`].
+    /// FUN_00478e50
     pub fn head_point(&self, sprite_idx: usize, tick: u64) -> Option<(f32, f32)> {
         let s = self.sprites.get(sprite_idx)?;
         let lying = self.is_down(sprite_idx)
@@ -1939,7 +1732,6 @@ impl Scene {
         v.into_iter().map(|(_, s, p)| (s, p))
     }
 
-    /// Map point to centre the view on by default: the first hero start, else the map centre.
     pub fn default_focus(&self) -> (i32, i32) {
         self.mission
             .heroes
@@ -1952,8 +1744,7 @@ impl Scene {
     }
 }
 
-/// FLIM element files holding effect loops (`Linfx`, `notfx`, `Cr01fx`, `yorkfx`, …): the `.rhs` stem
-/// ends in `fx` (case-insensitive) **[inf]**.
+/// [inf]
 fn is_fx_rhs(rhs: &str) -> bool {
     let stem = rhs.rsplit(['/', '\\']).next().unwrap_or(rhs);
     let stem = stem.strip_suffix(".rhs").or_else(|| stem.strip_suffix(".RHS")).unwrap_or(stem);
@@ -2025,7 +1816,6 @@ fn blip_placement_at(
     })
 }
 
-/// Index of the `dir`-th group (facing, 0 = up, clockwise) showing animation `anim`.
 fn group_index(obj: &RhsObject, anim: u16, dir: usize) -> Option<usize> {
     let idx: Vec<usize> = (0..obj.groups.len())
         .filter(|&i| obj.groups[i].anim_id == anim)
@@ -2033,8 +1823,7 @@ fn group_index(obj: &RhsObject, anim: u16, dir: usize) -> Option<usize> {
     (!idx.is_empty()).then(|| idx[dir % idx.len()])
 }
 
-/// Patrol walk for an actor standing (action 0/3) at the start of a mission path (BORG/OILE `path`).
-/// **[inf]** The original AI drives patrols; walking the RAIL back and forth is the viewer's stand-in.
+/// [inf]
 fn patrol(m: &Mission, a: &Actor, s: &Sprite, salt: u64) -> Option<Rc<Walk>> {
     if !matches!(a.kind, ActorKind::Soldier | ActorKind::Civilian) || !matches!(a.action, 0 | 3) {
         return None;
@@ -2048,7 +1837,6 @@ fn patrol(m: &Mission, a: &Actor, s: &Sprite, salt: u64) -> Option<Rc<Walk>> {
     if stride.cycle_distance() <= 0.0 || route.length() < 1.0 {
         return None;
     }
-    // Start where the actor stands: the path distance closest to its position.
     let start = (0..route.length() as u32)
         .min_by_key(|&d| {
             let (p, _) = route.at(d as f32);
@@ -2065,19 +1853,15 @@ fn patrol(m: &Mission, a: &Actor, s: &Sprite, salt: u64) -> Option<Rc<Walk>> {
     }))
 }
 
-/// What to place for a character.
 struct CharReq<'a> {
     kind: SpriteKind,
     stem: &'a str,
     label: String,
     pos: (i32, i32),
     dir: u8,
-    /// Initial action from the mission = animation id (Game.exe plays `table[action] + facing`).
     action: u32,
 }
 
-/// Animation a character starts in: its mission action if the sprite has it, else standing (3),
-/// else idle (0), else (e.g. "Longchamp Dead") its lowest animation id.
 pub fn initial_anim(obj: &RhsObject, action: u32) -> Option<u16> {
     let t = AnimTable::new(obj);
     [action, anim::ids::STAND as u32, anim::ids::IDLE_REST as u32]
@@ -2087,7 +1871,6 @@ pub fn initial_anim(obj: &RhsObject, action: u32) -> Option<u16> {
         .or_else(|| obj.groups.iter().map(|g| g.anim_id).min())
 }
 
-/// Character sprite (object 0 of `Characters/<stem>.rhs`), feet at `pos`.
 fn character_sprite(
     loader: &mut RhsLoader,
     warnings: &mut Vec<String>,
@@ -2191,13 +1974,11 @@ mod tests {
             .unwrap();
         assert_eq!(robin.origin, (857, 712));
         assert!(s.sprites.windows(2).all(|w| w[0].sort_y <= w[1].sort_y));
-        // animation advances
         let a: Vec<_> = (0..60)
             .filter_map(|t| robin.placement_at(t))
             .map(|p| p.bank_frame)
             .collect();
         assert!(a.iter().any(|&f| f != a[0]));
-        // Mission action = animation id: the first start point is in action 3 (standing).
         assert_eq!(robin.anim, 3);
     }
 
@@ -2257,7 +2038,6 @@ mod tests {
         let Some(gd) = test_game_data() else { return };
         // H03: SCOT #2 has last = 4 -> Robin; the others get the default team without him.
         let s = Scene::load(&gd, "H03_Der_MK").unwrap();
-        // SCOT start heroes only: H03's TOTO Marian is a hero sprite too, with a BOYZ actor.
         let heroes: Vec<&str> = (0..s.sprites.len())
             .filter(|&i| s.sprites[i].kind == SpriteKind::Hero && s.actor_of_sprite(i).is_none())
             .map(|i| s.sprites[i].label.split(" (").next().unwrap())
@@ -2278,7 +2058,6 @@ mod tests {
         });
         assert!(robin.unwrap().label.starts_with("RobinHood"));
         assert_eq!(heroes.iter().filter(|h| **h == "RobinHood").count(), 1);
-        // H09: last = 2 -> Lady Marian
         let s = Scene::load(&gd, "H09_Not_VL").unwrap();
         assert!(
             s.sprites
@@ -2286,7 +2065,6 @@ mod tests {
                 .any(|x| x.kind == SpriteKind::Hero && x.label.starts_with("LadyMarian"))
         );
 
-        // Patrols (`crate::ai`): NPCs on RAIL paths walk them with movers in animation 6.
         let mut s = s;
         let walkers: Vec<usize> =
             s.ai.npcs
@@ -2317,7 +2095,6 @@ mod tests {
             }
         }
         assert!(walking >= 10, "{walking}");
-        // Draw order stays sorted by the current feet.
         let ys: Vec<i32> = s.placements(300).map(|(sp, _)| sp.sort_y_at(300)).collect();
         assert!(ys.windows(2).all(|w| w[0] <= w[1]));
     }
@@ -2353,7 +2130,6 @@ mod tests {
         let path = s.sprites[h].motion.as_ref().unwrap().path.clone();
         let len = crate::nav::path_length(&path);
         let goal = path.last().unwrap().pos;
-        // Walking: anim 6 while moving; the placement follows the motion.
         s.step(1);
         assert_eq!(s.sprites[h].anim, anim::ids::WALK);
         assert_eq!(
@@ -2365,10 +2141,8 @@ mod tests {
         assert!(!m.is_moving());
         assert_eq!(m.pos, goal);
         assert_ne!(s.sprites[h].anim, anim::ids::WALK, "idle after arrival");
-        // 4 px per tick on average (walk cycle 88 px / 22 ticks), a little less while turning.
         let speed = len / ticks as f32;
         assert!((3.0..=4.2).contains(&speed), "walk speed {speed}");
-        // Running back: anim 10, about 7 px per tick.
         let back = (start.0 as f32, start.1 as f32);
         assert_eq!(s.order_move(&[h], back, true), 1);
         let len = crate::nav::path_length(&s.sprites[h].motion.as_ref().unwrap().path);
@@ -2377,7 +2151,6 @@ mod tests {
         let t2 = run_until_idle(&mut s, ticks + 1, 2000) + 1;
         let speed = len / t2 as f32;
         assert!((5.5..=7.3).contains(&speed), "run speed {speed}");
-        // A group order spreads the heroes around the target.
         let n = s.order_move(&heroes, target, false);
         assert!(n >= 4, "{n} heroes got a path");
         run_until_idle(&mut s, 5000, 3000);
@@ -2397,7 +2170,6 @@ mod tests {
         let nav = s.nav.as_ref().unwrap();
         let m = s.sprites[h].motion.as_ref().unwrap();
         let (fa, from) = (m.area.unwrap(), m.pos);
-        // Nearest reachable point on another layer (area centre-ish free point).
         let mut best: Option<(f32, (f32, f32), u16)> = None;
         for (ai, a) in nav.areas.iter().enumerate() {
             if a.layer == m.layer {
@@ -2454,7 +2226,6 @@ mod tests {
             s.sprites.iter().any(|sp| sp.kind == SpriteKind::Element && sp.sort_y == i32::MIN + 1),
             "expected background elements to sort at i32::MIN + 1"
         );
-        // Every background ground/water element appears before all heroes in placements().
         let order: Vec<SpriteKind> = s
             .placements(0)
             .filter(|(sp, _)| {
@@ -2481,7 +2252,6 @@ mod tests {
         assert_eq!(s.order_move_into(&[h], ga, gp, false), 0);
         assert!(!s.sprites[h].motion.as_deref().unwrap().is_moving());
 
-        // Fresh scene with active hero collecting arrow bonus (kind 0).
         let mut s2 = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let robin = *s2
             .actions
@@ -2515,7 +2285,7 @@ mod tests {
             .unwrap();
         s2.actions.heroes.get_mut(&robin).unwrap().ammo[slot] = 2;
         assert!(s2.order_collect_bonus(robin, arrow_bonus));
-        // He has them at the key frame of order 126, 18 ticks in (`0x49795b`) [bin + data].
+        // 0x49795b [bin + data]
         for t in 1..=30 {
             s2.step(t);
         }
@@ -2528,13 +2298,10 @@ mod tests {
         assert!(!is_fx_rhs("Linriver") && !is_fx_rhs("Lin_pigs") && !is_fx_rhs("Linpatch"));
     }
 
-    /// WP-4 / P3-1: Options animation toggles hold map-clock element loops on their first frame,
-    /// split into `*fx` effects and other background elements.
     #[test]
     fn animation_toggles_freeze_ambient_elements() {
         let Some(gd) = test_game_data() else { return };
         let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        // An animated (multi-frame) element of each class.
         let animated = |s: &Scene, fx: bool| {
             (0..s.sprites.len()).find(|&i| {
                 s.ambient_class(i) == Some(fx)

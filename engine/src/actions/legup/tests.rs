@@ -5,9 +5,6 @@ use crate::gamedata::test_game_data;
 use crate::nav::{Caps, Link, LinkKind};
 use crate::scene::Scene;
 
-/// Nottingham (H02_Not_EC: Robin, Will, Little John, Tuck, Stuteley): the PPPP jump of link 83 from
-/// the street (h 160) up to a ledge 129 higher, flagged in its zone. Its high area has no other way
-/// in, even for a jumper.
 const MISSION: &str = "H02_Not_EC";
 
 fn hero_named(s: &Scene, stem: &str) -> Option<usize> {
@@ -18,7 +15,6 @@ fn caps(s: &Scene, h: usize) -> Caps {
     Caps::from_skills(&s.actions.heroes[&h].stats.as_ref().unwrap().skills)
 }
 
-/// The flagged jump with no other route to its high end: (link, low end side 0 = a).
 fn legup_ledge(s: &Scene, jumper: usize) -> Option<(Link, usize)> {
     let nav = s.nav.as_ref()?;
     nav.links.iter().find_map(|l| {
@@ -28,7 +24,6 @@ fn legup_ledge(s: &Scene, jumper: usize) -> Option<(Link, usize)> {
     })
 }
 
-/// Put hero `h` on map point `p` of walk area `area`, standing.
 fn put(s: &mut Scene, h: usize, area: usize, p: (f32, f32)) {
     let layer = s.nav.as_ref().unwrap().areas[area].layer;
     let sp = &mut s.sprites[h];
@@ -70,7 +65,6 @@ struct Setup {
     t: u64,
 }
 
-/// Little John standing at the foot of the leg-up ledge with his hands cupped, Robin 60 px away.
 fn setup() -> Option<Setup> {
     setup_in(MISSION)
 }
@@ -78,7 +72,6 @@ fn setup() -> Option<Setup> {
 fn setup_in(mission: &str) -> Option<Setup> {
     let gd = test_game_data()?;
     let mut s = Scene::load(&gd, mission).ok()?;
-    // No guards in the way.
     s.ai.enabled = false;
     let john = hero_named(&s, "LittleJohn").expect("Little John in the team");
     let robin = hero_named(&s, "RobinHood").expect("Robin in the team");
@@ -96,7 +89,6 @@ fn setup_in(mission: &str) -> Option<Setup> {
     Some(Setup { s, john, robin, ledge, side, t })
 }
 
-/// Robin walks to Little John and climbs onto his hands.
 fn mount(x: &mut Setup) {
     let (john, robin) = (x.john, x.robin);
     assert_eq!(x.s.legup_rider_for(&[robin], john), Some(robin));
@@ -121,7 +113,6 @@ fn legup_ledge_is_closed_without_little_john() {
     assert!(!l.start_ok[side] && l.start_ok[1 - side], "only the jump up is closed: {:?}", l.start_ok);
     let up = l.heights.1 as i32 - l.heights.0 as i32;
     assert!(if side == 0 { up } else { -up } > 100, "a big jump up: {:?}", l.heights);
-    // From the hands the jump is open; the drop down is free for everyone with the skill.
     assert!(nav.find_path_caps(lo.area, lo.pos, hi.area, hi.pos, caps(&s, robin).with_legup(true)).is_some());
     assert!(nav.find_path_caps(hi.area, hi.pos, lo.area, lo.pos, caps(&s, robin)).is_some());
     // Guards never jump.
@@ -142,7 +133,6 @@ fn robin_jumps_up_the_ledge_from_little_johns_hands() {
     });
     let m = x.s.sprites[robin].motion.as_deref().unwrap();
     assert_eq!(m.area, Some(hi.area), "Robin on the ledge: {seq:?}");
-    // 131 from the hands (Δh ≥ 100), then the usual flight and pull-up.
     let ix = |a: u16| seq[0].iter().position(|&x| x == a);
     let (l, f, p) = (ix(anims::RIDER_LAUNCH), ix(26), ix(27));
     assert!(l.is_some() && l < f && f < p, "rider anims {:?}", seq[0]);
@@ -152,8 +142,6 @@ fn robin_jumps_up_the_ledge_from_little_johns_hands() {
     assert!(!x.s.sprites[robin].motion.as_deref().unwrap().climb.from_hands);
 }
 
-/// Sherwood crossing 02 (Tac02_FoB_EC; also Emb05/07/09, S03, Tac06/19/21): a flagged jump only
-/// 54 higher, so from the hands it is a hop: 132, 32 along the arc, 33.
 #[test]
 fn robin_hops_onto_the_forest_ledge_from_the_hands() {
     let Some(mut x) = setup_in("Tac02_FoB_EC") else { return };
@@ -191,7 +179,6 @@ fn walking_away_from_the_hands_gets_off_first() {
     assert!(!seq[0].contains(&anims::RIDER_LAUNCH));
     let rp = x.s.feet_of(robin);
     assert!((rp.0 - goal.0).hypot(rp.1 - goal.1) < 8.0, "walked on to {goal:?}, at {rp:?}");
-    // Little John keeps his hands cupped for the next one.
     assert!(matches!(x.s.legup_of(john), Some(LegUp::Base { phase: BasePhase::Ready, rider: None, .. })));
 }
 
@@ -205,29 +192,23 @@ fn second_click_drops_the_stance_and_the_rider() {
     assert!(seq[0].contains(&anims::RIDER_GET_OFF), "{:?}", seq[0]);
     assert!(seq[1].ends_with(&[anims::BASE_GET_OFF, anims::STANCE_DOWN, *seq[1].last().unwrap()]) || seq[1].contains(&anims::STANCE_DOWN), "{:?}", seq[1]);
     assert!(x.s.legup_of(john).is_none() && x.s.legup_of(robin).is_none());
-    // `FUN_004f5e50` from his footprint box centred at Little John's anim-200 group `point`
-    // (~12..25 px ahead of his feet), pushed clear of walls toward Little John's feet [bin].
+    // FUN_004f5e50 [bin]
     let (rp, jp) = (x.s.feet_of(robin), x.s.feet_of(john));
     let d = (rp.0 - jp.0).hypot(rp.1 - jp.1);
     assert!(d <= 26.0, "Robin stepped off near Little John: {rp:?} vs {jp:?} (d={d})");
     assert!(x.s.sprites[robin].motion.as_deref().is_some_and(|m| !m.is_moving()));
 }
 
-/// `FUN_004f5e50`: a wall through the box pushes it, corner by corner, to 1 px past the wall line on
-/// `pos`'s side; walls away from the box and the centre→pos segment are ignored.
+/// FUN_004f5e50
 #[test]
 fn get_off_push_clears_the_box_of_walls() {
     use super::get_off_spot;
-    // Free: the centre comes back unchanged.
     assert_eq!(get_off_spot(&[((100.0, 0.0), (100.0, 50.0))], (-6.0, -4.0), (6.0, 4.0), (0.0, 0.0)), Some((0.0, 0.0)));
-    // A vertical wall at x = 3 through the box, `pos` on its left: the box ends with max.x = 2.
     let wall = [((3.0, -50.0), (3.0, 50.0))];
     let c = get_off_spot(&wall, (-6.0, -4.0), (6.0, 4.0), (-10.0, 0.0)).unwrap();
     assert!((c.0 - (2.0 - 6.0)).abs() < 1e-4 && c.1.abs() < 1e-4, "{c:?}");
-    // `pos` on the right side: pushed right, min.x = 4.
     let c = get_off_spot(&wall, (-6.0, -4.0), (6.0, 4.0), (10.0, 0.0)).unwrap();
     assert!((c.0 - (4.0 + 6.0)).abs() < 1e-4, "{c:?}");
-    // A corner: two walls, the box is pushed out of both.
     let walls = [((3.0, -50.0), (3.0, 50.0)), ((-50.0, 2.0), (50.0, 2.0))];
     let c = get_off_spot(&walls, (-6.0, -4.0), (6.0, 4.0), (-10.0, -10.0)).unwrap();
     assert!(c.0 + 6.0 < 3.0 && c.1 + 4.0 < 2.0, "{c:?}");
@@ -240,12 +221,10 @@ fn get_off_push_clears_the_box_of_walls() {
     assert!(c.0 + 6.0 < 3.0, "{c:?}");
 }
 
-/// The open seam shared by two adjacent walk areas is not a wall; their outer edges are.
 #[test]
 fn get_off_walls_skip_shared_area_seams() {
     use super::solid_walls;
     let left = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
-    // Right area: its left edge runs along part of the left area's right edge (T-junction).
     let right = [(10.0, 2.0), (20.0, 2.0), (20.0, 8.0), (10.0, 8.0)];
     let mut edges = Vec::new();
     for (ai, poly) in [(0usize, &left[..]), (1, &right[..])] {
@@ -296,9 +275,6 @@ fn only_jumpers_climb_onto_the_hands() {
     assert_eq!(x.s.legup_rider_for(&[x.robin], x.robin), None, "Robin is not in a stance");
 }
 
-/// A shield bearer (Will: item 7 and the jump skill) sent onto the hands puts his shield away
-/// first; `step_shields` no longer replays 171 over the mount (review R26 P2-4). Both the walk-up
-/// and the already-at-the-hands cases.
 #[test]
 fn shield_bearer_climbs_onto_the_hands() {
     for offset in [60.0, 4.0] {
@@ -309,7 +285,6 @@ fn shield_bearer_climbs_onto_the_hands() {
             let m = x.s.sprites[john].motion.as_deref().unwrap();
             (m.area.unwrap(), m.pos)
         };
-        // Will by Little John (Robin waits 60 px away).
         let nav = x.s.nav.as_ref().unwrap();
         let spot = nav.areas[area].nearest_free((foot.0 + offset, foot.1), nav.half, 24).unwrap();
         put(&mut x.s, will, area, spot);
@@ -322,14 +297,12 @@ fn shield_bearer_climbs_onto_the_hands() {
         assert!(x.s.on_legup_hands(will), "Will on the hands (offset {offset}): {seq:?}");
         assert!(!x.s.shield_raised(will), "shield put away");
         assert!(seq[0].ends_with(&[anims::RIDER_MOUNT, anims::RIDER_ON_HANDS]), "rider anims {:?}", seq[0]);
-        // Still on the hands a while later (no 171 replayed over him).
         run(&mut x.s, &mut x.t, 30, &[will], |_| false);
         assert!(x.s.on_legup_hands(will));
     }
 }
 
-/// `FUN_0049ff70`: a ceiling 70 px above Little John (inside a sight prism's footprint) leaves no
-/// headroom: Robin does not climb on, and Little John drops the stance (element 0x5e → 181) [bin].
+/// FUN_0049ff70 [bin]
 #[test]
 fn low_ceiling_refuses_the_mount() {
     use crate::ai::perception::{Plane, Prism};
@@ -348,7 +321,6 @@ fn low_ceiling_refuses_the_mount() {
         flat: false,
         flags: crate::formats::level::WOAW_PROJECTION | crate::formats::level::WOAW_SIGHT,
     };
-    // Wholly inside the slab (ceiling at 40) does not block: only a plane crossing does.
     let low = Prism { bottom: Plane { p: 0.0, q: 0.0, r: p[2] + 40.0 }, ..ceiling.clone() };
     assert!(!low.blocks_vertical(p[0], p[1], p[2] + 90.0, p[2] + 50.0));
     assert!(ceiling.blocks_vertical(p[0], p[1], p[2] + 90.0, p[2] + 50.0));
@@ -363,8 +335,7 @@ fn low_ceiling_refuses_the_mount() {
     assert!(x.s.legup_of(robin).is_none());
 }
 
-/// Order 201 (`FUN_00468f40`, posture 0xf): a move order to Little John holding a rider walks with
-/// 201, the rider riding on his position with 130 facing his dir − 8; back to 199 on arrival.
+/// FUN_00468f40
 #[test]
 fn little_john_walks_with_the_rider_on_his_hands() {
     let Some(mut x) = setup() else { return };
@@ -373,7 +344,6 @@ fn little_john_walks_with_the_rider_on_his_hands() {
     let lo = if x.side == 0 { x.ledge.a } else { x.ledge.b };
     let jp = x.s.feet_of(john);
     let nav = x.s.nav.as_ref().unwrap();
-    // A short straight walk on the same area (no doors / ladders on the way).
     let goal = [(40.0, 0.0), (-40.0, 0.0), (0.0, 40.0), (0.0, -40.0)]
         .iter()
         .filter_map(|d| nav.areas[lo.area].nearest_free((jp.0 + d.0, jp.1 + d.1), nav.half, 8))
@@ -399,8 +369,7 @@ fn little_john_walks_with_the_rider_on_his_hands() {
     assert_eq!(x.s.feet_of(robin), jp2);
 }
 
-/// Little John (skill 25) carries a body with 185 / 186 / 187 / 188 and draws it with 118 / 119 /
-/// 178 turned to his dir − 4 (cases 0x24..0x27 of 0x496510) [bin].
+/// 0x496510 [bin]
 #[test]
 fn little_john_carries_with_his_own_anims() {
     let Some(gd) = test_game_data() else { return };
@@ -410,7 +379,6 @@ fn little_john_carries_with_his_own_anims() {
     let robin = hero_named(&s, "RobinHood").unwrap();
     assert_eq!(s.carry_anims(john), Some(CarryAnims::new(true)));
     assert_eq!(s.carry_anims(robin), None, "Robin keeps 101 / 102");
-    // A soldier knocked out next to him.
     let mut guards: Vec<usize> = s.actions.npcs.iter().filter(|(_, n)| !n.is_civilian).map(|(&i, _)| i).collect();
     guards.sort_unstable();
     let v = *guards.iter().find(|&&g| s.sprites[g].motion.as_deref().is_some_and(|m| m.area.is_some()) && AnimTable::new(s.sprites[g].object()).has(ids::BODY_CARRIED)).unwrap();
@@ -431,7 +399,6 @@ fn little_john_carries_with_his_own_anims() {
     run(&mut s, &mut t, 20, &[], |_| false);
     assert_eq!(s.sprites[v].anim, ids::BODY_CARRIED);
     assert_eq!(sprite_dir(&s.sprites[v]), (sprite_dir(&s.sprites[john]) + 12) & 15, "body turned by −4");
-    // Walking (even when told to run) uses 187.
     let jp = s.feet_of(john);
     let nav = s.nav.as_ref().unwrap();
     let goal = [(60.0, 0.0), (-60.0, 0.0), (0.0, 50.0), (0.0, -50.0)]
@@ -467,9 +434,7 @@ fn hanging_carry_uses_120_121_179() {
     assert_eq!((c.body_lift, c.body_hold, c.body_drop), (118, 119, 178));
 }
 
-/// Review R33 M5: MerryManC (skill 26, not 25) may take a body too (`0x483500`: `FUN_0049d560(0x19)`
-/// or `(0x1a)`); he lifts with 185 / holds with 186 and the body hangs with 120 / 121 / 179,
-/// turned to his dir − 4 (`CARRY_BODY_TURN`) [bin].
+/// 0x483500 FUN_0049d560 [bin]
 #[test]
 fn merrymanc_carries_a_body_hanging() {
     let Some(gd) = test_game_data() else { return };
@@ -539,9 +504,7 @@ fn removing_the_base_mid_mount_releases_both_heroes() {
     assert!(!x.s.hero_transitioning(r));
 }
 
-/// `0x4d797e` / `0x49bf1e`: there is no fixed launch reach; when the rider on the hands is ordered
-/// across a jump more than 40 px away, Little John walks (order 201) carrying him to the take-off
-/// and the rider launches from there [bin].
+/// 0x4d797e 0x49bf1e [bin]
 #[test]
 fn rider_ordered_across_far_jump_is_carried_to_takeoff_then_launches() {
     let Some(mut x) = setup() else { return };
@@ -567,9 +530,7 @@ fn rider_ordered_across_far_jump_is_carried_to_takeoff_then_launches() {
     assert_eq!(x.s.sprites[robin].motion.as_deref().unwrap().area, Some(hi.area));
 }
 
-/// `FUN_0049e8f0` + element `0x2d` (`0x49519b`) + order `301` (`0x498faa`): any blow on Little John
-/// or his rider knocks both flat (`FALL_KO` 44 → `GET_UP` 49); the rider drops 40 px over 4 ticks
-/// onto Little John's feet [bin].
+/// FUN_0049e8f0 0x49519b 0x498faa [bin]
 #[test]
 fn light_hit_on_either_partner_knocks_both_flat() {
     for hit_rider in [false, true] {
@@ -592,11 +553,9 @@ fn light_hit_on_either_partner_knocks_both_flat() {
     }
 }
 
-/// `0x496270`: ordering a non-move action on either hero leaves the leg-up cleanly first
-/// (rider plays 129 / 200 leaving Little John in 0xe; Little John plays 200 / 129 then 181) [bin].
+/// 0x496270 [bin]
 #[test]
 fn non_move_action_gets_off_or_lowers_stance_first() {
-    // Rider ordered to crouch: gets off first (129 / 200), Little John stays in posture 0xe.
     let Some(mut x) = setup() else { return };
     mount(&mut x);
     let (john, robin) = (x.john, x.robin);
@@ -607,7 +566,6 @@ fn non_move_action_gets_off_or_lowers_stance_first() {
     assert!(seq[1].contains(&anims::BASE_GET_OFF), "base drove 200: {:?}", seq[1]);
     assert!(matches!(x.s.legup_of(john), Some(LegUp::Base { phase: BasePhase::Ready, rider: None, .. })));
 
-    // Little John ordered to crouch while holding a rider: rider gets off, 181 lowers stance, then crouches.
     let Some(mut x) = setup() else { return };
     mount(&mut x);
     let (john, robin) = (x.john, x.robin);

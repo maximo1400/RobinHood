@@ -1,20 +1,10 @@
-//! Hero actions and combat (workstream Q): crouch/sneak, knock out (punch), bow and arrow, tie up,
-//! carry and drop bodies, NPC health / knocked-out / dead states. See `notes/actions.md` for the
-//! Game.exe addresses; numbers marked **[inf]** there are stand-ins.
-//!
-//! Confirmed from Game.exe:
-//! * An action is an animation id (`table[id] + facing`); its effect happens at the group's key frame
-//!   ([`key_tick`], `FUN_005b7720`).
-//! * Punch = 123 (`FUN_00475bd0` case 0x2e): at the key frame a KO hit (`FUN_00586210`) of 150 if the
-//!   attacker holds item 3 (Little John), else 80; non-player attackers 40.
-//! * Bow: 85 draw, 93 shoot, or 90 + 94 for an arc (arrow spawned at the key frame by `FUN_0047bb60`, flight in `flight.rs`), 86 put away.
-//! * Take a body = 101 (`RecordTakeCorpse` 0x574a70), leave it = 102 (`RecordLeaveCorpse` 0x574db0).
-//! * Hit reactions (`FUN_004748f0` / `FUN_00474ad0`): standing hit 40, death 41, knocked down 44, get
-//!   up 49. Knock-out uses the character's KO meter (`+0x1c8`) and recovery period (`+0xc0`).
-//! * Crouch: 13 down, 14 idle, 16 sneak walk, 18 stand up (keyset1 keys C / S).
-//!
-//! Hooks for the AI ([`Scene::on_npc_hit`], [`Scene::drain_action_events`], [`Scene::npc_state`]):
-//! every hit, knock-out, death and noisy action is queued as an [`ActionEvent`].
+//! Hero actions and combat. Effects fire at the animation key frame. See notes/actions.md for Game.exe
+//! evidence.
+//! Values marked [inf] are estimates.
+//! Key frame — FUN_005b7720
+//! Punch and bow — FUN_00475bd0 FUN_00586210 FUN_0047bb60
+//! Carrying bodies — 0x574a70 0x574db0
+//! Hit reactions — FUN_004748f0 FUN_00474ad0
 
 #[cfg(test)]
 mod combat_tests;
@@ -46,25 +36,20 @@ use std::rc::Rc;
 
 /// Ground distance of one screen pixel in y (`1 / ISO_Y`, as in the game's distance checks).
 pub const Y_STRETCH: f32 = 1.0 / anim::ISO_Y;
-/// Knock-out meter limits and transitions (`FUN_00471c00`).
+/// FUN_00471c00
 pub const KO_DOWN_THRESHOLD: u16 = 69;
 pub const KO_UP_THRESHOLD: u16 = 30;
 pub const KO_METER_MAX: u16 = 300;
-/// PC knock-out recovery period when profile.cpf has no record: the PC vfunc `+0xc0` (`0x49ff60`)
-/// returns the profile record u16 `+0x8e`, which is 64 for every PC [bin + data]. The PC hit scale
-/// (`+0xcc`, `0x49f500`) is the hero's current health (band member `+0x14`), see [`Scene::on_hero_hit`].
+/// Fallback recovery period in ticks. 0x49ff60 [bin + data]. Hit scale uses current health (0x49f500).
 const PC_KO_PERIOD: u16 = 64;
 const DEFAULT_KO_PERIOD: u16 = 25;
 const DEFAULT_KO_SCALE: u16 = 100;
-/// Punch approach reach, ground pixels: `FUN_004e0550` (`0x4e06bf..0x4e0756`) approaches to the
-/// `.rhs` anim 123 key-frame point offset (~28–33 ground px for Robin / Little John) [bin + data].
+/// Approach in ground pixels. FUN_004e0550 0x4e06bf..0x4e0756 [bin + data]
 pub const PUNCH_REACH: f32 = 30.0;
 /// Maximum punch / strangle execution distance at the key frame (`FUN_0047ac90` `0x47aeb6`,
 /// `[0x6775c4] = 1600.0` = `40²` px) [bin].
 pub const PUNCH_EXEC_REACH: f32 = 40.0;
-/// Walking up to a moving enemy ([`Scene::pursue`]): ticks between two aims (`+0x14c` = 0x19), how far
-/// the target must have moved (`FUN_0046dae0`), arrival within this factor of the stop distance
-/// (d² < stop² · 1.1025), and the stride of a hero who gains on him (`0x3f99999a`) [bin].
+/// Pursuit uses ticks, ground pixels, arrival and stride ratios. FUN_0046dae0 0x3f99999a [bin]
 const AIM_TICKS: u64 = 25;
 const AIM_MOVED: i32 = 10;
 const ARRIVE_FACTOR: f32 = 1.05;
@@ -72,53 +57,41 @@ const PURSUIT_SPEED: f32 = 1.2;
 /// Reach for lifting / tying up a body: `FUN_00483500` approaches to 39 px (`FUN_0049c7f3` /
 /// `FUN_0047b56a` execution check = 40 px) [bin].
 pub const BODY_REACH: f32 = 39.0;
-/// Approach distance of the wake-a-comrade action: `FUN_00483500` passes 0x28 to `FUN_0049ffe0`
-/// **[bin: value; inf: that it is the approach distance]**.
+/// FUN_00483500 FUN_0049ffe0 [bin: value; inf: that it is the approach distance]
 pub const REVIVE_REACH: f32 = 40.0;
-/// Skill 27 "tie up" (`0x48c243`): Tuck, Stuteley and MerryManA [bin + data].
+/// 0x48c243 [bin + data]
 pub const SKILL_TIE: u32 = 0x1b;
-/// Finishing blow on a knocked-out soldier (`0x48c1c4`): Will and MerryManB [bin + data].
+/// 0x48c1c4 [bin + data]
 pub const SKILL_FINISH: u32 = 0x1d;
-/// Walking reach of the finishing blow (`0x48c20b`: 0x28) and the one checked at its start and key frame
-/// (`0x47ac90` case 0x45: squared distance ≤ 2025) [bin].
+/// 0x48c20b 0x47ac90 [bin]
 pub const FINISH_REACH: f32 = 40.0;
 const FINISH_CHECK_REACH: f32 = 45.0;
-/// PC skill that lets a hero wake a knocked-out teammate (`FUN_0049d560(0x18)` in `FUN_00483500`):
-/// Little John, Marian and MerryManB **[bin + data]**.
+/// FUN_0049d560 FUN_00483500 [bin + data]
 pub const SKILL_REVIVE: u32 = 24;
-/// Heal item in the action slots: event 0x16 of `FUN_005460c0` arms UI mode `+0xa2` = the slot's
-/// item number, and mode 0x10 posts element 0x57 (`FUN_004ddfb0` → `FUN_004df550`). Marian (12
-/// charges) and MerryManB (10) carry it [bin + data].
+/// FUN_005460c0 FUN_004ddfb0 FUN_004df550 [bin + data]
 pub const ITEM_HEAL: u32 = 16;
-/// Approach distance of the heal: `FUN_004df550` passes 0x2d to `FUN_004a0020` [bin: value; inf:
-/// meaning, as for [`REVIVE_REACH`]].
+/// Approach distance in ground pixels. FUN_004df550 FUN_004a0020 [bin: value; inf: meaning]
 pub const HEAL_REACH: f32 = 45.0;
-/// Health restored by a heal and the cap (`FUN_00484360(0x4b)`: health + 75, at most 100) [bin].
+/// FUN_00484360 [bin]
 pub const HEAL_AMOUNT: i32 = 75;
 pub const HEAL_CAP: i32 = 100;
 /// Fallback max bow range (`profile.cpf` section 2 `FUN_004500a0`: Robin / Archer / Crossbowman
 /// = 400, Marian / MerryManA / MerryManBow = 250; see [`Scene::shoot_range_of`]) [bin + data].
 pub const SHOOT_RANGE: f32 = 400.0;
-/// Maximum throw distance for apple (4), purse (7), net (9) and wasps' nest (11):
-/// `FUN_004a16c0` (`0x4a1737` = `0x43acf333` = 345.9), checked with y-stretch 1.33 (`0x677b68`) [bin].
+/// FUN_004a16c0 0x4a1737 0x43acf333 0x677b68 [bin]
 pub const THROW_RANGE: f32 = 345.9;
-/// Maximum throw distance for Will's catapult stone (6):
-/// `FUN_004a16c0` (`0x4a172d` = `0x4366999a` = 230.6), checked with y-stretch 1.33 (`0x677b68`) [bin].
+/// FUN_004a16c0 0x4a172d 0x4366999a 0x677b68 [bin]
 pub const CATAPULT_RANGE: f32 = 230.6;
-/// Isometric y-stretch factor used by `FUN_004a16c0` (`[0x677b68]` at `0x4a17a4` / `0x4a182f`) [bin].
+/// FUN_004a16c0 0x677b68 0x4a17a4 0x4a182f [bin]
 pub const THROW_Y_STRETCH: f32 = 1.33;
-/// Downhill angle parameter in `FUN_004a16c0` (`0x4a173f` = `0x3dcccccd` = 0.1 rad;
-/// `r = max_range + (hero_z - target_z) * tan(0.1)` when `hero_z > target_z`) [bin].
+/// Downhill angle in radians. FUN_004a16c0 0x4a173f 0x3dcccccd [bin]
 const THROW_DOWNHILL_SLOPE: f32 = 0.1;
-/// Downhill angle of the bow range (`[0x677b60]` = 0.3 rad in `FUN_0047b8a0`) [bin].
+/// 0x677b60 FUN_0047b8a0 [bin]
 const BOW_DOWNHILL_SLOPE: f32 = 0.3;
 /// Fallback arrow health damage when `profile.cpf` section 2 is unavailable.
-///
-/// `Game.exe` arrow hit callback `0x4a68e0` reads `ranged_profile->0x4502e0(is_arc)` (`profile.cpf`
-/// section 2, `+0x02` direct / `+0x2a` arc) and posts element `0x28` (`0x473976`): Robin = 100,
-/// Marian / MerryManA / MerryManBow = 75, enemy Archer = 10, enemy Crossbowman = 20 [bin].
+/// 0x4a68e0 0x4502e0 0x473976 [bin]
 pub const ARROW_DAMAGE: u16 = 100;
-/// Projectile-to-actor hit distance (`FUN_004b7b30` `0x4b7e25`, `[0x6774e4] = 15.0f`) [bin].
+/// FUN_004b7b30 0x4b7e25 0x6774e4 [bin]
 pub const ARROW_HIT_RADIUS: f32 = 15.0;
 /// Brief knockdown immunity after `GET_UP` completes (~1.4s at 25 Hz) so a hero rising under a
 /// knight is not immediately re-swept back down on frame 1 in a fall/get-up loop **[inf]**.
@@ -126,63 +99,50 @@ const KNOCK_GRACE_TICKS: u64 = 35;
 /// Maximum melee distance (ground px) at which an idle standing hero auto-counterattacks a hostile
 /// melee attacker **[inf]**.
 const AUTO_COUNTER_RANGE: f32 = 120.0;
-/// Maximum ground distance (px) from hero feet to target within which Option A auto-continue
-/// melee keeps attacking without chasing retreating foes into ambushes **[inf]**.
+/// Limit pursuit in ground pixels to avoid chasing retreating foes into ambushes [inf].
 pub const AUTO_MELEE_MAX_RANGE: f32 = 70.0;
 /// Cadence wait between automatic follow-up swings (~0.48s at 25 Hz) so auto-continue never
 /// outperforms manual combat timing **[inf]**.
 pub const AUTO_MELEE_CADENCE_TICKS: u64 = 12;
-/// Bow item number in the profile action slots **[inf: Robin, Marian and the bow merry men have 1]**.
+/// [inf: Robin, Marian and the bow merry men have 1]
 pub const ITEM_BOW: u32 = 1;
-/// Strong punch item (`FUN_0049d4f0(3)` in the punch case).
+/// FUN_0049d4f0
 pub const ITEM_STRONG_PUNCH: u32 = 3;
 /// Robin's knock-out item: map-click modes 2 and 3 both run `FUN_004e0550` (element 0x56, approach
 /// 12), the same punch as item 3 without the strong-punch KO [bin].
 pub const ITEM_KNOCKOUT: u32 = 2;
-/// Throw a purse (Robin, 6): mode 4 → `FUN_004df950`, element 0x5a with a ground point → order 124;
-/// key frame `FUN_0049f080` throws a purse projectile (class 0x678800, type 7) [bin].
+/// FUN_004df950 FUN_0049f080 0x678800 [bin]
 pub const ITEM_PURSE: u32 = 4;
-/// Catapult (Will, 12 stones): mode 5 → `FUN_004dfb50`, element 0x59 on a character → order 220;
-/// key frame `FUN_0049eeb0` throws a stone (class 0x67890c, type 6) [bin].
+/// FUN_004dfb50 FUN_0049eeb0 0x67890c [bin]
 pub const ITEM_CATAPULT: u32 = 5;
-/// Apples (Stuteley, 6): mode 11 → `FUN_004df7b0`, element 0x58 on a character → order 218; key frame
-/// `FUN_0049ece0` throws an apple (class 0x6781f8, type 4) [bin].
+/// FUN_004df7b0 FUN_0049ece0 0x6781f8 [bin]
 pub const ITEM_APPLE: u32 = 11;
-/// Small food (MerryManC, 5): mode 13 → `FUN_004e14a0`, element 0x69 → order 238, +40 HP [bin].
+/// FUN_004e14a0 [bin]
 pub const ITEM_FOOD: u32 = 13;
-/// Leg of lamb (Tuck, 6): mode 14 → `FUN_004e14a0`, element 0x69 → order 238, eaten at once [bin].
+/// FUN_004e14a0 [bin]
 pub const ITEM_MEAT: u32 = 14;
-/// Whistle (Little John): mode 20 → `FUN_004e1630`, element 0x75 → order 254 [bin].
+/// FUN_004e1630 [bin]
 pub const ITEM_WHISTLE: u32 = 20;
-/// Health of a leg of lamb (item 14) and small food (item 13): case 0x2e of 0x496510 adds 0x50 with
-/// item 14 (0x28 with item 13), capped at 100 through `+0xd4` [bin].
+/// 0x496510 [bin]
 pub const MEAT_HEALTH: i32 = 80;
 pub const FOOD_HEALTH: i32 = 40;
-/// Whistle noise: the key frame of order 254 posts hearing noise type 10 (`FUN_0048cca0(10, …)`),
-/// radius 400 in `FUN_0048cc20` [bin].
+/// FUN_0048cca0 FUN_0048cc20 [bin]
 pub const WHISTLE_RADIUS: f32 = 400.0;
-/// Purse landing noise: `FUN_004b9220` posts hearing noise type 9 at the landing point, radius 200 [bin].
+/// FUN_004b9220 [bin]
 pub const PURSE_RADIUS: f32 = 200.0;
-/// Stone hit: element 0x29 posted with (10, 100) by the stone's hit callback 0x4baa30 [bin: values;
-/// inf: health 10, KO 100].
+/// 0x4baa30 [bin: values; inf: health 10, KO 100]
 pub const STONE_HIT: Hit = Hit { health: 10, ko: 100 };
-/// Strangle (Will, item 8): mode 8 → `FUN_004df330`, element 0x73 on a character → order 244. The
-/// click handler approaches with `FUN_004a0020(…, 0x19, …)`; the order's end posts element 0x26
-/// (`FUN_005861c0(1, 0x26, victim, victim+0xcc(), 0)`: the victim's whole health) [bin].
+/// FUN_004df330 FUN_004a0020 FUN_005861c0 [bin]
 pub const ITEM_STRANGLE: u32 = 8;
-/// Approach distance of the strangle (`FUN_004a0020` reach 0x19) [bin].
+/// FUN_004a0020 [bin]
 pub const STRANGLE_REACH: f32 = 25.0;
-/// Ale (Tuck, 6): mode 12 → `FUN_004e0030`, element 0x68 → order 241 (323 crouched); case 0x31 of
-/// 0x496510 sets down an ale object (`FUN_004a5fe0`, object type 3) and registers it as a seen object
-/// for every soldier (`FUN_0048c5b0(obj, 2)`) [bin].
+/// FUN_004e0030 0x496510 FUN_004a5fe0 FUN_0048c5b0 [bin]
 pub const ITEM_ALE: u32 = 12;
-/// Net (Stuteley, 6): mode 17 → `FUN_004dfe70`, element 0x5c at a ground point → order 168; key frame
-/// `FUN_0049f380` throws the net (class 0x6785dc, type 9) [bin].
+/// FUN_004dfe70 FUN_0049f380 0x6785dc [bin]
 pub const ITEM_NET: u32 = 17;
-/// Wasps' nest (Tuck, 6): mode 19 → `FUN_004dfcf0`, element 0x5b at a ground point → order 243; key
-/// frame `FUN_0049f210` throws the nest (class 0x678aa0, type 0xb) [bin].
+/// FUN_004dfcf0 FUN_0049f210 0x678aa0 [bin]
 pub const ITEM_WASPS: u32 = 19;
-/// Price of a thrown purse: `FUN_0049f080` calls `FUN_00450b60(1, -50)` (campaign purse − 50) [bin].
+/// FUN_0049f080 FUN_00450b60 [bin]
 pub const PURSE_COST: i32 = 50;
 /// KO damage of a punch: with item 3, without it, and by a non-player character (`FUN_00475bd0` 0x2e).
 pub const PUNCH_KO_STRONG: u16 = 150;
@@ -191,15 +151,12 @@ pub const PUNCH_KO: u16 = 80;
 pub const DEFAULT_HEALTH: u16 = 100;
 /// Health of player characters (band member `+0x14`, initialized to 100 by `0x55bc30` / `0x55bc90`) [bin].
 pub const HERO_HEALTH: u16 = 100;
-/// Extra reach slack when a melee strike lands (`FUN_00481ef0` `0x482033..0x482072` checks exact
-/// `[reach_min, reach_max]` with 0 slack) [bin].
+/// FUN_00481ef0 0x482033..0x482072 [bin]
 pub const STRIKE_SLACK: f32 = 0.0;
-/// Arrows in the pool of projectile sprites.
 const ARROW_POOL: usize = 8;
-/// Ticks a missed arrow stays stuck in the ground **[inf]**.
+/// [inf]
 const ARROW_STUCK_TICKS: u64 = 50;
 
-/// Health (and knock-out) damage delivered to a character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Hit {
     pub health: u16,
@@ -244,7 +201,6 @@ fn ko_recovery_ticks(meter: u16, countdown: u16, period: u16) -> u64 {
         .saturating_add(u64::from(meter - KO_UP_THRESHOLD).saturating_mul(u64::from(period) + 1))
 }
 
-/// What an NPC is doing as far as combat goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NpcState {
     Active,
@@ -262,62 +218,53 @@ pub enum NoiseKind {
     Bowstring,
     ArrowImpact,
     BodyDrop,
-    /// Engine-invented sword-blow noise (200). Game.exe has none (see [`NoiseKind::radius`]); nothing
-    /// emits it any more **[eng]**. Kept so the save tag 4 still decodes.
+    /// Kept so the save tag 4 still decodes.
+    /// [eng]
     Sword,
-    /// NPC hit / KO / death cry: noise type 7 (70) posted by the human cry vfunc `+0x164` (`0x48ec70`,
-    /// `FUN_0048cca0(7, ..)` at `0x48ed82`) that every NPC hit reaction calls first (`FUN_004748f0`
-    /// standing hit `0x47490e`, `FUN_00474ad0` KO `0x474aee`, `FUN_00474d60` blow `0x474de7`,
-    /// `FUN_00483d90` knock-down `0x483dbb`) [bin].
+    /// 0x48ec70 FUN_0048cca0 0x48ed82 FUN_004748f0 0x47490e FUN_00474ad0 0x474aee FUN_00474d60 0x474de7
+    /// FUN_00483d90 0x483dbb [bin]
     Cry,
 }
 
 impl NoiseKind {
-    /// Hearing radius in ground pixels (`FUN_0048cc20` jump table `0x48cc64`: type 0 = 300,
-    /// 1 = 70, 2 = 50, 4 = 500, 5/6 = 200, 7 = 70, 8 = 200, 9 = 200, 10/11 = 400, 12 = 500) [bin].
+    /// FUN_0048cc20 0x48cc64 [bin]
     pub fn radius(self) -> f32 {
         match self {
             // NPC hit / KO / death cry (`vfunc +0x164` = `0x48ec70` at `0x48ed82`): noise type 7 = 70 [bin].
             NoiseKind::Punch => 70.0,
-            // Game.exe has no bowstring noise: the `call 0x48cca0/0x48ce80` sites (`0x46f31a/37/54`
-            // startled animals 4/6/5, `0x478238` net wriggle 8, `0x48ed82` cry 7, `0x497c4c` whistle 10,
-            // `0x4b0a75` net 1, `0x4b82c7` arrow 2, `0x4b87c4` projectile impact 0, `0x4b941f` purse 9,
-            // `0x48cea4` / `0x5711e5` script 0xb / 0xc) include none in `FUN_0047bb60` [bin];
-            // 60 was an engine stand-in **[eng]**; nothing emits it any more (kept for old saves).
+            // 0x48cca0/0x48ce80 0x46f31a/37/54 0x478238 0x48ed82 0x497c4c 0x4b0a75 0x4b82c7 0x4b87c4 0x4b941f
+            // 0x48cea4 0x5711e5 FUN_0047bb60 [bin] [eng]
             NoiseKind::Bowstring => 60.0,
-            // Arrow landing / impact (`0x4b82c7`, projectile type 5): noise type 2 = 50 [bin].
+            // 0x4b82c7 [bin]
             NoiseKind::ArrowImpact => 50.0,
-            // Net landing (`0x4b0a75`, type 1 = 70) / drop cry (type 7 = 70) [bin].
+            // 0x4b0a75 [bin]
             NoiseKind::BodyDrop => 70.0,
-            // No sword-blow noise exists in Game.exe (no `0x48cca0` call in the strike code, see above)
-            // [bin]; types 4 / 5 / 6 are the startled-animal calls of `0x46f290`. Not emitted **[eng]**.
+            // 0x48cca0 [bin] 0x46f290 [eng]
             NoiseKind::Sword => 200.0,
             NoiseKind::Cry => 70.0,
         }
     }
 
-    /// Game.exe noise type (`FUN_0048cca0` first argument) the AI's hearing handler `FUN_00433830`
-    /// switches on. `BodyDrop` defaults to the cry type 7 (a net landing passes type 1 explicitly).
+    /// FUN_0048cca0 FUN_00433830
     pub fn game_type(self) -> u8 {
         match self {
             NoiseKind::BodyDrop | NoiseKind::Cry => noise_type::CRY,
             NoiseKind::ArrowImpact => noise_type::ARROW_IMPACT,
-            // The punch only carries its sound effect: what guards hear is the victim's cry
-            // (`NoiseKind::Cry`, posted by its hit reaction) [bin].
+            // [bin]
             NoiseKind::Punch | NoiseKind::Bowstring | NoiseKind::Sword => noise_type::NONE,
         }
     }
 }
 
-/// Game.exe hearing noise types (`FUN_0048cca0` argument 1; radius table `FUN_0048cc20`) [bin].
+/// FUN_0048cca0 FUN_0048cc20 [bin]
 pub mod noise_type {
-    /// Projectile impact in the flight step (`0x4b87c4`), 300.
+    /// 0x4b87c4
     pub const PROJECTILE_IMPACT: u8 = 0;
-    /// Net landing (`0x4b0a75`), 70.
+    /// 0x4b0a75
     pub const NET_LANDING: u8 = 1;
-    /// Arrow landing / impact (`0x4b82c7`), 50.
+    /// 0x4b82c7
     pub const ARROW_IMPACT: u8 = 2;
-    /// Footsteps of a hero (`FUN_0048cec0`).
+    /// FUN_0048cec0
     pub const FOOTSTEPS: u8 = 3;
     /// The same noise while the hero has melee opponents (count `+0x268 != 0`, `0x488ad9..0x488af4`):
     /// handled like [`FOOTSTEPS`], but with attention rank 9 instead of 2 (`0x439004`).
@@ -326,22 +273,20 @@ pub mod noise_type {
     pub const ANIMAL_1: u8 = 4;
     pub const ANIMAL_5: u8 = 5;
     pub const ANIMAL_3: u8 = 6;
-    /// Hit / KO / death cry (`0x48ed82`), 70.
+    /// 0x48ed82
     pub const CRY: u8 = 7;
-    /// Netted wriggle (`0x478238`), 200.
+    /// 0x478238
     pub const NET_WRIGGLE: u8 = 8;
-    /// Purse landing (`0x4b941f`), 200.
+    /// 0x4b941f
     pub const PURSE: u8 = 9;
-    /// Whistle (`0x497c4c`), 400.
+    /// 0x497c4c
     pub const WHISTLE: u8 = 10;
-    /// Script `MakeNoise(loc, 0)` / `(loc, 1)` (`0x5711e5`), 400 / 500.
+    /// 0x5711e5
     pub const SCRIPT_400: u8 = 0xb;
     pub const SCRIPT_500: u8 = 0xc;
-    /// Engine-only noise with no Game.exe type: no soldier reaction.
     pub const NONE: u8 = 0xff;
 }
 
-/// Something that happened; drained by [`Scene::drain_action_events`]. Sprite indices throughout.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionEvent {
     Hit {
@@ -400,12 +345,10 @@ pub enum ActionEvent {
         hero: usize,
         crouched: bool,
     },
-    /// A queued action was dropped (target gone, unreachable, or the player gave another order).
     Cancelled {
         tick: u64,
         hero: usize,
     },
-    /// A sword strike (`0x27` element) landed on `target`: what it did after the parry / KO rolls.
     Strike {
         tick: u64,
         by: usize,
@@ -415,61 +358,52 @@ pub enum ActionEvent {
         ko: u16,
         parried: bool,
     },
-    /// An NPC woke a knocked-out comrade (`SUBSTATE-SEEKING-BODY-AWAKENING-SLEEPER`).
     Awakened {
         tick: u64,
         target: usize,
         by: usize,
     },
-    /// A hero took money from `target` (body search or pickpocket).
     Stole {
         tick: u64,
         target: usize,
         by: usize,
         amount: i32,
     },
-    /// Hero `by` healed hero `target` (possibly itself) by `amount` health points.
     Healed {
         tick: u64,
         target: usize,
         by: usize,
         amount: i32,
     },
-    /// A thrown item (apple, stone, purse) arrived at `pos`, hitting `hit`.
     MissileLanded {
         tick: u64,
         kind: Missile,
         pos: (f32, f32),
         hit: Option<usize>,
     },
-    /// A missile fell into water at `pos` and is lost.
     Splash { tick: u64, pos: (f32, f32) },
-    /// Hero `by` whistled (item 20).
     Whistled {
         tick: u64,
         by: usize,
     },
-    /// Fighter `sprite` hit melee fatigue 100 (`FUN_00481d40`: titbit 2 + `EVENT-ADVERSARY-WEAK`).
+    /// FUN_00481d40
     Exhausted {
         tick: u64,
         sprite: usize,
     },
 }
 
-/// What a hero item made the guards perceive (a typed AI message, unlike the plain noises).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeardKind {
     /// Hearing noise type 10 (the whistle): `FUN_00433830` → (3, 0x52 SEEKING-JUST-WATCHING), 60 ticks.
     Whistle,
     /// Hearing noise type 9 (a purse landing): `FUN_00433830` → (2, 0x1d WONDERING-WATCHING), 50 ticks.
     Purse,
-    /// `EVENT-APPLE` (0x1c) sent to the guard hit by an apple (or that dodged a stone), carrying the
-    /// thrower's position; soldier dispatcher `FUN_0042e450` case 0x1c: main state 2, look there.
+    /// FUN_0042e450
     Apple,
 }
 
-/// A typed stimulus: `pos` is where the guard should look (the thrower for an apple), `z` is the
-/// source's height above ground (`FUN_0048cca0` `noise+0x16`), `to` limits it to one NPC sprite.
+/// FUN_0048cca0
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Heard {
     pub pos: (f32, f32),
@@ -480,8 +414,7 @@ pub struct Heard {
     pub to: Option<usize>,
 }
 
-/// A pending noise stimulus (`FUN_0048cca0`): map point `(x, y)`, height `z` (`noise+0x16`),
-/// hearing radius (`noise+0x14`), source sprite, and Game.exe noise type [`noise_type`].
+/// FUN_0048cca0
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Noise {
     pub pos: (f32, f32),
@@ -495,20 +428,19 @@ pub struct Noise {
 /// every `step_actions`).
 #[derive(Debug, Clone, Default)]
 pub struct Stimuli {
-    /// Pending noises (`FUN_0048cca0`).
+    /// FUN_0048cca0
     pub noises: Vec<Noise>,
     /// (victim, attacker).
     pub hits: Vec<(usize, Option<usize>)>,
-    /// Item stimuli (whistle, purse, apple).
     pub heard: Vec<Heard>,
-    /// Fighters that just entered melee exhaustion (`FUN_00481d40` → `EVENT-ADVERSARY-WEAK` 0x38).
     /// Unlike the other stimuli it persists until the AI reads it.
+    /// FUN_00481d40
     pub exhausted: Vec<usize>,
-    /// Arrows that hit a character (`EVENT-GET-ARROW` 0x20, `0x4a69d9`).
+    /// 0x4a69d9
     pub arrow_hits: Vec<ArrowHit>,
 }
 
-/// An arrow that went home (`FUN_004a68e0` `0x4a69d9`) [bin].
+/// FUN_004a68e0 0x4a69d9 [bin]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArrowHit {
     pub victim: usize,
@@ -518,28 +450,22 @@ pub struct ArrowHit {
     pub layer: u16,
 }
 
-/// Effect of an NPC action at its key frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NpcEffect {
     None,
-    /// Sword strike `slot` (anims 67..75) at `target`.
     Strike {
         target: usize,
         slot: usize,
     },
-    /// Bow / crossbow shot at `target` (anim 93).
     Arrow {
         target: usize,
     },
-    /// Wake a knocked-out body (anim 159, kneeling).
     Wake {
         target: usize,
     },
-    /// Drink the ale (sprite `ale`) at the key frame of order 165.
     Drink {
         ale: usize,
     },
-    /// Take the net `net` off a netted comrade (`SEEKING-TAKING-NET`).
     FreeNet {
         net: usize,
     },
@@ -562,61 +488,38 @@ struct NpcRun {
     fired: bool,
 }
 
-/// Hero orders that take a target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Order {
     Punch,
     Shoot,
     Tie,
-    /// Finishing blow on a knocked-out enemy soldier (element 0x45 → order 100, skill 29) [bin].
+    /// [bin]
     Finish,
     Carry,
-    /// Sword attack (strikes 67..75, `FUN_004820e0`).
+    /// FUN_004820e0
     Sword,
-    /// Search a knocked-out, tied, or dead body for money (`122` / `282`).
     Search,
-    /// Pickpocket a standing unaware NPC (`124`).
     Pickpocket,
-    /// Wake a knocked-out teammate (order / anim 189, skill 24; element 0x4b, `FUN_00483500`).
+    /// FUN_00483500
     Revive,
-    /// Heal a teammate or oneself (order 217 / 238, item 16; element 0x57, `FUN_004df550`).
+    /// FUN_004df550
     Heal,
-    /// Throw an apple at a character (order 218, item 11): a guard hit gets `EVENT-APPLE`.
     ThrowApple,
-    /// Catapult stone at a character (order 220, item 5).
     Catapult,
-    /// Throw a purse at a ground point (order 124, item 4): a noise lure. Use
-    /// [`Scene::order_at`]; `order_action` refuses it.
     ThrowPurse,
-    /// Eat a leg of lamb (order 238, item 14): health + 80. The target is the hero himself.
     EatMeat,
-    /// Whistle (order 254, item 20): noise type 10, radius 400. The target is the hero himself.
     Whistle,
-    /// Throw a net at a ground point (order 168, item 17): catches the characters under it.
     ThrowNet,
-    /// Throw a wasps' nest at a ground point (order 243, item 19): 20 wasps sting nearby soldiers.
     ThrowWasps,
-    /// Set down an ale (order 241, crouched 323, item 12): a lure soldiers walk to and drink. The
-    /// target is the hero himself.
     SetAle,
-    /// Strangle a character (order 244, item 8): the victim stops (`EVENT-STOP`), then dies.
     Strangle,
-    /// Protect with the shield (items 6 / 7, element 0x6a → order 170): aimed at a map point to face,
-    /// a teammate to cover, or the bearer himself to lower it ([`shield`]).
     Shield,
-    /// Give someone a leg-up (item 10, element 0x5d → order 180): Little John cups his hands or
-    /// stands back up; fired by any click once armed ([`legup`]).
     LegUp,
-    /// Imitate a beggar (Stuteley item 18, element 0x61 → order 246): sit down disguised, or get up
-    /// (247); fired by any click once armed ([`disguise`]).
     Disguise,
-    /// Spy (Marian item 15, element 0x63 → orders 251, 252, 253): kneel and listen; fired by any
-    /// click once armed ([`disguise`]).
     Spy,
 }
 
 impl Order {
-    /// Item of the action slot behind a slot-armed order.
     pub fn item(self) -> Option<u32> {
         Some(match self {
             Order::ThrowApple => ITEM_APPLE,
@@ -635,7 +538,6 @@ impl Order {
     pub fn targets_ground(self) -> bool {
         matches!(self, Order::ThrowPurse | Order::ThrowNet | Order::ThrowWasps | Order::Shield)
     }
-    /// Orders the hero does on himself (fired by any click once armed).
     pub fn on_self(self) -> bool {
         matches!(self, Order::EatMeat | Order::Whistle | Order::SetAle | Order::LegUp | Order::Disguise | Order::Spy)
     }
@@ -646,7 +548,6 @@ impl Order {
     }
 }
 
-// Both directions use the same save tags, independent of declaration order.
 macro_rules! save_tags {
     ($ty:ident { $($variant:ident = $tag:literal),+ $(,)? }) => {
         impl $ty {
@@ -679,24 +580,18 @@ pub enum Missile {
     Apple,
     Stone,
     Purse,
-    /// Stuteley's net (type 9).
     Net,
-    /// Tuck's wasps' nest (type 0xb).
     Nest,
-    /// A coin scattered by a landing purse (type 8, `FUN_004a7e90`).
+    /// FUN_004a7e90
     Coin,
 }
 
-/// Combat state of a non-player character.
 #[derive(Debug, Clone)]
 pub struct Npc {
     pub health: i32,
     pub max_health: u16,
-    /// KO meter, clamped to 0..300.
     pub ko_meter: u16,
-    /// Ticks left before the next point of the meter decays.
     pub ko_countdown: u16,
-    /// KO recovery period and hit scale for this character.
     pub ko_period: u16,
     pub ko_scale: u16,
     pub state: NpcState,
@@ -705,12 +600,10 @@ pub struct Npc {
     pub dir: u8,
     /// Money carried (OILE / BORG `wealth`, script property 1 / `+0x4f0`).
     pub money: i32,
-    /// True for OILE civilians (used by context-action pickpocketing).
     pub is_civilian: bool,
     /// Caught under the net (sprite of the net) since element 0x2c (`FUN_004b0e50`).
     pub netted: Option<usize>,
-    /// End of the apple mark (`FUN_004a5810(1)`: a 1500-tick timer at `+0xa3c`); wasps target a
-    /// marked soldier from further away and sting it twice as long [bin].
+    /// FUN_004a5810 [bin]
     pub apple_until: u64,
     /// Drunkenness (soldier `+0x4c0`), raised by each ale drunk, capped at 100 [bin].
     pub drunk: u8,
@@ -718,29 +611,24 @@ pub struct Npc {
     pub wasp_stings: u16,
     /// Soldier profile `+0x50` (`FUN_0056a7d0`): drunkenness added per ale drunk, capped at 100 [bin].
     pub ale_drunk: u16,
-    /// Armoured / boss soldier (`vfunc 0xf8` = `0x4a5690`, profile `+0x5c` bit 3): immune to wasps,
-    /// tears Stuteley's net (anim 224), and dodges catapult stones (`EVENT-APPLE`) [bin].
+    /// 0x4a5690 [bin]
     pub armoured: bool,
-    /// Mounted knight / rider (`vfunc 0xf4` = `0x4a5680`, profile `+0x5c` bit 1): tears Stuteley's
-    /// net (anim 224), ×1.4 sight range, eye height +60 [bin].
+    /// 0x4a5680 [bin]
     pub rider: bool,
     /// VIP civilian (`FUN_00470ce0`: civilian profile `+0x30 == 5`): tears Stuteley's net (`0x4b0fa1`) [bin].
     pub vip_civilian: bool,
     /// Feet at the previous step and the per-tick motion since (arrow lead).
     last: Option<(f32, f32)>,
     vel: (f32, f32),
-    /// Back to standing once a hit reaction (40) has played.
     recover_at: Option<u64>,
-    /// Fighting profile (index into [`Actions::swords`]).
     pub sword: Option<usize>,
-    /// An archer bent over the parapet to shoot down (posture 0x13) [bin].
+    /// [bin]
     pub bent: bool,
     acts: VecDeque<NpcAct>,
     running: Option<NpcRun>,
 }
 
 impl Npc {
-    /// Lying on the ground (knocked out, dead, or tied).
     pub fn down(&self) -> bool {
         self.state != NpcState::Active || self.tied
     }
@@ -754,36 +642,23 @@ enum Effect {
     Lift(usize),
     Drop,
     Tie(usize),
-    /// Finishing blow (target): element 0x4a takes his whole health.
     Finish(usize),
-    /// Take a bonus, net or ale (bonus index) from the ground.
     PickUp(usize),
-    /// Sword strike (target, slot).
     Sword(usize, usize),
-    /// Search a downed body (target).
     Search(usize),
-    /// Pickpocket a standing unaware NPC (target).
     Pickpocket(usize),
-    /// Wake a knocked-out teammate (target hero): its KO meter goes to 0 (order 189 key frame).
     Revive(usize),
-    /// Heal a hero (possibly the healer): health + 75 capped at 100, KO meter 0, one charge used.
     Heal(usize),
-    /// Throw a missile at a character (`target`) or at a ground point (`target == usize::MAX`, `at`).
     Throw {
         kind: Missile,
         target: usize,
         at: (i32, i32),
     },
-    /// Eat a leg of lamb (item 14).
     Eat,
-    /// Whistle (item 20).
     Whistle,
-    /// Set down an ale (item 12).
     SetAle,
-    /// Strangle (target): fired at the end of order 244.
     Strangle(usize),
-    /// Give a beggar money (target): order 125's key frame runs `Scene::beggar_paid`
-    /// (`crate::world::beggars`, case 0x11 of `FUN_00496510`).
+    /// FUN_00496510
     GiveMoney(usize),
 }
 
@@ -794,7 +669,6 @@ enum Step {
         target: usize,
         reach: f32,
     },
-    /// Play `anim` once facing `face` (a sprite), firing `effect` at its key frame.
     Play {
         anim: u16,
         face: Option<usize>,
@@ -823,11 +697,9 @@ struct Approaching {
     goal: (f32, f32),
     aimed_at: (i32, i32),
     tries: u8,
-    /// Tick of that aim ([`Scene::pursue`] waits [`AIM_TICKS`] before the next).
     aimed_tick: u64,
 }
 
-/// Per-hero action state.
 #[derive(Debug, Clone, Default)]
 pub struct Hero {
     pub stats: Option<PcStats>,
@@ -839,23 +711,14 @@ pub struct Hero {
     pub ko_countdown: u16,
     /// Recovery period: profile `+0x8e` (PC vfunc `+0xc0`). The hit scale is the current health.
     pub ko_period: u16,
-    /// Standing, knocked out, or dead (same rules as NPCs).
     pub state: Option<NpcState>,
     pub sword: Option<usize>,
     recover_at: Option<u64>,
-    /// Knocked down (`knock_flat`): the fall animation while he falls or lies. Saved with the get-up and
-    /// resume state below (save version 4).
     flat: Option<u16>,
-    /// The knock-down queued the get-up after the fall: 49 after a standing fall that dealt KO points
-    /// (`FUN_00483d90`) [bin].
+    /// FUN_00483d90 [bin]
     get_up: bool,
-    /// Get-up animation being played after a knock-down or a knock-out.
     rising: Option<u16>,
-    /// Walk suspended by a blow (hit reaction 40 or knock-down), or ordered while the hero lay or was
-    /// getting up (path, running): resumed once he stands. In Game.exe a damage element (0x26 / 0x27,
-    /// class 5 in `FUN_00471f20`) arriving during a move element (class 8) gets code 2 from
-    /// `FUN_0046ad00`, so `FUN_004646e0` makes it current and chains the move after it
-    /// (`FUN_005857c0`, status 4): the move is paused and re-run, not cancelled [bin].
+    /// FUN_00471f20 FUN_0046ad00 FUN_004646e0 FUN_005857c0 [bin]
     resume: Option<(Vec<crate::nav::PathPoint>, bool)>,
     next_strike: usize,
     steps: VecDeque<Step>,
@@ -863,23 +726,18 @@ pub struct Hero {
     approaching: Option<Approaching>,
     /// Tick until which standing knock-down sweeps are ignored after finishing `GET_UP` (runtime-only).
     knock_grace_until: u64,
-    /// Hostile melee attacker to counterattack once a hit flinch (`recover_at`) ends (runtime-only).
     auto_counter: Option<usize>,
-    /// Option A auto-continue melee lock: `(target_sprite, exact_order, ready_at_tick)`.
     melee_lock: Option<(usize, Order, u64)>,
-    /// Sprite index of the thrown Stuteley net trapping this hero (`None` when free).
     pub netted: Option<usize>,
 }
 
 impl Hero {
-    /// Action (animation id) hero is playing, if any.
     pub fn action(&self) -> Option<u16> {
         self.running.map(|r| r.anim)
     }
     pub fn busy(&self) -> bool {
         !self.steps.is_empty() || self.running.is_some()
     }
-    /// Knocked out or dead.
     pub fn down(&self) -> bool {
         self.state.is_some_and(|s| s != NpcState::Active)
     }
@@ -889,18 +747,16 @@ impl Hero {
             .and_then(|s| s.slots.iter().position(|&x| x == ITEM_BOW))
             .map_or(0, |i| self.ammo[i])
     }
-    /// Charges left of the heal item (its slot's ammunition; Marian 12, MerryManB 10).
     pub fn heal_charges(&self) -> u16 {
         self.item_count(ITEM_HEAL)
     }
-    /// Charges left of `item` (its slot's ammunition).
     pub fn item_count(&self, item: u32) -> u16 {
         self.stats
             .as_ref()
             .and_then(|s| s.slots.iter().position(|&x| x == item))
             .map_or(0, |i| self.ammo[i])
     }
-    /// Food item carried by this hero (item 14 = +80 HP, item 13 = +40 HP; case 0x2e of `0x496510`) [bin].
+    /// 0x496510 [bin]
     fn food_item(&self) -> Option<(u32, i32)> {
         let st = self.stats.as_ref()?;
         if st.has_item(ITEM_MEAT) {
@@ -928,7 +784,6 @@ impl Hero {
     }
 }
 
-/// Item order behind an effect, re-checked when its animation starts.
 fn effect_item_order(e: Effect) -> Option<Order> {
     match e {
         Effect::Throw {
@@ -959,7 +814,6 @@ fn effect_item_order(e: Effect) -> Option<Order> {
     }
 }
 
-/// Animation of an item order.
 fn item_anim(order: Order) -> u16 {
     match order {
         Order::ThrowApple => ids::THROW_APPLE,
@@ -986,46 +840,31 @@ struct Projectile {
     start: u64,
     ticks: u64,
     peak: f32,
-    /// The Game.exe trajectory (`flight.rs`); `from` / `to` are then ground points with their height.
-    /// `None` (alms coins, arrows stuck in a shield): arc from `from` to `to`, in feet coordinates.
     flight: Option<flight::Flight>,
     landed: Option<u64>,
-    /// Coin `+0xfc` flag (`FUN_004a06e0` / `FUN_0048e870` `0x48eb6d`): set on alms coins and on
-    /// coins within 100 px of a disguised beggar so guards ignore them (`0x489b30`) [bin].
+    /// FUN_004a06e0 FUN_0048e870 0x48eb6d 0x489b30 [bin]
     beggar_ignored: bool,
     /// Ground position and layer of the shooter at the launch (`+0x118`, `0x47c0dc`) [bin].
     origin: ((f32, f32), u16),
 }
 
-/// Action and combat state of a scene (`Scene::actions`).
 #[derive(Debug, Clone)]
 pub struct Actions {
     pub heroes: HashMap<usize, Hero>,
     pub npcs: HashMap<usize, Npc>,
     events: Vec<ActionEvent>,
     projectiles: Vec<Projectile>,
-    /// Hidden arrow sprites appended to `Scene::sprites` at load (the renderer sizes its tables then).
     arrow_sprites: Vec<usize>,
-    /// Clock of the last `step_actions`.
     pub now: u64,
-    /// Fighting profiles, `profile.cpf` section 1.
     pub swords: Vec<sword::SwordProfile>,
     pub stimuli: Stimuli,
     /// Money taken by heroes in this scene (for headless checks without a script runtime).
     pub purse: i32,
-    /// `(target_sprite, amount)` thefts pending sync into `ScriptRuntime` (`usize::MAX`: money spent).
     pub stolen: Vec<(usize, i32)>,
-    /// `(npc_sprite, delta)` scene-side NPC money changes (beggar alms `-10`, soldier coin pickup
-    /// `+10`) pending sync into `ScriptRuntime::host.world.entities` before `sync_money_to_scene`.
     pub npc_money_deltas: Vec<(usize, i32)>,
-    /// `(target_sprite, shooter_sprite)` arrow hits on `SpriteKind::Target` (`BOOM` barrels/targets),
-    /// drained by the game/script bridge.
     pub target_arrow_hits: Vec<(usize, usize)>,
-    /// Option A: automatically continue melee attacks on a targeted hostile enemy while in close
-    /// range (`MenuSettings::auto_continue_melee`, default `true`).
     pub auto_continue_melee: bool,
-    /// Campaign difficulty (`0` Easy, `1` Normal/Medium, `2` Hard; `0x55dbb0` `[+0x1c]` read by
-    /// `0x438710` to scale enemy soldier stats) [bin].
+    /// 0x55dbb0 0x438710 [bin]
     pub difficulty: u8,
     /// Per-sprite direct arrow damage from `profile.cpf` section 2 (`0x4502e0`, `+0x02`).
     ranged_damage: HashMap<usize, u16>,
@@ -1035,11 +874,9 @@ pub struct Actions {
     soldier_ranged_skills: HashMap<usize, u16>,
     /// Per-soldier base tactical/intel skill (`profile.cpf` section 4 `+0x32`, `0x438600`).
     soldier_intel_skills: HashMap<usize, u16>,
-    /// Per-soldier quick-search / initiative skill (`profile.cpf` section 4 `+0x36`, checked
-    /// `>= 50` by `FUN_00438cb0(10, 0)` at `0x438eb6`) [bin].
+    /// FUN_00438cb0 0x438eb6 [bin]
     soldier_quick_skills: HashMap<usize, u16>,
-    /// Per-soldier AI role (`profile.cpf` section 4 `+0x58`: `0` = soldier, `1` = officer,
-    /// `2` = knight/elite; switched in `0x43cd09`) [bin].
+    /// 0x43cd09 [bin]
     soldier_ai_roles: HashMap<usize, u32>,
     /// Per-soldier flags byte (`profile.cpf` section 4 `+0x5c`: bit `0x10` selects 150 px vs
     /// 300 px seek radius in `0x43cd21..0x43cd44`) [bin].
@@ -1048,10 +885,9 @@ pub struct Actions {
     soldier_curiosity: HashMap<usize, u16>,
     /// Per-soldier unscaled base health (`profile.cpf` section 4 `+0x30`, `0x4a1d00` / `0x435ec6`).
     soldier_base_health: HashMap<usize, u16>,
-    /// Per-soldier rank/tier (`profile.cpf` section 4 `+0x58`: 0 = regular guard/soldier, 1 = officer,
-    /// 2 = knight/rider/boss/merryman; `FUN_005c1dd0` scales melee damage by skill only when 0) [bin].
+    /// FUN_005c1dd0 [bin]
     soldier_tier: HashMap<usize, u32>,
-    /// `profile.cpf` section 2 ranged weapon profiles (`FUN_00569f40`) [bin].
+    /// FUN_00569f40 [bin]
     ranged_profiles: Vec<stats::RangedProfile>,
     /// Per-actor 0-based index into [`Self::ranged_profiles`] (`PC +0x44 - 1` / `soldier +0x4c - 1`) [bin].
     actor_ranged: HashMap<usize, usize>,
@@ -1059,13 +895,9 @@ pub struct Actions {
     enemy_soldiers: std::collections::HashSet<usize>,
     /// Per-PC melee skill (`profile.cpf` section 3 `+0x38`, `vfunc +0x124` = `0x48f9b0`) [bin].
     pc_skills: HashMap<usize, u16>,
-    /// Per-character endurance (`vfunc +0x12c`: PC `0x48f9d0` = section 3 `+0x3a`,
-    /// soldier `0x4a1cf0` = section 4 `+0x40`; governs `/10` fatigue recovery) [bin].
+    /// 0x48f9d0 0x4a1cf0 [bin]
     endurance: HashMap<usize, u16>,
-    /// Per-character melee fatigue (`human +0x1cc`, transient): increases by `strike.fatigue_cost()`
-    /// (`FUN_005c1fb0`) after normal strikes, decays by `endurance / 10` on low strikes or every 64
-    /// stationary out-of-combat ticks (`FUN_00471b00`), and triggers element `0x44` / order `0x65`
-    /// (`FUN_00481d40`) at `>= 100` [bin].
+    /// FUN_005c1fb0 FUN_00471b00 FUN_00481d40 [bin]
     melee_fatigue: HashMap<usize, u16>,
     /// Characters currently panting in order `0x65` (anim `101`, `FUN_00481d40`): maps sprite index
     /// to minimum animation end tick; drains `-5/tick` and holds until `melee_fatigue == 0` [bin].
@@ -1073,23 +905,17 @@ pub struct Actions {
     /// Last feet and velocity (px per tick) of each hero, for the lead of arrows (transient).
     hero_track: HashMap<usize, ((f32, f32), (f32, f32))>,
     rng: u32,
-    /// Thrown items, nets, wasps, ales and coins (`items.rs`).
     pub items: items::Items,
-    /// Raised shields (`shield.rs`).
     pub shields: shield::Shields,
     /// NPCs that just got up from a knock-down fall: no new knock-down before this tick (transient,
     /// like `Hero::knock_grace_until`) **[inf]**.
     npc_knock_grace: HashMap<usize, u64>,
-    /// Beggar disguises and listens (`disguise.rs`).
     pub disguise: disguise::Disguises,
-    /// Characters with the human invulnerability byte `+0x496` set (cheat `IMMUNITY` /
-    /// `HIGHLANDER`, `0x45d840`; saved by the human serializer at `0x479b84`): blows leave their
-    /// health and KO meter unchanged (`0x471e54`, `0x482203`) **[bin]**.
+    /// 0x45d840 0x479b84 0x471e54 0x482203 [bin]
     pub invulnerable: std::collections::BTreeSet<usize>,
-    /// Per-character experience objects (actor `+0x1c4`, [`stats::Experience`]): PCs from section 3
-    /// (`0x51d480`) or their campaign band member, soldiers from section 4 (`0x51d4b0`) **[bin]**.
+    /// 0x51d480 0x51d4b0 [bin]
     pub experience: HashMap<usize, stats::Experience>,
-    /// Hero experience level-ups this mission (`0x49fcbb`: each scores `AddCampaignValue(2, 100)`) **[bin]**.
+    /// 0x49fcbb [bin]
     pub level_ups: u32,
     /// Per-PC ranged skill (`profile.cpf` section 3 `+0x36`, `vfunc +0x128` = `0x48f9c0`) **[bin]**.
     pc_ranged_skills: HashMap<usize, u16>,
@@ -1143,9 +969,7 @@ impl Default for Actions {
     }
 }
 
-/// Tick (since the start of `g`) of its key frame, as `FUN_005b7720` triggers it: frame `unk`, tick 0;
-/// `unk` 0 → (1, 0) if frame 0 lasts one tick else (0, 1); `unk` ≥ n−1 with n > 2 → the last tick of
-/// frame n−2. One-frame groups shorter than two ticks have none.
+/// FUN_005b7720
 pub fn key_tick(g: &RhsGroup) -> Option<u64> {
     let n = g.frames.len();
     if n == 0 || (n == 1 && g.frames[0].duration < 2) {
@@ -1172,23 +996,19 @@ pub fn key_tick(g: &RhsGroup) -> Option<u64> {
     )
 }
 
-/// Ground distance (y stretched back to ground scale).
 pub fn ground_dist(a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - b.0).hypot((a.1 - b.1) * Y_STRETCH)
 }
 
-/// Bow range distance (`FUN_0047b8a0` `0x47b931..0x47b954`): `dy` stretched by `[0x677b68] = 1.33`
-/// (the throw-range factor, [`THROW_Y_STRETCH`]), not by `1 / ISO_Y` as [`ground_dist`] [bin].
+/// FUN_0047b8a0 0x47b931..0x47b954 0x677b68 [bin]
 pub fn bow_dist(a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - b.0).hypot((a.1 - b.1) * THROW_Y_STRETCH)
 }
 
-/// Character `.rhs` stem of a hero sprite (label `"<stem> (<start name>)"`).
 fn hero_stem(s: &Sprite) -> &str {
     s.label.split(" (").next().unwrap_or(&s.label)
 }
 
-/// Facing of a sprite: its mover's, else the index of its group among the groups of its animation.
 fn sprite_dir(s: &Sprite) -> u8 {
     if let Some(m) = s.motion.as_deref() {
         return m.dir;
@@ -1228,21 +1048,19 @@ impl Actions {
         self.soldier_flags.insert(i, v);
     }
 
-    /// Sprites currently panting from melee exhaustion (`FUN_00481d40` / titbit type 2).
+    /// FUN_00481d40
     pub fn exhausted_sprites(&self) -> Vec<usize> {
         let mut out: Vec<usize> = self.exhausted.keys().copied().collect();
         out.sort_unstable();
         out
     }
 
-    /// Live projectiles and pending action steps for the long-session smoke check.
     pub fn workload(&self) -> (usize, usize) {
         let steps = self.heroes.values().map(|h| h.steps.len()).sum::<usize>()
             + self.npcs.values().map(|n| n.acts.len()).sum::<usize>();
         (self.projectiles.len(), steps)
     }
 
-    /// Drain pending `(target_sprite, shooter_sprite)` arrow hits on `SpriteKind::Target` objects.
     pub fn drain_target_arrow_hits(&mut self) -> Vec<(usize, usize)> {
         std::mem::take(&mut self.target_arrow_hits)
     }
@@ -1250,21 +1068,17 @@ impl Actions {
     fn push(&mut self, e: ActionEvent) {
         self.events.push(e);
     }
-    /// `rand() % 99 + 1` (an LCG stands in for the CRT rand).
     fn roll99(&mut self) -> u16 {
         self.rng = self.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
         ((self.rng >> 16) & 0x7fff) as u16 % 99 + 1
     }
 
-    /// `rand() % n` (the CRT `rand()` stand-in shared with [`Self::roll99`]).
     fn rand_mod(&mut self, n: u16) -> u16 {
         self.rng = self.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
         ((self.rng >> 16) & 0x7fff) as u16 % n.max(1)
     }
 
-    /// Add `points` to character `i`'s `skill` experience (vfunc `+0xc8`: PC `0x49fc80`, others
-    /// `0x485200` → `FUN_0051d4e0`); a hero's level change counts towards the mission score
-    /// (`0x49fcbb`) **[bin]**.
+    /// 0x49fc80 0x485200 FUN_0051d4e0 0x49fcbb [bin]
     pub fn add_experience(&mut self, i: usize, skill: usize, points: u32) {
         let Some(e) = self.experience.get_mut(&i) else { return };
         if e.add(skill, points) && self.heroes.contains_key(&i) {
@@ -1272,7 +1086,7 @@ impl Actions {
         }
     }
 
-    /// `rand() % 100` (0..100, e.g. catapult stone dodge `0x4baa8a`).
+    /// 0x4baa8a
     fn roll100(&mut self) -> u16 {
         self.rng = self.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
         ((self.rng >> 16) & 0x7fff) as u16 % 100
@@ -1282,8 +1096,6 @@ impl Actions {
         self.noise_typed(pos, z, kind, kind.radius(), kind.game_type(), source);
     }
 
-    /// A noise whose Game.exe type has no [`NoiseKind`] of its own (e.g. the net wriggle, type 8;
-    /// the net landing, type 1): `kind` only picks the sound effect.
     fn noise_typed(&mut self, pos: (f32, f32), z: f32, kind: NoiseKind, radius: f32, game_type: u8, source: usize) {
         self.stimuli.noises.push(Noise { pos, z, radius, source, game_type });
         let tick = self.now;
@@ -1297,9 +1109,7 @@ impl Actions {
     }
 }
 
-/// Section-1 record of a profile's fighting-profile number. The number is 1-based: both the PC
-/// (`FUN_0048fa30`) and the soldier (`FUN_004a1e90`) set-up call `FUN_0047ab00(number - 1, ...)`, which
-/// takes element `number - 1` of the profile vector (`FUN_005c1b20`).
+/// FUN_0048fa30 FUN_004a1e90 FUN_0047ab00 FUN_005c1b20
 fn sword_index(index: Option<u32>, sword_count: usize) -> Option<usize> {
     index
         .and_then(|index| usize::try_from(index).ok()?.checked_sub(1))
@@ -1344,8 +1154,6 @@ impl Actions {
     }
 }
 
-/// Set up action state for a freshly loaded scene: NPC health from profile.cpf, hero slots and ammo,
-/// and a pool of hidden arrow sprites. Called at the end of `Scene::load`.
 pub fn attach(scene: &mut Scene, gd: &GameData) {
     let profile_bytes = gd.read(&["DATA", "Configuration", "profile.cpf"]);
     let stats = profile_bytes
@@ -1480,7 +1288,6 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                 object: 0,
                 group: gi,
                 anim: ids::ARROW,
-                // Last in depth order while unused, so `sprites` stays sorted after load.
                 sort_y: i32::MAX,
                 walk: None,
                 hidden: true,
@@ -1496,12 +1303,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
     }
     items::attach(scene, gd, &mut a);
     scene.actions = a;
-    // An NPC whose soldier profile carries a ranged record (`profile.cpf` section 4 → section 2,
-    // `FUN_00450040`, 0 = none) is a bowman: it fights with its bow, as archers and crossbowmen do.
-    // Matched on the NPC's own actor (`Npc::actor`), not by position. This adds `MerryManBow`
-    // (record 1, 250 px) — Debut's freed hidden archers, Tac21's allies — which the rhs-name rule
-    // (archer / crossbow) left standing idle on post **[inf: Game.exe's bowman test is the ranged
-    // weapon; every Archer*/Crossbowman* type has a record, no melee type does]**.
+    // FUN_00450040
     for n in &mut scene.ai.npcs {
         let Some(x) = scene.actors.get(n.actor) else { continue };
         if x.kind == ActorKind::Soldier
@@ -1513,7 +1315,6 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
 }
 
 impl Scene {
-    /// Feet of sprite `i` at the current action clock (walkers: their patrol position).
     pub fn feet_of(&self, i: usize) -> (f32, f32) {
         let Some(s) = self.sprites.get(i) else {
             return (0.0, 0.0);
@@ -1525,7 +1326,6 @@ impl Scene {
         (p.0 as f32, p.1 as f32)
     }
 
-    /// Combat state of NPC sprite `i` (`None` for heroes, props and unknown indices).
     pub fn npc_state(&self, i: usize) -> Option<NpcState> {
         self.actions.npcs.get(&i).map(|n| n.state)
     }
@@ -1538,19 +1338,16 @@ impl Scene {
             .is_some_and(|n| n.down() || n.carried_by.is_some())
     }
 
-    /// Take the queued action events (oldest first).
     pub fn drain_action_events(&mut self) -> Vec<ActionEvent> {
         std::mem::take(&mut self.actions.events)
     }
 
-    /// Front-most NPC (including bodies) whose rendered frame covers map point `p`.
     pub fn npc_at(&self, p: (f32, f32), tick: u64) -> Option<usize> {
         let i = self.character_at(p, tick)?;
         self.actions.npcs.contains_key(&i).then_some(i)
     }
 
-    /// Maximum throw distance for a thrown-item order (`FUN_004a16c0` jump table `0x4a1894`):
-    /// catapult stone (6) = 230.6, apple (4) / purse (7) / net (9) / wasps' nest (11) = 345.9 [bin].
+    /// FUN_004a16c0 0x4a1894 [bin]
     pub fn throw_range(order: Order) -> Option<f32> {
         match order {
             Order::Catapult => Some(CATAPULT_RANGE),
@@ -1561,12 +1358,7 @@ impl Scene {
         }
     }
 
-    /// True if `to` (or `target`) is within the maximum throw distance of `order` from hero `h`
-    /// (`FUN_004a16c0` at `0x4a16c0..0x4a1890`, gating click flag `[+0x471a]` in `0x4dd91d..0x4dddd6`
-    /// and PC order validation `0x49cb1c..0x49ce85`):
-    /// - `dy` is stretched by `1.33` (`[0x677b68]`);
-    /// - downhill (`hero_z > target_z`): `dx² + (dy·1.33)² < (max_range + dz·tan(0.1))²`;
-    /// - level / uphill (`hero_z <= target_z`): `dx² + (dy·1.33)² + dz² < max_range²` [bin].
+    /// FUN_004a16c0 0x4a16c0..0x4a1890 0x4dd91d..0x4dddd6 0x49cb1c..0x49ce85 0x677b68 [bin]
     pub fn in_throw_range(
         &self,
         h: usize,
@@ -1594,8 +1386,7 @@ impl Scene {
         }
     }
 
-    /// Whether `h` is on a ladder or a climbing wall (area bit 9, `+0xf0` 2 / 3; stairs are allowed):
-    /// neither bow nor throws there (`FUN_004dd410`, `FUN_004df070`) [bin].
+    /// FUN_004dd410 FUN_004df070 [bin]
     fn on_ladder(&self, h: usize) -> bool {
         self.sprites[h].motion.as_deref().is_some_and(|m| {
             m.climb.shaft.is_some_and(|s| matches!(s.kind, 2 | 3))
@@ -1603,10 +1394,10 @@ impl Scene {
         })
     }
 
-    /// Whether hero `h` can throw `order` (purse, net, wasps' nest) at map point `at`: the green
-    /// cursor of `FUN_004dd410`, without which the click does nothing [bin]. A wall in the way refuses
-    /// no nest or net, the missile meets it. Purse and net need a walk area under the cursor that is no
-    /// door, ladder or climbing wall; a purse must also come to rest on a walk area ([`Self::purse_lands`]).
+    /// Whether hero `h` can throw `order` (purse, net, wasps' nest) at map point `at`: the green cursor of
+    /// `FUN_004dd410`, without which the click does nothing [bin]. Purse and net need a walk area under the
+    /// cursor that is no door, ladder or climbing wall; a purse must also come to rest on a walk area
+    /// ([`Self::purse_lands`]).
     pub fn can_throw_at(&self, h: usize, order: Order, at: (f32, f32)) -> Result<(), &'static str> {
         self.can_order(h, order, usize::MAX)?;
         if !self.in_throw_range(h, order, at, None) {
@@ -1623,8 +1414,7 @@ impl Scene {
         Ok(())
     }
 
-    /// `target_flags` bit of the `BOOM` targets the armed `order` can be aimed at (`FUN_004baea0`
-    /// masks 1 / 0x20 / 0x40) [bin].
+    /// FUN_004baea0 [bin]
     pub fn aim_flag(order: Order) -> Option<u32> {
         match order {
             Order::Shoot => Some(crate::world::TARGET_FLAG_ARROW),
@@ -1634,14 +1424,12 @@ impl Scene {
         }
     }
 
-    /// `BOOM` target (`targets` index) under map point `p` that the armed `order` can be aimed at.
     pub fn aim_target_at(&self, order: Order, p: (f32, f32), tick: u64) -> Option<usize> {
         let flag = Self::aim_flag(order)?;
         let t = self.target_at_tick(p, tick)?;
         (self.world.targets.targets[t].flags & flag != 0).then_some(t)
     }
 
-    /// Whether hero `h` can shoot / throw `order` at `BOOM` target sprite `target` now.
     pub fn can_aim_target(&self, h: usize, order: Order, target: usize) -> Result<(), &'static str> {
         if order == Order::Shoot {
             return self.can_shoot_target(h, target);
@@ -1659,7 +1447,6 @@ impl Scene {
         Ok(())
     }
 
-    /// Order hero `h` to shoot / throw `order` at `BOOM` target sprite `target` from where they stand.
     pub fn order_aim_target(&mut self, h: usize, order: Order, target: usize) -> Result<(), &'static str> {
         if order == Order::Shoot {
             return self.order_shoot_target(h, target);
@@ -1695,10 +1482,9 @@ impl Scene {
         self.start_steps(h, steps);
     }
 
-    /// Validator of the knock-out punch (order 0x56) and the strangle (0x73, `strangle`) on a
-    /// standing character (`0x49c680`) [bin]: an enemy, neither a rider nor in full armour. Nothing
-    /// asks for an approach from behind. Civilians on the sheriff's side can be punched, not strangled;
-    /// those on the heroes' side neither (`0x47ac90`: the target's side must be 1) [bin].
+    /// Civilians on the sheriff's side can be punched, not strangled; those on the heroes' side neither
+    /// (`0x47ac90`: the target's side must be 1) [bin].
+    /// 0x49c680
     fn can_grapple(&self, target: usize, strangle: bool) -> Result<(), &'static str> {
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         if n.rider {
@@ -1716,7 +1502,6 @@ impl Scene {
         Ok(())
     }
 
-    /// Hero `h` when neither down nor trapped in a net.
     fn standing_hero(&self, h: usize) -> Result<&Hero, &'static str> {
         let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
         if hero.down() {
@@ -1728,8 +1513,7 @@ impl Scene {
         Ok(hero)
     }
 
-    /// Whether hero `h` has the item of `order`, a charge left and free hands. Throws are refused in a
-    /// building and on ladders and walls like the bow (`FUN_004dd410`, area bits 13 and 9) [bin].
+    /// FUN_004dd410 [bin]
     fn can_use_item(&self, h: usize, order: Order) -> Result<(), &'static str> {
         let hero = self.standing_hero(h)?;
         let default_item = order.item().ok_or("no such item")?;
@@ -1743,8 +1527,7 @@ impl Scene {
         {
             return Err("no such item");
         }
-        // The whistle and the strangle have no ammunition (their slot counts are 0) and their key
-        // frames use none [bin].
+        // [bin]
         if !order.uses_no_charge() && hero.item_count(item) == 0 {
             return Err("none left");
         }
@@ -1762,7 +1545,6 @@ impl Scene {
         Ok(())
     }
 
-    /// Whether hero `h` could carry out `order` on `target` now (ignores distance).
     pub fn can_order(&self, h: usize, order: Order, target: usize) -> Result<(), &'static str> {
         if order == Order::Shield {
             return self.can_shield(h);
@@ -1783,7 +1565,7 @@ impl Scene {
                 if target != h {
                     return Err("used on oneself");
                 }
-                // Order 0x69 (`FUN_0047ac90`): nobody eats at full health [bin].
+                // FUN_0047ac90 [bin]
                 if order == Order::EatMeat && hero.health >= HEAL_CAP {
                     return Err("not hurt");
                 }
@@ -1796,9 +1578,8 @@ impl Scene {
             if n.down() || n.carried_by.is_some() {
                 return Err("already down");
             }
-            // Net and wasps go through the ground checks; the rest have their own (`0x49c680` [bin]).
+            // 0x49c680 [bin]
             match order {
-                // 0x73: not a civilian, a rider (`vfunc 0xf4`) or a boss in full armour (`0xf8`).
                 Order::Strangle => return self.can_grapple(target, true),
                 // 0x58 / 0x59: enemy soldiers; a stone also needs one without full armour.
                 Order::ThrowApple | Order::Catapult if !self.is_hostile_npc(target) => {
@@ -1836,8 +1617,7 @@ impl Scene {
             return Ok(());
         }
         if order == Order::Heal {
-            // Order 0x57 (`FUN_0047ac90`): a living character below 100 health; the key frame heals
-            // a target whose `type & 0xf == 0xc` (0x497e83), a PC [bin].
+            // FUN_0047ac90 0x497e83 [bin]
             let t = self.actions.heroes.get(&target).ok_or("not a teammate")?;
             if t.state == Some(NpcState::Dead) {
                 return Err("dead");
@@ -1859,8 +1639,7 @@ impl Scene {
             }
             return Ok(());
         }
-        // The bow click `FUN_004df070` returns at once when the shooter's area has bit 13 (a
-        // building) [bin].
+        // FUN_004df070 [bin]
         if order == Order::Shoot && self.inside_building(h) {
             return Err("inside a building");
         }
@@ -1919,12 +1698,8 @@ impl Scene {
                 if n.tied {
                     return Err("already tied");
                 }
-                // Hit-test gates `0x48af40` case 3 (`0x48b2a3..0x48b32a`) and QuickAction mode
-                // 0x10 (`0x483160`, `0x4833ba..0x48341a`): tying excludes riders (`vfunc +0xf4`),
-                // bosses in full armour (`vfunc +0xf8`) and forest friendlies on foot
-                // (`FUN_0048efa0`: side 0, `[level+0x4aa8] != 0`, not a rider) [bin]. `0x48be40`
-                // (`0x48c225`) and `0x49cf79` rely on those hit-test gates and only re-check KO,
-                // posture 3 and skill 27.
+                // 0x48af40 0x48b2a3..0x48b32a 0x483160 0x4833ba..0x48341a FUN_0048efa0 [bin] 0x48be40 0x48c225
+                // 0x49cf79
                 if n.rider {
                     return Err("cannot tie a rider");
                 }
@@ -1968,8 +1743,7 @@ impl Scene {
                 if !n.down() {
                     return Err("not down");
                 }
-                // `0x483160` case 3 (`0x4834bc`) and mode 0x10 (`0x48325e`) exclude riders;
-                // `0x4a4c4f` rejects non-Robin clicks on armoured bosses with element 0x52 [bin].
+                // 0x483160 0x4834bc 0x48325e 0x4a4c4f [bin]
                 if n.rider {
                     return Err("cannot carry a rider");
                 }
@@ -2005,8 +1779,7 @@ impl Scene {
                 if self.hero_strikes(h).is_empty() {
                     return Err("no sword");
                 }
-                // Order 0x32 (`0x49c680`): only Robin (`PC +0x5f5`, set for the profiles "RobinHood"
-                // and "RobinTown" in `0x48f280`) may duel a boss in full armour [bin].
+                // 0x49c680 0x48f280 [bin]
                 if n.armoured && !matches!(hero_stem(hs), "RobinHood" | "RobinTown") {
                     return Err("only Robin can fight this one");
                 }
@@ -2019,8 +1792,7 @@ impl Scene {
                 if !n.down() {
                     return Err("not down");
                 }
-                // `0x48af40` case 3 (`0x48b217..0x48b239`) and `0x4a4c4f`: only Robin can loot
-                // an armoured boss [bin].
+                // 0x48af40 0x48b217..0x48b239 0x4a4c4f [bin]
                 if n.armoured && !matches!(hero_stem(hs), "RobinHood" | "RobinTown") {
                     return Err("only Robin can search this one");
                 }
@@ -2071,21 +1843,18 @@ impl Scene {
         }
     }
 
-    /// True if NPC `i` is alerted (AI state `SEEKING` or higher).
     pub fn npc_alerted(&self, i: usize) -> bool {
         self.ai
             .npc_of(i)
             .is_some_and(|k| self.ai.npcs[k].main >= crate::ai::main_state::SEEKING)
     }
 
-    /// Current difficulty level (`0` Easy, `1` Normal/Medium, `2` Hard; `0x438710`).
+    /// 0x438710
     pub fn difficulty(&self) -> u8 {
         self.actions.difficulty
     }
 
-    /// Set campaign difficulty (`0` Easy, `1` Normal/Medium, `2` Hard) and rescale non-armoured
-    /// enemy soldiers' health (`0x435ec6` / `0x4a1d00`: `0x438710(base, 0.5, 1.5, 10000)`; skips
-    /// armoured VIPs per `0x435e92` and allied soldiers per `0x438721`) [bin].
+    /// 0x435ec6 0x4a1d00 0x438710 0x435e92 0x438721 [bin]
     pub fn set_difficulty(&mut self, difficulty: u8) {
         let diff = difficulty.min(2);
         self.actions.difficulty = diff;
@@ -2121,9 +1890,7 @@ impl Scene {
         }
     }
 
-    /// Melee skill (`profile.cpf` section 4 `+0x3e`, `vfunc +0x124` = `0x4a1cc0` → `0x438710`
-    /// `×0.5 / ×1.0 / ×2.0` capped at 100 for enemy soldiers) of soldier sprite `i`.
-    /// Defaults to `100` when profile data is absent so standalone tests remain unconstrained.
+    /// 0x4a1cc0 0x438710
     pub fn soldier_skill(&self, i: usize) -> u16 {
         let Some(&base) = self.actions.soldier_skills.get(&i) else {
             return 100;
@@ -2135,7 +1902,7 @@ impl Scene {
         }
     }
 
-    /// Ranged weapon profile (`profile.cpf` section 2, `FUN_00569f40`) of sprite `i`, if any [bin].
+    /// FUN_00569f40 [bin]
     pub fn ranged_profile_of(&self, i: usize) -> Option<&stats::RangedProfile> {
         let &idx = self.actions.actor_ranged.get(&i)?;
         self.actions.ranged_profiles.get(idx)
@@ -2148,22 +1915,14 @@ impl Scene {
             .map_or(SHOOT_RANGE, |p| f32::from(p.max_range()))
     }
 
-    /// Bow range of `i` against sprite `target`. `FUN_0047b760` [bin]: a non-human target (a `BOOM`
-    /// target, `type & 7 != 4`) is checked by `FUN_0047b8a0` with its third argument = the level's
-    /// SPOK forest byte `[level+0x4aa8]`, which doubles the profile range (`fVar7 + fVar7`) and
-    /// skips the line-of-sight test (`FUN_004eff80`); humans always use the plain range. So in the
-    /// forest (Debut's net/cage targets) Robin shoots targets from 800 px, in town from 400.
+    /// FUN_0047b760 [bin] FUN_0047b8a0 FUN_004eff80
     pub fn shoot_range_at(&self, i: usize, target: usize) -> f32 {
         let range = self.shoot_range_of(i);
         let boom = self.sprites.get(target).is_some_and(|s| s.kind == SpriteKind::Target);
         if boom && self.level.forest { range * 2.0 } else { range }
     }
 
-    /// True when shooter `h` stands within bow range of `target`, as `FUN_0047b8a0` measures it
-    /// [bin]: the ground vector between the two aim points ([`Self::arrow_aim`]), its y stretched by
-    /// `[0x677b68] = 1.33` ([`bow_dist`]), in range while `|v| < range` ([`Self::shoot_range_at`]),
-    /// plus `tan(0.3) · Δz` when the shooter's point is `Δz` higher (`[0x677b60]`; doubled with the
-    /// range in the forest). A `BOOM` target is measured to its own point, at its height.
+    /// FUN_0047b8a0 [bin] 0x677b68 0x677b60
     pub fn target_in_bow_range(&self, h: usize, target: usize) -> bool {
         let (a, b) = (self.arrow_aim(h), self.range_point(target));
         let range = self.shoot_range_at(h, target);
@@ -2171,10 +1930,7 @@ impl Scene {
         bow_dist((a.0, a.1), (b.0, b.1)) < range + bonus
     }
 
-    /// Melee skill (`vfunc +0x124`: PC `0x48f9b0` = section 3 `+0x38`, soldier `0x4a1cc0` =
-    /// difficulty-scaled section 4 `+0x3e` via `0x438710`: `×0.5` Easy / `×1.0` Normal / `×2.0`
-    /// Hard capped at 100 for enemy soldiers) of any fighter sprite `i`, used by `FUN_0047ebc0`
-    /// (`+0x28a` turn hand-over) [bin].
+    /// 0x48f9b0 0x4a1cc0 0x438710 FUN_0047ebc0 [bin]
     pub fn melee_skill(&self, i: usize) -> u16 {
         if let Some(&s) = self.actions.pc_skills.get(&i) {
             return s;
@@ -2189,10 +1945,7 @@ impl Scene {
         0
     }
 
-    /// Ranged skill (`vfunc +0x128`): PC `0x48f9c0` = section 3 `+0x36` (static; training does not
-    /// change it); soldier `0x4a5ba0` = section 4 `+0x3c` scaled by `0x438710`
-    /// `×0.5 / ×1.0 / ×2.0` capped at 100 for enemy soldiers, then `floor(skill * (1 - 0.01 * drunk))`
-    /// when drunk > 0) [bin].
+    /// 0x48f9c0 0x4a5ba0 0x438710 [bin]
     pub fn ranged_skill(&self, i: usize) -> u16 {
         if let Some(&s) = self.actions.pc_ranged_skills.get(&i) {
             return s;
@@ -2213,8 +1966,7 @@ impl Scene {
         }
     }
 
-    /// Tactical/intel skill (`0x438600`: section 4 `+0x32` scaled by `0x438710`
-    /// `×0.5 / ×1.0 / ×2.0` capped at 100 for enemy soldiers) [bin].
+    /// 0x438600 0x438710 [bin]
     pub fn soldier_intel(&self, i: usize) -> u16 {
         let Some(&base) = self.actions.soldier_intel_skills.get(&i) else {
             return 0;
@@ -2236,20 +1988,17 @@ impl Scene {
         self.actions.soldier_intel_skills.get(&i).copied().unwrap_or(0)
     }
 
-    /// Quick-search / initiative stat (`profile.cpf` section 4 `+0x36`, checked `>= 50` by
-    /// `FUN_00438cb0(10, 0)` at `0x438eb6` to pass flag `0x08` in `0x43ccc0`) [bin].
+    /// FUN_00438cb0 0x438eb6 0x43ccc0 [bin]
     pub fn soldier_quick_skill(&self, i: usize) -> u16 {
         self.actions.soldier_quick_skills.get(&i).copied().unwrap_or(0)
     }
 
-    /// Soldier AI role (`profile.cpf` section 4 `+0x58`: `0` = soldier, `1` = officer,
-    /// `2` = knight/elite; `0x43cd09`) [bin].
+    /// 0x43cd09 [bin]
     pub fn soldier_ai_role(&self, i: usize) -> u32 {
         self.actions.soldier_ai_roles.get(&i).copied().unwrap_or(0)
     }
 
-    /// Curiosity (`profile.cpf` section 4 `+0x56`): 0 = a whistle only turns his head, >= 2 = he
-    /// searches `(v - 2) * 400 / 98` px around it (`FUN_00438cb0` cases 0xd / 0xe) [bin].
+    /// FUN_00438cb0 [bin]
     pub fn soldier_curiosity(&self, i: usize) -> u16 {
         self.actions.soldier_curiosity.get(&i).copied().unwrap_or(0)
     }
@@ -2260,8 +2009,7 @@ impl Scene {
         self.actions.soldier_flags.get(&i).is_some_and(|&fl| fl & 0x10 != 0)
     }
 
-    /// Seek search radius from soldier profile `+0x5c` bit `0x10`: `150.0` when set, else `300.0`
-    /// (`0x43cd21..0x43cd44`, `0x43ce1a..0x43ce31`) [bin].
+    /// 0x43cd21..0x43cd44 0x43ce1a..0x43ce31 [bin]
     pub fn soldier_search_radius(&self, i: usize) -> f32 {
         if self.actions.soldier_flags.get(&i).is_some_and(|&fl| fl & 0x10 != 0) {
             150.0
@@ -2270,8 +2018,7 @@ impl Scene {
         }
     }
 
-    /// Endurance (`vfunc +0x12c`: PC `0x48f9d0` = section 3 `+0x3a`, soldier `0x4a1cf0` = section 4
-    /// `+0x40`) of sprite `i`; fatigue recovers by `endurance / 10` (`FUN_00471b00`, `0x476bb5`) [bin].
+    /// 0x48f9d0 0x4a1cf0 FUN_00471b00 0x476bb5 [bin]
     pub fn endurance(&self, i: usize) -> u16 {
         self.actions.endurance.get(&i).copied().unwrap_or(0)
     }
@@ -2290,18 +2037,12 @@ impl Scene {
         }
     }
 
-    /// True while sprite `i` is panting from melee exhaustion (`+0x1cc >= 100` -> element `0x44` ->
-    /// order `0x65` / anim `101`, `FUN_00481d40`) [bin].
+    /// FUN_00481d40 [bin]
     pub fn is_exhausted(&self, i: usize) -> bool {
         self.actions.exhausted.contains_key(&i)
     }
 
-    /// Update melee fatigue (`human +0x1cc`) when strike `slot` finishes:
-    /// - low strikes (`0xc`/`0xd`, `FUN_00475bd0` case `0xb` `0x476bb5..0x476c1f`) recover
-    ///   `endurance / 10` (`vfunc +0x12c`);
-    /// - normal strikes (`0..=8`, `FUN_00475bd0` case `0xd` `0x476f71..0x476f7d`) add
-    ///   `RHSword::fatigue_cost(slot)` (`FUN_005c1fb0`, strike `+0x3a`) and trigger exhaustion
-    ///   (element `0x44` -> order `0x65` / anim `101`, `FUN_00481d40`) once `>= 100` [bin].
+    /// FUN_00475bd0 0x476bb5..0x476c1f 0x476f71..0x476f7d FUN_005c1fb0 FUN_00481d40 [bin]
     fn on_strike_finished(&mut self, i: usize, slot: usize) {
         if sword::LOW_STRIKES.contains(&slot) {
             let rec = self.endurance(i) / 10;
@@ -2349,17 +2090,13 @@ impl Scene {
         };
         let min_end = self.actions.now + len.max(1);
         self.actions.exhausted.insert(i, min_end);
-        // `FUN_00481d40` (`0x481df4..0x481e2e`): notify opposing soldiers via `EVENT-ADVERSARY-WEAK` (0x38).
+        // FUN_00481d40 0x481df4..0x481e2e
         self.actions.stimuli.exhausted.push(i);
         let tick = self.actions.now;
         self.actions.push(ActionEvent::Exhausted { tick, sprite: i });
     }
 
-    /// Advance melee fatigue (`human +0x1cc`) for all heroes and NPCs each tick:
-    /// - Exhausted fighters (`order 0x65`, `FUN_00481d40` `0x481e59..0x481ea4`) drain `-5/tick`
-    ///   and hold until `fatigue == 0` and the animation completes;
-    /// - Stationary out-of-combat fighters (`FUN_00471b00` `0x471b63..0x471bf2`) recover
-    ///   `endurance / 10` every 64 ticks (`((id & 0x1f) ^ tick) & 0x3f == 0`) [bin].
+    /// FUN_00481d40 0x481e59..0x481ea4 FUN_00471b00 0x471b63..0x471bf2 [bin]
     fn step_fatigue(&mut self, tick: u64) {
         let mut panting: Vec<(usize, u64)> =
             self.actions.exhausted.iter().map(|(&k, &v)| (k, v)).collect();
@@ -2401,8 +2138,7 @@ impl Scene {
                 }
             }
         }
-        // Stationary out-of-combat recovery (`FUN_00471b00` `0x471b63..0x471bf2`):
-        // every 64 ticks (`((id & 0x1f) ^ tick) & 0x3f == 0`), subtract `endurance / 10`.
+        // FUN_00471b00 0x471b63..0x471bf2
         let mut tired: Vec<usize> = self.actions.melee_fatigue.keys().copied().collect();
         tired.sort_unstable();
         for i in tired {
@@ -2450,13 +2186,10 @@ impl Scene {
             .unwrap_or(ARROW_DAMAGE)
     }
 
-    /// Civilian on the sheriff's side (tax collectors, the rich; profile `+0x34` = 0): he betrays the
-    /// heroes to the soldiers ([`crate::ai::informer`]). Not a fighter, so not [`Self::is_hostile_npc`].
     pub fn is_sheriff_civilian(&self, v: usize) -> bool {
         self.ai.npc_of(v).is_some_and(|k| self.ai.is_informer(self, k))
     }
 
-    /// True if sprite `v` is a hostile NPC (enemy guard/soldier; false for civilians, allies, and heroes).
     pub fn is_hostile_npc(&self, v: usize) -> bool {
         let Some(n) = self.actions.npcs.get(&v) else {
             return false;
@@ -2470,13 +2203,10 @@ impl Scene {
         true
     }
 
-    /// Drain pending `(target_sprite, shooter_sprite)` arrow hits on `SpriteKind::Target` (`BOOM`) objects.
     pub fn drain_target_arrow_hits(&mut self) -> Vec<(usize, usize)> {
         self.actions.drain_target_arrow_hits()
     }
 
-    /// True if sprite `target` is a visible, shootable `SpriteKind::Target` (`BOOM` barrel/target),
-    /// excluding hidden arrow sprites from the projectile pool.
     fn is_shootable_target(&self, target: usize) -> bool {
         self.sprites
             .get(target)
@@ -2484,10 +2214,7 @@ impl Scene {
             && !self.actions.arrow_sprites.contains(&target)
     }
 
-    /// Whether hero `h` can shoot `BOOM` target sprite `target` now. Out of bow range is a refusal,
-    /// not a walk: the bow click `FUN_004df070` posts the shot (element 0x23) only when
-    /// `FUN_0047b760` returns 0, and the bow cursor `FUN_004dd410` shows `CUR 0x113` (the red
-    /// target, same art as `0x35`) when it returns 2 = out of range [bin].
+    /// FUN_004df070 FUN_0047b760 FUN_004dd410 [bin]
     pub fn can_shoot_target(&self, h: usize, target: usize) -> Result<(), &'static str> {
         let hero = self.standing_hero(h)?;
         if hero.carrying.is_some() {
@@ -2515,8 +2242,6 @@ impl Scene {
         Ok(())
     }
 
-    /// Order hero `h` to shoot a `SpriteKind::Target` (`BOOM` barrel/target) with their bow, from
-    /// where they stand ([`Self::can_shoot_target`]: out of range is refused, no walk-up).
     pub fn order_shoot_target(&mut self, h: usize, target: usize) -> Result<(), &'static str> {
         self.can_shoot_target(h, target)?;
         let crouched = self.crouched(h);
@@ -2527,7 +2252,6 @@ impl Scene {
         Ok(())
     }
 
-    /// Strike slots hero / NPC `i` can deliver: an animation for it and some damage or KO points.
     pub fn usable_strikes(&self, i: usize) -> Vec<usize> {
         let Some(p) = self.sword_of(i) else {
             return Vec::new();
@@ -2543,14 +2267,9 @@ impl Scene {
             .collect()
     }
 
-    /// Strike slots NPC / hero `i` can deliver at `target`.
-    ///
-    /// The game's attack choice does not look at the target's crouch: `FUN_00485240(0)` (the stance turn
-    /// `FUN_0047dc00`, and `FUN_0043db20` when the opponent's posture `+0x144` is 7..11) scores every
-    /// usable slot by expected damage (`FUN_00485590`) [bin]. Each stance turn also posts a low strike
-    /// (element 0x37 / 0x38 → 60 / 59) [bin]. So against a crouched target the usable strikes and the
-    /// low strikes (when `i` has 59 / 60) are offered. Only the low strikes connect on a crouched victim
-    /// (without effect), and the [`sword::knocks_down`] sweeps floor it (`FUN_00483d90`) [bin].
+    /// Only the low strikes connect on a crouched victim (without effect), and the [`sword::knocks_down`]
+    /// sweeps floor it (`FUN_00483d90`) [bin].
+    /// FUN_00485240 FUN_0047dc00 FUN_0043db20 FUN_00485590
     pub fn strikes_against(&self, i: usize, target: usize) -> Vec<usize> {
         let mut v = self.usable_strikes(i);
         if !self.crouched_any(target) || self.sword_of(i).is_none() {
@@ -2569,7 +2288,6 @@ impl Scene {
         self.usable_strikes(h)
     }
 
-    /// Fighting profile of hero or NPC sprite `i`.
     pub fn sword_of(&self, i: usize) -> Option<&sword::SwordProfile> {
         let k = match self.actions.heroes.get(&i) {
             Some(h) => h.sword,
@@ -2578,7 +2296,6 @@ impl Scene {
         self.actions.swords.get(k)
     }
 
-    /// Queue `order` on `target` for hero `h` (walks there first). Replaces what `h` was doing.
     pub fn order_action(
         &mut self,
         h: usize,
@@ -2612,8 +2329,7 @@ impl Scene {
             Pickpocket => approach(BODY_REACH, ids::PICKPOCKET, Effect::Pickpocket(target)),
             Strangle => approach(STRANGLE_REACH, ids::STRANGLE, Effect::Strangle(target)),
             Shoot => {
-                // Out of bow range (the `FUN_0047b760` test, [`Self::target_in_bow_range`]):
-                // walk up first **[eng]** (Game.exe refuses the shot); `shoot_walk_stop` previews it.
+                // FUN_0047b760 [eng]
                 stand(&mut steps);
                 if !self.target_in_bow_range(h, target) {
                     steps.push_back(Step::Approach {
@@ -2628,9 +2344,7 @@ impl Scene {
                     self.enter_exhausted(h);
                     return Err("exhausted");
                 }
-                // Cycle through usable strikes, preferring one whose `reach_max` already covers
-                // `target` (`FUN_00485240` only scores strikes that reach; avoids walking closer
-                // with a short thrust and getting stun-locked by a longer-reach opponent) [bin: reach].
+                // FUN_00485240 [bin: reach]
                 let usable = self.hero_strikes(h);
                 let dist = ground_dist(self.feet_of(h), self.feet_of(target));
                 let prof = self.sword_of(h).cloned();
@@ -2704,7 +2418,7 @@ impl Scene {
                 return Err("needs a ground point");
             }
             SetAle => {
-                // Order 323 when crouched is played as 248 (case 0x31 of 0x496510) [bin].
+                // 0x496510 [bin]
                 let crouched = self.crouched(h)
                     && AnimTable::new(self.sprites[h].object()).has(ids::SET_ALE_CROUCHED);
                 if !crouched {
@@ -2771,7 +2485,6 @@ impl Scene {
         }
     }
 
-    /// Execute a specific sword strike `slot` on `target`, arming auto-continue melee if enabled.
     pub fn order_sword_strike(
         &mut self,
         h: usize,
@@ -2804,7 +2517,6 @@ impl Scene {
         Ok(())
     }
 
-    /// Execute the sword strike slot matching mouse-drag `gesture` against `target`.
     pub fn order_sword_gesture(
         &mut self,
         h: usize,
@@ -2820,9 +2532,8 @@ impl Scene {
         Ok(slot)
     }
 
-    /// Choose the NPC context [`Order`] for right-clicking `target` (with Shift = `tie`), after
-    /// beggar and held-scroll hooks. Shared with [`crate::game::context_cursor_with_modifier`] so
-    /// the hover cursor and click dispatch always agree.
+    /// Shared with [`crate::game::context_cursor_with_modifier`] so the hover cursor and click dispatch always
+    /// agree.
     pub fn npc_context_order(
         &self,
         h: usize,
@@ -2839,10 +2550,9 @@ impl Scene {
             (true, false) if has_money && self.can_order(h, Order::Search, target).is_ok() => {
                 Order::Search
             }
-            // The plain click ties when there is nothing to loot, ahead of the revive / take-body
-            // branch (`FUN_0048be40`: `0x48c177`, `0x48c225`, then `FUN_00483500`) [bin].
-            // In Game.exe the finishing blow (`0x48c177..0x48c1cd`) stands between the two; here it
-            // needs Ctrl (`game::finish_target`) [eng, user choice].
+            // The plain click ties when there is nothing to loot, ahead of the revive / take-body branch
+            // (`FUN_0048be40`: `0x48c177`, `0x48c225`, then `FUN_00483500`) [bin].
+            // 0x48c177..0x48c1cd [eng, user choice]
             (true, false) if self.can_order(h, Order::Tie, target).is_ok() => Order::Tie,
             (true, false) if self.can_order(h, Order::Carry, target).is_ok() => Order::Carry,
             (true, false) if self.hero_has_skill(h, SKILL_TIE) => Order::Tie,
@@ -2855,16 +2565,13 @@ impl Scene {
             {
                 Order::Pickpocket
             }
-            // Nor does a plain click do anything to a standing civilian of the sheriff's side
-            // (`0x470e50` → `0x48be40`): he is punched with the punch item armed [bin].
+            // 0x470e50 0x48be40 [bin]
             (false, _) if !self.is_hostile_npc(target) => {
                 return Err("not hostile");
             }
             (false, _) if alerted && self.can_order(h, Order::Sword, target).is_ok() => {
                 Order::Sword
             }
-            // Sword-only heroes (Friar Tuck, Will Scarlet lack punch anim 123) open with a sword
-            // strike on unalerted guards too, matching `context_cursor`.
             (false, _)
                 if self.can_order(h, Order::Punch, target).is_err()
                     && self.can_order(h, Order::Sword, target).is_ok() =>
@@ -2876,9 +2583,6 @@ impl Scene {
         Ok(order)
     }
 
-    /// Right-click context action on `target`: search/tie/carry a body, pickpocket an unaware
-    /// rich civilian (or Shift+right-click an unaware rich NPC), fight an alerted soldier, else punch
-    /// (or sword for heroes without a punch animation).
     pub fn order_context(
         &mut self,
         h: usize,
@@ -2887,7 +2591,7 @@ impl Scene {
     ) -> Result<Order, &'static str> {
         if self.actions.heroes.contains_key(&target) {
             if self.hero_down(target) || self.hero_netted(target) {
-                // Downed or netted teammate: wake / free them (`FUN_00483500`, element 0x4b → order 189).
+                // FUN_00483500
                 return self
                     .order_action(h, Order::Revive, target)
                     .map(|_| Order::Revive);
@@ -2895,16 +2599,13 @@ impl Scene {
             return Err("not downed or netted");
         }
         if !tie && self.beggar_cursor(h, target) == Some(true) && self.beggar_for(h, target) {
-            // Beggar hook (`crate::world::beggars`, `FUN_00470e50`): give 50 gold for information.
-            // There is no `Order` for it; it is reported like the other walk-up interactions.
+            // FUN_00470e50
             return self.order_give_money(h, target).map(|()| Order::Pickpocket);
         }
         let order = self.npc_context_order(h, target, tie)?;
         self.order_action(h, order, target).map(|_| order)
     }
 
-    /// Order behind action slot `slot` (0..2, keys G/H/J) of hero `h`, for the slots implemented so
-    /// far: the bow (item 1) and Little John's knock-out (item 3).
     pub fn slot_order(&self, h: usize, slot: usize) -> Option<Order> {
         let st = self.actions.heroes.get(&h)?.stats.as_ref()?;
         match *st.slots.get(slot)? {
@@ -2928,8 +2629,6 @@ impl Scene {
         }
     }
 
-    /// Queue a ground-aimed item order (purse, net, wasps' nest) for hero `h` at map point `at` if
-    /// the click is not refused ([`Self::can_throw_at`]). Other orders go to [`Scene::order_action`].
     pub fn order_at(&mut self, h: usize, order: Order, at: (f32, f32)) -> Result<(), &'static str> {
         if order == Order::Shield {
             return self.order_shield_at(h, at);
@@ -2939,20 +2638,16 @@ impl Scene {
         }
         self.can_throw_at(h, order, at)?;
         let at = (at.0.round() as i32, at.1.round() as i32);
-        // Thrown from where the hero stands: no approach element (`FUN_004df950`, `FUN_004dfe70`,
-        // `FUN_004dfcf0`) [bin].
+        // FUN_004df950 FUN_004dfe70 FUN_004dfcf0 [bin]
         let kind = match order {
             Order::ThrowNet => Missile::Net,
             Order::ThrowWasps => Missile::Nest,
             _ => Missile::Purse,
         };
-        // No `face` sprite for ground points: `advance_hero` turns the hero toward `at`.
         self.throw_steps(h, order, None, Effect::Throw { kind, target: usize::MAX, at });
         Ok(())
     }
 
-    /// Hero of `selected` who carries out an armed `order`: the first one with it in an action slot
-    /// (Robin's bow with Little John also selected), else the first selected hero.
     pub fn armed_hero(&self, selected: &[usize], order: Order) -> Option<usize> {
         selected
             .iter()
@@ -2961,7 +2656,6 @@ impl Scene {
             .or_else(|| selected.first().copied())
     }
 
-    /// Drop whatever heroes `who` were doing (a carried body stays carried).
     pub fn cancel_actions(&mut self, who: &[usize]) {
         for &h in who {
             if let Some(hero) = self.actions.heroes.get_mut(&h) {
@@ -2974,9 +2668,7 @@ impl Scene {
         }
     }
 
-    /// Hero `h` plays the target-interaction action `anim` once (the hero order switch
-    /// `FUN_00464b20` plays each order's id as its animation; lever/rope = 0x70) **[inf]**.
-    /// Skipped when he is down or his `.rhs` lacks the animation (only Robin has 112).
+    /// FUN_00464b20 [inf]
     pub fn play_hero_action(&mut self, h: usize, anim: u16) -> bool {
         if !self.actions.heroes.contains_key(&h)
             || self.hero_down(h)
@@ -2994,8 +2686,6 @@ impl Scene {
         true
     }
 
-    /// Beggar give-money hook (`crate::world::beggars`): stand up, walk within `reach` of `beggar`,
-    /// then play `anim` facing him; its key frame calls `Scene::beggar_paid`.
     pub fn start_give_money(&mut self, h: usize, beggar: usize, reach: f32, anim: u16) {
         let mut steps = VecDeque::new();
         if self.crouched(h) {
@@ -3018,7 +2708,6 @@ impl Scene {
         self.start_steps(h, steps);
     }
 
-    /// Put down the carried body where hero `h` stands.
     pub fn order_drop(&mut self, h: usize) -> Result<(), &'static str> {
         let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
         if hero.netted.is_some() {
@@ -3027,7 +2716,7 @@ impl Scene {
         if hero.carrying.is_none() {
             return Err("not carrying");
         }
-        // Little John / MerryManC: order 188 (element 0x66, `legup.rs`) [bin].
+        // [bin]
         let anim = self.leave_body_anim(h);
         self.start_steps(
             h,
@@ -3047,7 +2736,6 @@ impl Scene {
             .is_some_and(|m| m.crouched)
     }
 
-    /// Crouch (C) or get up (S). While walking the hero just switches gait.
     pub fn order_crouch(&mut self, h: usize, crouch: bool) -> Result<(), &'static str> {
         let Some(hero) = self.actions.heroes.get_mut(&h) else {
             return Err("not a hero");
@@ -3056,7 +2744,7 @@ impl Scene {
             return Err("trapped in a net");
         }
         hero.melee_lock = None;
-        // Get up (S) after a knock-down that queued no get-up **[inf]**.
+        // [inf]
         if !crouch && self.hero_lying(h) {
             self.start_steps(h, VecDeque::new());
             return Ok(());
@@ -3074,9 +2762,7 @@ impl Scene {
         }
         let moving = s.motion.as_deref().is_some_and(|m| m.is_moving()) && !self.in_legup_stance(h);
         if moving {
-            // Crouching or standing changes the posture: a raised shield is put away (the
-            // non-moving branch lowers it with 173 through `shield_before_steps`), else the bearer
-            // would crouch-walk and stand back up in 171 on arrival **[inf]**.
+            // [inf]
             self.drop_shield(h);
             let now = self.actions.now;
             let s = &mut self.sprites[h];
@@ -3125,7 +2811,6 @@ impl Scene {
         Ok(())
     }
 
-    /// Damage NPC `target` (hook for the AI and for every hero attack). Returns its new state.
     pub fn on_npc_hit(
         &mut self,
         target: usize,
@@ -3137,27 +2822,23 @@ impl Scene {
         if n.state == NpcState::Dead {
             return Some(NpcState::Dead);
         }
-        // `+0x496` (a `DeclareAsCombatTrainer` #214 soldier): the shared human handlers
-        // `0x471e54` / `0x482203` (soldier vtable too) skip the KO damage and keep the health [bin].
+        // 0x471e54 0x482203 [bin]
         let mut hit = hit;
         if self.actions.invulnerable.contains(&target) {
             hit.health = 0;
             hit.ko = 0;
         }
-        // Falling or getting up after a knock-down: the blow reaction plays nothing (`FUN_00474d60` on
-        // a lying sprite) [bin].
+        // FUN_00474d60 [bin]
         let floored = self.npc_floored(target);
         let posture = sword::HitPosture::from_anim(self.sprites[target].anim, false);
         self.freeze(target);
         self.actions.exhausted.remove(&target);
         self.actions.stimuli.hits.push((target, source));
         let n = self.actions.npcs.get_mut(&target)?;
-        // A blow interrupts what the NPC was doing.
         n.acts.clear();
         n.running = None;
         let was_down = n.down();
-        // KO first, scaled by live health before the blow (`0x48e610` soldier vfunc `+0xcc` reads
-        // current health `+0x4c8`, matching `on_hero_hit` and `FUN_00472070` case 0x26) [bin].
+        // 0x48e610 FUN_00472070 [bin]
         let scale = if n.is_civilian {
             n.ko_scale
         } else {
@@ -3208,9 +2889,7 @@ impl Scene {
         if was_down && state == NpcState::Dead {
             self.ai.forget_body(target);
         }
-        // Every hit reaction (`FUN_004748f0` standing hit / killed, `FUN_00474ad0` KO) first calls
-        // the cry vfunc `+0x164` (`0x48ec70`): speech plus noise type 7 (70 px) at the victim, unless
-        // its AI substate is a money / ale reaction (`0x29..=0x34`) or it already lies [bin].
+        // FUN_004748f0 FUN_00474ad0 0x48ec70 [bin]
         if play.is_some() {
             self.npc_cry(target);
         }
@@ -3228,8 +2907,7 @@ impl Scene {
         Some(state)
     }
 
-    /// NPC hit cry (`0x48ec70`): noise type 7 at the victim's feet, heard by soldiers within 70 px
-    /// (`FUN_00433830` cases 3 / 7: SEEKING HEARDSTEPS at the cry) [bin].
+    /// 0x48ec70 FUN_00433830 [bin]
     fn npc_cry(&mut self, i: usize) {
         let busy = self.ai.npc_of(i).is_some_and(|k| (0x29..=0x34).contains(&self.ai.npcs[k].sub));
         if !busy {
@@ -3241,7 +2919,7 @@ impl Scene {
         }
     }
 
-    /// Height `z` of map point `pos` on `(area_hint, layer)` (`FUN_00414360` / `FUN_0055f290`) [bin].
+    /// FUN_00414360 FUN_0055f290 [bin]
     pub fn height_at(&self, pos: (f32, f32), area_hint: i16, layer: u16) -> f32 {
         let area = self.nav.as_ref().and_then(|n| n.area_of(pos, i32::from(area_hint), layer));
         self.ai.lift_in(area, pos)[2]
@@ -3261,7 +2939,6 @@ impl Scene {
             .or_else(|| self.actions.npcs.get(&i).map(|n| n.health))
     }
 
-    /// Damage hero or NPC sprite `target`.
     pub fn on_hit(&mut self, target: usize, source: Option<usize>, hit: Hit) -> Option<NpcState> {
         if self.actions.heroes.contains_key(&target) {
             self.on_hero_hit(target, source, hit)
@@ -3270,8 +2947,6 @@ impl Scene {
         }
     }
 
-    /// Damage player character `h` (soldier strikes, arrows): same health / KO rules as NPCs; the hero
-    /// drops any carried body and what he was doing. Dead at 0 health.
     pub fn on_hero_hit(&mut self, h: usize, source: Option<usize>, mut hit: Hit) -> Option<NpcState> {
         let now = self.actions.now;
         // Cheat IMMUNITY (`+0x496`): `0x471e54` skips the KO damage, `0x482203` keeps the health [bin].
@@ -3286,12 +2961,10 @@ impl Scene {
         let legup_hit = self.legup_in_hit_posture(h);
         let in_legup = self.legup_of(h).is_some();
         let carrying = hero.carrying.is_some();
-        // Already lying after a knock-down: the blow reaction (`FUN_00474d60`, sprite posture 3) plays
-        // nothing [bin]. Capture posture before `cancel` / `order_stop` reset the sprite animation.
+        // FUN_00474d60 [bin]
         let floored = self.hero_floored(h);
         let was_crouched = self.crouched(h);
         let posture = sword::HitPosture::from_anim(self.sprites[h].anim, was_crouched);
-        // A plain walk is paused by the blow and resumed after the reaction (see `Hero::resume`).
         let saved_melee_lock = hero.melee_lock;
         let walk = if hero.busy() || legup_hit { None } else { self.walk_left(h) };
         if hero.busy() {
@@ -3303,12 +2976,11 @@ impl Scene {
             self.drop_carried_body(h);
         }
         self.actions.stimuli.hits.push((h, source));
-        // Four-leaved clover (`0x49fa20`, see `items.rs`): a lethal blow leaves a named hero KO'd.
+        // 0x49fa20
         let lucky = self.clover_saves(h, hit);
         let hero = self.actions.heroes.get_mut(&h)?;
         let was_down = hero.down();
-        // KO first, scaled by the health before the blow: the victim of element 0x26 calls `+0xd8(ko)`
-        // then `+0xbc(health)`, and the PC scale `+0xcc` (`0x49f500`) is the health itself [bin].
+        // 0x49f500 [bin]
         let scale = hero.health.clamp(1, i32::from(u16::MAX)) as u16;
         add_ko_damage(&mut hero.ko_meter, hit.ko, scale);
         hero.health -= hit.health as i32;
@@ -3382,8 +3054,7 @@ impl Scene {
             });
         }
         let state = self.actions.heroes[&h].state;
-        // Posture 0xe / 0xf / 0x10: `FUN_0049e760..0x49e8e8` → `FUN_0049e8f0` detaches both men
-        // and knocks any surviving partner flat (order 44 / 301) [bin].
+        // FUN_0049e760 0x49e8e8 FUN_0049e8f0 [bin]
         if legup_hit && !was_down {
             let survived = state == Some(NpcState::Active);
             self.legup_on_hit(h, survived);
@@ -3413,12 +3084,10 @@ impl Scene {
         state
     }
 
-    /// True if hero `h` is knocked out or dead.
     pub fn hero_down(&self, h: usize) -> bool {
         self.actions.heroes.get(&h).is_some_and(|x| x.down())
     }
 
-    /// True if hero `h` is currently trapped under a thrown net.
     pub fn hero_netted(&self, h: usize) -> bool {
         self.actions
             .heroes
@@ -3426,7 +3095,6 @@ impl Scene {
             .is_some_and(|x| x.netted.is_some())
     }
 
-    /// The NPC hero `h` fights sword in hand: he was told to strike him and has come up to him.
     pub(crate) fn hero_sword_opponent(&self, h: usize) -> Option<usize> {
         let x = self.actions.heroes.get(&h)?;
         let (t, order, _) = x.melee_lock?;
@@ -3438,13 +3106,11 @@ impl Scene {
         there.then_some(t)
     }
 
-    /// The NPC a hero is locked onto in melee (explicit attack order or auto-continue), if any: the AI's
-    /// sword-stance turn taking (`FUN_0047dc00`) treats that NPC's opponent as "fighting back".
+    /// FUN_0047dc00
     pub fn hero_melee_target(&self, h: usize) -> Option<usize> {
         self.actions.heroes.get(&h).and_then(|x| x.melee_lock.map(|l| l.0))
     }
 
-    /// Hero or NPC sprite `i` lies on the ground (knocked out, dead or tied).
     pub fn is_down(&self, i: usize) -> bool {
         self.hero_down(i) || self.actions.npcs.get(&i).is_some_and(|n| n.down())
     }
@@ -3466,7 +3132,6 @@ impl Scene {
         }
     }
 
-    /// Key frame of a sword strike by `a` (hero or NPC) on `t`, resolved by [`sword::resolve`].
     fn strike(&mut self, a: usize, t: usize, slot: usize) {
         let now = self.actions.now;
         let Some(ap) = self.sword_of(a).cloned() else {
@@ -3479,8 +3144,7 @@ impl Scene {
         if ground_dist(pa, pt) > ap.reach(slot).1 + STRIKE_SLACK {
             return; // swung at the air
         }
-        // Case 0xb of `FUN_00475bd0`: a low strike posts its element only at a target whose posture is
-        // 7..11 (the engine has crouched = 10 only) [bin].
+        // FUN_00475bd0 [bin]
         if sword::LOW_STRIKES.contains(&slot) && !self.crouched_any(t) {
             return;
         }
@@ -3507,13 +3171,11 @@ impl Scene {
             victim_dir: self.dir_of(t),
             from_above: false,
             victim_crouched: self.crouched_any(t),
-            // `FUN_005c1dd0` (`0x5c1dd7..0x5c1e11`): only regular soldiers (`type & 0x1f == 0x14`
-            // with profile tier `+0x58 == 0`) scale melee damage by `1 + 0.01 * melee_skill` [bin].
+            // FUN_005c1dd0 0x5c1dd7..0x5c1e11 [bin]
             pc_skill: (self.actions.soldier_tier.get(&a) == Some(&0))
                 .then(|| self.melee_skill(a)),
         };
-        // Vfunc `+0xb4` runs before the resolution code is checked: a crouched hero hit by a type 2 / 4 /
-        // 6 strike is knocked flat (`FUN_00483d90`, anim 46) though the blow itself deals nothing [bin].
+        // FUN_00483d90 [bin]
         let knock = sword::knocks_down(&ap, slot);
         let flat = ctx.victim_crouched && self.actions.heroes.contains_key(&t) && knock;
         let vp = self.sword_of(t).cloned();
@@ -3530,8 +3192,7 @@ impl Scene {
         // No noise here: Game.exe's strike code posts none (the victim's hit reaction cries instead,
         // see `NoiseKind::Cry`) [bin].
         if flat {
-            // Sprite posture 10 → pseudo-order 318 (anim 46); its get-up partner is order 283, which
-            // neither dispatcher handles (0x49af1a / 0x47881c tables → default): no get-up [bin].
+            // 0x49af1a 0x47881c [bin]
             self.knock_flat(t, a, false);
         } else {
             if o.health > 0 || o.ko > 0 {
@@ -3544,8 +3205,7 @@ impl Scene {
                         ko: o.ko,
                     },
                 );
-                // `0x47e875..0x47e8d1`: a health blow (`0x5c1dd0 > 0`) leaving the victim at
-                // `health <= 0` gives the attacker `20 + max(0, victim − attacker)` combat points [bin].
+                // 0x47e875..0x47e8d1 0x5c1dd0 [bin]
                 if o.health > 0 && self.health_of(t).is_some_and(|hp| hp <= 0) {
                     let mine = self.actions.experience.get(&a).map_or(0, |e| e.level[0]);
                     let pts = stats::Experience::melee_kill_points(mine, victim_combat);
@@ -3554,11 +3214,7 @@ impl Scene {
             } else {
                 self.actions.stimuli.hits.push((t, Some(a)));
             }
-            // A standing victim of a knock-down strike, after the damage (case 0x27 of
-            // `FUN_00472070` at `0x4732ce`): a fully parried blow (`o.health == 0 && o.ko == 0`)
-            // does NOT floor a standing victim; only an unparried hit with damage or KO calls
-            // `+0xb4` (`FUN_00483d90` -> pseudo-order 315 = anim 44, plus get-up 49 when KO
-            // landed) [bin].
+            // FUN_00472070 0x4732ce FUN_00483d90 [bin]
             if knock && (o.health > 0 || o.ko > 0) && !self.is_down(t) {
                 self.knock_flat(t, a, o.ko > 0);
             }
@@ -3569,7 +3225,6 @@ impl Scene {
                     .get(&t)
                     .is_some_and(|x| x.melee_lock.is_some())
                 {
-                    // Explicit locked duel / KO target keeps priority over auto-defend.
                 } else if self
                     .actions
                     .heroes
@@ -3605,7 +3260,6 @@ impl Scene {
         }
     }
 
-    /// Queue an automatic melee counterattack for an idle standing hero `h` against hostile NPC `attacker`.
     fn queue_auto_counter(&mut self, h: usize, attacker: usize) {
         if !self.is_hostile_npc(attacker)
             || self.is_down(attacker)
@@ -3637,18 +3291,8 @@ impl Scene {
         }
     }
 
-    /// Hero or NPC `i` floored by a knock-down strike of `by` (`FUN_00483d90`) [bin]:
-    /// - a crouched hero (sprite posture 10): pseudo-order 318 = anim 46, ending lying (posture 3);
-    ///   he is no longer crouched, so later blows resolve normally;
-    /// - a standing character: pseudo-order 315 = anim 44, ending lying.
-    ///
-    /// With `get_up` (a standing fall that dealt KO points) the get-up 49 follows. Otherwise the game
-    /// queues nothing and a hero lies until the player's next order, which first plays the get-up
-    /// (`hero_timers`, `start_steps`) **[inf: the original posture change on the next order is not
-    /// traced]**. A walk he was on is paused, not cancelled (see [`Hero::resume`]): he gets up and walks
-    /// on. An NPC always gets up after the fall **[inf without KO points: in the game its AI's
-    /// next order does]**. Nothing happens to a character already lying or falling (sprite posture 3 /
-    /// 9: the default branch of `FUN_00483d90` only re-sets the posture) [bin].
+    /// An NPC always gets up after the fall **[inf without KO points: in the game its AI's next order does]**.
+    /// FUN_00483d90 [bin] [inf: the original posture change on the next order is not traced]
     fn knock_flat(&mut self, i: usize, by: usize, get_up: bool) {
         let now = self.actions.now;
         if self.actions.npcs.contains_key(&i) {
@@ -3686,8 +3330,6 @@ impl Scene {
             self.legup_on_hit(h, false);
         }
         let posture = sword::HitPosture::from_anim(self.sprites[h].anim, crouched);
-        // The sweep (element 0x27) pauses a plain walk like any blow: he gets up and walks on.
-        // Preserve `hero.resume` if `on_hero_hit` already saved the walk and stopped the mover.
         let walk = if self.actions.heroes[&h].busy() || legup_hit {
             None
         } else {
@@ -3723,8 +3365,6 @@ impl Scene {
         hero.auto_counter = None;
     }
 
-    /// Rest of hero `h`'s walk (path from the next point, or from the landing point of an active
-    /// crossing, plus running flag), if he is walking.
     fn walk_left(&self, h: usize) -> Option<(Vec<crate::nav::PathPoint>, bool)> {
         self.sprites[h]
             .motion
@@ -3802,7 +3442,6 @@ impl Scene {
         false
     }
 
-    /// Hero `h` has a walk waiting to resume after a hit reaction or a knock-down.
     pub fn hero_walk_pending(&self, h: usize) -> bool {
         self.actions.heroes.get(&h).is_some_and(|x| x.resume.is_some())
     }
@@ -3852,7 +3491,6 @@ impl Scene {
             (Some(fall), _, None) => self.rise(h, fall),
             (Some(fall), _, Some(end)) => {
                 self.replay(h, fall, end);
-                // The fall ends with the get-up now that an order is waiting.
                 self.actions.heroes.get_mut(&h).unwrap().get_up = true;
             }
             (None, Some(up), Some(end)) => self.replay(h, up, end),
@@ -3867,7 +3505,6 @@ impl Scene {
         }
     }
 
-    /// A new move order for hero `h` replaces a walk paused by a blow, or is intercepted when down/floored.
     pub fn drop_paused_walk(&mut self, h: usize) {
         if let Some(x) = self.actions.heroes.get_mut(&h) {
             x.melee_lock = None;
@@ -3891,7 +3528,6 @@ impl Scene {
         }
     }
 
-    /// Hero `h` is on the ground after [`Self::knock_flat`] (falling, lying) or getting up.
     pub fn hero_floored(&self, h: usize) -> bool {
         self.actions
             .heroes
@@ -3899,7 +3535,6 @@ impl Scene {
             .is_some_and(|x| !x.down() && (x.flat.is_some() || x.rising.is_some()))
     }
 
-    /// Hero `h` lies after a knock-down with no get-up queued, waiting for an order.
     pub fn hero_lying(&self, h: usize) -> bool {
         self.actions
             .heroes
@@ -3907,18 +3542,14 @@ impl Scene {
             .is_some_and(|x| !x.down() && x.flat.is_some() && x.recover_at.is_none() && !x.busy())
     }
 
-    /// Get-up animation of sprite `i` after the fall `fall`: `117` after `114` (bow), `110` after
-    /// `107` (sword), `49` after `44` / `46` (standing / crouched) (`FUN_00474d60` / `FUN_00483d90`) [bin].
+    /// FUN_00474d60 FUN_00483d90 [bin]
     fn get_up_anim(&self, i: usize, fall: u16) -> Option<u16> {
         let t = AnimTable::new(self.sprites[i].object());
         let first = sword::get_up_for_fall(fall);
         [first, ids::GET_UP].into_iter().find(|&a| t.has(a))
     }
 
-    /// End of get-up `finished` on sprite `i`: after the sword-stance get-up (110) a KO meter over
-    /// [`sword::DAZED_KO_METER`] queues the dazed stagger 103 (`FUN_00483d90` `0x483f1e..0x483f77`),
-    /// during which he cannot act. Returns the tick it ends. Game.exe queues 103 with the fall; the
-    /// engine reads the meter when 110 ends **[inf]**.
+    /// FUN_00483d90 0x483f1e..0x483f77 [inf]
     fn dazed_after_get_up(&mut self, i: usize, finished: u16, ko_meter: u16, dir: u8, tick: u64) -> Option<u64> {
         if finished != ids::GET_UP_SWORD
             || ko_meter <= sword::DAZED_KO_METER
@@ -3930,7 +3561,6 @@ impl Scene {
         Some(tick + len.max(1))
     }
 
-    /// Knocked-down hero `h` gets up from the fall `fall` now.
     fn rise(&mut self, h: usize, fall: u16) {
         let now = self.actions.now;
         let up = self.get_up_anim(h, fall);
@@ -3954,16 +3584,12 @@ impl Scene {
         }
     }
 
-    /// NPC `i` is falling or getting up after [`Self::knock_flat`].
     pub(crate) fn npc_floored(&self, i: usize) -> bool {
         self.actions.npcs.get(&i).is_some_and(|n| n.recover_at.is_some())
             && (sword::is_fall_ko_anim(self.sprites[i].anim)
                 || sword::is_get_up_anim(self.sprites[i].anim))
     }
 
-    // ------------------------------------------------------------------ NPC actions (for the AI)
-
-    /// Action (animation id) NPC `i` is playing for the AI, if any.
     pub fn npc_action(&self, i: usize) -> Option<u16> {
         self.actions
             .npcs
@@ -3972,7 +3598,6 @@ impl Scene {
             .map(|r| r.anim)
     }
 
-    /// NPC `i` is playing or has queued an action, or is in a hit reaction / down / exhausted.
     pub fn npc_busy(&self, i: usize) -> bool {
         self.actions.exhausted.contains_key(&i)
             || self.actions.npcs.get(&i).is_some_and(|n| {
@@ -4023,7 +3648,6 @@ impl Scene {
         )
     }
 
-    /// Archer `i` is bent over the parapet (posture 0x13).
     pub fn npc_bent(&self, i: usize) -> bool {
         self.actions.npcs.get(&i).is_some_and(|n| n.bent)
     }
@@ -4039,8 +3663,7 @@ impl Scene {
         can && self.npc_queue(i, &[act(ids::BOW_DRAW), act(ids::BOW_STRETCH), act(ids::BOW_BEND)])
     }
 
-    /// A bent archer stands up again: back from the wall to run (208, `FUN_0046e2e0`), or upright
-    /// (235) and the bow away (element 0x20: 88, 86) [bin].
+    /// FUN_0046e2e0 [bin]
     pub(crate) fn npc_unbend(&mut self, i: usize, to_run: bool) -> bool {
         let acts: &[u16] =
             if to_run { &[ids::LEAVE_PARAPET] } else { &[ids::BOW_STRAIGHTEN, ids::BOW_RELAX, ids::BOW_PUT_AWAY] };
@@ -4052,28 +3675,24 @@ impl Scene {
         queued
     }
 
-    /// Archer `i` is stepping back from the parapet (208); a run ordered meanwhile starts afterwards.
     pub(crate) fn npc_leaves_parapet(&self, i: usize) -> bool {
         self.actions.npcs.get(&i).is_some_and(|n| n.running.is_some_and(|r| r.anim == ids::LEAVE_PARAPET))
     }
 
-    /// A blow, a script or a walk ended the bent pose of archer `i`.
     pub(crate) fn npc_bend_broken(&mut self, i: usize) {
         if let Some(n) = self.actions.npcs.get_mut(&i) {
             n.bent = false;
         }
     }
 
-    /// Archer `i` is in a hit reaction, caught or down.
     pub(crate) fn npc_struck(&self, i: usize) -> bool {
         self.actions.npcs.get(&i).is_some_and(|n| n.recover_at.is_some() || n.netted.is_some() || n.down())
     }
 
-    /// NPC `i` draws (85), shoots (93, or 90 + 94 for an arc; arrow at the key frame) and lowers (86) its bow or crossbow.
     pub fn npc_shoot(&mut self, i: usize, target: usize) -> bool {
         let face = Some(target);
         if self.npc_bent(i) {
-            // From the parapet always straight down (`0x47b8a0`), then the next arrow (`0x472cfb`) [bin].
+            // 0x47b8a0 0x472cfb [bin]
             let act = |anim, effect| NpcAct { anim, face, effect };
             return self.npc_queue(
                 i,
@@ -4118,10 +3737,8 @@ impl Scene {
         )
     }
 
-    /// NPC `i` kneels by `body` (158 → 159 → 160). With `wake`, NPC `i` wakes a knocked-out body
-    /// instead: the original posts element 0x4b to the waker (`FUN_00424d50`), which plays order / anim
-    /// 189 at the body (`FUN_00472070` case 0x4b) and zeroes its KO meter at the key frame
-    /// [bin]. Sprites without anim 189 fall back to kneeling with the wake at 159 **[inf]**.
+    /// Sprites without anim 189 fall back to kneeling with the wake at 159 **[inf]**.
+    /// FUN_00424d50 FUN_00472070 [bin]
     pub fn npc_kneel(&mut self, i: usize, body: usize, wake: bool) -> bool {
         let face = Some(body);
         if wake && AnimTable::new(self.sprites[i].object()).has(ids::WAKE_COMRADE) {
@@ -4161,8 +3778,7 @@ impl Scene {
         )
     }
 
-    /// Paid beggar plays order `0x109` (`BEGGAR_THANKS_ANIM` = 265) facing `hero`, then returns
-    /// to idle `STAND` when `advance_npc` finishes (`FUN_00471090` / element `0x76`) [obs].
+    /// FUN_00471090 [obs]
     pub fn npc_beggar_thanks(&mut self, beggar: usize, hero: usize) -> bool {
         if !self.sprites.get(beggar).is_some_and(|s| {
             !s.hidden && AnimTable::new(s.object()).has(crate::world::BEGGAR_THANKS_ANIM)
@@ -4182,10 +3798,7 @@ impl Scene {
         )
     }
 
-    /// Soldier side-glance animation pair (`FUN_0043d890` modes 2/3, called from `0x427cc9` on
-    /// entering `SUBSTATE-SEEKING-SEEKPOINT-WATCHING-SIDEWARDS` `0x4b`): queues element `0x87`
-    /// (anim `203` calm / `205` alert, `0x4a26f5`) and element `0x88` (anim `202` calm / `204`
-    /// alert, `0x4a2748`) in the chosen order [bin]. Returns `false` if the sprite lacks the anims.
+    /// FUN_0043d890 0x427cc9 0x4a26f5 0x4a2748 [bin]
     pub fn npc_side_glance(&mut self, i: usize, left_first: bool, alert: bool) -> bool {
         const GLANCE_RIGHT_CALM: u16 = 202;
         const GLANCE_LEFT_CALM: u16 = 203;
@@ -4215,8 +3828,7 @@ impl Scene {
         )
     }
 
-    /// One side glance of NPC `i` (soldier elements `0x87` left / `0x88` right → anims 205 / 204
-    /// alert, 203 / 202 calm, `0x4a2590`) [bin]; false if the sprite lacks them.
+    /// 0x4a2590 [bin]
     pub fn npc_glance(&mut self, i: usize, left: bool, alert: bool) -> bool {
         let Some(sp) = self.sprites.get(i) else {
             return false;
@@ -4232,8 +3844,7 @@ impl Scene {
         self.npc_queue(i, &[NpcAct { anim, face: None, effect: NpcEffect::None }])
     }
 
-    /// Soldier element `0x77` (`FUN_0048d1b0`: order/anim `0xce` = 206, the pointing anim), posted
-    /// by `FUN_004130b0` after the turn to the point [bin]; false if the sprite lacks it.
+    /// FUN_0048d1b0 FUN_004130b0 [bin]
     pub fn npc_point(&mut self, i: usize) -> bool {
         if self.sprites.get(i).is_none_or(|s| s.hidden) {
             return false;
@@ -4241,8 +3852,6 @@ impl Scene {
         self.npc_queue(i, &[NpcAct { anim: crate::ai::radio::POINT_ANIM, face: None, effect: NpcEffect::None }])
     }
 
-    /// Cancel an in-progress side-glance animation (`202..=205`, `NpcEffect::None`) so an urgent
-    /// AI event (spotting a hero, alarm, body) can interrupt the glance immediately.
     pub fn npc_cancel_glance(&mut self, i: usize) {
         let Some(n) = self.actions.npcs.get_mut(&i) else {
             return;
@@ -4256,7 +3865,6 @@ impl Scene {
         }
     }
 
-    /// Start or finish NPC `i`'s queued actions.
     fn advance_npc(&mut self, i: usize) {
         let now = self.actions.now;
         for _ in 0..4 {
@@ -4305,8 +3913,7 @@ impl Scene {
                     return;
                 }
                 if empty {
-                    // Back to the idle stance: standing (3), else rest idle (0) for sprites such as
-                    // the sitting beggars that have no anim 3 [inf].
+                    // [inf]
                     let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
                         let t = AnimTable::new(s.object());
                         if bent && t.has(ids::BOW_BENT) { return ids::BOW_BENT; }
@@ -4400,10 +4007,8 @@ impl Scene {
         }
     }
 
-    /// Stop a patrolling NPC where it is now (it is then placed by `pos`/`origin`).
     fn freeze(&mut self, i: usize) {
         let now = self.actions.now;
-        // The AI leaves a locked NPC alone (unlocked again when it is back on its feet).
         self.ai.set_lock(i, crate::ai::LockOwner::Combat, true);
         let Some(s) = self.sprites.get_mut(i) else {
             return;
@@ -4465,7 +4070,6 @@ impl Scene {
         len
     }
 
-    /// Idle loop of hero `h` (crouched 14, else 0 / 3).
     fn hero_idle(&mut self, h: usize) {
         let s = &self.sprites[h];
         let t = AnimTable::new(s.object());
@@ -4488,7 +4092,7 @@ impl Scene {
 
     fn start_steps(&mut self, h: usize, mut steps: VecDeque<Step>) {
         self.shield_before_steps(h, &mut steps);
-        // Knocked down and lying (or still falling): get up before acting **[inf]**.
+        // [inf]
         if let Some(fall) = self.actions.heroes.get(&h).and_then(|x| x.flat)
             && !self.hero_down(h)
         {
@@ -4575,10 +4179,8 @@ impl Scene {
                 return;
             };
             let moving = hs.motion.as_deref().is_some_and(|m| m.is_moving());
-            // An animation is playing: fire its key frame, finish it.
             if let Some(mut r) = hero.running {
                 if moving {
-                    // The player sent the hero elsewhere.
                     self.cancel(h);
                     return;
                 }
@@ -4674,7 +4276,6 @@ impl Scene {
                     if let Effect::Shoot(target) = effect
                         && !self.is_shootable_target(target)
                     {
-                        // On the way through a building: keep walking (no shot from inside, below).
                         if !self.target_in_bow_range(h, target) || (moving && self.inside_building(h)) {
                             if !self.approach_shot(h, target, moving) {
                                 return;
@@ -4700,7 +4301,6 @@ impl Scene {
                                     (p.pos.0 - ap.goal.0).abs() + (p.pos.1 - ap.goal.1).abs() < 1.0
                                 })
                         {
-                            // Our own shoot-approach brought us back inside `SHOOT_RANGE`: stop and fire.
                             self.order_stop(&[h]);
                             if self.hero_moving(h) {
                                 return;
@@ -4709,8 +4309,7 @@ impl Scene {
                             continue;
                         }
                     }
-                    // No straight line, or too far for one: aim up (90) and shoot an arc (94)
-                    // (`FUN_00472070` case 0x23, `0x472b88`) [bin].
+                    // FUN_00472070 0x472b88 [bin]
                     if let Effect::Shoot(target) = effect
                         && anim == ids::BOW_SHOOT
                         && !moving
@@ -4731,7 +4330,6 @@ impl Scene {
                             .as_deref()
                             .is_some_and(|m| m.climb.transit.is_some())
                         {
-                            // Wait for a door / ladder / jump in progress to land before playing.
                             return;
                         }
                         self.cancel(h);
@@ -4798,7 +4396,7 @@ impl Scene {
                     let len = self.play(h, anim, dir, true);
                     let s = &self.sprites[h];
                     let key = match effect {
-                        // Case 0x34 of 0x496510 posts the kill when order 244 has ended [bin].
+                        // 0x496510 [bin]
                         Effect::Strangle(t) => {
                             self.stop_victim(t, h);
                             None
@@ -4826,7 +4424,6 @@ impl Scene {
         }
     }
 
-    /// Re-check an effect's precondition when its animation starts.
     fn can_still(&self, h: usize, effect: Effect, t: usize) -> Result<(), &'static str> {
         match effect {
             Effect::Punch(_) => self.can_order(h, Order::Punch, t),
@@ -4856,8 +4453,6 @@ impl Scene {
             .is_some_and(|m| m.is_moving())
     }
 
-    /// Gait of sprite `target`: `Some(true)` running, `Some(false)` walking, `None` standing still.
-    /// Script-driven moves advance the feet directly while the walk or run animation plays.
     fn target_gait(&self, target: usize) -> Option<bool> {
         let s = self.sprites.get(target)?;
         let m = s.motion.as_deref()?;
@@ -4871,9 +4466,7 @@ impl Scene {
         }
     }
 
-    /// Walk toward `target`; true once within `reach`.
     fn approach(&mut self, h: usize, target: usize, reach: f32, moving: bool) -> bool {
-        // The blow may follow the getting up of a crouched hero.
         let blow = self.actions.heroes.get(&h).and_then(|x| {
             x.steps.iter().skip(1).find_map(|s| match s {
                 Step::Play { effect, .. } if !matches!(effect, Effect::None) => Some(*effect),
@@ -4894,20 +4487,7 @@ impl Scene {
         self.approach_to(h, tp, target_layer, reach, moving)
     }
 
-    /// Walk up to a character that moves (walk element 0x15 with a target actor, built by
-    /// `FUN_004a0020` for the punch and the strangle and at `0x4a4fe8` for the sword) [bin]:
-    ///
-    /// - every tick (`FUN_0046dae0`) the walk ends once the target is nearer than 1.05 × `reach`;
-    /// - he aims again only when [`AIM_TICKS`] have passed and the target is more than
-    ///   [`AIM_MOVED`] px (larger of dx, dy) from the place aimed at, or when his path has ended
-    ///   (`FUN_0046bea0`), and then at the place where the target is *now*: no lead;
-    /// - aiming again on the way he steps [`PURSUIT_SPEED`] times as far when the target walks, or
-    ///   when both run;
-    /// - with a punch or strangle (flag 0x40000) such an aim within 2 × `reach` (3 × when both run)
-    ///   sends the target `EVENT-STOP`.
-    ///
-    /// The sword walk has no stop event. At its end the hero enters the swordfight (element 0x32)
-    /// and his opponent with him, who stops to fight (`FUN_0047c600`, event 0x17).
+    /// FUN_004a0020 0x4a4fe8 [bin] FUN_0046dae0 FUN_0046bea0 0x40000 FUN_0047c600
     fn pursue(&mut self, h: usize, target: usize, reach: f32, moving: bool, target_runs: bool, sword: bool) -> bool {
         let now = self.actions.now;
         let (hp, tp) = (self.feet_of(h), self.feet_of(target));
@@ -4917,7 +4497,6 @@ impl Scene {
         let (area, _, in_transit) = place(self, h).unwrap_or_default();
         let (target_area, target_layer) = place(self, target).map_or((None, None), |p| (p.0, Some(p.1)));
         let stop = reach.max(4.0);
-        // Screen distance; the engine's sword reaches are ground distances.
         let near = if sword {
             ground_dist(hp, tp) <= stop
         } else {
@@ -4949,7 +4528,6 @@ impl Scene {
             }
         }
         let running = self.sprites[h].motion.as_deref().is_some_and(|m| m.running);
-        // The first aim from standing: none of the chase rules apply to it.
         let chasing = state.is_some();
         if chasing && !sword {
             let range = if running && target_runs { 3.0 } else { 2.0 } * stop;
@@ -4978,7 +4556,6 @@ impl Scene {
         false
     }
 
-    /// `EVENT-STOP` (0x46) to the NPC on sprite `t`: he stops and wonders what is behind him.
     fn npc_event_stop(&mut self, t: usize) {
         if self.npc_busy(t) || self.npc_state(t) != Some(NpcState::Active) {
             return;
@@ -4988,7 +4565,6 @@ impl Scene {
         self.ai = ai;
     }
 
-    /// Hero `h` reaches the moving guard `t` sword in hand: `EVENT-ENTER-SWORDFIGHT` (0x17).
     fn draw_into_swordfight(&mut self, t: usize, h: usize) {
         if self.npc_busy(t)
             || !self.is_hostile_npc(t)
@@ -5001,8 +4577,6 @@ impl Scene {
         self.ai = ai;
     }
 
-    /// Resolve `target` preferring `target_layer` (or the landing layer of an active crossing) and
-    /// issue [`Scene::order_move_into`], which plans from [`crate::orders::Mover::plan_from`].
     fn approach_move(
         &mut self,
         h: usize,
@@ -5027,7 +4601,6 @@ impl Scene {
         self.order_move_into(&[h], ta, tp, running) > 0
     }
 
-    /// Walk toward map point `tp` (a target's feet or a ground point); true once within `reach`.
     fn approach_to(
         &mut self,
         h: usize,
@@ -5044,7 +4617,6 @@ impl Scene {
             .map_or((false, hp), |m| (m.climb.transit.is_some(), m.plan_from().1));
         let d = ground_dist(hp, tp);
         let d_plan = ground_dist(plan_pos, tp);
-        // Not through the wall of a house: from inside a building the hero walks out first.
         if d <= reach && (!in_transit || d_plan <= reach) && !self.inside_building(h) {
             return true;
         }
@@ -5072,8 +4644,6 @@ impl Scene {
                 return false;
             }
         }
-        // Stand-off point: `reach` × 0.6 from the target toward the hero's `plan_from()` point
-        // (in ground space), so mid-crossing approaches aim from the landing side.
         let dist_dir = d_plan.max(1e-3);
         let (dx, dy) = (
             (plan_pos.0 - tp.0) / dist_dir,
@@ -5087,9 +4657,6 @@ impl Scene {
         } else {
             state.map_or(0, |a| a.tries) + 1
         };
-        // A ranged approach (the bow) may stand anywhere in range: when the straight stand-off point
-        // cannot be reached (a target on a wall walk), try other points around the target, nearest the
-        // hero first, before walking to the target itself.
         const AROUND: [(f32, f32); 7] =
             [(0.85, 0.0), (0.6, 0.5), (0.6, -0.5), (0.85, 1.0), (0.85, -1.0), (0.6, 1.6), (0.6, -1.6)];
         let ranged = reach > 100.0;
@@ -5103,7 +4670,6 @@ impl Scene {
             && !self.approach_move(h, tp, target_layer, running)
         {
             if moving && state.is_some() {
-                // The target moved off the known paths: keep walking the current one, aim again later.
                 return false;
             }
             self.cancel(h);
@@ -5126,13 +4692,10 @@ impl Scene {
     }
 
     fn fire(&mut self, h: usize, effect: Effect) {
-        // A script can remove a character between the start of the animation and
-        // its key frame. The sprite and its combat record still exist at that point.
         if let Effect::Punch(t) | Effect::Shoot(t) | Effect::Lift(t) | Effect::Tie(t)
             | Effect::Finish(t) | Effect::Sword(t, _) | Effect::Search(t)
             | Effect::Pickpocket(t) | Effect::Revive(t) | Effect::Heal(t)
             | Effect::Throw { target: t, .. } | Effect::Strangle(t) = effect
-            // People inside a building are hidden too, but still there.
             && t != h && self.sprites.get(t).is_some_and(|s| s.hidden) && !self.inside_building(t)
             && (self.actions.npcs.contains_key(&t) || self.actions.heroes.contains_key(&t))
         {
@@ -5142,8 +4705,7 @@ impl Scene {
         match effect {
             Effect::None => {}
             Effect::Punch(t) => {
-                // `FUN_0047ac90` (`0x47ae8b..0x47aeb6`): 2D map distance `dx² + dy² <= 1600.0`
-                // (`0x5fc6d0(1.0f)`, no isometric Y stretch) [bin].
+                // FUN_0047ac90 0x47ae8b..0x47aeb6 0x5fc6d0 [bin]
                 let (hp, tp) = (self.feet_of(h), self.feet_of(t));
                 let distance = (hp.0 - tp.0).hypot(hp.1 - tp.1);
                 if self.actions.auto_continue_melee && distance > PUNCH_EXEC_REACH && self.npc_state(t) == Some(NpcState::Active) {
@@ -5200,9 +4762,7 @@ impl Scene {
                 self.drop_carried_body(h);
             }
             Effect::Tie(t) => {
-                // Case 0x30 key frame (`0x49a6a6..0x49a6d7`): the check once more (he may have come
-                // round), posture 0x12, then element 0xa1 (`FUN_00464630`), the idle of the current
-                // posture: 219 [bin].
+                // 0x49a6a6..0x49a6d7 FUN_00464630 [bin]
                 if self.can_order(h, Order::Tie, t).is_err() {
                     return;
                 }
@@ -5220,10 +4780,7 @@ impl Scene {
                 });
             }
             Effect::Finish(t) => {
-                // Case 0x1b key frame (`0x47708f..0x4771af`): the check once more, then element 0x4a:
-                // damage equal to the victim's health (`0x4737fe`), credited to the hero like any kill
-                // (soldier vfunc `+0xbc` `0x4a5a00`: +50 score). No noise, no cry: `0x48ec70` is silent
-                // while the KO flag is set [bin].
+                // 0x47708f..0x4771af 0x4737fe 0x4a5a00 0x48ec70 [bin]
                 if self.can_order(h, Order::Finish, t).is_err()
                     || ground_dist(self.feet_of(h), self.feet_of(t)) > FINISH_CHECK_REACH
                 {
@@ -5303,7 +4860,7 @@ impl Scene {
                     };
                     self.launch_missile(h, kind, target, to);
                     if kind == Missile::Purse {
-                        // `FUN_00450b60(1, -50)`: the campaign purse pays for it [bin].
+                        // FUN_00450b60 [bin]
                         self.actions.purse -= PURSE_COST;
                         self.actions.stolen.push((usize::MAX, -PURSE_COST));
                     }
@@ -5314,8 +4871,7 @@ impl Scene {
             Effect::GiveMoney(t) => self.beggar_paid(h, t),
             Effect::Eat => self.eat_meat(h),
             Effect::Whistle => {
-                // Case 0x3b of 0x496510: `FUN_0048cca0(10, hero position, …)` at the key frame [bin].
-                // No charge is used (the whistle has no ammunition) [bin: no `+0xe0` call].
+                // 0x496510 FUN_0048cca0 [bin] [bin: no `+0xe0` call]
                 let pos = self.feet_of(h);
                 let z = self.ai.point3(self, h)[2];
                 self.heard(pos, z, WHISTLE_RADIUS, h, HeardKind::Whistle, None);
@@ -5335,8 +4891,7 @@ impl Scene {
         });
     }
 
-    /// Key frame of order 238 for a leg of lamb / food (case 0x2e of 0x496510): item 14 adds +80 HP,
-    /// item 13 adds +40 HP, capped at 100 through `+0xd4` [bin].
+    /// 0x496510 [bin]
     fn eat_meat(&mut self, h: usize) {
         let now = self.actions.now;
         let Some(x) = self.actions.heroes.get_mut(&h) else {
@@ -5359,8 +4914,6 @@ impl Scene {
         });
     }
 
-    /// A missile thrown by hero `h` at sprite `target`, or at map point `to` when it is `usize::MAX`
-    /// ([`Self::throw_path`]); drawn with its `ACCESSORIES_*.rhs` sprite.
     pub(crate) fn launch_missile(&mut self, h: usize, kind: Missile, target: usize, to: (f32, f32)) {
         let path = self.throw_path(h, kind, target, to);
         self.launch_flight(h, kind, target, path);
@@ -5395,8 +4948,7 @@ impl Scene {
         self.place_missile(&p, now);
     }
 
-    /// Toss one alms coin (`FUN_0048e870` `0x48eae3..0x48eb6d`): solver `(height = 1.0, gravity = 0.1)`,
-    /// with `+0xfc` (`beggar_ignored = true`) set immediately so guards ignore it [bin].
+    /// FUN_0048e870 0x48eae3..0x48eb6d [bin]
     pub(crate) fn launch_alms_coin(&mut self, giver: usize, from: (f32, f32, f32), to: (f32, f32)) {
         let now = self.actions.now;
         let peak = 1.0f32;
@@ -5421,11 +4973,7 @@ impl Scene {
         self.place_missile(&p, now);
     }
 
-    /// Key frame of order 217 / 238 (PC dispatcher 0x496510 case 0x2b, 0x497e78..0x497f12) [bin]:
-    /// `FUN_00484360(75)` on the target (health + 75, at most 100), its KO meter set to 0
-    /// (`+0xdc(0, 0, 0)`; a knocked-out target then gets up through the usual meter < 30 rule), then
-    /// the healer's `+0xe0(16, 1, 1)` = `FUN_0049f520`: one charge of item 16 used (at 0 the slot item
-    /// is dropped by `FUN_0049d890`; the engine just refuses further heals).
+    /// 0x496510 0x497e78..0x497f12 [bin] FUN_00484360 FUN_0049f520 FUN_0049d890
     fn heal(&mut self, h: usize, t: usize) {
         let now = self.actions.now;
         let Some(x) = self.actions.heroes.get_mut(&t) else {
@@ -5460,9 +5008,7 @@ impl Scene {
         });
     }
 
-    /// Key frame of order 189 on `target` (human dispatcher `FUN_00475bd0` case 189, 0x4779d2): unless
-    /// the target is dead, set its posture to lying (`+0x44(3)`, which also ends a tied posture) and its
-    /// KO meter to 0 (`+0xdc(0, 0, 0)`). The usual KO timer then gets it up (meter < 30).
+    /// FUN_00475bd0 0x4779d2
     fn wake_character(&mut self, target: usize, by: usize) -> bool {
         let now = self.actions.now;
         let woke = if let Some(x) = self.actions.heroes.get_mut(&target) {
@@ -5497,9 +5043,7 @@ impl Scene {
         woke
     }
 
-    /// Reach of the tie-up: the length of the 240 group's `point` offset for the hero's facing
-    /// (`0x48c281..0x48c349`), so that his hands end up over the body [bin]; Game.exe measures it in
-    /// screen pixels, the engine on the ground like every approach [eng].
+    /// 0x48c281..0x48c349 [bin] [eng]
     fn tie_reach(&self, h: usize) -> f32 {
         let s = &self.sprites[h];
         let obj = s.object();
@@ -5510,9 +5054,7 @@ impl Scene {
             .unwrap_or(BODY_REACH)
     }
 
-    /// Hero `h` stands by bonus `bonus`: he bends down for it and has it at the key frame. Element 0x54 is
-    /// order 126, or 248 when he crouches (`0x495304..0x49536e`); a thrown net is order 169, played
-    /// standing (`0x4783b5`), with 126 for who lacks that anim, as all heroes do (`0x478390`) [bin].
+    /// 0x495304..0x49536e 0x4783b5 0x478390 [bin]
     pub(crate) fn start_pick_up(&mut self, h: usize, bonus: usize) -> bool {
         if !self.can_collect_bonus(h, bonus) {
             return false;
@@ -5536,8 +5078,7 @@ impl Scene {
         true
     }
 
-    /// A blow found nobody in reach. That ends the order in the game (`FUN_0047ac90`); with "Auto-continue
-    /// melee" the hero goes after him at once, without a new start [eng].
+    /// A miss ends the order in FUN_0047ac90. Auto-continue retries immediately [eng].
     fn retry_attack(&mut self, h: usize, target: usize, reach: f32, anim: u16, effect: Effect) {
         let Some(hero) = self.actions.heroes.get_mut(&h) else {
             return;
@@ -5554,7 +5095,6 @@ impl Scene {
         self.hero_idle(h);
     }
 
-    /// Place carried body `t` on its carrier `h` (same feet, drawn just in front).
     fn follow_carrier(&mut self, t: usize, h: usize) {
         let Some(hs) = self.sprites.get(h) else {
             return;
@@ -5610,10 +5150,7 @@ impl Scene {
         self.launch_arrow(h, t);
     }
 
-    /// Hit roll and miss scatter of an arrow shot from `dist` away (3D; `0x47be4e..0x47bf48`)
-    /// **[bin]**: `chance = FUN_004500c0(vfunc +0x128 skill, dist)`; a roll `rand() % 100 + 1 > chance`
-    /// misses, adding `(rand() % 5 − 2) · (1 − 0.01 · archery level)` to each launch velocity
-    /// component (drawn z, y, x for the `0x5df4f0` argument order). Returns that offset.
+    /// 0x47be4e..0x47bf48 [bin] FUN_004500c0 0x5df4f0
     fn arrow_scatter(&mut self, h: usize, dist: f32) -> (f32, f32, f32) {
         let Some(chance) = self.ranged_profile_of(h).map(|r| r.hit_chance(self.ranged_skill(h), dist.max(0.0) as u32)) else {
             return (0.0, 0.0, 0.0);
@@ -5631,7 +5168,6 @@ impl Scene {
         (dx * k, dy * k, dz * k)
     }
 
-    /// An arrow from `h` (hero or NPC) at character or `BOOM` target `t`, along [`Self::arrow_path`].
     fn launch_arrow(&mut self, h: usize, t: usize) {
         let now = self.actions.now;
         let (f, from, to, ticks) = self.arrow_path(h, t);
@@ -5661,9 +5197,7 @@ impl Scene {
                 })
             }
         };
-        // No noise at the release: Game.exe emits none for a bow shot (see `NoiseKind::radius`) [bin].
-        // The engine's stand-in made a guard near the H07 contest butts walk to Robin after the
-        // contest shot (playtest "I shoot and the soldiers start looking for Robin") **[eng]**.
+        // [bin] [eng]
         self.actions.push(ActionEvent::ArrowShot {
             tick: now,
             by: h,
@@ -5688,12 +5222,10 @@ impl Scene {
         self.place_arrow(&p, now);
     }
 
-    /// Ground position and layer of `shooter` ([`Projectile::origin`]).
     fn shot_origin(&self, shooter: usize) -> ((f32, f32), u16) {
         (self.feet_of(shooter), self.sprites[shooter].motion.as_deref().map_or(0, |m| m.layer))
     }
 
-    /// Ground position and height of a flying arrow.
     fn arrow_at(p: &Projectile, now: u64) -> (f32, f32, f32) {
         if let Some(f) = p.flight {
             if p.landed.is_some() {
@@ -5740,7 +5272,6 @@ impl Scene {
         s.hidden = false;
     }
 
-    /// An apple or a stone strikes character `t`.
     fn missile_hits(&mut self, p: &Projectile, t: usize) {
         let tick = self.actions.now;
         self.actions.push(ActionEvent::MissileLanded { tick, kind: p.kind, pos: self.feet_of(t), hit: Some(t) });
@@ -5748,9 +5279,7 @@ impl Scene {
         let thrower_z = self.ai.point3(self, p.shooter)[2];
         let n = self.actions.npcs.get_mut(&t);
         let soldier = n.as_ref().is_some_and(|n| !n.is_civilian);
-        // Apple hit callback 0x4a6450: on a soldier (`type & 0x1f == 0x14`), `FUN_004a5810(1)` (a
-        // 1500-tick timer at `+0xa3c` and a marker) and `FUN_004a64a0(0x1c, +0x118)`: AI message
-        // type 2, `EVENT-APPLE`, with the thrower's position [bin].
+        // 0x4a6450 FUN_004a5810 FUN_004a64a0 [bin]
         if p.kind == Missile::Apple {
             if let Some(n) = n.filter(|_| soldier) {
                 n.apple_until = tick + items::APPLE_MARK_TICKS;
@@ -5758,10 +5287,7 @@ impl Scene {
             }
             return;
         }
-        // Stone hit 0x4baa30: armoured (`vfunc 0xf8` = `0x4a5690`) or a soldier whose dodge roll
-        // succeeds (`rand() % 100 < swordprofile u16 +0x14`, `0x4baa86`) receives `EVENT-APPLE`
-        // (AI message 0x1c with thrower pos, `0x4baaf4`) instead of damage; otherwise element 0x29
-        // with (10, 100) [bin].
+        // 0x4baa30 0x4a5690 0x4baa86 0x4baaf4 [bin]
         let armoured = n.is_some_and(|n| n.armoured);
         let dodge = if soldier && !armoured { self.sword_of(t).map_or(0, |sp| sp.stone_dodge()) } else { 0 };
         if !armoured && (dodge == 0 || self.actions.roll100() >= dodge) {
@@ -5771,8 +5297,7 @@ impl Scene {
         }
     }
 
-    /// An apple or a stone strikes `BOOM` target sprite `t`: its script learns of it (elements 0x99 /
-    /// 0x98) [bin].
+    /// [bin]
     fn missile_hits_target(&mut self, p: &Projectile, t: usize) {
         let tick = self.actions.now;
         self.actions.push(ActionEvent::MissileLanded { tick, kind: p.kind, pos: self.feet_of(t), hit: Some(t) });
@@ -5783,7 +5308,7 @@ impl Scene {
         }
     }
 
-    /// A spent apple bursts where it is (anim 197) and is gone when that ends (`FUN_004a6510`) [bin].
+    /// FUN_004a6510 [bin]
     fn break_missile(&mut self, p: &Projectile, at: (f32, f32, f32)) {
         let lying = self.sprites.get(p.sprite).is_some_and(|s| AnimTable::new(s.object()).has(items::PROP_LYING));
         if p.kind != Missile::Apple || !lying {
@@ -5795,19 +5320,16 @@ impl Scene {
         self.actions.projectiles.push(Projectile { to: at, start: now, ticks, landed: Some(now), ..*p });
     }
 
-    /// A thrown missile (apple, stone, purse, net, nest, coin) comes to rest at world point `at`.
     fn missile_landed(&mut self, p: &Projectile, at: (f32, f32, f32)) {
         let tick = self.actions.now;
         let pos = (at.0, at.1 - at.2);
-        // `net_landed` resolves victims/tearing and emits the single `MissileLanded` event.
         if p.kind == Missile::Net {
             self.net_landed(p, at);
             return;
         }
         self.actions.push(ActionEvent::MissileLanded { tick, kind: p.kind, pos, hit: None });
         match p.kind {
-            // Purse landing `FUN_004b9220`: hearing noise type 9 at the landing point, then 5-coin
-            // pieces scattered around it (`FUN_004a7e90`) [bin].
+            // FUN_004b9220 FUN_004a7e90 [bin]
             Missile::Purse => {
                 self.heard(pos, at.2, PURSE_RADIUS, p.shooter, HeardKind::Purse, None);
                 self.purse_landed(p, at);
@@ -5818,7 +5340,6 @@ impl Scene {
         }
     }
 
-    /// Hit reactions end, KO meters decay and knocked-out heroes get up.
     fn hero_timers(&mut self, h: usize, tick: u64) {
         // Order 301 (`0x498faa`): a rider knocked off Little John's hands drops 40 px at 10 px/tick [bin].
         if let Some(m) = self.sprites[h].motion.as_deref_mut()
@@ -5887,8 +5408,7 @@ impl Scene {
             }
             return;
         }
-        // A walk ordered while the hero lies, falls or gets up after a knock-down: he gets up first,
-        // then walks on **[inf]**.
+        // [inf]
         if self.hero_floored(h) && self.hero_moving(h) {
             self.intercept_floored_move(h);
         }
@@ -5991,7 +5511,7 @@ impl Scene {
     }
 
     fn npc_ko_timer(&mut self, i: usize, tick: u64) {
-        // `TIMELESS` cheat [eng]: NPC knock-out meters stop decaying (`Scene::timeless`).
+        // [eng]
         if self.timeless {
             return;
         }
@@ -6027,7 +5547,6 @@ impl Scene {
         }
     }
 
-    /// Advance actions, arrows, carried bodies and NPC timers; called at the end of `Scene::step`.
     pub fn step_actions(&mut self, tick: u64) {
         self.actions.now = tick;
         let exhausted = std::mem::take(&mut self.actions.stimuli.exhausted);
@@ -6059,7 +5578,6 @@ impl Scene {
             }
         }
         self.step_fatigue(tick);
-        // Carried bodies ride on their carrier: 118 (lifted) then 119 (carried).
         for &h in &heroes {
             let Some(t) = self.actions.heroes[&h].carrying else {
                 continue;
@@ -6080,7 +5598,6 @@ impl Scene {
             let Some(s) = self.sprites.get(t) else {
                 continue;
             };
-            // Little John / MerryManC draw it with 118 / 120 → 119 / 121, turned by −4 (`legup.rs`).
             let Some(hs) = self.sprites.get(h) else {
                 continue;
             };
@@ -6095,7 +5612,6 @@ impl Scene {
                 self.sprites[t].anim_start = start;
             }
         }
-        // Arrows.
         let mut i = 0;
         while i < self.actions.projectiles.len() {
             let p = self.actions.projectiles[i];
@@ -6116,8 +5632,7 @@ impl Scene {
                 i += 1;
                 continue;
             }
-            // Every flight step first meets the raised shields (`FUN_004b82e0` → `FUN_004b8890`):
-            // an arrow sticks in the first one it strikes (`shield.rs`) [bin].
+            // FUN_004b82e0 FUN_004b8890 [bin]
             let blocked = match self.shield_flight_step(i, tick) {
                 shield::FlightBlock::Stuck => {
                     i += 1;
@@ -6143,7 +5658,6 @@ impl Scene {
         }
         self.step_items(tick);
         self.step_shields(tick);
-        // Hit reactions end.
         for &i in &npcs {
             let n = &self.actions.npcs[&i];
             if let Some(at) = n.recover_at
@@ -6151,7 +5665,6 @@ impl Scene {
             {
                 let dir = n.dir;
                 self.actions.npcs.get_mut(&i).unwrap().recover_at = None;
-                // End of a knock-down fall (`knock_flat`): get up first.
                 let cur_anim = self.sprites.get(i).map_or(0, |s| s.anim);
                 if !self.actions.npcs[&i].down()
                     && sword::is_fall_ko_anim(cur_anim)
@@ -6168,7 +5681,6 @@ impl Scene {
                     continue;
                 }
                 if self.actions.npcs[&i].netted.is_some() {
-                    // Still under the net: struggle on, the AI stays held.
                     self.play(i, ids::NETTED, dir, false);
                     continue;
                 }
@@ -6187,17 +5699,14 @@ impl Scene {
                             .npc_of(i)
                             .is_some_and(|k| self.ai.npcs[k].sub == crate::ai::sub::WASP_IN_ARMOUR)
                     {
-                        // Element 0x89 completion (`FUN_0048d790` case `0x48d8bd`): posts
-                        // `EVENT-WASP-AWAY` (0x1b) -> `FUN_0042c9c0` (`0x42d8cd`) [bin].
+                        // FUN_0048d790 0x48d8bd FUN_0042c9c0 0x42d8cd [bin]
                         self.ai.on_wasp_away(i, tick);
                     }
                 }
                 continue;
             }
         }
-        // Drunk walking guards (`Npc::drunk > 0`): display walk anim `0x8f` (143) when present in
-        // `.rhs` (`0x4a34de`/`0x4a3565`), keeping `Mover::frame` advancing smoothly via the pre-step
-        // restore in `Ai::step`.
+        // 0x4a34de 0x4a3565
         for i in npcs {
             let n = &self.actions.npcs[&i];
             if n.drunk == 0 || n.down() || self.npc_busy(i) {
@@ -6233,7 +5742,6 @@ impl Scene {
 }
 
 impl Actions {
-    /// Serialize all mutable action/combat state (heroes, NPCs, projectiles, events, stimuli, RNG).
     pub fn serialize_state(&self, w: &mut BinWriter) {
         w.u64(self.now);
         w.u32(self.rng);
@@ -6467,7 +5975,6 @@ impl Actions {
         w.u32(self.level_ups);
     }
 
-    /// Restore mutable action/combat state on top of an [`attach`]-initialized `Actions`.
     pub fn restore_state(
         &mut self,
         r: &mut BinReader<'_>,

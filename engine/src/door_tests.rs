@@ -17,7 +17,6 @@ fn scene(mission: &str, team: &[&str]) -> Option<Scene> {
     Some(s)
 }
 
-/// Links of `kind` whose ends can be joined on foot, every lock open.
 fn doors(s: &Scene, kind: LinkKind) -> Vec<usize> {
     let nav = s.nav.as_ref().unwrap();
     (0..nav.links.len())
@@ -33,7 +32,6 @@ fn set_flags(s: &mut Scene, link: usize, flags: [bool; 4]) {
     s.world.patches.set_gate_flags(di, flags, s.nav.as_mut());
 }
 
-/// Put character `i` on end `a` (`side` 0) or `b` of link `li`.
 fn put(s: &mut Scene, i: usize, li: usize, side: usize) {
     let nav = s.nav.as_ref().unwrap();
     let l = &nav.links[li];
@@ -76,8 +74,6 @@ fn each_kind_of_character_has_its_own_lock() {
     }
 }
 
-/// A door locked for soldiers while one is walking to it stops him there (order 0x13 asks `+0x8d` again);
-/// locking it for heroes does not.
 #[test]
 fn soldier_stops_at_a_door_locked_for_soldiers_only() {
     for (flags, crosses) in [([true, false, true, false], true), ([false, true, false, false], false)] {
@@ -104,8 +100,6 @@ fn soldier_stops_at_a_door_locked_for_soldiers_only() {
     }
 }
 
-/// Friar Tuck picks the lock of a door with `+0x8f`: anim 239 once, then the door is open for everybody.
-/// Robin gets no path, and a new order in the middle leaves the door locked.
 #[test]
 fn lock_picker_opens_a_locked_door() {
     let Some(mut s) = scene("S01_Not_VL", &["RobinHood", "Friar Tuck"]) else { return };
@@ -114,7 +108,6 @@ fn lock_picker_opens_a_locked_door() {
     let (robin, tuck) = (hero(&s, HERO), hero(&s, PICKER));
     let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
     let house = s.nav.as_ref().unwrap().links[li].b.area;
-    // Every way into the house is locked; only this one can be picked.
     for d in doors(&s, LinkKind::BuildingDoor) {
         if s.nav.as_ref().unwrap().links[d].b.area == house {
             set_flags(&mut s, d, [true, true, true, d == li]);
@@ -122,7 +115,6 @@ fn lock_picker_opens_a_locked_door() {
     }
     put(&mut s, robin, li, 0);
     put(&mut s, tuck, li, 0);
-    // Cursor: padlock for Robin and for a group, lock pick for Tuck alone.
     {
         use crate::game::context_cursor;
         use crate::ui::hud::{CursorKind, Hud};
@@ -148,12 +140,10 @@ fn lock_picker_opens_a_locked_door() {
         assert!(t < 200, "never started on the lock");
         s.step(t);
     }
-    // Interrupted: still locked.
     s.order_stop(&[tuck]);
     s.step(t + 1);
     assert!(!s.sprites[tuck].motion.as_deref().unwrap().is_moving());
     assert!(s.nav.as_ref().unwrap().is_door_lockpickable(li));
-    // To the end.
     assert_eq!(s.order_move_into(&[tuck], far.area, far.pos, false), 1);
     let mut picking = 0;
     for k in t + 2..t + 600 {
@@ -169,7 +159,6 @@ fn lock_picker_opens_a_locked_door() {
     assert_eq!(s.order_move_into(&[robin], far.area, far.pos, false), 1, "open for Robin too");
 }
 
-/// A lock being picked survives a save.
 #[test]
 fn half_picked_lock_is_saved() {
     use crate::save::codec::{BinReader, BinWriter};
@@ -184,9 +173,7 @@ fn half_picked_lock_is_saved() {
     assert_eq!(crate::climb::ClimbState::restore_state(&mut BinReader::new(&bytes)).unwrap(), c);
 }
 
-/// Flag 0x100: a guard who lost a hero walks on into the house behind the spot, finds him there, and both
-/// end up fighting in front of the door. Without the flag, or with the door locked for soldiers, he does
-/// not go in.
+/// Without the flag, or with the door locked for soldiers, he does not go in.
 #[test]
 fn lost_hero_is_searched_for_in_the_house() {
     use crate::ai::{SEEK_FLAG_LOOK_DIRECTED, SEEK_FLAG_LOST_ENEMY};
@@ -209,7 +196,6 @@ fn lost_hero_is_searched_for_in_the_house() {
         put(&mut s, gs, li, 0);
         s.ai.perception = true;
         let dir = crate::anim::dir_from_vector(b.pos.0 - a.pos.0, b.pos.1 - a.pos.1);
-        // The spot lies a little before the door, the door straight ahead of it.
         let nav = s.nav.as_ref().unwrap();
         let off = crate::actions::items::dir_offset((dir + 8) & 15, 30.0);
         let spot = nav.areas[a.area].nearest_free((a.pos.0 + off.0, a.pos.1 + off.1), nav.half, 8).unwrap();
@@ -237,26 +223,21 @@ fn lost_hero_is_searched_for_in_the_house() {
     }
 }
 
-/// A soldier and an officer hear a whistle. The soldier sees the officer and waits for orders `(1, 0x12)`; the
-/// officer looks round, calls him, points, and the soldier searches the spot and reports back.
 #[test]
 fn officer_sends_the_soldier_who_asks_him() {
     use crate::ai::dispatch as d;
     use crate::actions::{Heard, HeardKind};
     let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
-    // Robin out of everybody's sight.
     s.ai.perception = true;
     let robin = s.heroes()[0];
     s.ai.set_invisible(robin, true);
     let nav = s.nav.clone().unwrap();
-    // Flat ground: a noise has no height of its own, so raised listeners hear it badly.
     s.ai.prisms.clear();
     s.ai.area_prism.clear();
     let foot = |s: &Scene, k: usize| {
         let n = &s.ai.npcs[k];
         n.role == Role::Guard && !n.ranged && s.door_user_of(n.sprite) == DoorUser::Soldier && !s.sprites[n.sprite].hidden
     };
-    // A man with 300 px of open ground beside him.
     let (a, at) = (0..s.ai.npcs.len())
         .filter(|&k| foot(&s, k))
         .find_map(|k| {
@@ -288,10 +269,8 @@ fn officer_sends_the_soldier_who_asks_him() {
         let n = &mut s.ai.npcs[k];
         (n.path, n.posted, n.home, n.main, n.sub, n.until, n.squad) = (None, true, home, main_state::DEFAULT, sub::ONPOST, u64::MAX, Vec::new());
     }
-    // Whistled at, the officer only looks `(3, 0x52)`, the soldier is curious.
     s.actions.set_soldier_curiosity(sa, 0);
     s.actions.set_soldier_curiosity(sb, 60);
-    // `a` is the officer, `b` the soldier: the soldier, the officer and then the noise in a line.
     s.actions.set_soldier_rank(sa, 1);
     s.actions.set_soldier_rank(sb, 0);
     s.ai.restore_seek_point_states(&vec![(u64::MAX / 2, true); s.ai.seek_points.len()]);
@@ -316,9 +295,7 @@ fn officer_sends_the_soldier_who_asks_him() {
     in_order(&soldier, &[d::ASKING_OFFICER, d::CALLED_BY_OFFICER, d::GO_TO_OFFICER, d::GET_INSTRUCTED, sub::SEEKPOINT, d::RETURN_TO_OFFICER, d::GIVE_REPORT, sub::ONPOST]);
 }
 
-/// Real chase into a house: Robin runs through an unlocked house door while chased by a guard > 20 px
-/// behind. The guard must preserve the lost-enemy house search and follow him inside, bringing both out
-/// to fight.
+/// The guard must preserve the lost-enemy house search and follow him inside, bringing both out to fight.
 #[test]
 fn chased_hero_fleeing_into_house_is_searched_for_indoors() {
     let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
@@ -335,7 +312,6 @@ fn chased_hero_fleeing_into_house_is_searched_for_indoors() {
         s.ai.set_lock(sp, crate::ai::LockOwner::Script, k != g);
     }
     s.ai.restore_seek_point_states(&vec![(u64::MAX / 2, true); s.ai.seek_points.len()]);
-    // Place Robin just outside the door and the guard ~80 px behind him, already chasing.
     let nav = s.nav.clone().unwrap();
     let into_dir = crate::anim::dir_from_vector(b.pos.0 - a.pos.0, b.pos.1 - a.pos.1);
     let back = crate::actions::items::dir_offset((into_dir + 8) & 15, 70.0);
@@ -387,16 +363,13 @@ fn posted_guard_inside_house_walks_out_on_resume() {
         s.ai.set_lock(sp, crate::ai::LockOwner::Script, k != g);
     }
     put(&mut s, gs, li, 1);
-    // Home is outside (doorway `a.pos` or interior 2D coords), within 4 px of `b.pos` in 2D.
     {
         let n = &mut s.ai.npcs[g];
         (n.path, n.posted, n.home, n.main, n.sub, n.until) = (None, true, (b.pos, 0), main_state::WONDERING, sub::WONDERING_WATCHING, 5);
     }
-    // Wait: make sure `home` resolves to the outside area `a.area`, even though `dist(b.pos, home) <= 4.0`.
     let nav = s.nav.clone().unwrap();
     let near_out = nav.areas[a.area].nearest_free(b.pos, nav.half, 32).unwrap();
     s.ai.npcs[g].home.0 = near_out;
-    // Put guard's interior pos within 3 px of `near_out` to hit the `dist <= 4.0` edge case.
     s.sprites[gs].motion.as_deref_mut().unwrap().pos = near_out;
     s.sprites[gs].pos = s.sprites[gs].motion.as_deref().unwrap().feet();
     for t in 1..=500 {
@@ -406,9 +379,6 @@ fn posted_guard_inside_house_walks_out_on_resume() {
     assert!(!m.climb.inside && !s.sprites[gs].hidden, "guard stayed inside the house on post");
 }
 
-/// Lock picking: clicking the hero's own position cancels the pick and returns him to idle (not stuck in
-/// anim 239); damage restarts the pick after the hit reaction; KO cancels it; and a full scene save/load
-/// mid-pick finishes unlocking the door and walks him inside.
 #[test]
 fn lock_pick_handles_inplace_order_damage_ko_and_save_load() {
     let Some(mut s) = scene("S01_Not_VL", &["RobinHood", "Friar Tuck"]) else { return };
@@ -424,7 +394,6 @@ fn lock_pick_handles_inplace_order_damage_ko_and_save_load() {
     put(&mut s, tuck, li, 0);
     let far = s.nav.as_ref().unwrap().links[li].b;
 
-    // 1) In-place click while picking: cancels pick, clears at_link, leaves anim 239.
     assert_eq!(s.order_move_into(&[tuck], far.area, far.pos, false), 1);
     let mut t = 0u64;
     while s.sprites[tuck].anim != 239 {
@@ -443,7 +412,6 @@ fn lock_pick_handles_inplace_order_damage_ko_and_save_load() {
     assert_ne!(s.sprites[tuck].anim, 239, "hero must not stay frozen in pick-lock anim 239");
     assert!(s.nav.as_ref().unwrap().is_door_lockpickable(li), "door still locked");
 
-    // 2) Non-lethal damage mid-pick: hit reaction plays, then pick resumes and unlocks.
     assert_eq!(s.order_move_into(&[tuck], far.area, far.pos, false), 1);
     let start = t;
     while s.sprites[tuck].anim != 239 {
@@ -463,7 +431,6 @@ fn lock_pick_handles_inplace_order_damage_ko_and_save_load() {
     assert!(s.sprites[tuck].motion.as_deref().unwrap().climb.inside, "resumed pick and entered after non-lethal hit");
     assert_eq!(s.nav.as_ref().unwrap().links[li].door_flags, [false; 4]);
 
-    // 3) KO mid-pick: pick & at_link cleared, door stays locked.
     set_flags(&mut s, li, [true, true, true, true]);
     put(&mut s, tuck, li, 0);
     assert_eq!(s.order_move_into(&[tuck], far.area, far.pos, false), 1);
@@ -480,7 +447,6 @@ fn lock_pick_handles_inplace_order_damage_ko_and_save_load() {
     assert!(m.climb.pick.is_none() && m.climb.at_link.is_none(), "KO clears pick and at_link");
     assert!(s.nav.as_ref().unwrap().is_door_lockpickable(li), "door stays locked on KO");
 
-    // 4) Save and load mid-pick: restored hero finishes unlocking the door and enters the house.
     let team: Vec<String> = ["RobinHood", "Friar Tuck"].iter().map(|t| t.to_string()).collect();
     let mut s2 = scene("S01_Not_VL", &["RobinHood", "Friar Tuck"]).unwrap();
     s2.ai.enabled = false;
@@ -535,9 +501,6 @@ fn place_at(s: &mut Scene, i: usize, pos: (f32, f32), area: usize, layer: u16) {
     m.climb = Default::default();
 }
 
-/// C4 (`S02_Lei_MP`, Leicester building 18 gates 25 & 26): after freeing Will Scarlet, a plain
-/// click on the sacristy secret-passage door takes the selected merry men straight through to the
-/// southeast exit instead of leaving them hidden inside the building interior.
 #[test]
 fn s02_sacristy_secret_door_takes_merry_men_through() {
     use crate::script::ScriptRuntime;
@@ -548,17 +511,14 @@ fn s02_sacristy_secret_door_takes_merry_men_through() {
     rt.popup_auto_close = Some(1);
     rt.start(&s);
     rt.apply(&mut s);
-    // Run PostInitialize on tick 1 (deactivates & PC-locks gates 25 and 26).
     s.step(1);
     rt.tick(&mut s);
     rt.apply(&mut s);
 
-    // Gates 25 (SE city) and 26 (sacristy) start deactivated & PC-locked.
     let l25 = s.nav.as_ref().unwrap().door_links[25].expect("gate 25 link");
     let l26 = s.nav.as_ref().unwrap().door_links[26].expect("gate 26 link");
     assert!(!s.nav.as_ref().unwrap().links[l26].trigger_active);
 
-    // Move Robin into Prison_800001ba (area 62, layer 2, inside polygon) to free Will Scarlet.
     let robin = s.heroes()[0];
     let prison_area = s.nav.as_ref().unwrap().resolve((255.0, 1045.0), Some(2), 32).unwrap().0;
     place_at(&mut s, robin, (255.0, 1045.0), prison_area, 2);
@@ -577,7 +537,6 @@ fn s02_sacristy_secret_door_takes_merry_men_through() {
             && s.nav.as_ref().unwrap().is_link_open(l26, open_pc)
     );
 
-    // Place Robin and Will in the sacristy near gate 26 (1501, 797) and click gate 26.
     let will = s
         .heroes()
         .into_iter()
@@ -606,9 +565,6 @@ fn s02_sacristy_secret_door_takes_merry_men_through() {
     }
 }
 
-/// C7 (`sherwood.rhp` + `sherwood.scb`): the stream water is blocked in `STAT`, the fallen tree
-/// trunk at `(1396..1556, 392..486)` is a walkable crossing onto the east bank, and crossing into
-/// `Zone_de_deployement_8000002d` bounces heroes back via `SendAway` only when no mission is chosen.
 #[test]
 fn sherwood_stream_blocked_except_fallen_trunk_crossing() {
     use crate::script::ScriptRuntime;
@@ -616,14 +572,11 @@ fn sherwood_stream_blocked_except_fallen_trunk_crossing() {
     let Some(gd) = crate::gamedata::test_game_data() else { return };
     let mut s = Scene::load_with_team(&gd, "Sherwood", Some(&["RobinHood".into()])).unwrap();
     let nav = s.nav.as_ref().unwrap();
-    // Stream water north of the fallen trunk is outside the walkable STAT polygon.
     assert!(!nav.areas[0].contains((1415.0, 380.0)), "stream water must be blocked in STAT");
-    // The fallen trunk itself is walkable and connects west bank (1376, 486) to east bank (1624, 336).
     assert!(nav.areas[0].contains((1480.0, 440.0)), "fallen trunk midpoint must be walkable");
     let path = nav.find_path(0, (1376.0, 486.0), 0, (1624.0, 336.0));
     assert!(path.is_some(), "pathfinder must route across the fallen trunk");
 
-    // Walk Robin across the fallen trunk with no mission chosen -> Zone_de_deployement SendAway.
     let mut rt = ScriptRuntime::load(&gd, &s).unwrap().unwrap();
     rt.host.hq.in_hq = true;
     rt.host.hq.chosen = 0;
@@ -644,11 +597,9 @@ fn sherwood_stream_blocked_except_fallen_trunk_crossing() {
         }
     }
     assert!(crossed, "Robin must cross the fallen trunk onto the east bank");
-    // With no mission chosen (#172 == 0), SendAway sends Robin back to GULP point 10 (1376, 486).
     let back = s.feet_of(robin);
     assert!(back.0 < 1450.0, "with no mission chosen, SendAway returns Robin west of the log (got {back:?})");
 
-    // With a mission chosen, Robin crosses and stays in the deployment zone (joins next mission team).
     let mut s2 = Scene::load_with_team(&gd, "Sherwood", Some(&["RobinHood".into()])).unwrap();
     let mut rt2 = ScriptRuntime::load(&gd, &s2).unwrap().unwrap();
     let chosen = crate::campaign::id_value("HB");

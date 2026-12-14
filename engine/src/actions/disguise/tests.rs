@@ -7,9 +7,7 @@ use crate::gamedata::test_game_data;
 use crate::scene::Scene;
 use crate::script::ScriptRuntime;
 
-/// Nottingham with Stuteley (item 18 in his third slot) and city guards.
 const STUTELEY_MISSION: &str = "H02_Not_EC";
-/// Nottingham with Lady Marian (item 15) and blipped city actors.
 const MARIAN_MISSION: &str = "H09_Not_VL";
 
 fn hero_named(s: &Scene, stem: &str) -> Option<usize> {
@@ -20,7 +18,6 @@ fn slot_of(s: &Scene, h: usize, item: u32) -> usize {
     s.actions.heroes[&h].stats.as_ref().unwrap().slots.iter().position(|&i| i == item).expect("item in a slot")
 }
 
-/// Put sprite `i` on the walkable point nearest `p`, facing `dir`.
 fn put(s: &mut Scene, i: usize, p: (f32, f32), dir: u8) -> bool {
     let Some((area, pos)) = s.nav.as_ref().and_then(|n| n.resolve(p, None, 48)) else { return false };
     let layer = s.nav.as_ref().unwrap().areas[area].layer;
@@ -68,11 +65,9 @@ fn stuteley_puts_on_and_takes_off_the_beggar_disguise() {
     assert!(s.is_disguised(h), "posture 0x14 after 246: {seq:?}");
     assert_eq!(seq, vec![anims::DISGUISE_ON, anims::BEG], "246, then posture 0x14's idle 242");
     assert!(t >= 16, "246 lasts 16 ticks (t = {t})");
-    // Sitting still: stays disguised, begging (order 242 loops).
     run(&mut s, &mut t, 50, h, |_| false);
     assert!(s.is_disguised(h));
     assert_eq!(s.sprites[h].anim, anims::BEG);
-    // The item again takes it off (element 0x62 → 247).
     s.order_action(h, Order::Disguise, h).expect("undisguise");
     let seq = run(&mut s, &mut t, 40, h, |s| !s.actions.disguise.heroes.contains_key(&h));
     assert!(!s.actions.disguise.heroes.contains_key(&h), "{seq:?}");
@@ -106,8 +101,6 @@ fn moving_takes_the_disguise_off_first() {
     assert!((end.0 - start.0).hypot(end.1 - start.1) > 20.0, "then walks: {start:?} -> {end:?}");
 }
 
-/// A QuickAction `[Move, …]` given to a disguised Stuteley waits for the walk the disguise deferred
-/// (247, then the walk) before the next order (review R26 P2-1).
 #[test]
 fn quick_action_waits_for_the_walk_a_disguise_defers() {
     use crate::actions::quick::{QuickActions, QuickCommand};
@@ -147,7 +140,6 @@ fn quick_action_waits_for_the_walk_a_disguise_defers() {
     assert!((end.0 - goal.0).hypot(end.1 - goal.1) < 12.0, "walked to the goal first: {end:?} vs {goal:?}");
 }
 
-/// A posted guard 80 px from Stuteley, facing him; the other heroes are hidden.
 fn guard_and_stuteley() -> Option<(Scene, usize, usize)> {
     let gd = test_game_data()?;
     let mut s = Scene::load(&gd, STUTELEY_MISSION).ok()?;
@@ -196,7 +188,6 @@ fn meter_after(s: &mut Scene, g: usize, t: &mut u64, ticks: u64) -> f32 {
 
 #[test]
 fn guards_ignore_the_disguise_unless_they_saw_the_change() {
-    // Control: undisguised Stuteley in view fills the meter.
     let Some((mut s, g, h)) = guard_and_stuteley() else { return };
     let gs = s.ai.npcs[g].sprite;
     place_in_front(&mut s, g, h, 80.0);
@@ -204,7 +195,6 @@ fn guards_ignore_the_disguise_unless_they_saw_the_change() {
     assert!(s.ai.visibility(&s, g, h) > 0.0, "the guard sees Stuteley");
     assert!(meter_after(&mut s, g, &mut t, 60) > 0.0, "undisguised: noticed");
 
-    // Disguised out of sight, then put in front of the guard: ignored.
     let Some((mut s, g, h)) = guard_and_stuteley() else { return };
     let gp = s.feet_of(gs);
     let mut t = 0;
@@ -220,7 +210,6 @@ fn guards_ignore_the_disguise_unless_they_saw_the_change() {
     assert!(s.ai.visibility(&s, g, h) > 0.0, "in plain view");
     assert_eq!(meter_after(&mut s, g, &mut t, 200), 0.0, "disguised: ignored");
 
-    // Disguising in front of him: he saw the change and keeps seeing Stuteley.
     let Some((mut s, g, h)) = guard_and_stuteley() else { return };
     place_in_front(&mut s, g, h, 80.0);
     let mut t = 0;
@@ -288,10 +277,8 @@ fn marian_listens_unblips_and_fires_a_listenable_target() {
     }
     s.ai.enabled = false;
     let h = hero_named(&s, "LadyMarian").expect("Marian in H09");
-    // Let the startup script (de)activate its targets first.
     step_sim(&mut s, &mut rt, 1);
     assert_eq!(s.slot_order(h, slot_of(&s, h, ITEM_SPY)), Some(Order::Spy));
-    // No shipped mission flags a target listenable: flag one and stand Marian 200 px from it.
     let k = (0..s.world.targets.targets.len())
         .find(|&k| {
             let t = &s.world.targets.targets[k];
@@ -313,7 +300,6 @@ fn marian_listens_unblips_and_fires_a_listenable_target() {
         }
     };
     assert!(crate::ai::perception::within_listen(hp, tp, LISTEN_RANGE), "target within 750 px");
-    // Blipped actors 600..750 iso px away (beyond hero sight 600) are revealed by the listen only.
     let blipped_in: Vec<usize> = rt
         .as_ref()
         .map(|r| {
@@ -407,8 +393,7 @@ fn disguise_and_listen_survive_save_and_load() {
     }
 }
 
-/// Civilian `OILE` `wealth` (`+0x4f0`, `Game.exe` `0x4705f3`) loads into both `Npc::money` and
-/// `ScriptRuntime`'s `Entity::money` on real missions.
+/// 0x4705f3
 #[test]
 fn civilian_wealth_loads_from_oile() {
     let Some(gd) = test_game_data() else { return };
@@ -437,7 +422,6 @@ fn civilian_wealth_loads_from_oile() {
     }
 }
 
-/// Walking `npc` from `from` to `to` (both in the same area) by setting a single-step `Mover` path.
 fn walk_npc(s: &mut Scene, npc: usize, from: (f32, f32), to: (f32, f32)) {
     let dir = dir_from_vector(to.0 - from.0, to.1 - from.1);
     assert!(put(s, npc, from, dir), "place npc at {from:?}");
@@ -452,9 +436,7 @@ fn walk_npc(s: &mut Scene, npc: usize, from: (f32, f32), to: (f32, f32)) {
     m.dir = dir;
 }
 
-/// `FUN_004a0670` → `FUN_0048e670` / `FUN_0048e870`: a disguised Stuteley in anim 242 gets 10-coin
-/// alms from moving non-witness civilians with purse >= 200 walking in front of him, once per
-/// civilian; dropped coins can be picked up by heroes for +10 gold.
+/// FUN_004a0670 FUN_0048e670 FUN_0048e870
 #[test]
 fn beggar_receives_alms_from_rich_passing_civilian_and_hero_collects_coin() {
     let Some(gd) = test_game_data() else { return };
@@ -477,7 +459,6 @@ fn beggar_receives_alms_from_rich_passing_civilian_and_hero_collects_coin() {
         .map(|(&sp, _)| sp)
         .expect("soldier with motion");
 
-    // Pick an open point on Stuteley's starting area with walkable room East and West.
     let base = s.feet_of(h);
     let area = s.sprites[h].motion.as_deref().unwrap().area.unwrap();
     let nav = s.nav.as_ref().unwrap();
@@ -493,40 +474,34 @@ fn beggar_receives_alms_from_rich_passing_civilian_and_hero_collects_coin() {
     run(&mut s, &mut t, 40, h, |s| s.is_disguised(h));
     assert_eq!(s.sprites[h].anim, anims::BEG);
 
-    // 1. Poor civilian (< 200): no alms.
     s.actions.npcs.get_mut(&civ).unwrap().money = ALMS_MIN_MONEY - 1;
     walk_npc(&mut s, civ, east_from, east_to);
     run(&mut s, &mut t, 5, h, |_| false);
     assert!(s.actions.disguise.alms_given.is_empty(), "purse < 200 must not give alms");
 
-    // 2. Rich but stationary civilian: no alms.
     s.actions.npcs.get_mut(&civ).unwrap().money = 250;
     assert!(put(&mut s, civ, east_from, face_east));
     s.actions.npcs.get_mut(&civ).unwrap().vel = (0.0, 0.0);
     run(&mut s, &mut t, 5, h, |_| false);
     assert!(s.actions.disguise.alms_given.is_empty(), "stationary civilian must not give alms");
 
-    // 3. Rich moving soldier: no alms (`type & 0x1f == 0x14`).
     s.actions.npcs.get_mut(&soldier).unwrap().money = 500;
     walk_npc(&mut s, soldier, east_from, east_to);
     run(&mut s, &mut t, 5, h, |_| false);
     assert!(s.actions.disguise.alms_given.is_empty(), "soldier must not give alms");
 
-    // 4. Rich moving civilian behind Stuteley: no alms.
     if dir_from_vector(west_from.0 - base.0, west_from.1 - base.1) != face_east {
         walk_npc(&mut s, civ, west_from, west_to);
         run(&mut s, &mut t, 5, h, |_| false);
         assert!(s.actions.disguise.alms_given.is_empty(), "civilian behind beggar must not give alms");
     }
 
-    // 5. Rich moving witness civilian: no alms (`+0x7e4`).
     s.note_disguise_witness(civ, h);
     walk_npc(&mut s, civ, east_from, east_to);
     run(&mut s, &mut t, 5, h, |_| false);
     assert!(s.actions.disguise.alms_given.is_empty(), "disguise witness must not give alms");
     s.actions.disguise.witnesses.remove(&(civ, h));
 
-    // 6. Eligible rich moving civilian in front of Stuteley: pays 10 and drops a coin.
     s.actions.npcs.get_mut(&civ).unwrap().money = 250;
     walk_npc(&mut s, civ, east_from, east_to);
     run(&mut s, &mut t, 25, h, |s| !s.actions.items.coins.is_empty());
@@ -541,7 +516,6 @@ fn beggar_receives_alms_from_rich_passing_civilian_and_hero_collects_coin() {
     assert_eq!(s.actions.npcs[&civ].money, 240, "civilian only gives alms once");
     assert_eq!(s.actions.items.coins.len(), 1);
 
-    // 7. Hero picks up the dropped coin bonus for +10 gold.
     let coin_sp = s.actions.items.coins[0].sprite;
     let coin_bonus = s
         .world
@@ -554,7 +528,7 @@ fn beggar_receives_alms_from_rich_passing_civilian_and_hero_collects_coin() {
     let purse_before = s.actions.purse;
     assert!(put(&mut s, robin, coin_pos, 0));
     assert!(s.order_collect_bonus(robin, coin_bonus), "hero collects alms coin");
-    // He has it at the key frame of order 126, 18 ticks in (`0x49795b`) [bin + data].
+    // 0x49795b [bin + data]
     let from = s.actions.now;
     for k in 1..=30 {
         s.step(from + k);
@@ -564,9 +538,7 @@ fn beggar_receives_alms_from_rich_passing_civilian_and_hero_collects_coin() {
     assert!(s.sprites[coin_sp].hidden, "coin sprite hidden after pickup");
 }
 
-/// `FUN_004a06e0`: entering beggar disguise sets `+0xfc` (`beggar_ignored`) on coins within 100 px
-/// so guards ignore them (`0x489b30`), while leaving distant coins visible; leaving disguise clears
-/// `+0xfc` so guards notice the coins again.
+/// FUN_004a06e0 0x489b30
 #[test]
 fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
     let Some(gd) = test_game_data() else { return };
@@ -582,7 +554,6 @@ fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
     };
     let far_pos = (base.0 + 160.0, base.1);
 
-    // Spawn two ground coins: one within 100 px of Stuteley, one beyond 100 px.
     let near_coin = s.take_prop(items::Prop::Coin).expect("near coin");
     s.show_prop(near_coin, items::PROP_LYING, 0, near_pos, 0.0, true);
     s.actions.items.coins.push(items::Placed {
@@ -607,7 +578,6 @@ fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
     assert!(put(&mut s, g_sp, g_pos, g_dir));
     s.ai.enabled = false;
 
-    // Enter beggar disguise (246 → 242).
     let mut t = 0u64;
     s.order_action(h, Order::Disguise, h).unwrap();
     run(&mut s, &mut t, 40, h, |s| s.is_disguised(h));
@@ -622,8 +592,6 @@ fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
     assert!(!s.seen_items().iter().any(|&(_, sp, _)| sp == near_coin));
     assert!(s.seen_items().iter().any(|&(_, sp, _)| sp == far_coin));
 
-    // Enable AI for this guard alone (lock all others, hide other heroes and far coin):
-    // guard ignores both disguised Stuteley and `near_coin`.
     for oh in s.heroes() {
         if oh != h {
             s.sprites[oh].hidden = true;
@@ -643,7 +611,7 @@ fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
     }
     assert_eq!(s.ai.npcs[g_idx].main, main_state::DEFAULT, "guard ignored beggar's coin");
 
-    // Leave disguise (247 finishes): `FUN_004a06e0(0)` clears +0xfc and guard notices the coin.
+    // FUN_004a06e0
     s.order_action(h, Order::Disguise, h).unwrap();
     run(&mut s, &mut t, 40, h, |s| !s.actions.disguise.heroes.contains_key(&h));
     assert!(
@@ -668,8 +636,6 @@ fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
     assert!(noticed, "guard noticed coin once Stuteley left disguise");
 }
 
-/// Alms state (`alms_given`, dropped coin `+0xfc`, dynamic bonus, civilian money) survives
-/// mission save and load identically.
 #[test]
 fn alms_coins_and_flags_survive_save_and_load() {
     use crate::save::{SAVE_VERSION, SaveHeader, SessionState, decode_mission_save, encode_mission_save};

@@ -1,18 +1,7 @@
-//! Animation timing and selection as Game.exe does it (see `notes/animation.md`).
-//!
-//! Confirmed from the binary:
-//! * One game tick per frame; the main loop (`FUN_0050f710`) busy-waits until 40 ms have passed since the
-//!   frame start (`GetTickCount`), and the level update `FUN_004c6ef0` counts seconds as `tick % 25`.
-//! * A frame with `duration` d is shown for d + 1 ticks (`FUN_005b7820`: the per-sprite counter `+0x188`
-//!   starts at −1, is incremented every tick and the frame advances once it exceeds d).
-//! * Each sprite has a 283-entry table anim/action id → first group with that `anim_id`
-//!   (`FUN_005bf160` / `FUN_005bfef0`); the group played is `table[anim] + facing` (`FUN_005b8050`).
-//!   Action ids used by orders, scripts and the mission files are these animation ids.
-//! * Facing d (0..15) is the vector (sin(d·22.5°), −cos(d·22.5°)) with screen y scaled by
-//!   0.5736 (`FUN_005fcd40`, tables 0x67a7a0/0x67a7e0); a vector is turned back into a facing by
-//!   rounding its angle to 1/16 turn (`FUN_005fcc50`).
-//! * Frame `extra` is the movement step: when a frame starts, a moving character advances |extra|
-//!   pixels (`FUN_005b86b0` via `FUN_005bdc20`; the loader stores abs(extra), `FUN_005bfef0`).
+//! Animation timing and facing. A tick is 40 ms and a frame lasts duration + 1 ticks. See notes/animation.md.
+//! Clock and frames — FUN_0050f710 FUN_004c6ef0 FUN_005b7820
+//! Facing and stride — FUN_005bf160 FUN_005bfef0 FUN_005b8050 FUN_005fcd40 0x67a7a0/0x67a7e0 FUN_005fcc50
+//!   FUN_005b86b0 FUN_005bdc20
 
 use crate::formats::rhs::{RhsFrame, RhsGroup, RhsObject};
 
@@ -20,27 +9,23 @@ use crate::formats::rhs::{RhsFrame, RhsGroup, RhsObject};
 pub const TICK_MS: u64 = 40;
 /// Game ticks per second.
 pub const TICKS_PER_SECOND: u64 = 1000 / TICK_MS;
-/// Size of the per-sprite animation table (`FUN_005bf160`).
+/// FUN_005bf160
 pub const ANIM_TABLE_SIZE: usize = 0x11b;
 
 /// Animation/action ids with confirmed meaning (more names, with confidence, in `notes/anim-ids.md`).
 pub mod ids {
-    /// Standing idle, weapon at rest (alternates with 1; `FUN_00464b20` cases 0/1).
+    /// FUN_00464b20
     pub const IDLE_REST: u16 = 0;
-    /// Standing, weapon ready: the usual initial action of mission actors.
     pub const STAND: u16 = 3;
-    /// Walk loop (`RecordMove` style 0/2 → 6, native at 0x5740b0).
+    /// 0x5740b0
     pub const WALK: u16 = 6;
-    /// Run loop (`RecordMove` style 1/3 → 10).
     pub const RUN: u16 = 10;
 }
 
-/// Ticks a frame is shown for.
 pub fn frame_ticks(f: &RhsFrame) -> u64 {
     f.duration as u64 + 1
 }
 
-/// Ticks of one pass through a group.
 pub fn group_ticks(g: &RhsGroup) -> u64 {
     g.frames.iter().map(frame_ticks).sum()
 }
@@ -62,7 +47,6 @@ pub fn frame_index_at(g: &RhsGroup, tick: u64) -> Option<usize> {
     None
 }
 
-/// Per-object animation table: anim id → first group index (the engine's 283-entry table).
 #[derive(Debug, Clone)]
 pub struct AnimTable {
     first: Vec<Option<u16>>,
@@ -86,8 +70,7 @@ impl AnimTable {
         self.first.get(anim as usize).is_some_and(|g| g.is_some())
     }
 
-    /// Group for `anim` facing `dir`: `table[anim] + dir`, as `FUN_005b8050` computes it. Objects whose
-    /// animation has fewer than 16 groups (props, accessories) fall back to the first group.
+    /// FUN_005b8050
     pub fn group(&self, obj: &RhsObject, anim: u16, dir: u8) -> Option<usize> {
         let base = (*self.first.get(anim as usize)?)? as usize;
         let gi = base + (dir & 15) as usize;
@@ -95,7 +78,7 @@ impl AnimTable {
     }
 }
 
-/// Isometric y compression of facing vectors (0x3f12d5e8 passed to `FUN_005fcd40`/`FUN_005fcc50`).
+/// 0x3f12d5e8 FUN_005fcd40 FUN_005fcc50
 pub const ISO_Y: f32 = 0.573_576_5;
 
 /// Screen-space unit vector of facing `dir` (y compressed by `ISO_Y`).
@@ -104,7 +87,6 @@ pub fn dir_vector(dir: u8) -> (f32, f32) {
     (a.sin(), -a.cos() * ISO_Y)
 }
 
-/// Facing (0 = up, clockwise) closest to the screen-space vector (dx, dy).
 pub fn dir_from_vector(dx: f32, dy: f32) -> u8 {
     let a = (dx * ISO_Y).atan2(-dy);
     ((a / (std::f32::consts::TAU / 16.0)).round() as i32).rem_euclid(16) as u8
@@ -146,11 +128,9 @@ impl Stride {
     }
 }
 
-/// A polyline walked back and forth (closed if first == last point: walked round).
 #[derive(Debug, Clone)]
 pub struct Route {
     pts: Vec<(f32, f32)>,
-    /// Cumulative length at each point.
     acc: Vec<f32>,
     closed: bool,
 }
@@ -202,8 +182,7 @@ impl Route {
     }
 }
 
-/// Fixed hero of a SCOT start point: its last byte (record +0x18), matched in `FUN_00453e60`
-/// (RHCampaign.cpp, switch at 0x453f45) against the team member's profile name.
+/// FUN_00453e60 0x453f45
 pub fn scot_fixed_hero(last: u8) -> Option<&'static str> {
     Some(match last {
         1 => "Friar Tuck",  // "Frere Tuck"
@@ -216,20 +195,16 @@ pub fn scot_fixed_hero(last: u8) -> Option<&'static str> {
     })
 }
 
-/// Viewer stand-in for the player's team when a start point has no fixed hero. The real game places
-/// the team chosen in the campaign screen, honouring the per-point requirement flags (`FUN_00454c00`).
+/// FUN_00454c00
 pub const DEFAULT_TEAM: [&str; 7] =
     ["RobinHood", "LittleJohn", "WillScarlet", "Friar Tuck", "Stuteley", "LadyMarian", "MerryManA"];
 
-/// `.rhs` stem for every SCOT start point: fixed heroes first, the rest from `DEFAULT_TEAM` in order,
-/// skipping heroes already placed (cycling when there are more start points than heroes).
 pub fn assign_heroes(lasts: &[u8]) -> Vec<&'static str> {
     let fixed: Vec<Option<&'static str>> = lasts.iter().map(|&l| scot_fixed_hero(l)).collect();
     let mut free = DEFAULT_TEAM.iter().copied().filter(|h| !fixed.contains(&Some(h))).cycle();
     fixed.iter().map(|f| f.unwrap_or_else(|| free.next().unwrap_or("RobinHood"))).collect()
 }
 
-/// The `last` byte of every SCOT record of a `.rhm` (the mission parser skips it).
 pub fn scot_last_bytes(rhm: &[u8]) -> anyhow::Result<Vec<u8>> {
     use crate::formats::chunk;
     use crate::formats::reader::Reader;
@@ -241,7 +216,6 @@ pub fn scot_last_bytes(rhm: &[u8]) -> anyhow::Result<Vec<u8>> {
             }
             let mut r = Reader::range(rhm, sub.start, sub.end);
             return r.list(|r| {
-                // x, y, dir, action, sight_area, area, layer, light, flags[10]
                 r.skip(2 + 2 + 4 + 4 + 2 + 2 + 2 + 4 + 10)?;
                 if r.u8()? != 0 {
                     r.str16()?;
@@ -314,23 +288,19 @@ mod tests {
         let robin = Rhs::parse(&std::fs::read(gd.character_path("RobinHood").unwrap()).unwrap()).unwrap();
         let o = &robin.objects[0];
         let t = AnimTable::new(o);
-        // walk = 6, run = 10: 22 and 16 frames, 4 and 7 px per tick
         let walk = &o.groups[t.group(o, ids::WALK, 0).unwrap()];
         let run = &o.groups[t.group(o, ids::RUN, 0).unwrap()];
         assert_eq!((walk.anim_id, walk.frames.len()), (6, 22));
         assert_eq!((run.anim_id, run.frames.len()), (10, 16));
         assert_eq!(Stride::new(walk).cycle_distance() / Stride::new(walk).cycle_ticks() as f32, 4.0);
         assert_eq!(Stride::new(run).cycle_distance() / Stride::new(run).cycle_ticks() as f32, 7.0);
-        // group = table[anim] + dir; all 16 facings are consecutive
         let base = t.group(o, ids::WALK, 0).unwrap();
         assert_eq!(t.group(o, ids::WALK, 5), Some(base + 5));
         assert!(!t.has(80) && t.has(282));
-        // anim ids reach beyond 45 (scripts play e.g. 158..160 on soldiers)
         let sol = Rhs::parse(&std::fs::read(gd.character_path("Soldier A00").unwrap()).unwrap()).unwrap();
         let st = AnimTable::new(&sol.objects[0]);
         assert!(st.has(158) && st.has(159) && st.has(160));
 
-        // SCOT `last` selects fixed heroes; nearly all are 0.
         let mut fixed = 0;
         let mut total = 0;
         for e in std::fs::read_dir(gd.find(&["DATA", "Levels"]).unwrap()).unwrap().flatten() {

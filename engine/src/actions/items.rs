@@ -1,82 +1,65 @@
-//! Hero items beyond the plain throws: the net (17), the wasps' nest (19), the ale (12) and the
-//! strangle (8), the thrown-missile sprites and the purse's scattered coins (round 15).
-//!
-//! Missiles fly along the arc of the trajectory solver `FUN_004b4260` and are drawn with their
-//! `ACCESSORIES_*.rhs` objects (anim 196 in flight, 197 lying, 195 standing) [bin + data].
+//! Nets, wasps, ale, strangling and missile sprites. ACCESSORIES_*.rhs uses 196 in flight, 197 lying and 195
+//! standing.
+//! Game.exe FUN_004b4260 [bin + data]
 
 use super::*;
 use crate::save::codec::{BinReader, BinWriter};
 
 /// Apple mark (`FUN_004a5810(1)`: a 1500-tick timer at soldier `+0xa3c`) [bin].
 pub const APPLE_MARK_TICKS: u64 = 1500;
-/// Net capture radius: 3D distance (y × 1.7434) under 40 from the end of the net's trajectory
-/// (`FUN_004b0e50`) [bin]. Game.exe starts the catch when the falling net is within 60 of that height,
-/// the engine at the landing tick [eng].
+/// FUN_004b0e50 [bin] [eng]
 pub const NET_RADIUS: f32 = 40.0;
-/// Hearing radius of the wriggle: noise type 8 (`FUN_0048cc20` table) = 200 [bin].
+/// FUN_0048cc20 [bin]
 pub const NET_WRIGGLE_NOISE: f32 = 200.0;
-/// Odds of the wriggle (order 0x85) on each pass of the netted loop: `rand() % 31 == 0` [bin].
+/// [bin]
 pub const WRIGGLE_ODDS: u32 = 31;
-/// Elements 0x55 a soldier plays before he takes the net off a comrade (`0x4279ab..0x427ac6`) [bin].
+/// 0x4279ab..0x427ac6 [bin]
 pub const NET_TUGS: usize = 4;
-/// Ticks a net taken off its victims stays drawn (anim 223) before it is gone: the countdown
-/// `+0x14c` = 8 of order 169 (`0x4784f6`, `0x478541`) [bin].
+/// 0x4784f6 0x478541 [bin]
 pub const NET_TAKEN_TICKS: u64 = 8;
-/// `ZORG` bonus kinds of a net and an ale that lie on the map and can be picked up again.
 const NET_BONUS: u16 = 6;
 const ALE_BONUS: u16 = 3;
 
-/// Wasps spawned by a landing nest (`FUN_004be0e0`: 20 × `FUN_004bc540`) [bin].
+/// FUN_004be0e0 FUN_004bc540 [bin]
 pub const WASP_COUNT: usize = 20;
-/// Target search radius, and ×3 for an apple-marked soldier (`FUN_004bcad0`) [bin].
+/// FUN_004bcad0 [bin]
 pub const WASP_REACH: f32 = 50.0;
 pub const WASP_REACH_MARKED: f32 = 150.0;
-/// A target further than this is dropped (`FUN_004bcba0`) [bin].
+/// FUN_004bcba0 [bin]
 pub const WASP_KEEP: f32 = 70.0;
 pub const WASP_KEEP_MARKED: f32 = 210.0;
 /// Within this the wasp lands on its target and waits `rand() % 60 + 1` ticks, then stings [bin].
 pub const WASP_LAND: f32 = 10.0;
-/// Flight speed: the heading is always rescaled to length 5 (`FUN_004bc660`, `[0x67748c] = 5.0`) and
-/// added to the position every tick (`0x4bcec0`) [bin]. Wasps have no lifetime: they die only by
-/// stinging (`0x4bcec0`) or after 10 blocked headings in a row (`0x4bcaa2`) [bin].
+/// FUN_004bc660 0x67748c 0x4bcec0 [bin] 0x4bcaa2
 pub const WASP_SPEED: f32 = 5.0;
-/// An idle wasp further than this from its nest is pulled back (`[0x677484] = 50.0`) [bin].
+/// 0x677484 [bin]
 pub const WASP_HOVER: f32 = 50.0;
-/// Pull toward the nest added to the random heading: `(nest − wasp) × 0.08` (`[0x678a9c]`) [bin].
+/// 0x678a9c [bin]
 pub const WASP_PULL: f32 = 0.08;
 /// Within this height of the nest the random heading never points down (`|Δz| < 0x14`) [bin].
 pub const WASP_CLIMB: f32 = 20.0;
-/// Random heading components: `rand() % 11 − 6` (`0x4bc6c3..0x4bc71b`) [bin].
+/// 0x4bc6c3..0x4bc71b [bin]
 const WASP_JITTER: u32 = 11;
-/// Fallback flailing orders (0xa6) queued per sting when profile `+0x42` is unavailable; real
-/// soldiers read `Npc::wasp_stings` from `profile.cpf` section 4 `+0x42` (`0x4a29d9`), doubled when
-/// apple-marked [bin].
+/// 0x4a29d9 [bin]
 pub const STING_FLAILS: u64 = 2;
 
-/// Coins scattered by a landing purse (`FUN_004b9220`, 5 × `FUN_004a7e90`) [bin].
+/// FUN_004b9220 FUN_004a7e90 [bin]
 pub const COINS_PER_PURSE: usize = 5;
-/// Pooled coin sprites reserved per hero with `ITEM_BEGGAR` (Stuteley's alms drops) **[inf]**.
+/// [inf]
 pub const ALMS_COIN_POOL: usize = 32;
-/// Money a soldier gets from one coin (case 0x7e: a coin gives 10) [bin].
+/// [bin]
 pub const COIN_VALUE: i32 = 10;
 /// Fallback drunkenness per ale when profile `+0x50` is unavailable; real soldiers read
 /// `Npc::ale_drunk` from `profile.cpf` section 4 `+0x50` (`0x4a416a`), capped at 100 [bin].
 pub const ALE_DRUNK: u8 = 50;
-/// Fallback distance in front of the hero for an ale when the current group has no `point` **[eng]**;
-/// Game.exe places it at the hero's position plus the current animation group's `point` minus the
-/// canvas anchor (`0x49a214` → `FUN_00462730(hero, 1)` → `FUN_00462920` → `FUN_005bb520`: in-memory
-/// group `+0x08` via `FUN_005bdd30(sprite+0x184)`) [bin]; the authored 241 / 248 points lie ~20 px
-/// ahead (e.g. Tuck (±20, ±9)) [data].
+/// [eng] 0x49a214 FUN_00462730 FUN_00462920 FUN_005bb520 FUN_005bdd30 [bin] [data]
 pub const ALE_OFFSET: f32 = 25.0;
 
-/// Health a clover leaves a hero with after a lethal blow (`0x49fa20`: vfunc `+0xd4(5)` →
-/// `FUN_00482150` sets health) [bin].
+/// 0x49fa20 FUN_00482150 [bin]
 pub const CLOVER_HEALTH: i32 = 5;
-/// Health a clover-saved hero gets back at the end of the mission (`FUN_004a05a0`, called from the
-/// mission tally `FUN_004e3260`: KO 0, health 0x32) [bin].
+/// FUN_004a05a0 FUN_004e3260 [bin]
 pub const CLOVER_RESTORED_HEALTH: i32 = 50;
 
-/// Accessory anims (`ACCESSORIES_*.rhs`): 195 standing, 196 in flight (`0xc4`), 197 lying (`0xc5`).
 pub const PROP_STAND: u16 = 195;
 pub const PROP_FLY: u16 = 196;
 pub const PROP_LYING: u16 = 197;
@@ -84,16 +67,14 @@ pub const PROP_LYING: u16 = 197;
 pub const NET_FALL: u16 = 221;
 pub const NET_HOLD: u16 = 222;
 pub const NET_TORN: u16 = 224;
-/// Being taken off the victims (order 169, `0x478487`) [bin].
+/// 0x478487 [bin]
 pub const NET_TAKEN: u16 = 223;
 /// The same for a torn net (`+0x1c4`, `0x478447`) [bin].
 pub const NET_TORN_TAKEN: u16 = 226;
-/// Torn net on the ground, after 224 (update `0x4b0d98`) [bin].
+/// 0x4b0d98 [bin]
 pub const NET_TORN_LIE: u16 = 225;
-/// `ACCESSORIES_WaspSting` anim 190: one wasp.
 pub const WASP_ANIM: u16 = 190;
 
-/// Accessory sprite kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prop {
     Apple,
@@ -143,7 +124,6 @@ impl Prop {
     }
 }
 
-/// Sprite kind of a missile (arrows use the arrow pool).
 pub fn missile_prop(kind: Missile) -> Prop {
     match kind {
         Missile::Arrow | Missile::Apple => Prop::Apple,
@@ -155,7 +135,7 @@ pub fn missile_prop(kind: Missile) -> Prop {
     }
 }
 
-/// `FUN_004b4260` with `steps == 0`: the smallest n with Σ_{k=1..n} k·g·16.02 ≥ height, steps = 2n [bin].
+/// FUN_004b4260 [bin]
 pub fn solver_steps(height: f32, gravity: f32) -> u64 {
     let mut sum = 0.0;
     let mut n = 0u64;
@@ -166,13 +146,10 @@ pub fn solver_steps(height: f32, gravity: f32) -> u64 {
     2 * n.max(1)
 }
 
-/// Ticks per trajectory node in `FUN_004b44b0` (`0x4b52b2`: `[node + 0xc] = 4`) / `0x4b82e0` [bin].
+/// FUN_004b44b0 0x4b52b2 0x4b82e0 [bin]
 pub const SEGMENT_TICKS: u64 = 4;
 
-/// Trajectory solver input of a thrown missile (`FUN_004b4260`): `(steps, gravity)`. Height and
-/// gravity per thrower [bin]: apple 15 / 0.8, purse 15 / 0.2, net 30 / 0.6, nest 50 / 0.5, coin
-/// 3 / 0.1, catapult stone 0.001 / 0.1 in a single step (`steps = 1` at `0x49efbd`, special case
-/// `0x4b42c4`); the others take one step more than the solver's count.
+/// FUN_004b4260 [bin] 0x49efbd 0x4b42c4
 pub fn flight(kind: Missile) -> (u64, f32) {
     let (h, g) = match kind {
         Missile::Arrow | Missile::Stone => return (1, 0.1),
@@ -206,7 +183,6 @@ pub struct NetItem {
     pub since: u64,
     /// Cleared (hidden) at this tick: taken off its victims. Empty and torn nets stay.
     pub gone_at: Option<u64>,
-    /// Who is taking it (`gone_at` set): a hero gets it back.
     pub taker: Option<usize>,
     /// Its way to him, map pixels per tick (`+0x6c`).
     pub slide: (f32, f32),
@@ -215,11 +191,9 @@ pub struct NetItem {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wasp {
     pub sprite: usize,
-    /// World point (map x, ground y, height).
     pub pos: (f32, f32, f32),
     /// Heading per tick (map x, y, height), recomputed at each retarget (`+0x16c`, save v19) [bin].
     pub vel: (f32, f32, f32),
-    /// Its nest's world point.
     pub nest: (f32, f32, f32),
     pub target: Option<usize>,
     pub retarget_at: u64,
@@ -232,24 +206,20 @@ pub struct Wasp {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Nest {
     pub sprite: usize,
-    /// World point.
     pub pos: (f32, f32, f32),
 }
 
-/// A placed ale (object type 3, `FUN_004a5fe0`) or a scattered coin (type 8, `FUN_004a7e90`).
+/// FUN_004a5fe0 FUN_004a7e90
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placed {
     pub sprite: usize,
     pub pos: (f32, f32),
-    /// Coin `+0xfc` flag (`FUN_004a06e0` / `0x48eb6d`): when set, `0x489b30` returns sight value 0
-    /// so guards ignore the beggar's coins [bin].
+    /// FUN_004a06e0 0x48eb6d 0x489b30 [bin]
     pub beggar_ignored: bool,
 }
 
-/// Item state of a scene (`Actions::items`).
 #[derive(Debug, Clone, Default)]
 pub struct Items {
-    /// Accessory sprites appended to `Scene::sprites` at load; hidden = free.
     pub pool: Vec<(Prop, usize)>,
     pub nets: Vec<NetItem>,
     pub wasps: Vec<Wasp>,
@@ -258,14 +228,12 @@ pub struct Items {
     pub coins: Vec<Placed>,
 }
 
-/// What an AI soldier can notice among the placed items (`EVENT-SEESOBJECT`, kind 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeenItem {
     Ale,
     Coin,
 }
 
-/// Pool sprites for the items the heroes carry (the renderer sizes its tables at load).
 pub fn attach(scene: &mut Scene, gd: &GameData, a: &mut Actions) {
     let mut want = [0usize; 8];
     for x in a.heroes.values() {
@@ -295,8 +263,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData, a: &mut Actions) {
     if want.iter().all(|&n| n == 0) {
         return;
     }
-    // Nets, ales and empty nests stay on the map, so charges found during the mission need their own
-    // sprites [eng].
+    // [eng]
     for b in &scene.world.bonuses.bonuses {
         if let Some(crate::world::BonusEffect::AddItem { item_id, amount }) = crate::world::bonus_effect(b.kind, b.value) {
             let p = match item_id {
@@ -370,7 +337,6 @@ impl Scene {
         (a.rng >> 16) & 0x7fff
     }
 
-    /// A free pool sprite of `prop` (shown by the caller).
     pub(crate) fn take_prop(&mut self, prop: Prop) -> Option<usize> {
         let i = self
             .actions
@@ -396,8 +362,6 @@ impl Scene {
         self.ai.forget_known(sprite);
     }
 
-    /// Show prop `sprite` playing `anim` (restarted when it changes, or when `restart`) at map
-    /// point `pos` lifted by `z`; returns the anim length (0 if missing).
     pub(crate) fn show_prop(&mut self, sprite: usize, anim: u16, dir: u8, pos: (f32, f32), z: f32, restart: bool) -> u64 {
         let now = self.actions.now;
         let Some(s) = self.sprites.get_mut(sprite) else {
@@ -430,7 +394,6 @@ impl Scene {
         len
     }
 
-    /// Draw a missile in flight (arrows: their pitch frames; others: anim 196 toward the target).
     pub(super) fn place_missile(&mut self, p: &Projectile, now: u64) {
         if p.kind == Missile::Arrow {
             self.place_arrow(p, now);
@@ -444,11 +407,7 @@ impl Scene {
         self.show_prop(p.sprite, PROP_FLY, dir, (x, y), z, false);
     }
 
-    /// Purse landing `FUN_004b9220` at world point `at`: 5 coins thrown with the solver (3.0, 0.1),
-    /// each toward a random 16th direction, `rand() & 0x1f + 10` px away. A point that cannot be
-    /// reached in a straight line inside the walk area (`FUN_004f9170`) is drawn again, 7 times at
-    /// most, then the coin falls on the spot; the purse value drops by 5 per coin (the bag is then
-    /// empty and removed **[inf]**) [bin].
+    /// FUN_004b9220 FUN_004f9170 [inf] [bin]
     pub(super) fn purse_landed(&mut self, p: &Projectile, at: (f32, f32, f32)) {
         let spot = (at.0, at.1 - at.2);
         let lift_in = |s: &Scene, a: usize, pt: (f32, f32)| -> (f32, f32, f32) {
@@ -504,23 +463,13 @@ impl Scene {
         self.world.bonuses.spawn_coin_drop(p.sprite, pos, COIN_VALUE as u16);
     }
 
-    /// Net landing (update 0x4b0a90, capture `FUN_004b0e50`, landing 0x4b09f0 posts noise type 1
-    /// [bin]): every active character within [`NET_RADIUS`] gets element 0x2c: posture 0x11, order 324
-    /// (anim 133 looped), and a soldier `EVENT-NET` (0x1d) → `WONDERING-UNDER-NET` [bin]. The net
-    /// tears (anim 224, `[net+0x1c4] = 1` at `0x4b1064..0x4b10ba` / `0x4b11b0`) and catches nobody
-    /// if any character in range is:
-    /// - an armoured (`vfunc 0xf8` = `0x4a5690`) or mounted (`vfunc 0xf4` = `0x4a5680`) soldier
-    ///   (`0x4b0f70..0x4b0f9e`),
-    /// - a VIP civilian (`FUN_00470ce0`: `[profile + 0x30] == 5`, `0x4b0fa1..0x4b0fb1`), or
-    /// - a hero holding `ITEM_NET` (`0x11` = 17, Stuteley: `FUN_0049d4f0(0x11)` at `0x4b0fb3..0x4b0fbe`) [bin].
-    /// Other heroes in range are trapped like NPCs (`netted`), and a teammate frees them with the
-    /// revive order (`Order::Revive`, see [`Self::free_netted`]).
+    /// 0x4b0a90 FUN_004b0e50 0x4b09f0 [bin] 0x4b1064..0x4b10ba 0x4b11b0 0x4a5690 0x4a5680 0x4b0f70..0x4b0f9e
+    /// FUN_00470ce0 0x4b0fa1..0x4b0fb1 FUN_0049d4f0 0x4b0fb3..0x4b0fbe
     pub(super) fn net_landed(&mut self, p: &Projectile, at: (f32, f32, f32)) {
         let now = self.actions.now;
         let pos = (at.0, at.1 - at.2);
-        // 3D distance (y × 1.7434) from the end of the trajectory to the victims' feet.
         let under = |s: &Scene, i: usize| wasp_dist(s.foot3(i), at) < NET_RADIUS;
-        // Net landing: noise type 1 (70, `0x4b0a75`) [bin].
+        // 0x4b0a75 [bin]
         self.actions.noise_typed(pos, at.2, NoiseKind::BodyDrop, NoiseKind::BodyDrop.radius(), super::noise_type::NET_LANDING, p.shooter);
         let mut victims: Vec<usize> = self
             .actions
@@ -549,9 +498,7 @@ impl Scene {
         );
         victims.sort_unstable();
         let sprite = p.sprite;
-        // `FUN_004b0e50` (`0x4b0f6a..0x4b0fbe`, `0x4b1064..0x4b10ba`): an armoured (`vfunc 0xf8`) or
-        // mounted (`vfunc 0xf4`) soldier, a VIP civilian (`FUN_00470ce0`: kind == 5), or a hero
-        // carrying item `0x11` (Stuteley) breaks the net (anim 224 `NET_TORN`) so nobody is trapped [bin].
+        // FUN_004b0e50 0x4b0f6a..0x4b0fbe 0x4b1064..0x4b10ba FUN_00470ce0 [bin]
         let broken_by_npc = victims.iter().any(|&v| {
             self.actions.npcs.get(&v).is_some_and(|n| {
                 if n.is_civilian {
@@ -620,9 +567,8 @@ impl Scene {
         });
     }
 
-    /// A net stays on the ground: its update `0x4b0a90` never ends it [bin]. Who has item 17 (Stuteley) can
-    /// take it back, also while it holds somebody (cursor `0x4b14a0`, order 169 → `+0xe8(0x11, 1)` at
-    /// `0x47854c`) [bin].
+    /// A net stays on the ground: its update `0x4b0a90` never ends it [bin].
+    /// 0x4b14a0 0x47854c
     fn net_lies(&mut self, sprite: usize, pos: (f32, f32)) {
         if sprite != usize::MAX {
             if let Some(b) = self
@@ -640,7 +586,6 @@ impl Scene {
         }
     }
 
-    /// Hero took the net or ale `sprite` back from the ground: its prop is free again.
     fn lying_item_taken(&mut self, sprite: usize) {
         self.actions.items.nets.retain(|n| n.sprite != sprite);
         self.actions.items.ales.retain(|a| a.sprite != sprite);
@@ -698,9 +643,7 @@ impl Scene {
         self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::UNDER_NET, u64::MAX);
     }
 
-    /// Key frame of order 169 (`0x4783c4..0x478500`): `taker` (a soldier or a hero) pulls the net away. It
-    /// plays 223 (torn: 226) and slides toward his hands; 8 ticks later it is gone, its victims are free
-    /// and a hero has it back ([`Self::net_taken`]) [bin].
+    /// 0x4783c4..0x478500 [bin]
     pub(crate) fn free_net(&mut self, net: usize, taker: usize) {
         let now = self.actions.now;
         let Some(k) = self.actions.items.nets.iter().position(|x| x.sprite == net && x.gone_at.is_none()) else {
@@ -735,8 +678,7 @@ impl Scene {
         if p == (0, 0) { at } else { (at.0 + p.0 as f32 - a.0 as f32, at.1 + p.1 as f32 - a.1 as f32) }
     }
 
-    /// End of the countdown (`0x478525..0x478554`): the net element goes (`0x4d88e0`), its victims are
-    /// freed (`0x4b1270`) and a hero gets one net (`+0xe8(0x11, 1)`) [bin].
+    /// 0x478525..0x478554 0x4d88e0 0x4b1270 [bin]
     fn net_taken(&mut self, net: &NetItem, now: u64) {
         self.release_prop(net.sprite);
         for &v in &net.victims {
@@ -750,17 +692,14 @@ impl Scene {
         }
     }
 
-    /// The pickup of the net that holds `v`, if hero `h` can take it: Game.exe's plain cursor passes over
-    /// somebody under a net (`0x48af40` case 3: not knocked out, no loot while `+0x23c != 0`) to the net
-    /// itself, whose test `0x4b14a0` does not look at the victims [bin].
+    /// 0x48af40 0x4b14a0 [bin]
     pub fn net_to_take(&self, h: usize, v: usize) -> Option<usize> {
         let net = self.net_of(v).filter(|_| h != v)?;
         let b = self.world.bonuses.bonuses.iter().find(|b| !b.collected && b.sprite == Some(net))?.index;
         self.can_collect_bonus(h, b).then_some(b)
     }
 
-    /// Freed victims (`0x4b1270`): the idle of a lying man who is awake, the get-up 49 (`FUN_00464630`),
-    /// then `EVENT-NET-AWAY` 0x1e [bin]; the AI looks around (`WONDERING-WATCHING`) and resumes **[inf]**.
+    /// 0x4b1270 FUN_00464630 [bin] [inf]
     fn release_from_net(&mut self, v: usize, now: u64) {
         if let Some(hero) = self.actions.heroes.get_mut(&v) {
             if hero.netted.take().is_none() {
@@ -787,7 +726,6 @@ impl Scene {
             return;
         }
         let dir = n.dir;
-        // The end of the get-up hands him back to his AI (`step_actions`).
         let len = self.play(v, ids::GET_UP, dir, true).max(1);
         self.actions.npcs.get_mut(&v).unwrap().recover_at = Some(now + len);
         self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::WONDERING_WATCHING, now + len + 50);
@@ -799,7 +737,6 @@ impl Scene {
         self.actions.items.nets.iter().any(|n| n.sprite == sprite && n.gone_at.is_some())
     }
 
-    /// Sprite of the net holding NPC or hero `i`, if any.
     pub fn net_of(&self, i: usize) -> Option<usize> {
         self.actions
             .npcs
@@ -808,8 +745,7 @@ impl Scene {
             .or_else(|| self.actions.heroes.get(&i).and_then(|h| h.netted))
     }
 
-    /// Nest landing `FUN_004be0e0`: the nest lies (anim 197) and 20 wasps (`FUN_004bc540`, vtable
-    /// 0x678a0c) take off from it [bin].
+    /// FUN_004be0e0 FUN_004bc540 0x678a0c [bin]
     pub(super) fn nest_landed(&mut self, p: &Projectile, pos: (f32, f32, f32)) {
         let now = self.actions.now;
         if p.sprite != usize::MAX && self.sprites.get(p.sprite).is_some() {
@@ -833,8 +769,7 @@ impl Scene {
         }
     }
 
-    /// Wasp target choice (`FUN_004bcad0` / `FUN_004bcba0`) [bin]: the nearest conscious enemy soldier
-    /// not already targeted by another wasp, within 50 px (150 if apple-marked; marked ones first).
+    /// FUN_004bcad0 FUN_004bcba0 [bin]
     fn wasp_target(&self, k: usize) -> Option<usize> {
         let now = self.actions.now;
         let w = &self.actions.items.wasps[k];
@@ -850,8 +785,7 @@ impl Scene {
             .collect();
         let mut best: Option<(bool, f32, usize)> = None;
         for (&i, n) in &self.actions.npcs {
-            // `FUN_004bcad0` / `FUN_004bcba0` (`0x4bccfd..0x4bcd1f`): enemy soldiers only
-            // (`Role::Guard`); armoured soldiers (`vfunc 0xf8`) are immune [bin].
+            // FUN_004bcad0 FUN_004bcba0 0x4bccfd..0x4bcd1f [bin]
             let is_enemy = self
                 .ai
                 .npc_of(i)
@@ -883,11 +817,7 @@ impl Scene {
         best.map(|b| b.2)
     }
 
-    /// A sting (element 0x89, soldier accept `0x4a2590` at `0x4a29d1..0x4a2a8a`): posts `EVENT-WASP`
-    /// (0x1a) -> AI pre-filter `0x410b74` sets `(2, 0x24 SUBSTATE-WONDERING-WASP-IN-ARMOUR)` with
-    /// sight cone off (`FUN_00486f30(0)`); queues N flailing orders `0xa6` (166), N = profile `+0x42`,
-    /// doubled if apple-marked; no damage. When flailing finishes (`FUN_0048d790` case `0x48d8bd`),
-    /// `EVENT-WASP-AWAY` (0x1b) transitions to `(2, 0x1e WONDERING-LOOKING-1)` for 30 ticks [bin].
+    /// 0x4a2590 0x4a29d1..0x4a2a8a 0x410b74 FUN_00486f30 FUN_0048d790 0x48d8bd [bin]
     fn sting(&mut self, t: usize) {
         let now = self.actions.now;
         let Some(n) = self.actions.npcs.get(&t) else {
@@ -928,7 +858,6 @@ impl Scene {
     pub(crate) fn step_items(&mut self, tick: u64) {
         self.step_wasps(tick);
         self.hold_lucky_heroes();
-        // Nets: victims knocked out or killed drop out; netted victims wriggle.
         for k in 0..self.actions.items.nets.len() {
             let net = self.actions.items.nets[k].clone();
             if let Some(at) = net.gone_at {
@@ -944,7 +873,7 @@ impl Scene {
                 continue;
             }
             if net.victims.is_empty() {
-                // Empty (195) or torn: 224 once, then 225 [bin].
+                // [bin]
                 if let Some(s) = self.sprites.get(net.sprite)
                     && s.anim == NET_TORN
                     && tick.saturating_sub(s.anim_start) >= anim::group_ticks(s.group())
@@ -981,7 +910,7 @@ impl Scene {
                 self.ai.forget_known(*v);
             }
             if victims.is_empty() {
-                // `0x4b0d22`: no victim left → 195 [bin].
+                // 0x4b0d22 [bin]
                 if net.sprite != usize::MAX {
                     self.show_prop(net.sprite, PROP_STAND, 0, net.pos, 0.0, true);
                 }
@@ -1010,14 +939,13 @@ impl Scene {
                 if s.anim != ids::NETTED || t == 0 || !t.is_multiple_of(len) {
                     continue;
                 }
-                // Order 0x85 wriggle: a random turn, a speech line and noise type 8 [bin].
+                // [bin]
                 if self.item_rand() % WRIGGLE_ODDS == 0 {
                     let dir = (self.item_rand() % 16) as u8;
                     self.play(v, ids::NETTED, dir, false);
                     let p = self.feet_of(v);
                     let z = self.foot3(v).2;
-                    // Type 8 = 200 (`0x478238`, `FUN_00475bd0` case 0x4a) [bin]; Game.exe's AI treats it
-                    // like a cry (`FUN_00433830` case 8 falls into 3 / 7), hence `BodyDrop`.
+                    // 0x478238 FUN_00475bd0 [bin] FUN_00433830
                     self.actions.noise_typed(p, z, NoiseKind::BodyDrop, NET_WRIGGLE_NOISE, super::noise_type::NET_WRIGGLE, v);
                 }
             }
@@ -1032,10 +960,7 @@ impl Scene {
         self.actions.items.coins.retain(|p| p.sprite < n_sprites);
     }
 
-    /// Wasp update `0x4bcec0` [bin]: every `rand() % 3 + 7` ticks the target is kept or dropped
-    /// (`FUN_004bcad0`) and a new heading is chosen (`FUN_004bc660`); the heading is added to the
-    /// position every tick; within 10 px (3D) of its target the wasp lands, waits `rand() % 60 + 1`
-    /// ticks where it is, stings if the target is still conscious and dies.
+    /// 0x4bcec0 [bin] FUN_004bcad0 FUN_004bc660
     fn step_wasps(&mut self, tick: u64) {
         let mut k = 0;
         while k < self.actions.items.wasps.len() {
@@ -1054,7 +979,7 @@ impl Scene {
                 continue;
             }
             let mut target = w.target;
-            // A target knocked out or gone is dropped at once **[eng]**.
+            // [eng]
             if let Some(t) = target
                 && (self.npc_state(t) != Some(NpcState::Active) || self.sprites.get(t).is_none_or(|s| s.hidden))
             {
@@ -1075,7 +1000,7 @@ impl Scene {
                     self.actions.items.wasps[k].target = None;
                     target = self.wasp_target(k);
                 }
-                // Ten blocked headings in a row: the wasp dies (`0x4bcaa2`) [bin].
+                // 0x4bcaa2 [bin]
                 let Some(v) = self.wasp_heading(&w, target) else {
                     self.release_prop(w.sprite);
                     self.actions.items.wasps.remove(k);
@@ -1101,20 +1026,14 @@ impl Scene {
         }
     }
 
-    /// Point a wasp flies at on character `t` (`FUN_00478c20(…, 0)`): its feet and
-    /// [`Scene::throw_aim_height`] [bin].
+    /// FUN_00478c20 [bin]
     fn wasp_aim(&self, t: usize) -> (f32, f32, f32) {
         let p = self.foot3(t);
         (p.0, p.1, p.2 + self.throw_aim_height(t))
     }
 
-    /// New heading `FUN_004bc660` [bin], in map units per tick: toward the target, else a random
-    /// `rand() % 11 − 6` vector that never points down within [`WASP_CLIMB`] of the nest's height
-    /// and is pulled back by `(nest − wasp) × 0.08` beyond [`WASP_HOVER`]; rescaled to
-    /// [`WASP_SPEED`]. A heading whose next 7 ticks meet an obstacle or the ground (`FUN_004eff80`)
-    /// is drawn again; `None` after 10 of them.
+    /// FUN_004bc660 [bin] FUN_004eff80
     fn wasp_heading(&mut self, w: &Wasp, target: Option<usize>) -> Option<(f32, f32, f32)> {
-        // Ground metric (y stretched), as Game.exe's world vectors.
         let ground = |a: (f32, f32, f32), b: (f32, f32, f32)| (b.0 - a.0, (b.1 - a.1) * Y_STRETCH, b.2 - a.2);
         let norm = |v: (f32, f32, f32)| (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt();
         for _ in 0..10 {
@@ -1158,9 +1077,7 @@ impl Scene {
         }
     }
 
-    /// Key frame of order 241 / 248 (PC dispatcher 0x496510 case 0x31) [bin]: one ale (item 12) used,
-    /// object `FUN_004a5fe0` (type 3, anim 195) set down and registered as a seen object (kind 2 →
-    /// `EVENT-SEESOBJECT`). Placed at the current group's `point` [bin] (see [`ALE_OFFSET`]).
+    /// 0x496510 [bin] FUN_004a5fe0
     pub(crate) fn set_ale(&mut self, h: usize) {
         let Some(x) = self.actions.heroes.get_mut(&h) else {
             return;
@@ -1186,13 +1103,12 @@ impl Scene {
         };
         self.show_prop(sprite, PROP_STAND, 0, pos, 0.0, true);
         self.actions.items.ales.push(Placed { sprite, pos, beggar_ignored: false });
-        // It stays until a soldier drinks it (update `0x4a6060`) or a hero with the ale slot and room
+        // Ale stays until a soldier drinks it (update `0x4a6060`) or a hero with the ale slot and room
         // takes it back (`0x4b26a0`, `FUN_004b2420`) [bin].
         self.world.bonuses.spawn_item_drop(ALE_BONUS, sprite, pos);
     }
 
-    /// Placed ales and coins (with their sprite and spot) that soldiers can notice.
-    /// Coins with `beggar_ignored` (`+0xfc != 0`, `0x489b30`) have sight value 0 and are skipped [bin].
+    /// 0x489b30 [bin]
     pub fn seen_items(&self) -> Vec<(SeenItem, usize, (f32, f32))> {
         let it = &self.actions.items;
         let n = self.sprites.len();
@@ -1209,12 +1125,10 @@ impl Scene {
             .collect()
     }
 
-    /// The ale or coin `sprite` is still there.
     pub fn item_present(&self, sprite: usize) -> bool {
         self.item_pos(sprite).is_some()
     }
 
-    /// Map position of a placed ale or coin, if still present.
     pub fn item_pos(&self, sprite: usize) -> Option<(f32, f32)> {
         if sprite >= self.sprites.len() {
             return None;
@@ -1227,7 +1141,7 @@ impl Scene {
             .map(|p| p.pos)
     }
 
-    /// Soldier `i` drinks the ale `ale`: element 0x8d → order 0xa5 (anim 165) [bin].
+    /// [bin]
     pub fn npc_drink(&mut self, i: usize, ale: usize) -> bool {
         if !self.item_present(ale) {
             return false;
@@ -1242,9 +1156,7 @@ impl Scene {
         )
     }
 
-    /// Soldier dispatcher 0x4a3040 case 0xa5 (`0x4a4152..0x4a417e`): the ale is consumed (active
-    /// flag cleared) and the drunk byte `+0x4c0` rises by profile u16 `+0x50` (`Npc::ale_drunk`),
-    /// capped at 100 [bin].
+    /// 0x4a3040 0x4a4152..0x4a417e [bin]
     pub(crate) fn drink_ale(&mut self, i: usize, ale: usize) {
         let Some(k) = self.actions.items.ales.iter().position(|a| a.sprite == ale) else {
             return;
@@ -1258,7 +1170,7 @@ impl Scene {
         }
     }
 
-    /// Soldier `i` picks up the coin `coin` (case 0x7e: a coin gives 10) [bin].
+    /// [bin]
     pub fn npc_take_coin(&mut self, i: usize, coin: usize) -> bool {
         let Some(k) = self.actions.items.coins.iter().position(|c| c.sprite == coin) else {
             return false;
@@ -1273,10 +1185,7 @@ impl Scene {
         true
     }
 
-    /// The AI's `SEEKING-TAKING-NET` (3, 0x70) [bin]: at the stop the soldier queues four elements 0x55
-    /// without a target (`0x4279ab..0x427ac6`, order 122 each, `0x473fb8`: he tugs at the net) and
-    /// element 0x54 on the net (`0x427afd`, order 169), with no timer (`0x427b38`); event 5 (done) ends the
-    /// state. The net slips off from the key frame of 169 ([`Self::free_net`]).
+    /// [bin] 0x4279ab..0x427ac6 0x473fb8 0x427afd 0x427b38
     pub fn npc_take_net_off(&mut self, i: usize, victim: usize) -> bool {
         let Some(net) = self.net_of(victim).filter(|&n| !self.net_being_taken(n)) else {
             return false;
@@ -1327,8 +1236,7 @@ impl Scene {
         }
     }
 
-    /// End of order 244 (PC dispatcher case 0x34): `FUN_005861c0(1, 0x26, victim, victim+0xcc(), 0)`,
-    /// health damage equal to the victim's whole health: lethal [bin].
+    /// FUN_005861c0 [bin]
     pub(crate) fn strangle(&mut self, h: usize, t: usize) {
         let Some(n) = self.actions.npcs.get(&t) else {
             return;
@@ -1341,10 +1249,9 @@ impl Scene {
     }
 }
 
-/// Bonus pickups and the four-leaved clover (`RHElementBonus`, PC dispatcher `0x49795b..0x497b15`).
+/// 0x49795b..0x497b15
 impl Scene {
-    /// Slot of `item_id` in hero `h`'s profile (`FUN_0049d590`: small food 13 falls back to the meat
-    /// slot 14) and the room left in it (`FUN_0049d5e0` max − vfunc `+0xe4` count) [bin].
+    /// FUN_0049d590 FUN_0049d5e0 [bin]
     fn bonus_slot_room(&self, h: usize, item_id: u32) -> Option<(usize, u16)> {
         let hero = self.actions.heroes.get(&h)?;
         let st = hero.stats.as_ref()?;
@@ -1356,11 +1263,7 @@ impl Scene {
         Some((slot, st.ammo[slot].saturating_sub(hero.ammo[slot])))
     }
 
-    /// Can hero `h` pick up bonus `bonus` now? `FUN_004a78c0` (bonus vfunc `+0x6c`): a clover is
-    /// refused once the band holds [`crate::world::bonuses::CLOVER_CAP`]; then `FUN_004b2420`: a bonus with
-    /// no inventory item (gold, clover, shield, relics: `FUN_004a7240` → 0) always, an item only when
-    /// the hero has its slot (`FUN_0049d4f0`, 13 → 14) with room left [bin]. Only the clicked hero is
-    /// considered: nobody else gets the item (`FUN_0049fbf0` adds to the taker alone) [bin].
+    /// FUN_004a78c0 FUN_004b2420 FUN_004a7240 FUN_0049d4f0 [bin] FUN_0049fbf0
     pub fn can_collect_bonus(&self, h: usize, bonus: usize) -> bool {
         let Some(b) = self.world.bonuses.bonuses.get(bonus) else { return false };
         let Some(hero) = self.actions.heroes.get(&h) else { return false };
@@ -1383,10 +1286,8 @@ impl Scene {
         }
     }
 
-    /// Hero `h` reached bonus `bonus` (PC dispatcher `0x49795b`): take what he can. An item adds
-    /// `min(room, amount)` to his slot; the rest stays on the ground (`FUN_0049fbf0`). A clover adds
-    /// its value to the band's clovers (`0x497989`: `FUN_00450b60(0, value)`). Gold, shield and relics
-    /// go through the usual collected-bonus effects. Returns false when he cannot take it.
+    /// Returns false when he cannot take it.
+    /// 0x49795b FUN_0049fbf0 0x497989 FUN_00450b60
     pub fn pick_up_bonus(&mut self, h: usize, bonus: usize) -> bool {
         if !self.can_collect_bonus(h, bonus) {
             return false;
@@ -1396,7 +1297,7 @@ impl Scene {
         match crate::world::bonus_effect(b.kind, b.value) {
             Some(crate::world::BonusEffect::AddItem { item_id, amount }) => {
                 let Some((slot, room)) = self.bonus_slot_room(h, item_id) else { return false };
-                // A thrown net first slides to him, then frees its victims and counts (`0x478525`) [bin].
+                // 0x478525 [bin]
                 if let Some(net) = drop_sprite.filter(|&sp| self.actions.items.nets.iter().any(|n| n.sprite == sp)) {
                     self.world.bonuses.collect_applied(h, bonus, &mut self.sprites);
                     self.free_net(net, h);
@@ -1429,8 +1330,6 @@ impl Scene {
         true
     }
 
-    /// Effect of a bonus collected by other means (`BonusSystem::collect_now` from scripts or
-    /// tests): the item goes to the collecting hero only, capped at his slot's room.
     pub(crate) fn apply_bonus_effect(&mut self, h: usize, kind: u16, value: u16) {
         match crate::world::bonus_effect(kind, value) {
             Some(crate::world::BonusEffect::AddItem { item_id, amount }) => {
@@ -1449,7 +1348,6 @@ impl Scene {
         }
     }
 
-    /// Clovers the band holds (HUD counter, campaign counter 0).
     pub fn clovers(&self) -> i32 {
         self.world.bonuses.clovers
     }
@@ -1459,11 +1357,7 @@ impl Scene {
         self.world.bonuses.lucky.contains(&h)
     }
 
-    /// Enemy standing over lucky hero `h`. In `Game.exe` a soldier menacing a downed PC stores him at
-    /// `+0x348` and the PC's `+0x5e8` points back (`0x447030` → `0x49fbb0`); while it is set the
-    /// portrait shows the "show captor" button (`[portrait+0x6c8]`, click → camera on him,
-    /// `FUN_004c8120`) instead of the clover button (`0x5d8dfa..0x5d8eb2`) [bin]. The engine's
-    /// equivalent is a guard in `MENACING_PC_IN_COMA` targeting the hero **[inf: mapping]**.
+    /// 0x447030 0x49fbb0 FUN_004c8120 0x5d8dfa..0x5d8eb2 [bin] [inf: mapping]
     pub fn lucky_captor(&self, h: usize) -> Option<usize> {
         if !self.world.bonuses.lucky.contains(&h) {
             return None;
@@ -1475,10 +1369,7 @@ impl Scene {
             .map(|n| n.sprite)
     }
 
-    /// Clover button on lucky hero `h`'s portrait (`RHWidgetPortrait` `0x5d8353` → `FUN_004a05a0`):
-    /// the lucky flag is cleared, the KO meter set to 0 (`+0xdc(0, 0, 1)`), health 50 (`+0xd4(0x32)`)
-    /// and he gets up (`FUN_00464630`); the caller plays PC bark `E19` (`+0x104(0x13)`) [bin]. The
-    /// button is only there while no enemy holds him ([`Self::lucky_captor`]).
+    /// 0x5d8353 FUN_004a05a0 FUN_00464630 [bin]
     pub fn clover_revive(&mut self, h: usize) -> bool {
         let now = self.actions.now;
         if self.lucky_captor(h).is_some()
@@ -1497,18 +1388,15 @@ impl Scene {
         true
     }
 
-    /// The health part of a blow on hero `h` (PC vfunc `+0xbc`, `0x49fa20`). A blow that would kill a
-    /// named hero (profile `+0x35`, vfunc `+0xf8`) while the band holds a clover sets the lucky flag
-    /// (`+0x600` → `+0x16`), leaves him `CLOVER_HEALTH`, sets his KO meter to the maximum (vfunc
-    /// `+0xdc(300)`, held at 300 while lucky by `0x49b9c0`) and spends one clover. A lethal blow on a
-    /// hero already lucky does nothing. Returns true when the blow must not kill (the caller then sets
-    /// `CLOVER_HEALTH` / `KO_METER_MAX` and knocks him out).
+    /// Returns true when the blow must not kill (the caller then sets `CLOVER_HEALTH` / `KO_METER_MAX` and
+    /// knocks him out).
+    /// 0x49fa20 0x49b9c0
     pub(crate) fn clover_saves(&mut self, h: usize, hit: Hit) -> bool {
         let Some(hero) = self.actions.heroes.get(&h) else { return false };
         if hero.state == Some(NpcState::Dead) || hit.health == 0 || hero.health > i32::from(hit.health) {
             return false;
         }
-        // A teammate woke him (`Order::Revive`): the flag no longer applies **[inf]**.
+        // [inf]
         if self.world.bonuses.lucky.contains(&h) && !hero.down() {
             self.world.bonuses.lucky.remove(&h);
         }
@@ -1523,8 +1411,7 @@ impl Scene {
         true
     }
 
-    /// Lucky heroes stay knocked out: their KO meter is held at the maximum (`0x49b9c0` forces 300
-    /// on every KO change while the flag is set) [bin].
+    /// 0x49b9c0 [bin]
     fn hold_lucky_heroes(&mut self) {
         let lucky: Vec<usize> = self.world.bonuses.lucky.iter().copied().collect();
         for h in lucky {
@@ -1532,14 +1419,13 @@ impl Scene {
             if matches!(hero.state, Some(NpcState::KnockedOut { .. })) {
                 hero.ko_meter = KO_METER_MAX;
             } else {
-                // Woken by a teammate or dead by other means: the flag is gone **[inf]**.
+                // [inf]
                 self.world.bonuses.lucky.remove(&h);
             }
         }
     }
 
-    /// End of the mission (`FUN_004e3260` → `FUN_004a05a0` for each lucky hero): the flag is
-    /// cleared, the KO meter reset and the hero gets `CLOVER_RESTORED_HEALTH` back.
+    /// FUN_004e3260 FUN_004a05a0
     pub fn restore_lucky_heroes(&mut self) {
         let lucky: Vec<usize> = std::mem::take(&mut self.world.bonuses.lucky).into_iter().collect();
         for h in lucky {

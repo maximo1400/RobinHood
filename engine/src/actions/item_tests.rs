@@ -34,7 +34,6 @@ fn run_item(
     (evs, heard)
 }
 
-/// Every action slot of the H02 band maps to an order; the counts come from profile.cpf.
 #[test]
 fn item_slots_map_to_orders() {
     let Some(s) = scene(false) else { return };
@@ -55,15 +54,12 @@ fn item_slots_map_to_orders() {
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_MEAT), 6);
     assert_eq!(s.actions.heroes[&st].item_count(ITEM_APPLE), 6);
     assert_eq!(s.armed_hero(&[r, w], Order::Catapult), Some(w));
-    // Items a hero does not carry are refused.
     let v = soldier(&s, 0);
     assert_eq!(s.can_order(r, Order::Catapult, v), Err("no such item"));
     assert_eq!(s.can_order(j, Order::Whistle, v), Err("used on oneself"));
     assert!(s.can_order(j, Order::Whistle, j).is_ok(), "the whistle needs no charge");
 }
 
-/// Will's catapult: anim 220, one stone used, the stone hits the soldier (element 0x29: health 10,
-/// KO 100).
 #[test]
 fn catapult_stone_hits_a_guard() {
     let Some(mut s) = scene(false) else { return };
@@ -84,8 +80,6 @@ fn catapult_stone_hits_a_guard() {
     assert_eq!(s.actions.npcs[&v].health, health - 10);
 }
 
-/// Stuteley's apple: anim 218, one apple used, no damage, and `EVENT-APPLE` for the guard hit, carrying
-/// Stuteley's position.
 #[test]
 fn apple_hits_a_guard_with_event_apple() {
     let Some(mut s) = scene(false) else { return };
@@ -106,14 +100,12 @@ fn apple_hits_a_guard_with_event_apple() {
     assert_eq!(s.actions.npcs[&v].health, health, "an apple does no damage");
 }
 
-/// With the AI on, the guard hit by an apple is blinded (main state 2, substate 0xed).
 #[test]
 fn apple_makes_the_guard_wonder() {
     let Some(mut s) = scene(true) else { return };
     let st = hero(&s, "Stuteley");
     let v = soldier(&s, 0);
     let Some(k) = s.ai.npc_of(v) else { return };
-    // Only this guard acts; the others would spot the band.
     for (i, n) in s.ai.npcs.iter_mut().enumerate() {
         n.locked = i != k;
     }
@@ -132,8 +124,6 @@ fn apple_makes_the_guard_wonder() {
     assert!(wondered, "guard {:?} / {:x}", s.ai.npcs[k].main, s.ai.npcs[k].sub);
 }
 
-/// Robin's purse: aimed at a ground point (not a character), anim 124, one purse used, and the hearing
-/// noise type 9 (radius 200) where it lands.
 #[test]
 fn purse_lands_on_the_ground_as_a_lure() {
     let Some(mut s) = scene(false) else { return };
@@ -155,8 +145,6 @@ fn purse_lands_on_the_ground_as_a_lure() {
     assert!(ground_dist(h.pos, s.feet_of(v)) < PURSE_RADIUS, "the guard is in earshot");
 }
 
-/// Little John's whistle: anim 254 in place, hearing noise type 10 (radius 400) at his feet; with the
-/// AI on, a curious guard in earshot goes to WONDERING-HEARD-WHISTLING.
 #[test]
 fn whistle_calls_a_guard_over() {
     let Some(mut s) = scene(true) else { return };
@@ -193,7 +181,6 @@ fn whistle_calls_a_guard_over() {
     assert_eq!(s.ai.npcs[k].main, main_state::WONDERING);
 }
 
-/// Tuck eats a leg of lamb: anim 238 in place, health + 80 capped at 100, one leg used.
 #[test]
 fn leg_of_lamb_heals_tuck() {
     let Some(mut s) = scene(false) else { return };
@@ -209,16 +196,12 @@ fn leg_of_lamb_heals_tuck() {
     run_item(&mut s, &mut t, tuck, &[tuck], &mut seen);
     assert_eq!(s.actions.heroes[&tuck].health, 100, "capped at 100");
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_MEAT), 4);
-    // None left: refused.
     let slot = 2;
     s.actions.heroes.get_mut(&tuck).unwrap().ammo[slot] = 0;
     assert_eq!(s.can_order(tuck, Order::EatMeat, tuck), Err("none left"));
 }
 
-// ------------------------------------------------------------------ round 15: net, wasps, ale, strangle
-
-/// The solver step counts (`FUN_004b4260`) and 4-tick-per-segment flight durations (`FUN_004b44b0`
-/// `0x4b52b2` / `0x4b82e0`, catapult stone `steps = 1` at `0x49efbd`) [bin].
+/// FUN_004b4260 FUN_004b44b0 0x4b52b2 0x4b82e0 0x49efbd [bin]
 #[test]
 fn trajectory_solver_flight_times() {
     assert_eq!(items::solver_steps(15.0, 0.8), 4);
@@ -233,14 +216,12 @@ fn trajectory_solver_flight_times() {
     assert_eq!(items::flight(Missile::Nest), (9, 0.5));
     assert_eq!(items::flight(Missile::Stone), (1, 0.1));
     assert_eq!(items::flight(Missile::Coin), (5, 0.1));
-    // A facing offset goes back to the same facing.
     for d in 0..16 {
         let o = items::dir_offset(d, 30.0);
         assert_eq!(anim::dir_from_vector(o.0, o.1), d);
     }
 }
 
-/// Stuteley's net, Tuck's wasps and ale and Will's strangle are on their action slots.
 #[test]
 fn round15_item_slots() {
     let Some(s) = scene(false) else { return };
@@ -265,8 +246,6 @@ fn round15_item_slots() {
     assert!(s.actions.items.pool.iter().all(|&(_, i)| s.sprites[i].hidden));
 }
 
-/// Thrown missiles are drawn: the apple flies with anim 196 of `ACCESSORIES_Apple` and is hidden again
-/// once it lands.
 #[test]
 fn thrown_apple_is_drawn_in_flight() {
     let Some(mut s) = scene(false) else { return };
@@ -290,9 +269,7 @@ fn thrown_apple_is_drawn_in_flight() {
     assert!(s.actions.items.pool.iter().filter(|x| x.0 == items::Prop::Apple).all(|&(_, i)| s.sprites[i].hidden));
 }
 
-/// The net (order 168, `FUN_0049f380`) lands on a guard: one net used, the guard caught (anim 133
-/// looped, AI held, WONDERING-UNDER-NET), the net drawn holding him; he stays caught until a comrade
-/// takes the net off.
+/// FUN_0049f380
 #[test]
 fn net_catches_a_guard_until_freed() {
     let Some(mut s) = scene(false) else { return };
@@ -326,7 +303,6 @@ fn net_catches_a_guard_until_freed() {
     assert_eq!(s.sprites[v].anim, ids::NETTED);
     assert!(!s.sprites[net].hidden);
     assert_eq!(s.sprites[net].anim, items::NET_HOLD);
-    // The comrade tugs at the net and takes it off.
     assert!(s.npc_take_net_off(mate, v));
     let (from, mut pulled, mut mate_anims) = (t, None, vec![]);
     for _ in 0..300 {
@@ -342,17 +318,17 @@ fn net_catches_a_guard_until_freed() {
             break;
         }
     }
-    // Four tugs (122, 17 ticks each), then 169 with its key frame at tick 9..11 [bin + data].
+    // [bin + data]
     assert_eq!(mate_anims, [ids::SEARCH_BODY, ids::TAKE_NET]);
     assert!((83..=91).contains(&(t - from)), "{} ticks", t - from);
     assert_eq!(s.net_of(v), None, "freed");
-    // Order 169: pulled away with 223, gone 8 ticks after the key frame, which frees him (`0x478525`) [bin].
+    // 0x478525 [bin]
     let pulled = pulled.expect("pulled away");
     assert_eq!(t - pulled, items::NET_TAKEN_TICKS);
     assert!(s.sprites[net].hidden, "the net is gone");
     assert!(s.actions.items.nets.is_empty());
     assert!(s.world.bonuses.bonuses.iter().all(|b| b.collected || b.sprite != Some(net)), "nothing left to click");
-    // He gets up (49, `0x4b12d0` → `FUN_00464630`), then his AI has him back.
+    // 0x4b12d0 FUN_00464630
     assert_eq!(s.sprites[v].anim, ids::GET_UP);
     run(&mut s, &mut t, 60, &[st, v], &mut seen);
     assert!(!s.ai.is_locked(v));
@@ -391,13 +367,12 @@ fn empty_and_torn_nets_stay_until_taken_back() {
         }
         assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 6);
         assert!(s.actions.items.nets.is_empty() && s.sprites[net].hidden);
-        // No hero has anim 169: he bends down with 126 (`0x478390`) [bin + data].
+        // 0x478390 [bin + data]
         assert!(seen[0].contains(&ids::PICK_UP), "{:?}", seen[0]);
     }
 }
 
-/// An ale nobody drinks stays; Tuck can take it back (`0x4b26a0`, `FUN_004b2420`), after which no soldier
-/// sees it any more [bin].
+/// 0x4b26a0 FUN_004b2420 [bin]
 #[test]
 fn ale_stays_until_taken_back() {
     let Some(mut s) = scene(false) else { return };
@@ -417,8 +392,7 @@ fn ale_stays_until_taken_back() {
     assert!(seen[0].contains(&ids::PICK_UP), "{:?}", seen[0]);
 }
 
-/// Picking something up is order 126, or 248 for a crouched hero, who stays down (`0x495304..0x49536e`); he
-/// has it at the key frame, not before [bin].
+/// 0x495304..0x49536e [bin]
 #[test]
 fn pick_up_bends_down() {
     for crouch in [false, true] {
@@ -440,17 +414,14 @@ fn pick_up_bends_down() {
             assert!(t < from + 100, "{:?}", seen[0]);
         }
         assert_eq!(s.sprites[tuck].anim, anim);
-        // Key frame 4 of both, 11 ticks in [data].
+        // [data]
         assert!((10..=13).contains(&(t - from)), "{} ticks", t - from);
         run(&mut s, &mut t, 40, &[tuck], &mut seen);
         assert_eq!(s.crouched(tuck), crouch);
     }
 }
 
-/// Stuteley takes back a net with a guard in it: the plain click goes to the net (`0x48af40` case 3 passes
-/// over the guard, `0x4b14a0` does not look at the victims). 8 ticks after the key frame the net is his
-/// again and the guard free, getting up (`0x478525..0x478554`, `0x4b1270`) [bin]. A save in between keeps
-/// the taker (v31).
+/// 0x48af40 0x4b14a0 0x478525..0x478554 0x4b1270 [bin]
 #[test]
 fn stuteley_takes_back_a_net_with_somebody_in_it() {
     let Some(mut s) = scene(false) else { return };
@@ -507,8 +478,7 @@ fn stuteley_takes_back_a_net_with_somebody_in_it() {
     assert!(!s.ai.is_locked(v));
 }
 
-/// Tuck's wasps' nest (order 243, `FUN_0049f210`): 20 wasps take off and sting the guard by it
-/// (element 0x89: flailing order 166, no damage).
+/// FUN_0049f210
 #[test]
 fn wasps_sting_a_guard() {
     let Some(mut s) = scene(false) else { return };
@@ -533,16 +503,13 @@ fn wasps_sting_a_guard() {
     assert!(seen[1].contains(&ids::STUNG), "guard anims {:?}", seen[1]);
     assert_eq!(s.actions.npcs[&v].health, health, "stings do no damage");
     assert!(s.actions.items.wasps.len() < items::WASP_COUNT, "a stinging wasp dies");
-    // The nest outlives its wasps (`0x4be1a0`) [bin].
+    // 0x4be1a0 [bin]
     let nest = s.actions.items.nests[0].sprite;
     s.actions.items.wasps.clear();
     run(&mut s, &mut t, 50, &[tuck, v], &mut seen);
     assert!(!s.sprites[nest].hidden && s.actions.items.nests.len() == 1);
 }
 
-/// Tuck sets down an ale (order 241, case 0x31): one ale used, the ale object placed; a guard with the
-/// AI on sees it (ALE-REACTIONTIME), walks over and drinks it (order 165): ale gone, drunk increases
-/// by his profile `+0x50` (`Npc::ale_drunk`), capped at 100, and his sight cone shrinks and wobbles.
 #[test]
 fn ale_is_drunk_by_a_guard() {
     let Some(mut s) = scene(true) else { return };
@@ -580,7 +547,6 @@ fn ale_is_drunk_by_a_guard() {
         n.locked = i != k;
     }
     s.ai.perception = false;
-    // Tuck far behind, out of the way.
     place_near(&mut s, tuck, v, 300.0);
     s.order_action(tuck, Order::SetAle, tuck).unwrap();
     let (mut t, mut seen) = (1, vec![vec![], vec![]]);
@@ -588,7 +554,6 @@ fn ale_is_drunk_by_a_guard() {
     assert!(seen[0].contains(&ids::SET_ALE), "anims {:?}", seen[0]);
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_ALE), 5);
     assert_eq!(s.actions.items.ales.len(), 1);
-    // Move the ale 50 px in front of the guard.
     let ale = s.actions.items.ales[0].sprite;
     let dir = sprite_dir(&s.sprites[v]);
     let vp = s.feet_of(v);
@@ -611,7 +576,7 @@ fn ale_is_drunk_by_a_guard() {
     assert_eq!(s.actions.npcs[&v].drunk, expected_drunk);
     assert!(s.actions.items.ales.is_empty(), "the ale is consumed");
     assert!(s.sprites[ale].hidden);
-    // Drunk cone (`FUN_00486fa0`, `0x4877ed..0x487973`): range and half-angle shrink and wobble over ticks.
+    // FUN_00486fa0 0x4877ed..0x487973
     s.ai.npcs[k].tracking = false;
     s.actions.now = 10;
     let v1 = s.ai.view(&s, k);
@@ -620,14 +585,12 @@ fn ale_is_drunk_by_a_guard() {
     assert!(v1.range < sober_view.range && v2.range < sober_view.range, "sober={} v1={} v2={}", sober_view.range, v1.range, v2.range);
     assert!(v1.half_angle < sober_view.half_angle && v2.half_angle < sober_view.half_angle);
     assert!((v1.range - v2.range).abs() > 1.0, "drunk cone range should wobble: v1={} v2={}", v1.range, v2.range);
-    // Drinking again caps drunk at 100.
     let cap = s.actions.npcs.get_mut(&v).unwrap();
     cap.drunk = cap.drunk.saturating_add(cap.ale_drunk.min(100) as u8).min(100);
     assert!(s.actions.npcs[&v].drunk <= 100);
 }
 
-/// Will's strangle (order 244, `FUN_004df330`): he walks up behind (reach 25), the guard is held
-/// (EVENT-STOP → order 96) and dies at the end (damage = his whole health).
+/// FUN_004df330
 #[test]
 fn strangle_kills_a_guard() {
     let Some(mut s) = scene(false) else { return };
@@ -642,8 +605,7 @@ fn strangle_kills_a_guard() {
     assert_eq!(s.npc_state(v), Some(NpcState::Dead));
 }
 
-/// The purse costs 50 (`FUN_00450b60(1, -50)`) and scatters 5 coins 10..41 px around the landing point
-/// (`FUN_004b9220`); a guard picking one up gets 10.
+/// FUN_00450b60 FUN_004b9220
 #[test]
 fn purse_costs_money_and_scatters_coins() {
     let Some(mut s) = scene(false) else { return };
@@ -672,7 +634,6 @@ fn purse_costs_money_and_scatters_coins() {
     assert_eq!(s.actions.items.coins.len(), items::COINS_PER_PURSE - 1);
 }
 
-/// Item state (net with its victim, coins) survives the save round trip.
 #[test]
 fn item_state_round_trips() {
     let Some(mut s) = scene(false) else { return };
@@ -696,9 +657,6 @@ fn item_state_round_trips() {
     assert_eq!(a.items.pool, s.actions.items.pool);
 }
 
-/// `EVENT-WASP` (`0x1a`) → `(WONDERING, WASP_IN_ARMOUR 0x24)` (blind, combat-locked for `profile +0x42`
-/// flail loops, doubled if apple-marked), then `EVENT-WASP-AWAY` (`0x1b`) → `(WONDERING,
-/// WONDERING_LOOKING_1)` for 30 ticks with sight restored, then back to patrol/post.
 #[test]
 fn wasp_sting_triggers_wasp_in_armour_and_wasp_away() {
     let Some(mut s) = scene(true) else { return };
@@ -722,7 +680,6 @@ fn wasp_sting_triggers_wasp_in_armour_and_wasp_away() {
                 .sum::<u64>()
         })
         .max(1);
-    // Place Tuck out of the way, throw wasps next to guard.
     place_near(&mut s, tuck, v, 180.0);
     let vp = s.feet_of(v);
     s.order_at(tuck, Order::ThrowWasps, (vp.0 + 15.0, vp.1)).unwrap();
@@ -740,7 +697,6 @@ fn wasp_sting_triggers_wasp_in_armour_and_wasp_away() {
     assert!(s.ai.is_locked(v));
     assert_eq!(s.ai.visibility(&s, k, tuck), 0.0, "blind during WASP_IN_ARMOUR");
     let recover = s.actions.npcs[&v].recover_at.expect("recover_at set");
-    // Duration should match profile `+0x42` loops of anim 166.
     let expected_dur = one_pass * u64::from(loops);
     assert!((recover - stung_tick) <= expected_dur && (recover + 2) >= stung_tick + expected_dur,
         "recover={recover} stung={stung_tick} expected_dur={expected_dur}");
@@ -758,7 +714,7 @@ fn wasp_sting_triggers_wasp_in_armour_and_wasp_away() {
     }
     assert!(looking1, "guard never transitioned to WONDERING_LOOKING_1: sub={:x}", s.ai.npcs[k].sub);
 
-    // Apple-marked guard flails for 2 × profile `+0x42` loops (`0x4a29d1`).
+    // 0x4a29d1
     s.actions.npcs.get_mut(&v).unwrap().apple_until = t + 1500;
     s.order_at(tuck, Order::ThrowWasps, (vp.0 + 15.0, vp.1)).unwrap();
     let mut marked_dur = None;
@@ -773,14 +729,10 @@ fn wasp_sting_triggers_wasp_in_armour_and_wasp_away() {
     assert!(dur >= expected_dur * 2 - 2, "apple-marked duration {dur} < 2×{expected_dur}");
 }
 
-/// Armoured soldiers (`vfunc 0xf8`: Guisbourne, Longchamp, Scatlock, Sheriff) and mounted riders
-/// (`vfunc 0xf4`: Knight01..03) tear Stuteley's net (`NET_TORN` 224, trapping nobody); armoured
-/// soldiers are also immune to wasp stings (`0x4bccfd`).
+/// 0x4bccfd
 #[test]
 fn armoured_and_rider_break_net_and_resist_wasps() {
     let Some(gd) = test_game_data() else { return };
-    // Verify real shipped mission H07_Not_MK populates `armoured` (bosses) and `rider` (knights)
-    // from profile `+0x5c`.
     let h07 = Scene::load(&gd, "H07_Not_MK").unwrap();
     assert!(
         h07.actions.npcs.values().any(|n| n.armoured),
@@ -791,7 +743,6 @@ fn armoured_and_rider_break_net_and_resist_wasps() {
         "expected mounted riders (Knight) in H07_Not_MK"
     );
 
-    // Armoured guard + nearby regular guard: net plays NET_TORN (224) and catches NOBODY.
     let Some(mut s) = scene(false) else { return };
     let st = hero(&s, "Stuteley");
     let tuck = hero(&s, "Friar Tuck");
@@ -821,7 +772,6 @@ fn armoured_and_rider_break_net_and_resist_wasps() {
         "net should play NET_TORN (224)"
     );
 
-    // Rider also tears the net.
     s.actions.npcs.get_mut(&boss).unwrap().armoured = false;
     s.actions.npcs.get_mut(&boss).unwrap().rider = true;
     s.order_at(st, Order::ThrowNet, at).unwrap();
@@ -832,10 +782,9 @@ fn armoured_and_rider_break_net_and_resist_wasps() {
     );
     assert_eq!(s.net_of(boss), None);
 
-    // Armoured soldier is immune to wasp stings (`0x4bccfd`).
+    // 0x4bccfd
     s.actions.npcs.get_mut(&boss).unwrap().armoured = true;
     s.actions.npcs.get_mut(&boss).unwrap().rider = false;
-    // Move buddy far away so only the armoured soldier is near the nest.
     place_near(&mut s, buddy, boss, 300.0);
     s.order_at(tuck, Order::ThrowWasps, (at.0 + 10.0, at.1)).unwrap();
     run_item(&mut s, &mut t, tuck, &[tuck, boss], &mut seen);
@@ -845,9 +794,7 @@ fn armoured_and_rider_break_net_and_resist_wasps() {
     assert_eq!(s.actions.items.wasps.len(), items::WASP_COUNT, "no wasp stung the armoured soldier");
 }
 
-/// Catapult stone dodge (`0x4baa30`): armoured (`vfunc 0xf8`) or `rand % 100 < swordprofile +0x14`
-/// (`SDKN` foot knights = 100%) dodges the stone and receives `EVENT-APPLE` instead of damage;
-/// `stone_dodge == 0` soldiers always take `STONE_HIT`.
+/// 0x4baa30
 #[test]
 fn catapult_stone_dodge_triggers_event_apple() {
     let Some(mut s) = scene(false) else { return };
@@ -855,13 +802,11 @@ fn catapult_stone_dodge_triggers_event_apple() {
     let v = soldier(&s, 0);
     place_near(&mut s, w, v, 150.0);
 
-    // Verify real profile sword record 16 (`SDKN` foot knight) has 100% stone dodge.
     assert_eq!(s.actions.swords[16].stone_dodge(), 100);
     assert_eq!(s.actions.swords[17].stone_dodge(), 100);
     assert_eq!(s.actions.swords[11].stone_dodge(), 10);
     assert_eq!(s.actions.swords[14].stone_dodge(), 0);
 
-    // 1. 100%-dodge sword profile (`SDKN`, record 16): always dodges → 0 damage, EVENT-APPLE, no apple mark.
     s.actions.npcs.get_mut(&v).unwrap().sword = Some(16);
     let hp_before = s.actions.npcs[&v].health;
     s.order_action(w, Order::Catapult, v).unwrap();
@@ -872,8 +817,6 @@ fn catapult_stone_dodge_triggers_event_apple() {
     assert!(heard.iter().any(|h| h.kind == HeardKind::Apple && h.to == Some(v)), "expected EVENT-APPLE on dodge");
     assert_eq!(s.actions.npcs[&v].apple_until, 0, "stone dodge does not set apple mark");
 
-    // 2. Armoured VIP with 0%-dodge sword: still dodges via `vfunc 0xf8`. (The order is refused, a
-    // stone that meets one anyway glances off.)
     s.actions.npcs.get_mut(&v).unwrap().sword = Some(14);
     s.actions.npcs.get_mut(&v).unwrap().armoured = true;
     let at = s.feet_of(v);
@@ -883,7 +826,6 @@ fn catapult_stone_dodge_triggers_event_apple() {
     assert!(!evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, .. } if *target == v)));
     assert!(heard.iter().any(|h| h.kind == HeardKind::Apple && h.to == Some(v)));
 
-    // 3. Unarmoured soldier with 0%-dodge sword: always takes STONE_HIT.
     s.actions.npcs.get_mut(&v).unwrap().armoured = false;
     s.order_action(w, Order::Catapult, v).unwrap();
     let (evs, _) = run_item(&mut s, &mut t, w, &[w], &mut seen);
@@ -901,7 +843,6 @@ fn arrow_pool_eviction_preserves_item_missiles() {
     let v = soldier(&s, 0);
     place_near(&mut s, r, v, 200.0);
     place_near(&mut s, st, v, 150.0);
-    // Launch a Net first (oldest projectile, start = 1).
     s.actions.now = 1;
     let vp = s.feet_of(v);
     s.launch_missile(st, Missile::Net, usize::MAX, vp);
@@ -915,7 +856,6 @@ fn arrow_pool_eviction_preserves_item_missiles() {
     assert_ne!(net_sprite, usize::MAX);
     assert!(!s.actions.arrow_sprites.contains(&net_sprite));
 
-    // Fill all 8 arrow sprites with newer arrows (start = 2..=9), then fire a 9th arrow at tick 10.
     let n_arrows = s.actions.arrow_sprites.len();
     assert_eq!(n_arrows, 8);
     for tick in 2..=(n_arrows as u64 + 1) {
@@ -960,7 +900,6 @@ fn prop_pools_cover_all_carried_charges_without_leaking_usize_max() {
     assert!(count_pool(&s, items::Prop::Nest) >= 6);
     assert!(count_pool(&s, items::Prop::Wasp) >= 6 * items::WASP_COUNT);
 
-    // Throw all 6 purses: all 30 scattered coins have valid sprites and are visible.
     let base = s.feet_of(r);
     let (mut t, mut seen) = (1, vec![vec![]]);
     for i in 0..6 {
@@ -971,7 +910,6 @@ fn prop_pools_cover_all_carried_charges_without_leaking_usize_max() {
     assert_eq!(s.actions.items.coins.len(), 6 * items::COINS_PER_PURSE);
     assert!(s.actions.items.coins.iter().all(|c| c.sprite < s.sprites.len() && !s.sprites[c.sprite].hidden));
 
-    // Place all 6 ales: all 6 have valid sprites.
     for _ in 0..6 {
         s.order_action(tuck, Order::SetAle, tuck).unwrap();
         run_item(&mut s, &mut t, tuck, &[tuck], &mut seen);
@@ -1004,7 +942,6 @@ fn wasps_ignore_friendly_soldiers() {
     let k = s.ai.npc_of(v).unwrap();
     s.ai.npcs[k].role = crate::ai::Role::Friendly;
     place_near(&mut s, tuck, v, 150.0);
-    // Keep other soldiers away from the nest.
     let vp = s.feet_of(v);
     for (&other, _) in &s.actions.npcs {
         if other != v && ground_dist(s.feet_of(other), vp) < 250.0 {
@@ -1045,7 +982,6 @@ fn damaging_sweep_preserves_hero_resume() {
         })
         .unwrap();
 
-    // Ensure Robin starts walking and takes a damaging sweep via `strike()` (calling `on_hero_hit` then `knock_flat`).
     place_near(&mut s, h, g, 35.0);
     let from = s.feet_of(h);
     let mut end = None;
@@ -1076,7 +1012,6 @@ fn damaging_sweep_preserves_hero_resume() {
             hit_and_floored = true;
             break;
         }
-        // Reset hero state and re-issue the walk if parried or KO'd.
         let x = s.actions.heroes.get_mut(&h).unwrap();
         (x.health, x.ko_meter, x.state) = (100, 0, Some(NpcState::Active));
         (x.flat, x.rising, x.recover_at, x.resume) = (None, None, None, None);
@@ -1142,7 +1077,6 @@ fn malformed_items_restore_does_not_panic() {
     let mut r = crate::save::codec::BinReader::new(&bytes);
     s.actions.restore_state(&mut r).unwrap();
     assert_eq!(r.remaining(), 0);
-    // Bogus NPC victim/target indices are sanitized immediately by `restore_state`.
     assert!(s.actions.items.nets.iter().all(|n| !n.victims.contains(&bad)));
     assert!(s.actions.items.wasps.iter().all(|w| w.target != Some(bad)));
     // Stepping and querying with out-of-bounds sprite indices must not panic.
@@ -1153,8 +1087,6 @@ fn malformed_items_restore_does_not_panic() {
     let _ = s.take_prop(items::Prop::Ale);
 }
 
-/// MerryManC's slot 1 (item 13, +40 HP) maps to `Order::EatMeat`, and `order_at` turns the hero
-/// toward the target ground point.
 #[test]
 fn merry_man_c_item_13_heals_40_and_ground_throw_faces_target() {
     let Some(gd) = test_game_data() else { return };
@@ -1170,18 +1102,16 @@ fn merry_man_c_item_13_heals_40_and_ground_throw_faces_target() {
     assert!(seen[0].contains(&ids::EAT_MEAT), "MerryManC anims {:?}", seen[0]);
     assert_eq!(s.actions.heroes[&mc].health, 60, "item 13 heals +40 HP");
     assert_eq!(s.actions.heroes[&mc].item_count(ITEM_FOOD), 4);
-    // Second food caps at 100.
     s.actions.heroes.get_mut(&mc).unwrap().health = 80;
     s.order_action(mc, Order::EatMeat, mc).unwrap();
     run_item(&mut s, &mut t, mc, &[mc], &mut seen);
     assert_eq!(s.actions.heroes[&mc].health, 100);
     assert_eq!(s.actions.heroes[&mc].item_count(ITEM_FOOD), 3);
 
-    // `order_at` turns Robin to face the ground throw target in all four cardinal directions.
     let r = hero(&s, "RobinHood");
     let rp = s.feet_of(r);
     for (dx, dy) in [(100.0, 0.0), (-100.0, 0.0), (0.0, 100.0), (0.0, -100.0)] {
-        // A purse is only taken over a walk area (`FUN_004dd410`), so not every 100 px spot will do.
+        // FUN_004dd410
         let target = (2..=10)
             .rev()
             .map(|k| (rp.0 + dx * k as f32 / 10.0, rp.1 + dy * k as f32 / 10.0))
@@ -1204,7 +1134,6 @@ fn merry_man_c_item_13_heals_40_and_ground_throw_faces_target() {
 fn soldier_ko_scales_with_live_health() {
     let Some(mut s) = scene(false) else { return };
     let v = soldier(&s, 0);
-    // Start with 100 HP: KO 50 gives meter 50 <= 69 (not knocked out).
     {
         let n = s.actions.npcs.get_mut(&v).unwrap();
         n.health = 100;
@@ -1217,7 +1146,6 @@ fn soldier_ko_scales_with_live_health() {
     assert_eq!(s.actions.npcs[&v].ko_meter, 50);
     assert_eq!(s.npc_state(v), Some(NpcState::Active));
 
-    // Wound to 50 HP and clear KO meter: KO 50 with 10 health damage scales by pre-blow 50 HP -> 100 > 69 (KO!).
     {
         let n = s.actions.npcs.get_mut(&v).unwrap();
         n.health = 50;
@@ -1236,7 +1164,6 @@ fn net_catches_non_stuteley_hero_and_teammate_frees_them() {
     let robin = hero(&s, "RobinHood");
     let stuteley = hero(&s, "Stuteley");
     let rp = s.feet_of(robin);
-    // Keep Stuteley outside NET_RADIUS at a walkable spot so he can throw on Robin and walk in.
     for dx in [80.0, -80.0, 120.0, -120.0] {
         place_near(&mut s, stuteley, robin, dx);
         if s.order_move(&[stuteley], rp, false) > 0 {
@@ -1261,14 +1188,12 @@ fn net_catches_non_stuteley_hero_and_teammate_frees_them() {
     assert_eq!(s.order_move(&[robin], (rp.0 - 40.0, rp.1), false), 0);
     assert!(s.order_crouch(robin, true).is_err());
 
-    // Round-trip netted hero through BinWriter/BinReader save codec before rescuing.
     let mut w = crate::save::codec::BinWriter::new();
     s.actions.serialize_state(&mut w);
     let mut r = crate::save::codec::BinReader::new(w.as_bytes());
     s.actions.restore_state(&mut r).unwrap();
     assert!(s.hero_netted(robin));
 
-    // Stuteley right-clicking/reviving Robin frees him cleanly via Order::Revive.
     let ord = s.order_context(stuteley, robin, false).unwrap();
     assert_eq!(ord, Order::Revive);
     for _ in 0..300 {
@@ -1295,8 +1220,6 @@ fn net_catches_non_stuteley_hero_and_teammate_frees_them() {
     assert!(moved);
 }
 
-
-/// Turn bonus 0 of the mission into `kind`/`value` (a real H02 bonus element) and return its index.
 fn bonus_as(s: &mut Scene, kind: u16, value: u16) -> usize {
     let b = &mut s.world.bonuses.bonuses[0];
     (b.kind, b.value, b.collected) = (kind, value, false);
@@ -1317,9 +1240,7 @@ fn hidden_bonus_cannot_be_collected() {
     assert!(!s.can_collect_bonus(robin, b));
 }
 
-/// `FUN_004a78c0` → `FUN_004b2420`: an arrow bundle (bonus kind 0 → item 1) only goes to a hero with
-/// the bow slot and room in it; he takes `min(room, amount)` and the rest stays on the ground
-/// (`FUN_0049fbf0`). Nobody else gets it.
+/// FUN_004a78c0 FUN_004b2420 FUN_0049fbf0
 #[test]
 fn bonus_pickup_needs_the_slot_and_room() {
     let Some(mut s) = scene(false) else { return };
@@ -1354,14 +1275,13 @@ fn bonus_pickup_needs_the_slot_and_room() {
     for (h, ammo) in others.into_iter().filter(|&(h, _)| h != robin) {
         assert_eq!(s.actions.heroes[&h].ammo, ammo, "hero {h} got some of Robin's bonus");
     }
-    // Empty quiver: the remaining 3 are all taken and the bonus goes.
     s.actions.heroes.get_mut(&robin).unwrap().ammo[slot] = 0;
     assert!(s.pick_up_bonus(robin, b));
     assert_eq!(s.actions.heroes[&robin].ammo[slot], 3);
     assert!(s.world.bonuses.bonuses[b].collected);
 }
 
-/// Clover pickup (`0x497989`: `FUN_00450b60(0, value)`), refused at 10 (`FUN_004a78c0`).
+/// 0x497989 FUN_00450b60 FUN_004a78c0
 #[test]
 fn clover_pickup_counts_and_caps() {
     let Some(mut s) = scene(false) else { return };
@@ -1376,12 +1296,11 @@ fn clover_pickup_counts_and_caps() {
     assert!(s.pick_up_bonus(robin, b));
     assert_eq!(s.clovers(), 4);
     assert!(s.world.bonuses.bonuses[b].collected);
-    // The script queue still sees the pickup; the gameplay queue does not apply it twice.
     assert!(s.world.bonuses.drain_action_effects().is_empty());
 }
 
-/// `0x49fa20`: a lethal blow on a named hero spends a clover, leaves him at 5 health and knocked
-/// out with the KO meter held at 300; further lethal blows do nothing. Without a clover he dies.
+/// Without a clover he dies.
+/// 0x49fa20
 #[test]
 fn clover_saves_a_named_hero_from_a_lethal_blow() {
     let Some(mut s) = scene(false) else { return };
@@ -1401,17 +1320,15 @@ fn clover_saves_a_named_hero_from_a_lethal_blow() {
     assert_eq!(s.actions.heroes[&robin].ko_meter, KO_METER_MAX);
     s.on_hero_hit(robin, None, lethal);
     assert!(matches!(s.actions.heroes[&robin].state, Some(NpcState::KnockedOut { .. })), "lucky hero died");
-    // Mission end (`FUN_004a05a0`): flag cleared, 50 health.
+    // FUN_004a05a0
     s.restore_lucky_heroes();
     assert!(!s.hero_lucky(robin));
     assert_eq!(s.actions.heroes[&robin].health, super::items::CLOVER_RESTORED_HEALTH);
-    // No clover left: the next named hero dies.
     let other = *s.actions.heroes.keys().find(|&&h| h != robin).unwrap();
     s.on_hero_hit(other, None, lethal);
     assert_eq!(s.actions.heroes[&other].state, Some(NpcState::Dead));
 }
 
-/// Clovers, lucky heroes and partly taken bonuses survive a mission save.
 #[test]
 fn clovers_and_partial_bonuses_round_trip_through_the_save() {
     let Some(mut s) = scene(false) else { return };
@@ -1472,17 +1389,12 @@ fn clover_button_revives_a_lucky_hero_unless_held() {
     assert!(!s.clover_revive(robin), "no longer lucky");
 }
 
-/// Playtest "the nets catch nothing and then disappear": with the AI running, a net thrown at a
-/// soldier's feet traps him (anim 133, `WONDERING-UNDER-NET`) and keeps him trapped while nobody frees
-/// him (`FUN_004b0e50` capture, net tick `0x4b0a90` / `FUN_004b19d0`) [bin]. A comrade then notices
-/// him like a body (`FUN_0044a750` → `FUN_0044a830` SEEKING-NET) and kneels for the 30-tick
-/// `SEEKING-TAKING-NET` before the net comes off.
+/// FUN_004b0e50 0x4b0a90 FUN_004b19d0 [bin] FUN_0044a750 FUN_0044a830
 #[test]
 fn net_catches_a_soldier_with_the_ai_running() {
     let Some(mut s) = scene(true) else { return };
     let st = hero(&s, "Stuteley");
     let v = soldier(&s, 0);
-    // Only the victim thinks for now; the comrade next to him is held.
     let mate = s
         .actions
         .npcs
@@ -1512,7 +1424,6 @@ fn net_catches_a_soldier_with_the_ai_running() {
     assert!(!s.sprites[net].hidden);
     let k = s.ai.npc_of(v).unwrap();
     assert_eq!(s.ai.npcs[k].sub, sub::UNDER_NET);
-    // The comrade, brought next to him and let go, comes over and takes the net off.
     place_near(&mut s, mate, v, 70.0);
     s.ai.set_locked(mate, false);
     let km = s.ai.npc_of(mate).unwrap();
@@ -1528,19 +1439,10 @@ fn net_catches_a_soldier_with_the_ai_running() {
     }
     let since = taking_since.expect("the comrade takes the net off");
     assert_eq!(s.net_of(v), None, "freed");
-    // The AI sets the substate during the step that queues the kneel: one tick of ordering slack.
-    // Four tugs, the key frame of order 169 and 8 ticks (`0x4279ab..0x427afd`) [bin].
+    // 0x4279ab..0x427afd [bin]
     assert!((82..=92).contains(&(t - since)), "net off {} ticks after his arrival", t - since);
 }
 
-/// Round 49 review of commit 443d870:
-/// - If the netted victim dies/is KO'd while Stuteley is walking to or bending down for the net,
-///   `net_lies` preserves the bonus index so Stuteley still recovers his net.
-/// - If Stuteley takes the net while a comrade is tugging (`npc_take_net_off`), the comrade stops
-///   tugging immediately instead of kneeling for 70 ticks on empty air.
-/// - If a victim goes down during the 8-tick net slide, `release_from_net` still calls
-///   `ai.forget_known(v)` so comrades notice the body.
-/// - Shift+click (`modifier = true`) on a netted guard does not hijack the cursor to take-net.
 #[test]
 fn net_pickup_survives_victim_death_and_aborts_stale_tugs() {
     let Some(gd) = test_game_data() else { return };
@@ -1555,7 +1457,6 @@ fn net_pickup_survives_victim_death_and_aborts_stale_tugs() {
     let (mut t, mut seen) = (1, vec![vec![], vec![]]);
     run_item(&mut s, &mut t, st, &[st, v], &mut seen);
     let _net = s.net_of(v).expect("caught");
-    // Plain click cursor on netted soldier is Interact (take net), Shift+click is NOT hijacked.
     let sys = crate::text::TextSystem::load(&gd).unwrap();
     let hud = crate::ui::Hud::new(&gd, &sys, &s).unwrap();
     let vp = s.feet_of(v);
@@ -1568,7 +1469,6 @@ fn net_pickup_survives_victim_death_and_aborts_stale_tugs() {
         crate::ui::CursorKind::Interact
     );
 
-    // Order Stuteley to walk from 150 px away to take the net, then kill the victim mid-walk.
     let b = s.net_to_take(st, v).expect("net bonus");
     assert!(s.order_collect_bonus(st, b));
     run(&mut s, &mut t, 5, &[st, v], &mut seen);
@@ -1585,8 +1485,6 @@ fn net_pickup_survives_victim_death_and_aborts_stale_tugs() {
     assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 6, "Stuteley lost his net pickup");
     assert!(s.actions.items.nets.is_empty());
 
-    // Second net on `mate`: a third soldier starts tugging, Stuteley takes the net mid-tug ->
-    // comrade aborts remaining tugs promptly.
     let v2 = mate;
     let helper = soldier(&s, 2);
     place_near(&mut s, st, v2, 150.0);
@@ -1598,7 +1496,6 @@ fn net_pickup_survives_victim_death_and_aborts_stale_tugs() {
     assert!(s.npc_take_net_off(helper, v2));
     run(&mut s, &mut t, 3, &[st, v2], &mut seen);
     assert!(s.npc_busy(helper));
-    // Stuteley pulls the net away; during the 8-tick slide, v2 gets knocked out.
     let k_helper = s.ai.npc_of(helper).unwrap();
     s.ai.npcs[k_helper].known.push(v2);
     s.free_net(net2, st);
@@ -1613,8 +1510,6 @@ fn net_pickup_survives_victim_death_and_aborts_stale_tugs() {
     );
 }
 
-/// Round 49 review of commit 443d870: bonus pickup cancellation, carrying refusal, stale pickup
-/// after crouching stand-up, and save/load mid-`PICK_UP` animation.
 #[test]
 fn pickup_cancelled_carrying_stale_and_save_load() {
     let Some(gd) = test_game_data() else { return };
@@ -1638,13 +1533,11 @@ fn pickup_cancelled_carrying_stale_and_save_load() {
         .unwrap()
         .index;
 
-    // 1) Hero carrying a body cannot collect a bonus (`can_collect_bonus` refuses).
     let v = soldier(&s, 0);
     s.actions.heroes.get_mut(&tuck).unwrap().carrying = Some(v);
     assert!(!s.can_collect_bonus(tuck, b));
     s.actions.heroes.get_mut(&tuck).unwrap().carrying = None;
 
-    // 2) Walk-to-bonus cancelled by `order_move` clears `bonuses.pending`.
     let ap = s.feet_of(ale);
     let move_tuck = |s: &mut Scene, goal: (f32, f32)| {
         let (area, pos) = s.nav.as_ref().unwrap().resolve(goal, None, 64).unwrap();
@@ -1668,7 +1561,6 @@ fn pickup_cancelled_carrying_stale_and_save_load() {
     );
     assert_eq!(s.world.bonuses.pending, None, "order_move left bonuses.pending set");
 
-    // 3) Save/load in the middle of `PICK_UP` animation finishes collecting on reload.
     move_tuck(&mut s, (ap.0 + 10.0, ap.1));
     assert!(s.order_collect_bonus(tuck, b));
     run(&mut s, &mut t, 3, &[tuck], &mut seen);
@@ -1693,8 +1585,6 @@ fn pickup_cancelled_carrying_stale_and_save_load() {
     assert_eq!(s2.actions.heroes[&tuck].item_count(ITEM_ALE), 6, "reloaded PICK_UP did not collect");
     assert!(s2.sprites[ale].hidden);
 
-    // 4) Crouched hero standing up to take a net whose net disappears during STAND_UP cancels
-    // instead of playing PICK_UP on empty air.
     let _ = (john, ap);
     s.order_at(st, Order::ThrowNet, s.feet_of(st)).unwrap();
     run_item(&mut s, &mut t, st, &[st], &mut seen);
@@ -1711,7 +1601,6 @@ fn pickup_cancelled_carrying_stale_and_save_load() {
     run(&mut s, &mut t, 40, &[st], &mut seen);
     assert!(s.crouched(st));
     assert!(s.order_collect_bonus(st, nb));
-    // During STAND_UP, remove the net bonus before PICK_UP starts.
     s.world.bonuses.remove_coin_drop(net);
     seen[0].clear();
     run(&mut s, &mut t, 40, &[st], &mut seen);

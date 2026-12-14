@@ -1,134 +1,65 @@
-//! "Protect with the shield" (Will Scarlet item 7, MerryManA item 6; `notes/actions.md` §7).
-//!
-//! Decoded from Game.exe [bin]:
-//! * The map click handler for items 6 / 7 (`FUN_004e0fb0`) queues element `0x6a` on the hero with
-//!   the clicked point (param `0x1a`) and a protected character (param `0x1c`, `+0x4d94`, picked by
-//!   `FUN_004c7e10(…, 0xc, …)` = a player character). With a protégé it first queues the escort
-//!   element `0x15` (`FUN_00588530(1, 0x15, pc, 10, protégé, 50.0, 0)`).
-//! * PC accept 0x494920 case `0x6a`: stores the point at `+0x5d4` (facing point), links the protégé
-//!   (`FUN_004a0cc0`: bearer `+0x5e0` = protégé, protégé `+0x5e4` = bearer), then — unless the
-//!   posture `+0x144` is already 0xc / 0xe — queues order 0xaa = 170 (raise). Already shielded with
-//!   a protégé: escort element 0x15 (mode 6; distance 50 without a point, flag 0x20000 with one).
-//! * Human accept `FUN_00472070`: element 0x6a → order 170 unless posture 0xc; 0xb0 → order 171 and
-//!   posture 0xc; 0x6b → order 173 (lower); 0x6c → order 172 (a projectile hit the shield).
-//! * PC dispatcher 0x496510: case 170 (0x499ac5) turns toward the facing point
-//!   (`dir_from_vector` with the 0.5736 squash, `FUN_0049b3f0`) and plays 170; case 173 (0x499c8d)
-//!   plays 173, then unlinks the protégé and clears the point (`FUN_004a0cc0(0)`) and goes back to
-//!   posture 0; case 305 (0x499cc3) is the move while shielded: posture 0xe while walking, 0xc when
-//!   arrived. Its anim comes from `FUN_0049f6c0`: the bearer keeps facing the point (or, without
-//!   one, away from the protégé: `self − protégé`), and the angle `atan2(M × F, M · F)` between
-//!   the walk `M` and that facing `F` picks 174 (< 45° or ≥ 315°), 176 (< 135°, a walk to his
-//!   left on screen), 175 (< 225°) or 177 (to his right) [bin].
-//! * Speed while escorting (`FUN_0046dae0` at `0x46de1d`, posture 0xe): ×1.0 under 25 px, ×1.5
-//!   under 100 px, else ×2.0 of the distance to the protégé (`+0x150`), stored in the mover's
-//!   `+0x98` [bin].
-//! * Blocking (`FUN_004b82e0`, each projectile flight step): unless the projectile is already spent
-//!   (vfunc +0x8c; arrows `+0x161`), `FUN_004b8890` walks every human in posture 0xc / 0xd / 0xe and
-//!   tests the flight segment against its shape (`+0x294`, `FUN_004f0230`) and the facing
-//!   (`dot(facing, velocity) < 0`: the projectile comes at the front half). On a block the
-//!   projectile's vfunc +0x84 runs (arrow `FUN_004a6a70`: it sticks, `FUN_004a6b80(bearer, 1)`;
-//!   apples, stones, purses, nets and nests: no-op), the impact sound plays (`FUN_004b8860`), and
-//!   the bearer gets element 0x6c (order 172) unless 172 is already current. Melee never posts
-//!   0x6c: the shield does not stop sword blows or punches.
-//! * Anyone standing behind the bearer is covered the same way: the test is on the flight path,
-//!   not on the target. A PC's projectile also never hits a shielding PC (`FUN_004b7b30`).
-//! * How it ends: the action button again while shielded posts element 0x6b (`0x4de976`), and any
-//!   other order lowers the shield first (`0x4128cd`: posture 0xc..0xe → element 0x6b queued
-//!   before the order).
-//!
-//! * Taking cover (element 0x6d → order **319**, PC accept `0x4959d2`, dispatcher case 0x40
-//!   `0x499e57`) [bin]: accepted only when the bearer (element source) is in posture 0xc / 0xd / 0xe
-//!   and covers nobody yet (`+0x5e0 == 0`), else refused (vfunc `+0xc(6, 1)`). Unless the PC's
-//!   `+0x3c` is 0xa, order 0xd (crouch down) is queued first **[inf: `+0x3c` read as the posture]**.
-//!   On its first tick 319 links the PC as the bearer's protégé (`FUN_004a0cc0`); then, when he is
-//!   more than **25 px** from the bearer and the bearer is reachable (`FUN_004f9260`), it queues a
-//!   walk to him (element 0x15, mode 0x10, distance 0, flag 0x400) and element 0x6d again. No escort
-//!   is posted to the bearer: he keeps his stance (his facing without a point turns away from the
-//!   protégé, `FUN_0049f6c0`). [`Scene::order_take_cover`].
-//! * Soldier shields: the block test covers every human in posture 0xc / 0xd / 0xe, soldiers
-//!   included (anims 170–173: Soldier A00–A05, Blip00, Trainer, MerryManBow / MerryManStaff). Their
-//!   AI raises the shield from the attack substates 0xb7 PROTECTING-WITH-SHIELD / 0xb8
-//!   ADVANCING-WITH-SHIELD / 0xbb PHALANX (`FUN_00424d50` case 0xb3 `0x42b5ea`: element 0x6a facing
-//!   the target's position `+0x1a`, timer 20; `0x42e750`: element 0xb0 hold, posture 0xc, then
-//!   substate 0xb7), with archers in 0xb9 RUNNING-BEHIND-SHIELD-BEARER (`0x431469`). The engine
-//!   models the bearer side ([`Scene::npc_raise_shield`], [`Scene::npc_lower_shield`], the block
-//!   test, order 319 for NPCs); the AI substates that decide when live in `crate::ai::phalanx`.
-//!
-//! Engine model: the state lives in [`Shields`] (saved with the action state). The bearer faces the
-//! clicked point, or away from the clicked teammate whom he then escorts; clicking the bearer
-//! himself lowers the shield. The block check runs on every flight step of every projectile
-//! ([`Scene::shield_flight_step`]): an arrow sticks in the shield, other missiles fly on (vfunc
-//! `+0x84` is a no-op for them) but still make the bearer play 172. The shape `+0x294` is a thin
-//! wall in front of the bearer ([`Scene::shield_wall`]) [bin]; its height band is not modelled (the
-//! engine's flight test is 2D) **[eng]**.
+//! Shield protection for Will Scarlet (item 7) and MerryManA (6). See notes/actions.md §7.
+//! Shield state is saved per bearer [eng].
+//! Order and escort — [bin] FUN_004e0fb0 FUN_004c7e10 FUN_00588530 0x494920 FUN_004a0cc0 0x20000
+//!   FUN_00472070 0x496510 0x499ac5 FUN_0049b3f0 0x499c8d 0x499cc3 FUN_0049f6c0 FUN_0046dae0 0x46de1d
+//! Interception — FUN_004b82e0 FUN_004b8890 FUN_004f0230 FUN_004a6a70 FUN_004a6b80 FUN_004b8860 FUN_004b7b30
+//! Lowering — 0x4de976 0x4128cd
+//! Cover — 0x4959d2 0x499e57 [inf: `+0x3c` read as the posture] FUN_004f9260
+//! Soldier shields — FUN_00424d50 0x42b5ea 0x42e750 0x431469
 
 use super::*;
 use crate::orders::Mover;
 use std::collections::BTreeMap;
 
-/// Outcome of one flight step against the raised shields ([`Scene::shield_flight_step`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlightBlock {
     None,
-    /// An arrow stuck in a shield.
     Stuck,
-    /// A thrown missile struck a shield and flies on.
     Deflected,
 }
 
-/// MerryManA's shield item (`FUN_004e0fb0` handles HUD modes 6 and 7) [bin + data].
+/// FUN_004e0fb0 [bin + data]
 pub const ITEM_SHIELD_A: u32 = 6;
-/// Will Scarlet's shield item [bin + data].
+/// [bin + data]
 pub const ITEM_SHIELD: u32 = 7;
-/// Raise the shield: order 0xaa (element 0x6a), 4 frames [bin + data].
+/// [bin + data]
 pub const SHIELD_RAISE: u16 = 170;
-/// Shield held (order 0xab, element 0xb0; one frame) [bin + data].
+/// [bin + data]
 pub const SHIELD_HOLD: u16 = 171;
-/// A projectile struck the shield (order 0xac, element 0x6c; sfx 203) [bin + data].
+/// [bin + data]
 pub const SHIELD_BLOCK: u16 = 172;
-/// Lower the shield (order 0xad, element 0x6b) [bin + data].
+/// [bin + data]
 pub const SHIELD_LOWER: u16 = 173;
-/// Shield walk forward / backward / left / right (`FUN_0049f6c0` returns 0xae, 0xaf, 0xb0, 0xb1)
-/// [bin]: 176 walks to the bearer's left, 177 to his right ([`walk_anim`]).
+/// FUN_0049f6c0 [bin]
 pub const SHIELD_WALK_FWD: u16 = 174;
 pub const SHIELD_WALK_BACK: u16 = 175;
 pub const SHIELD_WALK_SIDE: u16 = 176;
 pub const SHIELD_WALK_SIDE2: u16 = 177;
-/// Escort distance to the protégé (`FUN_00588530(…, 50.0f, 0)`) [bin].
+/// FUN_00588530 [bin]
 pub const ESCORT_DIST: f32 = 50.0;
-/// With a facing point the bearer stands between the protégé and the point (flag 0x20000, distance
-/// 0 in Game.exe); this offset from the protégé is **[inf]**.
+/// 0x20000 [inf]
 pub const COVER_DIST: f32 = 30.0;
-/// The bearer's blocking shape `+0x294` is an oriented box built by `FUN_005a4680(origin, dir, size)`
-/// [bin]: centred [`SHIELD_WALL_AHEAD`] in front of `origin` along the facing, `size.x` wide across
-/// it, `size.y` = [`SHIELD_WALL_DEPTH`] deep along it, `size.z` high. PCs (`0x49fcd0`): origin
-/// = feet + [`SHIELD_ORIGIN_PC`] × facing; Will's shield (item 7, `FUN_0049d4f0(7)`) 40 × 5 × 50 from
-/// z + 10, otherwise (MerryManA, item 6) 30 × 5 × 40 from z + 20. Soldiers (`0x4a5a50`): origin = feet
-/// + [`SHIELD_ORIGIN_NPC`] × facing, width / height = fighting-profile u16 `+0x1a` / `+0x18`
-/// ([`SwordProfile::extra`] `[3]` / `[2]`), from z + 10 (height ≥ 40) or z + 50 − height.
+/// PCs (`0x49fcd0`): origin = feet + [`SHIELD_ORIGIN_PC`] × facing; Will's shield (item 7, `FUN_0049d4f0(7)`)
+/// 40 × 5 × 50 from z + 10, otherwise (MerryManA, item 6) 30 × 5 × 40 from z + 20.
+/// FUN_005a4680 [bin] 0x4a5a50
 pub const SHIELD_WALL_AHEAD: f32 = 20.0;
 pub const SHIELD_WALL_DEPTH: f32 = 5.0;
 pub const SHIELD_ORIGIN_PC: f32 = 10.0;
 pub const SHIELD_ORIGIN_NPC: f32 = 20.0;
-/// PC shield widths (`0x49fcd0`): Will (item 7) and MerryManA (item 6) [bin].
+/// 0x49fcd0 [bin]
 pub const SHIELD_WIDTH_WILL: f32 = 40.0;
 pub const SHIELD_WIDTH_A: f32 = 30.0;
-/// One raised shield.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShieldState {
-    /// Facing when there is neither a point nor a protégé.
     pub dir: u8,
     /// Point faced (`+0x5d4`).
     pub point: Option<(f32, f32)>,
     /// Character covered (`+0x5e0`).
     pub protege: Option<usize>,
-    /// End of a block reaction (172) being played (for a soldier also the end of the raise 170).
     pub block_until: u64,
-    /// The protégé came by himself (order 319): the bearer does not escort him.
     pub cover: bool,
 }
 
-/// Raised shields by bearer sprite.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Shields {
     pub raised: BTreeMap<usize, ShieldState>,
@@ -165,12 +96,7 @@ impl Shields {
     }
 }
 
-/// Shield-walk anim for walking along screen vector `walk` while facing along `face`
-/// (`FUN_0049f6c0(target)`) [bin]: `M = target − feet`, `F` = facing point − position (or self −
-/// protégé), `a = FUN_005fca90(M, F, 1.0)` = `atan2(M × F, M · F)` with `M × F = M.x·F.y − M.y·F.x`
-/// (no ground squash: the scale argument is 1.0), taken into [0, 2π): `< π/4` or `≥ 7π/4` → 174,
-/// `< 3π/4` → 176, `< 5π/4` → 175, else 177. On screen (y down) 176 is a walk to the bearer's left
-/// (anticlockwise of his facing), 177 to his right.
+/// FUN_0049f6c0 [bin] FUN_005fca90
 pub fn walk_anim(face: (f32, f32), walk: (f32, f32)) -> u16 {
     use std::f32::consts::PI;
     let cross = walk.0 * face.1 - walk.1 * face.0;
@@ -194,8 +120,7 @@ pub fn walk_anim(face: (f32, f32), walk: (f32, f32)) -> u16 {
     }
 }
 
-/// Speed factor of an escorting shield bearer (posture 0xe) `dist` px from his protégé
-/// (`FUN_0046dae0`, the follow element: `|protégé − self|`, written to the mover's `+0x98`) [bin].
+/// FUN_0046dae0 [bin]
 pub fn walk_speed(dist: f32) -> f32 {
     if dist < 25.0 {
         1.0
@@ -255,23 +180,20 @@ pub fn step_mover(m: &mut Mover, obj: &crate::formats::rhs::RhsObject, table: &A
 }
 
 impl Scene {
-    /// Hero `h` holds his shield up (posture 0xc / 0xe).
     pub fn shield_raised(&self, h: usize) -> bool {
         self.actions.shields.raised.contains_key(&h)
     }
 
-    /// Protégé of shield bearer `h`.
     pub fn shield_protege(&self, h: usize) -> Option<usize> {
         self.actions.shields.raised.get(&h).and_then(|s| s.protege)
     }
 
-    /// Facing a raised shield is held at (`FUN_0049f6c0`).
+    /// FUN_0049f6c0
     pub fn shield_dir(&self, h: usize) -> Option<u8> {
         self.shield_facing(h).map(|(d, _)| d)
     }
 
-    /// Facing dir and screen vector of a raised shield (`FUN_0049f6c0`): toward the point, else away
-    /// from the protégé (`self − protégé`), else the kept dir.
+    /// FUN_0049f6c0
     fn shield_facing(&self, h: usize) -> Option<(u8, (f32, f32))> {
         let s = self.actions.shields.raised.get(&h)?;
         let me = self.feet_of(h);
@@ -292,9 +214,7 @@ impl Scene {
         Some((s.dir, crate::anim::dir_vector(s.dir)))
     }
 
-    /// Shield walks of the bearers walking this tick (for the mover step in `Scene::step`). The
-    /// speed factor applies to a bearer escorting a protégé (`FUN_0046dae0`, [`walk_speed`] of the
-    /// distance between them); a plain move with the shield up keeps ×1 **[inf: `+0x98` default]**.
+    /// FUN_0046dae0 [inf: `+0x98` default]
     pub fn shield_walkers(&self) -> HashMap<usize, ShieldWalk> {
         self.actions
             .shields
@@ -312,7 +232,6 @@ impl Scene {
             .collect()
     }
 
-    /// Whether hero `h` could raise (or lower) the shield.
     pub(super) fn can_shield(&self, h: usize) -> Result<(), &'static str> {
         let hero = self.standing_hero(h)?;
         if !hero
@@ -331,8 +250,7 @@ impl Scene {
         Ok(())
     }
 
-    /// Armed shield fired at map point `at` (`FUN_004e0fb0`): on the bearer himself it lowers a
-    /// raised shield; on another hero it covers him (escort); elsewhere the shield faces `at`.
+    /// FUN_004e0fb0
     pub(super) fn order_shield_at(&mut self, h: usize, at: (f32, f32)) -> Result<(), &'static str> {
         self.can_shield(h)?;
         let tick = self.actions.now;
@@ -368,7 +286,7 @@ impl Scene {
         }
         let dir = sprite_dir(&self.sprites[h]);
         if self.shield_raised(h) {
-            // Element 0x6a on a raised shield: new point / protégé, no raise (0x494920).
+            // 0x494920
             self.cancel_actions(&[h]);
             self.order_stop(&[h]);
             self.unlink_protege(h);
@@ -385,8 +303,7 @@ impl Scene {
             face: None,
             effect: Effect::None,
         });
-        // Case 170 (0x499ac5) turns toward the point before raising; with a protégé the bearer
-        // faces away from him (`FUN_0049f6c0`).
+        // 0x499ac5 FUN_0049f6c0
         let face = point.map(|p| (p, self.feet_of(h))).or_else(|| protege.map(|v| (self.feet_of(h), self.feet_of(v))));
         let face = face
             .filter(|(b, a)| (b.0 - a.0).abs() + (b.1 - a.1).abs() >= 1.0)
@@ -409,7 +326,7 @@ impl Scene {
         Ok(())
     }
 
-    /// Lower hero `h`'s shield (order 173; case 0x499c8d unlinks the protégé).
+    /// 0x499c8d
     pub fn lower_shield(&mut self, h: usize) {
         if self.actions.shields.raised.remove(&h).is_none() {
             return;
@@ -436,8 +353,7 @@ impl Scene {
         }
     }
 
-    /// Any order other than the shield's own lowers a raised shield first (`0x4128cd` queues
-    /// element 0x6b ahead of it) [bin].
+    /// 0x4128cd [bin]
     pub(super) fn shield_before_steps(&mut self, h: usize, steps: &mut VecDeque<Step>) {
         if self.actions.shields.raised.remove(&h).is_none() {
             return;
@@ -451,13 +367,11 @@ impl Scene {
         }
     }
 
-    /// Idle anim of a hero with his shield up (posture 0xc → 171).
     pub(super) fn shield_idle(&self, h: usize) -> Option<u16> {
         (self.shield_raised(h) && AnimTable::new(self.sprites[h].object()).has(SHIELD_HOLD)).then_some(SHIELD_HOLD)
     }
 
-    /// First shield bearer, other than `shooter`, whose front a projectile flying `from` → `to`
-    /// strikes (`FUN_004b8890`).
+    /// FUN_004b8890
     pub fn shield_block(&self, from: (f32, f32), to: (f32, f32), shooter: usize) -> Option<usize> {
         let v = (to.0 - from.0, (to.1 - from.1) * Y_STRETCH);
         let mut best: Option<(f32, usize)> = None;
@@ -471,7 +385,6 @@ impl Scene {
                 continue;
             }
             let Some((c, half_w)) = self.shield_wall(b, f) else { continue };
-            // Segment vs. oriented box in ground space (axes: facing `f`, across `(-f.1, f.0)`).
             let rel = ((from.0 - c.0), (from.1 - c.1) * Y_STRETCH);
             let (a0, a1) = (rel.0 * f.0 + rel.1 * f.1, v.0 * f.0 + v.1 * f.1);
             let (b0, b1) = (-rel.0 * f.1 + rel.1 * f.0, -v.0 * f.1 + v.1 * f.0);
@@ -495,15 +408,14 @@ impl Scene {
         best.map(|(_, b)| b)
     }
 
-    /// Ground-space centre and half width of bearer `b`'s shield wall facing `f` (unit ground
-    /// vector) — see [`SHIELD_WALL_AHEAD`] [bin]. `None` for a zero-width shield.
+    /// [bin]
     pub fn shield_wall(&self, b: usize, f: (f32, f32)) -> Option<((f32, f32), f32)> {
         let (origin, width) = match self.actions.heroes.get(&b) {
             Some(h) => {
                 let will = h.stats.as_ref().is_some_and(|s| s.has_item(ITEM_SHIELD));
                 (SHIELD_ORIGIN_PC, if will { SHIELD_WIDTH_WILL } else { SHIELD_WIDTH_A })
             }
-            // No fighting profile (synthetic test actors): Will's width **[eng]**.
+            // [eng]
             None => (SHIELD_ORIGIN_NPC, self.sword_of(b).map_or(SHIELD_WIDTH_WILL, |p| p.extra[3] as f32)),
         };
         if width <= 0.0 {
@@ -538,7 +450,6 @@ impl Scene {
     pub(super) fn step_shields(&mut self, tick: u64) {
         let bearers: Vec<usize> = self.actions.shields.raised.keys().copied().collect();
         for b in bearers {
-            // A bearer in a leg-up (stance or rider) has his own poses: the shield is put away.
             let npc = !self.actions.heroes.contains_key(&b);
             let gone = (npc && !self.actions.npcs.contains_key(&b))
                 || self.is_down(b)
@@ -590,13 +501,11 @@ impl Scene {
         }
     }
 
-    /// Flight step of projectile `i` at `tick` (`FUN_004b82e0`): the segment flown since the last
-    /// tick meets a raised shield's front (`FUN_004b8890`) [bin]. An arrow sticks in it
-    /// (`FUN_004a6a70` → `FUN_004a6b80(bearer, 1)`) → [`FlightBlock::Stuck`]; other missiles fly on
-    /// (their vfunc `+0x84` is a no-op) → [`FlightBlock::Deflected`]: `FUN_004b82e0` returns
-    /// before the hit tests of that step, the next step may hit the bearer [bin]. Either way the impact sound plays
-    /// (`FUN_004b8860`) and the bearer gets element 0x6c (172) unless 172 is current. A spent arrow
-    /// (vfunc `+0x8c`, `+0x161`) is never tested.
+    /// Flight step of projectile `i` at `tick` (`FUN_004b82e0`): the segment flown since the last tick meets a
+    /// raised shield's front (`FUN_004b8890`) [bin]. Either way the impact sound plays (`FUN_004b8860`) and the
+    /// bearer gets element 0x6c (172) unless 172 is current. A spent arrow (vfunc `+0x8c`, `+0x161`) is never
+    /// tested.
+    /// FUN_004a6a70 FUN_004a6b80
     pub(super) fn shield_flight_step(&mut self, i: usize, tick: u64) -> FlightBlock {
         let p = self.actions.projectiles[i];
         if p.landed.is_some() || self.actions.shields.raised.is_empty() {
@@ -604,7 +513,7 @@ impl Scene {
         }
         let prev = Self::arrow_at(&p, tick.saturating_sub(1).max(p.start));
         let cur = Self::arrow_at(&p, tick.max(p.start));
-        // Shields are tested in feet coordinates: a flight is brought to the level it ends on [eng].
+        // [eng]
         let lift = match p.flight {
             Some(_) if self.actions.npcs.contains_key(&p.target) || self.actions.heroes.contains_key(&p.target) => self.foot3(p.target).2,
             Some(_) => p.to.2,
@@ -633,8 +542,7 @@ impl Scene {
         FlightBlock::Stuck
     }
 
-    /// Soldier `n` raises his shield facing `point` (element 0x6a → human accept `FUN_00472070` →
-    /// order 170, then 171 / posture 0xc) [bin]. Called by the AI shield substates (`crate::ai::phalanx`).
+    /// FUN_00472070 [bin]
     pub fn npc_raise_shield(&mut self, n: usize, point: (f32, f32)) -> Result<(), &'static str> {
         if !self.actions.npcs.contains_key(&n) || self.is_down(n) {
             return Err("not a standing soldier");
@@ -658,7 +566,7 @@ impl Scene {
         Ok(())
     }
 
-    /// Soldier `n` lowers his shield (element 0x6b → order 173) [bin].
+    /// [bin]
     pub fn npc_lower_shield(&mut self, n: usize) {
         if self.actions.npcs.contains_key(&n) && self.actions.shields.raised.remove(&n).is_some() && !self.is_down(n) {
             let dir = sprite_dir(&self.sprites[n]);
@@ -666,8 +574,6 @@ impl Scene {
         }
     }
 
-    /// Keep bearer `b` by protégé `p`: between him and the facing point, else within
-    /// [`ESCORT_DIST`] on the side he stands.
     fn escort(&mut self, b: usize, p: usize, point: Option<(f32, f32)>, moving: bool, tick: u64) {
         let (me, pp) = (self.feet_of(b), self.feet_of(p));
         let unit = |a: (f32, f32), z: (f32, f32)| {
@@ -708,7 +614,6 @@ mod tests {
         Some(s)
     }
 
-    /// An enemy soldier that can shoot (anims 85 / 93 / 86), standing on a walk area.
     fn archer(s: &Scene) -> Option<usize> {
         let mut v: Vec<usize> = s
             .actions
@@ -753,7 +658,6 @@ mod tests {
         assert!(seen[0].contains(&SHIELD_RAISE), "anims {:?}", seen[0]);
         assert_eq!(s.sprites[w].anim, SHIELD_HOLD, "anims {:?}", seen[0]);
         assert_eq!(sprite_dir(&s.sprites[w]), feet_dir(&s, w, point), "faces the clicked point");
-        // Clicking the bearer lowers it (element 0x6b → 173).
         s.order_action(w, Order::Shield, w).unwrap();
         run(&mut s, &mut t, 40, &[w], &mut seen);
         assert!(!s.shield_raised(w));
@@ -778,8 +682,6 @@ mod tests {
         assert!(lower < crouch, "anims {:?}", seen[0]);
     }
 
-    /// An arrow at the front of the shield sticks in it (172 played, no damage); from behind it
-    /// hits; a teammate behind the bearer is covered.
     #[test]
     fn shield_blocks_arrows_from_the_front_only() {
         let Some(mut s) = scene() else { return };
@@ -798,7 +700,6 @@ mod tests {
         assert!(seen[0].contains(&SHIELD_BLOCK), "will anims {:?}", seen[0]);
         assert!(s.shield_raised(w));
 
-        // Robin right behind Will (on the far side from the archer) is covered too.
         place_near(&mut s, r, a, 190.0);
         let rh = s.actions.heroes[&r].health;
         run(&mut s, &mut t, 30, &[w, a], &mut seen);
@@ -806,7 +707,6 @@ mod tests {
         run(&mut s, &mut t, 150, &[w, a], &mut seen);
         assert_eq!(s.actions.heroes[&r].health, rh, "covered behind the shield");
 
-        // Facing away, the arrow hits.
         let p = s.feet_of(w);
         s.order_shield(w, Some((p.0 + 200.0, p.1)), None).unwrap();
         run(&mut s, &mut t, 30, &[w, a], &mut seen);
@@ -821,10 +721,8 @@ mod tests {
         let w = hero(&s, "WillScarlet");
         let p = s.feet_of(w);
         s.order_shield(w, Some((p.0 + 100.0, p.1)), None).unwrap();
-        // From the right (the front) through Will: blocked; passing 40 px away: not.
         assert_eq!(s.shield_block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), usize::MAX), Some(w));
         assert_eq!(s.shield_block((p.0 + 200.0, p.1 + 40.0), (p.0 - 50.0, p.1 + 40.0), usize::MAX), None);
-        // From the left (behind): not blocked.
         assert_eq!(s.shield_block((p.0 - 200.0, p.1), (p.0 + 50.0, p.1), usize::MAX), None);
         // The bearer's own projectiles are never stopped.
         assert_eq!(s.shield_block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), w), None);
@@ -840,7 +738,6 @@ mod tests {
         let (mut t, mut seen) = (1, vec![vec![]]);
         run(&mut s, &mut t, 30, &[w], &mut seen);
         let face = sprite_dir(&s.sprites[w]);
-        // Walk away from the point: backward shield walk (175), still facing the point.
         let n = s.order_move(&[w], (p.0 - 80.0, p.1), false);
         assert!(n > 0, "Will can walk there");
         let mut walked = false;
@@ -863,8 +760,7 @@ mod tests {
         assert_eq!(s.sprites[w].anim, SHIELD_HOLD);
     }
 
-    /// `FUN_0049f6c0`: the quadrant of `atan2(M × F, M · F)` (y down on screen). Facing east, a walk
-    /// north (to his left) is 176 and a walk south (to his right) is 177.
+    /// FUN_0049f6c0
     #[test]
     fn shield_walk_side_follows_the_decoded_angle() {
         let east = (1.0, 0.0);
@@ -872,12 +768,10 @@ mod tests {
         assert_eq!(walk_anim(east, (-5.0, 0.0)), SHIELD_WALK_BACK);
         assert_eq!(walk_anim(east, (0.0, -5.0)), SHIELD_WALK_SIDE);
         assert_eq!(walk_anim(east, (0.0, 5.0)), SHIELD_WALK_SIDE2);
-        // Boundaries: exactly 45° is already 176; exactly 315° is 174 again.
         assert_eq!(walk_anim(east, (1.0, -1.0)), SHIELD_WALK_SIDE);
         assert_eq!(walk_anim(east, (1.0, 1.0)), SHIELD_WALK_FWD);
-        // No ground squash: (2, -1) is 26.6° off the facing, forward.
         assert_eq!(walk_anim(east, (2.0, -1.0)), SHIELD_WALK_FWD);
-        // Speed by the distance to the protégé (`FUN_0046dae0`).
+        // FUN_0046dae0
         assert_eq!(walk_speed(24.9), 1.0);
         assert_eq!(walk_speed(25.0), 1.5);
         assert_eq!(walk_speed(99.9), 1.5);
@@ -912,7 +806,6 @@ mod tests {
         let mut back = Shields::default();
         back.restore(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
         assert_eq!(back, s.actions.shields);
-        // Robin walks off: Will follows him (element 0x15, 50 px).
         let rp = s.feet_of(r);
         let (mut t, mut seen) = (1, vec![vec![]]);
         run(&mut s, &mut t, 30, &[w], &mut seen);
@@ -924,7 +817,6 @@ mod tests {
         assert!(s.shield_raised(w));
     }
 
-    /// A projectile flying from `from` to `to` over `ticks` ticks, shot by `shooter` at no one.
     fn fly(s: &mut Scene, kind: Missile, shooter: usize, from: (f32, f32), to: (f32, f32), ticks: u64) {
         let p = Projectile {
             kind,
@@ -944,8 +836,7 @@ mod tests {
         s.actions.projectiles.push(p);
     }
 
-    /// `FUN_004b82e0` tests every flight step: the arrow sticks in the shield when it reaches it,
-    /// half way through its flight, not when it lands.
+    /// FUN_004b82e0
     #[test]
     fn arrow_sticks_in_the_shield_mid_flight() {
         let Some(mut s) = scene() else { return };
@@ -975,7 +866,6 @@ mod tests {
         assert!(ev.iter().any(|e| matches!(e, ActionEvent::ArrowLanded { hit: None, .. })));
     }
 
-    /// Other missiles fly on (vfunc `+0x84` is a no-op) but the bearer still plays 172.
     #[test]
     fn thrown_missiles_fly_past_the_shield() {
         let Some(mut s) = scene() else { return };
@@ -991,8 +881,6 @@ mod tests {
         assert!(s.actions.projectiles.iter().any(|q| q.kind == Missile::Apple), "still flying");
     }
 
-    /// The block test covers every human in posture 0xc / 0xd / 0xe: a soldier's raised shield
-    /// stops a hero's arrow too.
     #[test]
     fn soldier_shield_blocks_arrows() {
         let Some(mut s) = scene() else { return };

@@ -1,29 +1,5 @@
-//! Layer transitions: doors, stairs, ladders, climbing walls and PPPP jumps (see `notes/movement.md` §5).
-//!
-//! Confirmed from Game.exe **[bin]**:
-//! * Crossing a FARM door or ` AZ ` stop is order 0x13 of `FUN_00467a50`. It switches on the door type
-//!   (`door+0x88`): 0/3/7/8 plain doors (walk to the doorway, action 0x127 = change area, walk out),
-//!   1/2 building doors (`FUN_00469300`: doorway `+0x94`, action 0x132, 0x127, then the inside point
-//!   `+0x20` going in, type 2 playing action 0x26 there, or the outside point `+0x18` coming out;
-//!   the engine walks the legs and skips 0x132 / 0x26), 4/6 the top stop and
-//!   5 the bottom stop of a lift. Lifts dispatch on the lift area's type `+0xf0`: 1 stairs
-//!   `FUN_0046a900`, 2 ladder `FUN_00469770`, 3 climbing wall `FUN_0046a000`. Which way is decided by
-//!   comparing the actor's area with the door's side area (`door+0x10`).
-//! * Stairs: the move anim becomes 7 (walk) / 0x126 (run) on the stair side (`FUN_0046a900`).
-//! * Ladder (and wall, anim id in brackets): bottom stop from the ground: walk to the doorway, 34 (19)
-//!   mount, 0x127, 35 (20) climb up into the shaft. Bottom stop from the shaft: 38 (21) climb down to the
-//!   doorway, 39 (23) step off, 0x127, walk out. Top stop from the top: walk to the doorway, 0x32 turn and
-//!   0xd crouch (PCs), 37 (24) mount, 0x127, 38 (21) climb down. Top stop from the shaft: 35 (20) climb
-//!   up to the doorway, 36 (22) get off, 0x12 stand up, 0x127, walk out. Climb anims play in mode 2
-//!   (one frame per tick), moving abs(extra) per frame.
-//! * Jumps (`FUN_0049dbc0`, PC only): take-off point projected on the jump line, heights interpolated.
-//!   `kind` 0 and |Δh| ≥ 60 (100 from Little John's hands, posture 0x10): up = 25 take-off, 26 flight to 60 below the landing
-//!   point at 15 px/tick, 27 pull up; down = 28 hang, 29 drop at 20 px/tick, 30 land. Otherwise a hop:
-//!   31, 32 along an arc at 8 px/tick, 33. Flights move a constant 3-D velocity for
-//!   `round(L / speed − 1)` ticks (PC case 3 at 0x496914), world point = (x, y + h, h).
-//!
-//! **[inf]** The hop arc height, hiding a hero inside a building, and skipping the turn/crouch before a
-//! top mount are viewer choices.
+//! Layer transitions via doors, stairs, ladders, walls and PPPP jumps. See notes/movement.md §5.
+//! Game.exe [bin] FUN_00467a50 FUN_00469300 FUN_0046a900 FUN_00469770 FUN_0046a000 FUN_0049dbc0 0x496914 [inf]
 
 use crate::anim::{AnimTable, dir_from_vector};
 use crate::formats::rhs::RhsObject;
@@ -31,35 +7,27 @@ use crate::nav::{LinkKind, NavMesh, Vec2};
 use crate::orders::Mover;
 use std::collections::VecDeque;
 
-/// Anim ids of the layer transitions.
 pub mod anims {
     pub const STAIRS_WALK: u16 = 7;
-    /// Ladder: mount at the bottom, climb up, get off at the top, mount at the top, climb down, step
-    /// off at the bottom (`FUN_00469770`).
+    /// FUN_00469770
     pub const LADDER: [u16; 6] = [34, 35, 36, 37, 38, 39];
-    /// Climbing wall, same order (`FUN_0046a000`).
+    /// FUN_0046a000
     pub const WALL: [u16; 6] = [19, 20, 22, 24, 21, 23];
-    /// Jump up: take-off, flight, pull up.
     pub const JUMP_UP: [u16; 3] = [25, 26, 27];
-    /// Drop down: hang, fall, land.
     pub const DROP: [u16; 3] = [28, 29, 30];
-    /// Hop over a gap: take-off, flight, land.
     pub const HOP: [u16; 3] = [31, 32, 33];
 }
 
-/// Flight speeds of anims 26 / 29 / 32 (`0x6774e4` 15, `0x6774a0` 20, `0x677690` 8).
+/// 0x6774e4 0x6774a0 0x677690
 const SPEED_UP: f32 = 15.0;
 const SPEED_DROP: f32 = 20.0;
 const SPEED_HOP: f32 = 8.0;
 /// Height difference that makes a kind-0 jump a climb/drop instead of a hop (`FUN_0049dbc0`).
 const BIG_STEP: i32 = 60;
-/// Distance below the top doorway where the climb up ends and the get-off anim starts: the element 0x14
-/// / 0x23 "climb up to the doorway" carries a stop distance `+4` of 60.0 for a climbing wall
-/// (`FUN_0046a000`, `0x46a4fa`) and 45.0 for a ladder (`FUN_00469770`, `0x469a49`) **[bin]**.
+/// FUN_0046a000 0x46a4fa FUN_00469770 0x469a49 [bin]
 pub const WALL_TOP_REACH: f32 = 60.0;
 pub const LADDER_TOP_REACH: f32 = 45.0;
 
-/// Top-stop reach of lift `kind` (2 ladder, 3 climbing wall).
 fn top_reach(kind: u8) -> f32 {
     if kind == 3 { WALL_TOP_REACH } else { LADDER_TOP_REACH }
 }
@@ -73,11 +41,9 @@ fn toward(door: Vec2, inner: Vec2, d: f32) -> Vec2 {
     (door.0 + (inner.0 - door.0) / l * d, door.1 + (inner.1 - door.1) / l * d)
 }
 
-/// A lift shaft the character is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shaft {
     pub kind: u8,
-    /// Facing up the shaft (the climber faces the ladder both ways).
     pub up_dir: u8,
 }
 
@@ -85,44 +51,33 @@ pub struct Shaft {
 enum Phase {
     /// Move to `to` with stride steps; `mode2`: one frame per tick; `dir`: fixed facing.
     Walk { anim: u16, to: Vec2, mode2: bool, dir: Option<u8> },
-    /// Play once at `from`; the character is set on `to` when playback reaches the group's key frame
-    /// (`RhsGroup::unk`). The wall get-off 22 / jump pull-up 27 (key 4) start 60 px below the ledge
-    /// and their frames 3 → 4 line up exactly once the feet move onto the ledge; the top mounts 24 / 37
-    /// (key 5) do the reverse **[data + inf: the key-frame move itself is not traced in Game.exe]**.
+    /// [data + inf: the key-frame move itself is not traced in Game.exe]
     Play { anim: u16, dir: u8, from: Vec2, to: Vec2 },
     /// Straight flight over `ticks` (anim held on its last frame), lifted by an arc of `arc` px.
     Fly { anim: u16, dir: u8, from: Vec2, to: Vec2, ticks: u32, arc: f32 },
-    /// Action 0x127: change area / layer; `inside` hides or shows the character.
     Switch { area: usize, layer: u16, inside: Option<bool> },
 }
 
-/// A transition in progress.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transit {
     pub link: usize,
     pub kind: LinkKind,
-    /// Index of the path point after the link.
     end_idx: usize,
-    /// That point itself: a new order during the crossing replaces the path, so the index alone can go stale.
+    /// Keep the point because a new order can replace the path mid-crossing.
     end: crate::nav::PathPoint,
     phases: VecDeque<Phase>,
     started: bool,
     elapsed: u32,
-    /// Hang point of a key-frame `Play` that just ended, kept for the tick its last frame is still
-    /// shown (see [`ClimbState::occlusion_feet`]); not saved (a one-tick visual detail).
     hang: Option<Vec2>,
 }
 
 impl Transit {
-    /// Path index of the point on the far side of the link.
     pub fn end_idx(&self) -> usize {
         self.end_idx
     }
-    /// The path point on the far side of the link, where the crossing lands.
     pub fn end(&self) -> &crate::nav::PathPoint {
         &self.end
     }
-    /// Short description for overlays and tests.
     pub fn label(&self) -> &'static str {
         match self.kind {
             LinkKind::Door => "door",
@@ -135,47 +90,34 @@ impl Transit {
     }
 }
 
-/// Per-mover transition state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClimbState {
     pub transit: Option<Transit>,
-    /// Path index of a link point just reached (set by `Mover::advance`).
     pub at_link: Option<usize>,
     pub shaft: Option<Shaft>,
     /// Screen pixels the sprite is drawn above its feet (jump arc).
     pub lift: f32,
-    /// Hidden inside a building.
     pub inside: bool,
     /// Visibility change to apply to the sprite this tick.
     pub vis_change: Option<bool>,
-    /// Little John's leg-up ([`crate::actions::legup`]): his stance, or a hero on his hands.
     pub legup: Option<crate::actions::legup::LegUp>,
     /// The next PPPP jump is taken from Little John's hands (posture 0x10): 131 / 132 instead of
     /// 25 / 31, jump-up threshold 100, take-off 40 higher (`FUN_0049dbc0`, 0x496c4a) [bin].
     pub from_hands: bool,
-    /// Lock being picked: a hero with skill 0x1c stands at the locked door `at_link` ([`Pick`]).
     pub pick: Option<Pick>,
     /// Link whose lock was just picked; the scene clears its lock flags the same tick.
     pub unlocked: Option<usize>,
 }
 
-/// Picking a lock, order element 10 (inserted by the path builders `0x582640` / `0x583630` after a
-/// turn toward the far side of the door) **[bin]**.
+/// 0x582640 0x583630 [bin]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pick {
     pub link: usize,
-    /// Ticks of the pick anim played; 0 while still turning to the door.
     pub elapsed: u32,
 }
 
 impl ClimbState {
-    /// Map point to test the FACE masks with (`FUN_005243a0`) while a key-frame step plays: during a
-    /// `Play` whose feet jump between the hang point below a ledge and the doorway (wall get-off 22,
-    /// top mounts 24 / 37, jump pull-up 27), the lower end (the hang point) [inf]. Game.exe applies
-    /// the area / layer change (0x127) only after these anims (`FUN_0046a000`, `FUN_0049dbc0`
-    /// element order) [bin]; from the doorway point both lincoln layers' ledge masks (196 / 206,
-    /// 198) cover 60–83 % of frames 4..8 of 22, from the hang point none [data]. Testing at the
-    /// hang point keeps the climber visible for those ~10 ticks.
+    /// FUN_005243a0 [inf] FUN_0046a000 FUN_0049dbc0 [bin] [data]
     pub fn occlusion_feet(&self) -> Option<Vec2> {
         let t = self.transit.as_ref()?;
         match t.phases.front() {
@@ -330,7 +272,6 @@ fn dir_to(a: Vec2, b: Vec2) -> u8 {
     dir_from_vector(b.0 - a.0, b.1 - a.1)
 }
 
-/// The shaft of lift area `area`: type and the facing up the ladder.
 pub fn shaft_of(nav: &NavMesh, area: usize) -> Option<Shaft> {
     let a = nav.areas.get(area)?;
     if a.lift == 0 {
@@ -349,7 +290,6 @@ pub fn shaft_of(nav: &NavMesh, area: usize) -> Option<Shaft> {
     Some(Shaft { kind: a.lift, up_dir })
 }
 
-/// Bottom stop of a shaft: type 5, or (other types) the shaft side lies above the doorway.
 fn is_bottom(stop: u8, door: Vec2, inner: Vec2) -> bool {
     match stop {
         5 => true,
@@ -358,19 +298,13 @@ fn is_bottom(stop: u8, door: Vec2, inner: Vec2) -> bool {
     }
 }
 
-/// Called once per tick before [`Mover::step`]: starts the transition of a link point the mover just
-/// reached, and keeps track of the shaft it is in.
-///
-/// Returns false when the mover (door `user`) stands at a door locked for him since his path was planned:
-/// order 0x13 (`FUN_00467a50`, calls at `0x4684ca` going in, `0x468475` coming out, `0x46852c` open
-/// doorways) asks the door again (`0x51abe0`) and fails there, for heroes, soldiers and civilians alike
-/// **[bin]**; the caller stops him. A lock picker at a locked door with `+0x8f` starts [`Pick`] instead.
+/// A lock picker at a locked door with `+0x8f` starts [`Pick`] instead.
+/// FUN_00467a50 0x4684ca 0x468475 0x46852c 0x51abe0 [bin]
 pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav::DoorUser) -> bool {
     if m.climb.transit.is_some() {
         return true;
     }
     if let Some(p) = m.climb.pick {
-        // The door may have been unlocked (or its pick forbidden) by a script meanwhile.
         if nav.is_door_lockpickable(p.link) && m.climb.at_link.is_some() {
             return true;
         }
@@ -413,9 +347,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
             ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
         }
         LinkKind::BuildingDoor => {
-            // Going in (`a` → `b`, the building's interior node, `FUN_00469300(.., 1)` sets
-            // `+0x1a4`) hides the character until it leaves by a door (`b` → `a`) **[bin: area
-            // bit 13 hides it from observers, `FUN_00489680`; hiding the sprite inf]**.
+            // FUN_00469300 FUN_00489680
             ph.push(Phase::Walk { anim: mv, to: door, mode2: false, dir: None });
             ph.push(switch(Some(from_a)));
             ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
@@ -441,7 +373,6 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                 }
             };
             let play = |anim: u16, at: Vec2| Phase::Play { anim, dir: up_dir, from: at, to: at };
-            // Where the climb up ends below a top stop (and a top mount lets go), see `top_reach`.
             let below_top = toward(door, inner, top_reach(kind));
             match (from_a, bottom) {
                 (true, true) => {
@@ -463,7 +394,6 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                 (true, false) => {
                     ph.push(Phase::Walk { anim: mv, to: door, mode2: false, dir: None });
                     if has(mount_top) {
-                        // 24 / 37: kneel at the edge, then (key frame) hang `top_reach` below it.
                         ph.push(Phase::Play { anim: mount_top, dir: up_dir, from: door, to: below_top });
                         ph.push(switch(None));
                         if dist(door, p1) > dist(door, below_top) + 0.5 {
@@ -475,8 +405,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                     }
                 }
                 (false, false) if kind == 3 && has(off_top) => {
-                    // Wall: climb to 60 px below the ledge (usually done already by `top_reached`),
-                    // then 22 pulls up and steps onto the doorway at its key frame (`FUN_0046a000`).
+                    // FUN_0046a000
                     let here = m.pos;
                     let start = if dist(here, door) > dist(below_top, door) + 0.5 { below_top } else { here };
                     if start != here {
@@ -487,13 +416,9 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                     ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
                 }
                 (false, false) => {
-                    // Ladder (`FUN_00469770(.., 1, 0)`): element 0x23 climbs toward the doorway `+0x94`
-                    // with stop distance `+4` = 45.0, then element 0x24 (36) is aimed at the doorway
-                    // [bin]. 36's frames are 22's ledge half (frames 4..8, drawn at the doorway) [data],
-                    // so it is drawn at the doorway from its first frame: the climber stops
-                    // `LADDER_TOP_REACH` below (usually done already by `top_reached`) and pulls up onto
-                    // the ledge in one step, like 22 at its key frame. The layer switch is applied with
-                    // it so that the ledge masks do not cover the get-off [inf].
+                    // The layer switch is applied with it so that the ledge masks do not cover the get-off
+                    // [inf].
+                    // FUN_00469770 [bin] [data]
                     let here = m.pos;
                     let start = if dist(here, door) > dist(below_top, door) + 0.5 { below_top } else { here };
                     if start != here {
@@ -513,9 +438,8 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
             let (hf, ht) = if from_a { (link.heights.0, link.heights.1) } else { (link.heights.1, link.heights.0) };
             let dh = ht as i32 - hf as i32;
             let dir = dir_to(p0, p1);
-            // From Little John's hands (posture 0x10, `crate::actions::legup`): the jump-up threshold
-            // is 100, the take-off anim 131 (up) / 132 (hop), and at 131's key frame the rider rises
-            // `HANDS_HEIGHT` (0x496c4a) [bin]. Drops are never taken from the hands.
+            // Drops are never taken from the hands.
+            // 0x496c4a [bin]
             let hands = std::mem::take(&mut m.climb.from_hands);
             let big = if hands { crate::actions::legup::BIG_STEP_FROM_HANDS } else { BIG_STEP };
             let (mut set, speed, target_drop, arc) = if kind == 0 && dh >= big {
@@ -531,9 +455,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                 set[0] = if set == anims::JUMP_UP { lu::RIDER_LAUNCH } else { lu::RIDER_HOP };
             }
             let hf = hf as f32 + raise;
-            // The take-off point on the hands, `raise` up the screen.
             let top = (p0.0, p0.1 - raise);
-            // World points (x, y + h, h); the flight ends `target_drop` below the landing height.
             let land = (p1.0, p1.1 + target_drop);
             let wz = ht as f32 - target_drop;
             let l3 = ((p1.0 - p0.0).powi(2) + (p1.1 + ht as f32 - p0.1 - hf).powi(2) + (wz - hf).powi(2)).sqrt();
@@ -553,12 +475,8 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
     true
 }
 
-/// Inside a building a move is instant: `FUN_00467a50` case 0x14 skips path planning when the actor's
-/// area has bit 13 (`(area+0x30 >> 13) & 1`), copies the order target into the sprite position and
-/// completes the order **[bin]**. So the leg between two inside points (the door walked in by and
-/// the door left by) takes no time: put the mover on the next door's inside point, whose crossing
-/// then starts this tick. A goal inside the building is reached at once too (the order completes
-/// when `Mover::step` consumes the point it stands on).
+/// Interior travel takes no time. Start crossing the exit door this tick.
+/// FUN_00467a50 [bin]
 fn skip_interior(m: &mut Mover, nav: &NavMesh) {
     let Some(a) = m.area else { return };
     if !nav.areas.get(a).is_some_and(|x| x.interior) {
@@ -579,10 +497,7 @@ fn skip_interior(m: &mut Mover, nav: &NavMesh) {
     }
 }
 
-/// Climbing up a wall or ladder shaft toward a top stop: once the climber is `top_reach` below the
-/// doorway (60 wall, 45 ladder), start the crossing there (as if the link point was reached), so that
-/// the get-off anim 22 / 36 begins at the height Game.exe stops the climb (`FUN_0046a000` /
-/// `FUN_00469770`, element stop distance `+4`).
+/// FUN_0046a000 FUN_00469770
 fn top_reached(m: &mut Mover, nav: &NavMesh) {
     let Some(shaft) = m.climb.shaft else { return };
     if !matches!(shaft.kind, 2 | 3) || m.next + 1 >= m.path.len() || !m.is_moving() {
@@ -595,7 +510,6 @@ fn top_reached(m: &mut Mover, nav: &NavMesh) {
         return;
     }
     let reach = top_reach(kind);
-    // Leaving the shaft through a top stop (the point is the shaft's inner end of the link).
     if Some(pt.area) != m.area || link.b.area != pt.area || is_bottom(link.stop, door, link.b.pos) {
         return;
     }
@@ -606,14 +520,10 @@ fn top_reached(m: &mut Mover, nav: &NavMesh) {
     }
 }
 
-/// Lock-picking anim, element 10 expanded by `FUN_00494920`: 239, or 271 at a type-2 door (no shipped
-/// type-2 door can be picked) **[bin]**. Only Friar Tuck, Stuteley and MerryManB have them, the
-/// profiles with skill 0x1c **[data]**.
+/// FUN_00494920 [bin] [data]
 const PICK_LOCK: u16 = 239;
 
-/// One tick of picking a lock: turn to the far side of the door, play [`PICK_LOCK`] once, then report the
-/// door in [`ClimbState::unlocked`] (`FUN_00496510` case 0x2f clears `+0x8c..+0x8f` when the anim ends).
-/// No noise is posted **[bin]**. Returns false when no lock is being picked.
+/// FUN_00496510 [bin]
 pub fn step_pick(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
     let Some(mut p) = m.climb.pick else { return false };
     let far = m.climb.at_link.and_then(|k| m.path.get(k + 1)).map_or(m.pos, |e| e.pos);
@@ -644,7 +554,6 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
     let Some(mut t) = m.climb.transit.take() else { return false };
     loop {
         let Some(&phase) = t.phases.front() else {
-            // Done: stand on the far end and carry on along the path.
             let end = t.end;
             // A top mount lets go below the shaft's inner point: keep that spot and climb on down from
             // the next path point instead of snapping back up.
@@ -664,8 +573,6 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
             } else if m.path.get(t.end_idx) == Some(&end) {
                 t.end_idx
             } else {
-                // Re-ordered mid-crossing: the new path was planned from `end` (`Mover::plan_from`), so
-                // carry on from its first point past here, or from a link point right here (crossed next).
                 m.path.iter().position(|p| dist(p.pos, end.pos) > 0.5 || p.link.is_some()).unwrap_or(m.path.len())
             };
             m.climb.lift = 0.0;
@@ -796,8 +703,6 @@ fn walk_tick(m: &mut Mover, obj: &RhsObject, table: &AnimTable, to: Vec2, mode2:
     false
 }
 
-/// Anim to walk with inside a shaft: stairs walk, or climb up / down along a ladder or wall
-/// (mode 2, facing up the shaft).
 pub fn shaft_anim(shaft: Shaft, going_up: bool, running: bool, table: &AnimTable) -> Option<(u16, bool, Option<u8>)> {
     let pick = |a: u16| table.has(a).then_some(a);
     match shaft.kind {
@@ -840,7 +745,6 @@ mod tests {
         label: Option<&'static str>,
     }
 
-    /// Walk `obj` from `from` to `to` (areas resolved on the given layers) and record every tick.
     fn run(nav: &NavMesh, obj: &RhsObject, from: (Vec2, usize), to: (Vec2, usize), caps: Caps) -> Option<Vec<Tick>> {
         let table = AnimTable::new(obj);
         let path = nav.find_path_caps(from.1, from.0, to.1, to.0, caps)?;
@@ -869,7 +773,6 @@ mod tests {
         crate::anim::ids::WALK
     }
 
-    /// Distinct anims in play order.
     fn anim_seq(t: &[Tick]) -> Vec<u16> {
         let mut v: Vec<u16> = Vec::new();
         for x in t {
@@ -885,12 +788,10 @@ mod tests {
         needle.iter().all(|n| it.any(|h| h == n))
     }
 
-    /// Off a link end, a little away from the doorway, inside its area.
     fn near(nav: &NavMesh, area: usize, p: Vec2) -> Vec2 {
         nav.areas[area].nearest_free(p, nav.half, 16).unwrap()
     }
 
-    /// The bottom (type 5) and top (type 4) stops of the first lift of `kind`.
     fn lift(nav: &NavMesh, kind: u8) -> (usize, usize) {
         for (i, l) in nav.links.iter().enumerate() {
             if l.kind == (LinkKind::Lift { kind }) && l.stop == 5 {
@@ -914,14 +815,12 @@ mod tests {
         let seq = anim_seq(&up);
         assert!(subseq(&seq, &anims::LADDER[..3]), "ladder up: {seq:?}");
         assert_eq!(up.last().unwrap().layer, nav.areas[t.a.area].layer);
-        // Climbing moves the feet up the screen while anim 35 plays.
         let climb: Vec<&Tick> = up.iter().filter(|x| x.anim == anims::LADDER[1]).collect();
         assert!(climb.len() > 5 && climb.last().unwrap().pos.1 < climb[0].pos.1 - 10.0);
         let down = run(&nav, &robin, upper, ground, Caps::ALL).unwrap();
         let seq = anim_seq(&down);
         assert!(subseq(&seq, &anims::LADDER[3..]), "ladder down: {seq:?}");
         assert_eq!(down.last().unwrap().layer, nav.areas[b.a.area].layer);
-        // A guard uses the ladder too.
         let soldier = character("Archer00");
         if let Some(s) = soldier
             && AnimTable::new(&s).has(anims::LADDER[1])
@@ -931,9 +830,6 @@ mod tests {
         }
     }
 
-    /// Lincoln's climbing walls (lift type 3, top stops type 6): the climb up ends `WALL_TOP_REACH`
-    /// below the doorway, 22 starts there and steps onto the doorway at its key frame (4); going down,
-    /// 24 kneels at the doorway and lets go to the same hang point, and 21 climbs on down from there.
     #[test]
     fn wall_climb_stops_below_the_ledge() {
         let (Some(nav), Some(robin)) = (level("lincoln"), character("RobinHood")) else { return };
@@ -955,7 +851,6 @@ mod tests {
         let d0 = dist(off[0].pos, door);
         assert!((d0 - WALL_TOP_REACH).abs() <= 3.5, "22 starts {d0} px below the ledge");
         assert!(dist(off.last().unwrap().pos, door) < 0.5, "22 ends on the doorway");
-        // One jump of the feet, no slide.
         let moves = off.windows(2).filter(|w| dist(w[0].pos, w[1].pos) > 0.1).count();
         assert_eq!(moves, 1);
         assert_eq!(up.last().unwrap().layer, nav.areas[t.a.area].layer);
@@ -994,7 +889,6 @@ mod tests {
     #[test]
     fn jumps_play_jump_anims_and_need_the_skill() {
         let (Some(nav), Some(robin)) = (level("Croisement03"), character("RobinHood")) else { return };
-        // A kind-0 jump with a big height difference: up = 25–27, down = 28–30.
         let (li, l) = nav
             .links
             .iter()
@@ -1008,7 +902,6 @@ mod tests {
         assert!(subseq(&anim_seq(&drop), &anims::DROP), "drop {li}: {:?}", anim_seq(&drop));
         let up = run(&nav, &robin, lo, hi, Caps::ALL).unwrap();
         assert!(subseq(&anim_seq(&up), &anims::JUMP_UP), "jump up: {:?}", anim_seq(&up));
-        // Flight 26 ends 60 px below the landing point, then 27 pulls up onto it.
         let pull: Vec<&Tick> = up.iter().filter(|x| x.anim == anims::JUMP_UP[2]).collect();
         assert!(pull.first().unwrap().pos.1 > pull.last().unwrap().pos.1 + 30.0);
         // Without the jump skill the route avoids the jump (or there is none).
@@ -1043,16 +936,13 @@ mod tests {
         assert!(!go_out.last().unwrap().inside);
     }
 
-    /// Every building door leads into the building's interior node (`FUN_0051b2a0`, side B = the
-    /// building): a building with several doors is a passage crossed hidden, and the leg between the
-    /// two inside points is instant (`FUN_00467a50` case 0x14, area bit 13).
+    /// FUN_0051b2a0 FUN_00467a50
     #[test]
     fn building_passage_is_hidden_and_instant_inside() {
         let (Some(nav), Some(robin)) = (level("nottingham"), character("RobinHood")) else { return };
         for l in nav.links.iter().filter(|l| l.kind == LinkKind::BuildingDoor) {
             assert!(nav.areas[l.b.area].interior && !nav.areas[l.a.area].interior);
         }
-        // Two doors of one building whose inside points lie far apart (H07's keep).
         let doors: Vec<&Link> = nav.links.iter().filter(|l| l.kind == LinkKind::BuildingDoor).collect();
         let (l1, l2) = doors
             .iter()
@@ -1081,10 +971,8 @@ mod scene_tests {
     use crate::nav::LinkKind;
     use crate::scene::Scene;
 
-    /// (tick, anim, feet, layer, hidden).
     type Rec = (u64, u16, (i32, i32), u16, bool);
 
-    /// Order hero `h` to `target`, step the scene and return (tick, anim, feet, layer, hidden) per tick.
     fn walk(s: &mut Scene, h: usize, target: (f32, f32), max: u64) -> Vec<Rec> {
         assert_eq!(s.order_move(&[h], target, false), 1, "no path to {target:?}");
         steps(s, h, max)
@@ -1103,7 +991,6 @@ mod scene_tests {
         out
     }
 
-    /// A hero with the jump skill crosses the nearest PPPP jump with its take-off / flight / landing anims.
     #[test]
     fn hero_jumps_in_the_forest() {
         let Some(gd) = test_game_data() else { return };
@@ -1137,7 +1024,6 @@ mod scene_tests {
                             && nav.find_path_caps(harea, start, n.area, n.pos, crate::nav::Caps::NPC).is_some()
                     })
                     .min_by(|x, y| {
-                        // Prefer a climb / drop (|Δh| ≥ 60) over a hop, then the nearest.
                         let key = |(l, a): &(&crate::nav::Link, bool)| {
                             let small = l.kind != (LinkKind::Jump { kind: 0 }) || (l.heights.0 - l.heights.1).abs() < 60;
                             (small, d(if *a { l.a.pos } else { l.b.pos }))
@@ -1160,15 +1046,10 @@ mod scene_tests {
         panic!("no usable jump found");
     }
 
-    /// Derby S04, hero 0 ordered up the ladder nearest to him: steps until he is on the ladder
-    /// (climbing anim 35 in transit), or with `mounting` until the crossing has started but he is
-    /// still in the area he leaves. Returns the scene, the hero and the ground start point.
     fn on_ladder(mounting: bool) -> Option<(Scene, usize, (f32, f32))> {
         let gd = test_game_data()?;
         let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
-        // Pure ladder/path-replanning geometry test: isolate from Derby guard combat/spotting.
         s.ai.perception = false;
-        // A SCOT start hero (TOTO PCs have a BOYZ actor and wait for their script).
         let h = s.heroes().into_iter().find(|&h| s.actor_of_sprite(h).is_none()).unwrap();
         let nav = s.nav.clone().unwrap();
         let start = s.sprites[h].motion.as_deref().unwrap().pos;
@@ -1235,7 +1116,6 @@ mod scene_tests {
         let nav = s.nav.clone().unwrap();
         let end = *s.sprites[h].motion.as_deref().unwrap().climb.transit.as_ref().unwrap().end();
         assert_ne!(s.sprites[h].motion.as_deref().unwrap().area, Some(end.area), "still on the near side");
-        // Back down to where he started.
         let (ga, gp) = nav.resolve(start, None, 32).unwrap();
         assert_eq!(s.order_move_into(&[h], ga, gp, false), 1);
         let m = s.sprites[h].motion.as_deref().unwrap();
@@ -1266,16 +1146,13 @@ mod scene_tests {
         panic!("never arrived");
     }
 
-    /// A hero ordered from the ground onto an upper floor of Derby climbs the shortest ladder or stairs.
     #[test]
     fn hero_climbs_to_upper_floor_in_derby() {
         let Some(gd) = test_game_data() else { return };
         let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
-        // A SCOT start hero (TOTO PCs have a BOYZ actor and wait for their script).
         let h = s.heroes().into_iter().find(|&h| s.actor_of_sprite(h).is_none()).unwrap();
         let nav = s.nav.clone().unwrap();
         let start = s.sprites[h].motion.as_deref().unwrap().pos;
-        // The ladder (lift type 2) whose bottom stop is closest to the hero; target its top stop.
         let (bot, top) = nav
             .links
             .iter()
@@ -1295,15 +1172,12 @@ mod scene_tests {
         assert_eq!(ticks.last().unwrap().3, nav.areas[top.a.area].layer);
     }
 
-    /// Ladder get-off (`FUN_00469770(.., 1, 0)`): the climb 35 stops `LADDER_TOP_REACH` below the
-    /// doorway and 36 is drawn at the doorway from its first frame, so the body pulls up onto the
-    /// ledge (the frame top rises) instead of dropping back down.
+    /// FUN_00469770
     #[test]
     fn ladder_get_off_pulls_up_at_the_doorway() {
         let Some(gd) = test_game_data() else { return };
         let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
         s.ai.enabled = false;
-        // A SCOT start hero (TOTO PCs have a BOYZ actor and wait for their script).
         let h = s.heroes().into_iter().find(|&h| s.actor_of_sprite(h).is_none()).unwrap();
         let nav = s.nav.clone().unwrap();
         let start = s.sprites[h].motion.as_deref().unwrap().pos;

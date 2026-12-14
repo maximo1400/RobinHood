@@ -1,50 +1,18 @@
-//! Flying missiles as Game.exe moves them: arrows (`FUN_0047bb60`) and everything thrown, with the
-//! trajectory `FUN_004b4260` / `FUN_004b44b0` and the flight step `FUN_004b82e0` **[bin]** unless
-//! marked.
-//!
-//! All points here are Game.exe's `(x, ground y, z)`: the sprite stands at screen `y − z`.
-//!
-//! * **Aim and launch points.** An arrow leaves from the bow group's `point` at feet + 40 (direct,
-//!   anim 93) or + 50 (arc, anim 94) (`FUN_004795f0`); it aims at the target's feet + 25 (standing),
-//!   30 (rider), 10 (crouched), 5 (lying, tied, netted), 65 (on Little John's hands)
-//!   (`FUN_00479320`). Throws leave from the throw group's `point` at feet + 25 (`FUN_00479430`);
-//!   apples and stones aim at 45 / 60 / 25 / 5 / 85 (`FUN_00478c20`), the rest at the ground point
-//!   clicked. A `BOOM` target is aimed at half its frame height over its point (`FUN_004bb180`).
-//! * **Range** (`FUN_0047b8a0`): see [`Scene::target_in_bow_range`]; throws [`Scene::in_throw_range`].
-//! * **Direct or arc** (`FUN_0047b8a0`): an arc beyond the direct range, or whenever the straight line
-//!   to the target (+ 1) is blocked by a sight-and-projection obstacle (`FUN_004eff80(…, 3)`; not
-//!   tested for `BOOM` targets in the forest).
-//! * **Flight** (`FUN_004b4260` / `FUN_004b44b0`): one straight segment per 4 ticks, `p += 2·v`, then
-//!   `v.z −= 16.02 · g` with `g` = 0.1 (direct arrow, stone, coin), 0.9 (arc), 0.8 (apple), 0.2
-//!   (purse), 0.6 (net), 0.5 (nest). A moving target is led by its current velocity. The flight does
-//!   not stop at the aim point: it goes on until a projection obstacle or the ground (`FUN_004f0fd0`)
-//!   ends it, so walls stop every missile and a miss can strike someone further on. Nobody refuses a
-//!   throw because of a wall. Only a shot at a `BOOM` target in a forest level (projectile `+0x135`)
-//!   goes through obstacles.
-//! * **Bounces** (`FUN_004f3510`): nets and nests bounce off what they meet until they come to rest,
-//!   the other missiles stop there ([`Scene::bounce`]).
-//! * **Water** (`FUN_004b6720`): a missile that meets a `TEXT` zone of material 5 ends in a splash
-//!   (effect 0xb, sound 0x1d6) and does nothing else; material 8 (a void) swallows it silently.
-//! * **Who is hit** (`FUN_004b7b30`, every tick): anyone but the shooter, the lying, tied, netted and
-//!   dead, whose aim point lies within 15 of the line flown and within one step ahead. A soldier's
-//!   arrow ignores civilians and his own side. Purses, nets, nests and coins hit nobody.
-//! * **`BOOM` targets hit** (`FUN_004b8000`): any active one with the missile's flag (arrow 1, stone
-//!   0x20, apple 0x40), by the same test on its aim point, aimed at or not.
-//! * **What an arrow does** (`0x4a68e0`): an armoured character (`vfunc 0xf8`) is flown through. An
-//!   enemy (or anyone, for a PC's arrow on Hard, `FUN_004859b0`) is hit unless he turns the arrow
-//!   aside, `rand() % 101 <= swordprofile +0x14` (`0x4a18c0`; 0 = no such chance): 100 for foot
-//!   knights and riders, so arrows never hurt those. An own-side soldier or PC also stops the arrow
-//!   unhurt; a civilian lets it pass. Apples (`0x4a6450`) and stones (`0x4baa30`) stop at anyone.
+//! Missile trajectories in (x, ground y, z). Screen y is ground y − z. Each segment lasts 4 ticks. A miss
+//! continues past the aim point until impact. See notes/actions.md.
+//! Launch and trajectory — FUN_0047bb60 FUN_004b4260 FUN_004b44b0 FUN_004b82e0
+//! Aim points — [bin] FUN_004795f0 FUN_00479320 FUN_00479430 FUN_00478c20 FUN_004bb180
+//! Range and obstacles — FUN_0047b8a0 FUN_004eff80 FUN_004f0fd0
+//! Bounce and water — FUN_004f3510 FUN_004b6720
+//! Collision — FUN_004b7b30 FUN_004b8000 0x4a68e0 FUN_004859b0 0x4a18c0 0x4a6450 0x4baa30
 
 use super::*;
 use crate::ai::perception::{Plane, Prism, point_in_poly};
 use crate::formats::level::{WOAW_HAS_AREA, WOAW_PROJECTION, WOAW_SIGHT};
 
-/// Steps `FUN_004b44b0` generates at most (`0x32`).
+/// FUN_004b44b0
 const MAX_STEPS: u64 = 50;
-/// `v.z` change per step for solver gravity 1 (`2 · −8.01`).
 const GRAVITY: f32 = -16.02;
-/// Solver gravity of a direct and an arc arrow.
 const G_DIRECT: f32 = 0.1;
 const G_ARC: f32 = 0.9;
 /// Ground px around the shooter within which teammates let his arrow pass [eng, user choice].
@@ -56,18 +24,14 @@ const DODGE_RADIUS: f32 = 150.0;
 pub(super) struct Flight {
     /// Velocity per half step (2 ticks).
     pub vel: (f32, f32, f32),
-    /// `v.z` change per step.
     pub g: f32,
     /// Arc shot (projectile flag `+0x160` clear).
     pub arc: bool,
-    /// Forest shot at a `BOOM` target (`+0x135`): flies through obstacles (the engine still ends it
-    /// on the ground **[eng]**).
+    /// [eng]
     pub free: bool,
-    /// Trajectory steps used up by earlier bounces (at most [`MAX_STEPS`] in all).
     pub steps: u64,
 }
 
-/// The animation of a throw.
 fn throw_anim(kind: Missile) -> Option<u16> {
     Some(match kind {
         Missile::Apple => ids::THROW_APPLE,
@@ -79,16 +43,13 @@ fn throw_anim(kind: Missile) -> Option<u16> {
     })
 }
 
-/// What ended a trajectory.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Face {
     Ground,
     /// Side of an obstacle, with the edge normal in map units.
     Side(f32, f32),
-    /// Top or bottom plane, with its normal.
     Top(P3),
     Bottom(P3),
-    /// Out of steps in mid-air.
     Air,
 }
 
@@ -96,20 +57,14 @@ enum Face {
 struct End {
     at: P3,
     ticks: u64,
-    /// Full steps flown before the last one.
     step: u64,
     face: Face,
-    /// Level obstacle met (`None` for the ground and for carts).
     obstacle: Option<usize>,
 }
 
-/// Where [`Scene::missile_ends`] leaves a missile at the end of a flight.
 enum Landing {
-    /// Bounced: goes on.
     Flying,
-    /// Lost in water or a void.
     Gone,
-    /// At rest at this world point.
     Rest(P3),
 }
 
@@ -127,8 +82,7 @@ fn lerp(a: P3, b: P3, t: f32) -> P3 {
     (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
 }
 
-/// Launch velocity reaching `to` from `from` in `segs` steps (`FUN_004b4260`): a single step flies
-/// straight at the target, more make up for the fall.
+/// FUN_004b4260
 fn solve(from: P3, to: P3, segs: u64, g: f32) -> P3 {
     let (d, k) = (sub(to, from), 0.5 / segs as f32);
     (d.0 * k, d.1 * k, d.2 * k - 0.5 * (segs - 1) as f32 * g)
@@ -173,14 +127,8 @@ impl Flight {
     }
 }
 
-/// Direction (`0..16`) and pitch frame (`0..=8`) of an arrow at `now` (`Game.exe` `FUN_004a66f0` +
-/// `FUN_004a6cb0` `0x4a6da5..0x4a6dc8`) **[bin]**.
-///
-/// `ACCESSORIES_Arrow.rhs` (`anim 95`) stores 9 pitch frames per direction: `0` = −60° (pointing
-/// down), `4` = 0° (level), `8` = +60° (pointing up). `FUN_004a66f0` measures `atan2(|dz|, hypot(dx,
-/// dy))` in unstretched world units, clamps to `60°`, restores the sign of `dz`, and `0x4a6da5`
-/// selects `4 + trunc(angle_deg * (1 / 15) + 0.5)`. Once landed (`p.landed.is_some()`), the arrow
-/// keeps its impact direction and pitch instead of rotating.
+/// Once landed (`p.landed.is_some()`), the arrow keeps its impact direction and pitch instead of rotating.
+/// FUN_004a66f0 FUN_004a6cb0 0x4a6da5..0x4a6dc8 [bin] 0x4a6da5
 pub(super) fn arrow_pose(p: &Projectile, now: u64) -> (u8, usize) {
     let eval = p.landed.unwrap_or(now);
     let (dx, dy, dz) = match p.flight {
@@ -206,13 +154,11 @@ pub(super) fn arrow_pose(p: &Projectile, now: u64) -> (u8, usize) {
     (dir, frame)
 }
 
-/// [`Projectile::peak`] of an arrow somebody turned aside: after `landed` it still falls from `from` to `to`.
 const TUMBLING: f32 = -1.0;
-/// Ticks of that fall **[eng]**.
+/// [eng]
 const TUMBLE_TICKS: u64 = 10;
 
-/// Place, direction and pitch frame of a tumbling arrow (`0x4a6cb0`): it turns by −2 of 16 directions each
-/// tick, with a pitch frame 3..=5 **[bin]** (random there, by the tick here). `None` for every other arrow.
+/// 0x4a6cb0 [bin]
 pub(super) fn tumble(p: &Projectile, now: u64) -> Option<(P3, u8, usize)> {
     let landed = p.landed.filter(|_| p.peak == TUMBLING)?;
     let n = now.saturating_sub(landed).min(TUMBLE_TICKS);
@@ -223,8 +169,7 @@ pub(super) fn tumble(p: &Projectile, now: u64) -> Option<(P3, u8, usize)> {
     Some((at, dir, 3 + (n * 7 % 3) as usize))
 }
 
-/// First point (as a fraction) where segment a→b enters or leaves prism `p`, and through which face
-/// (`FUN_004f0fd0` / `FUN_004f3510`; same crossings as [`Prism::blocks`]).
+/// FUN_004f0fd0 FUN_004f3510
 fn prism_hit(p: &Prism, a: P3, b: P3) -> Option<(f32, Face)> {
     let n = p.ground.len();
     if n < 3 || !p.blocks([a.0, a.1, a.2], [b.0, b.1, b.2]) {
@@ -277,7 +222,6 @@ impl Scene {
         (q[0], q[1], q[2])
     }
 
-    /// Ground point of character `i`'s feet, on its own walk area's obstacle.
     pub(super) fn foot3(&self, i: usize) -> P3 {
         let p = self.feet_of(i);
         let area = self.sprites.get(i).and_then(|s| s.motion.as_deref()).and_then(|m| {
@@ -286,7 +230,6 @@ impl Scene {
         self.flight_ground(p, area)
     }
 
-    /// Height over the feet picked by posture from `[lying, crouched, standing, rider, on hands]`.
     fn posture_height(&self, i: usize, h: [f32; 5]) -> f32 {
         let npc = self.actions.npcs.get(&i);
         if self.is_down(i) || self.hero_netted(i) || npc.is_some_and(|n| n.netted.is_some() || n.tied) {
@@ -302,19 +245,18 @@ impl Scene {
         }
     }
 
-    /// Arrow aim point of character `i` (`FUN_00479320`) [bin].
+    /// FUN_00479320 [bin]
     pub(super) fn arrow_aim(&self, i: usize) -> P3 {
         let p = self.foot3(i);
         (p.0, p.1, p.2 + self.posture_height(i, [5.0, 10.0, 25.0, 30.0, 65.0]))
     }
 
-    /// Height over the feet that thrown missiles and wasps aim at (`FUN_00478c20`) [bin]. (For a
-    /// lying character the point is also moved 8–16 px toward the head, which is left out [eng].)
+    /// FUN_00478c20 [bin] [eng]
     pub(super) fn throw_aim_height(&self, i: usize) -> f32 {
         self.posture_height(i, [5.0, 25.0, 45.0, 60.0, 85.0])
     }
 
-    /// Where the arrow of shot animation `anim` leaves shooter `i` facing `dir` (`FUN_004795f0`) [bin].
+    /// FUN_004795f0 [bin]
     fn bow_point(&self, i: usize, anim: u16, dir: u8) -> P3 {
         let p = self.foot3(i);
         let obj = self.sprites[i].object();
@@ -338,8 +280,7 @@ impl Scene {
         }
     }
 
-    /// Calls `f` with every enabled obstacle having all of `flags` (and its level index), and with the
-    /// carts (`FUN_004eef30`).
+    /// FUN_004eef30
     fn obstacles(&self, flags: u32, mut f: impl FnMut(Option<usize>, &Prism)) {
         let ai = &self.ai;
         let patched = ai.prisms.len() == self.level.obstacles.len();
@@ -353,15 +294,14 @@ impl Scene {
         }
     }
 
-    /// Whether a projection obstacle or the ground stops the straight line a→b (`FUN_004eff80(a, b, 1)`).
+    /// FUN_004eff80
     pub(super) fn line_blocked(&self, a: P3, b: P3) -> bool {
         let mut blocked = (a.2 < 0.0) != (b.2 < 0.0);
         self.obstacles(WOAW_PROJECTION, |_, p| blocked |= p.blocks([a.0, a.1, a.2], [b.0, b.1, b.2]));
         blocked
     }
 
-    /// World point of `BOOM` target sprite `t` (`FUN_004bb820`) [bin]: its record's height, or the top
-    /// of the obstacle it stands on. Other sprites stand on the ground.
+    /// FUN_004bb820 [bin]
     fn target_foot(&self, t: usize) -> P3 {
         let p = self.sprites[t].pos;
         let p = (p.0 as f32, p.1 as f32);
@@ -380,7 +320,7 @@ impl Scene {
         }
     }
 
-    /// Aim point of `BOOM` target sprite `t` (`FUN_004bb180`) [bin]: half its frame height up.
+    /// FUN_004bb180 [bin]
     pub(super) fn target_aim(&self, t: usize) -> P3 {
         let p = self.target_foot(t);
         let half = crate::scene::sprite_rect_at(&self.sprites[t], &self.frame_sizes, self.actions.now).map_or(0.0, |r| r.3 / 2.0);
@@ -391,13 +331,12 @@ impl Scene {
         self.sprites.get(t).is_some_and(|s| s.kind == SpriteKind::Target)
     }
 
-    /// Range point of sprite `t` (`FUN_0047b8a0`): characters' arrow aim, `BOOM` targets' own point.
+    /// FUN_0047b8a0
     pub(super) fn range_point(&self, t: usize) -> P3 {
         if self.is_boom(t) { self.target_foot(t) } else { self.arrow_aim(t) }
     }
 
-    /// Whether `i` shoots at sprite `t` in an arc: too far for a direct shot, or no straight line to
-    /// it (`FUN_0047b8a0` [bin]). Needs the arc animation (crossbows have none).
+    /// FUN_0047b8a0 [bin]
     pub(super) fn shoots_arc(&self, i: usize, t: usize) -> bool {
         if !AnimTable::new(self.sprites[i].object()).has(ids::BOW_SHOOT_ARC) {
             return false;
@@ -426,13 +365,11 @@ impl Scene {
         }
     }
 
-    /// Track the heroes' velocities for the lead of arrows.
     pub(super) fn track_heroes(&mut self, heroes: &[usize]) {
         for &h in heroes {
             let p = self.feet_of(h);
             let e = self.actions.hero_track.entry(h).or_insert((p, (0.0, 0.0)));
             let v = (p.0 - e.0.0, p.1 - e.0.1);
-            // A door or a script warp is no movement.
             *e = (p, if v.0.abs() + v.1.abs() < 40.0 { v } else { (0.0, 0.0) });
         }
     }
@@ -461,14 +398,12 @@ impl Scene {
         (f, from, end.at, end.ticks)
     }
 
-    /// World point of map point `at` on the walk area there (the ground when there is none).
     pub(super) fn ground_point(&self, at: (f32, f32)) -> P3 {
         let area = self.nav.as_ref().and_then(|nv| nv.locate(at, None));
         self.flight_ground(at, area)
     }
 
-    /// Where a throw of `kind` leaves hero `i` facing `dir` (`FUN_00479430`) [bin]: the throw
-    /// group's `point`, 25 over the feet.
+    /// FUN_00479430 [bin]
     fn throw_point(&self, i: usize, kind: Missile, dir: u8) -> P3 {
         let p = self.foot3(i);
         let obj = self.sprites[i].object();
@@ -497,7 +432,7 @@ impl Scene {
             (self.target_aim(target), (0.0, 0.0))
         } else {
             let p = self.foot3(target);
-            // Only NPCs are led (`type & 0xf == 4`, `0x49ece0` / `0x49eeb0`) [bin].
+            // 0x49ece0 0x49eeb0 [bin]
             let lead = if self.actions.npcs.contains_key(&target) { self.velocity(target) } else { (0.0, 0.0) };
             ((p.0, p.1, p.2 + self.throw_aim_height(target)), lead)
         };
@@ -514,7 +449,7 @@ impl Scene {
         (f, from, end.at, end.ticks)
     }
 
-    /// Where, when and against what a flight ends (`FUN_004b44b0`) [bin].
+    /// FUN_004b44b0 [bin]
     fn flight_end(&self, f: &Flight, from: P3) -> End {
         let steps = MAX_STEPS.saturating_sub(f.steps);
         for n in 0..steps {
@@ -538,8 +473,7 @@ impl Scene {
         End { at, ticks: steps * items::SEGMENT_TICKS, step: steps, face: Face::Air, obstacle: None }
     }
 
-    /// Material a missile falls on (`FUN_004b6720`) [bin]: 5 = water, 8 = a void, 0 = solid. On an
-    /// obstacle only the `TEXT` zones lying on it count, on the ground the others.
+    /// FUN_004b6720 [bin]
     fn landing_material(&self, end: &End) -> u8 {
         let lost = |m: u8| m == 5 || m == 8;
         let p = (end.at.0, end.at.1 - end.at.2);
@@ -551,10 +485,7 @@ impl Scene {
         }
     }
 
-    /// The flight a net or a nest goes on with after meeting `end`, or `None` when it comes to rest
-    /// (`FUN_004b44b0`, types 9 and 0xb) [bin]: on the ground once the bounce would not outlast the
-    /// next step, on a roof below speed 5. Side and roof hits reflect the velocity on the surface
-    /// (Game.exe leaves the map-y part of the velocity unstretched there), everything is damped.
+    /// FUN_004b44b0 [bin]
     fn bounce(&self, kind: Missile, f: &Flight, end: &End) -> Option<(Flight, P3)> {
         let (h, k) = match kind {
             Missile::Net => (0.1, 0.1),
@@ -601,7 +532,7 @@ impl Scene {
 
     /// Whether a purse thrown by `h` at `at` comes to rest on a walk area: one of the ground layer, or
     /// one of the obstacle it falls on; an obstacle without any (`+0x00` bit 2: walls, roofs) loses it.
-    /// Otherwise the click is refused (trajectory end layer `+0xde == -1`, set at `FUN_004b44b0`, in
+    /// Reject purses landing outside a walk area (trajectory end layer `+0xde == -1`, set at `FUN_004b44b0`, in
     /// `FUN_004dd410`) [bin].
     pub(super) fn purse_lands(&self, h: usize, at: (f32, f32)) -> bool {
         let (f, from, ..) = self.throw_path(h, Missile::Purse, usize::MAX, at);
@@ -622,7 +553,6 @@ impl Scene {
         }
     }
 
-    /// Screen point of the ground (or the roof) under `p`.
     fn floor_under(&self, p: P3) -> (f32, f32) {
         let mut z = 0.0f32;
         self.obstacles(WOAW_PROJECTION, |_, o| {
@@ -643,7 +573,6 @@ impl Scene {
         self.actions.npcs.get(&i).is_some_and(|n| n.is_civilian)
     }
 
-    /// Whether point `at` lies within 15 of the line a→b and within one step of `a`.
     fn on_line(a: P3, b: P3, at: P3) -> Option<f32> {
         let (d, w) = (sub(b, a), sub(at, a));
         let step = len(d);
@@ -655,7 +584,7 @@ impl Scene {
         (off <= ARROW_HIT_RADIUS && len(w) <= step).then_some(len(w))
     }
 
-    /// The `BOOM` target a missile meets between `a` and `b` (`FUN_004b8000`) [bin], as a sprite.
+    /// FUN_004b8000 [bin]
     fn target_met(&self, kind: Missile, a: P3, b: P3) -> Option<usize> {
         let mask = match kind {
             Missile::Arrow => crate::world::TARGET_FLAG_ARROW,
@@ -672,8 +601,7 @@ impl Scene {
             .find(|&s| Self::on_line(a, b, self.target_aim(s)).is_some())
     }
 
-    /// A teammate (hero or allied man) next to the shooter steps out of the way of his arrow. In
-    /// Game.exe the arrow hits him [bin]; the user wants it to fly on [eng, user choice].
+    /// [bin] [eng, user choice]
     fn lets_arrow_pass(&self, p: &Projectile, v: usize) -> bool {
         p.kind == Missile::Arrow
             && v != p.target
@@ -682,9 +610,7 @@ impl Scene {
             && ground_dist(p.origin.0, self.feet_of(v)) <= DODGE_RADIUS
     }
 
-    /// The characters an arrow, apple or stone meets between `a` and `b` (`FUN_004b7b30`) [bin].
-    /// Several in reach: Game.exe takes the last of its list, the engine the one aimed at, then the
-    /// nearest, going on to the next when one is flown through [eng].
+    /// FUN_004b7b30 [bin] [eng]
     fn missile_victims(&self, p: &Projectile, a: P3, b: P3) -> Vec<usize> {
         if !matches!(p.kind, Missile::Arrow | Missile::Apple | Missile::Stone) {
             return Vec::new();
@@ -709,7 +635,7 @@ impl Scene {
                     && !(pc && self.lets_arrow_pass(p, v))
             })
             .filter_map(|v| {
-                // Stones aim higher (`FUN_00478c20`), apples are tested like arrows.
+                // FUN_00478c20
                 let mut at = self.arrow_aim(v);
                 if p.kind == Missile::Stone {
                     at.2 = self.foot3(v).2 + self.throw_aim_height(v);
@@ -721,8 +647,7 @@ impl Scene {
         met.into_iter().map(|x| x.2).collect()
     }
 
-    /// One tick of a flying missile. In the step it strikes a shield (`blocked`) it hits nobody: that
-    /// branch of `FUN_004b82e0` returns before the hit tests [bin]. True when projectile `i` was removed.
+    /// FUN_004b82e0 [bin]
     pub(super) fn step_flight(&mut self, i: usize, tick: u64, blocked: bool) -> bool {
         let p = self.actions.projectiles[i];
         let (a, cur) = (Self::arrow_at(&p, tick.saturating_sub(1).max(p.start)), Self::arrow_at(&p, tick));
@@ -734,7 +659,7 @@ impl Scene {
         let boom = if tests { self.target_met(p.kind, a, cur) } else { None };
         let victim = met.into_iter().next();
         if victim.or(boom).is_some() {
-            // It stops where it was the step before (`FUN_004b82e0`).
+            // FUN_004b82e0
             self.actions.projectiles.remove(i);
             match victim {
                 Some(v) => self.missile_hits(&p, v),
@@ -762,7 +687,6 @@ impl Scene {
         }
     }
 
-    /// The end of flight of projectile `i`: water and voids take it, nets and nests may bounce.
     fn missile_ends(&mut self, i: usize, tick: u64) -> Landing {
         let p = self.actions.projectiles[i];
         let Some(f) = p.flight else { return Landing::Rest(p.to) };
@@ -773,7 +697,7 @@ impl Scene {
                 if m == 5 {
                     let pos = (end.at.0, end.at.1 - end.at.2);
                     self.actions.push(ActionEvent::Splash { tick, pos });
-                    // Noise type 0, heard within 300 (`FUN_0048cca0(0, …)`); no soldier reacts to it [bin].
+                    // FUN_0048cca0 [bin]
                     self.actions.noise_typed(pos, end.at.2, NoiseKind::ArrowImpact, 300.0, noise_type::PROJECTILE_IMPACT, p.shooter);
                 }
                 return Landing::Gone;
@@ -801,12 +725,11 @@ impl Scene {
                 self.actions.stimuli.arrow_hits.push(super::ArrowHit { victim: v, shooter: p.shooter, from: p.origin.0, layer: p.origin.1 });
                 let health = self.arrow_damage(p.shooter, p.flight.is_some_and(|f| f.arc));
                 self.on_hit(v, Some(p.shooter), Hit { health, ko: 0 });
-                // `0x473995..0x4739af`: a victim left at `health <= 0` (`vfunc +0x48` = `0x470160`)
-                // gives the shooter 20 archery points [bin].
+                // 0x473995..0x4739af 0x470160 [bin]
                 if self.health_of(v).is_some_and(|hp| hp <= 0) {
                     self.actions.add_experience(p.shooter, 1, stats::ARROW_KILL_XP);
                 }
-                // `0x4739cb..0x4739e4`: he is turned to where the arrow came from (`dir ^ 8`) [bin].
+                // 0x4739cb..0x4739e4 [bin]
                 self.face_dir(v, dir_from_vector(p.from.0 - p.to.0, p.from.1 - p.to.1));
                 if let Some(s) = self.sprites.get_mut(p.sprite) {
                     s.hidden = true;
@@ -814,8 +737,7 @@ impl Scene {
                 self.actions.projectiles.remove(i);
                 return true;
             }
-            // Turned aside (`FUN_004a6b80`): it bounces back 30 x 10 px and tumbles to the ground [bin].
-            // It counts as landed at once; only the drawing falls ([`tumble`]).
+            // FUN_004a6b80 [bin]
             let z = self.foot3(v);
             let (dx, dy) = (p.from.0 - cur.0, p.from.1 - cur.1);
             let len = dx.hypot(dy).max(1.0);
@@ -862,8 +784,7 @@ impl Scene {
         self.place_arrow(&q, tick);
     }
 
-    /// Hit callback `0x4a68e0` + `vfunc +0x10c` [bin]: `Some(true)` wounds `v`, `Some(false)` is
-    /// turned aside, `None` flies on.
+    /// 0x4a68e0 [bin]
     fn arrow_strikes(&mut self, p: &Projectile, v: usize) -> Option<bool> {
         let n = self.actions.npcs.get(&v);
         if n.is_some_and(|n| n.armoured) {
@@ -881,7 +802,7 @@ impl Scene {
         Some(aside < self.actions.rand_mod(101))
     }
 
-    /// Health damage of a direct or arc arrow of `shooter` (`0x4502e0`) [bin].
+    /// 0x4502e0 [bin]
     fn arrow_damage(&self, shooter: usize, arc: bool) -> u16 {
         match self.ranged_profile_of(shooter) {
             Some(r) if arc && r.has_arc => r.damage(true),

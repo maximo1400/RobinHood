@@ -2,8 +2,6 @@
 //! reachable point for the preview, movement path and stop.
 use super::*;
 
-/// How far (px) a sampled spot may be moved onto free ground. A miss tests every pixel around it, and
-/// the preview runs on every frame: 12 px took up to 170 ms for a target nobody can reach.
 const SEARCH: i32 = 4;
 
 impl Scene {
@@ -38,12 +36,7 @@ impl Scene {
         let dir = ((a.1 - b.1) * THROW_Y_STRETCH).atan2(a.0 - b.0);
         let range = self.shoot_range_at(h, target);
         let slope = BOW_DOWNHILL_SLOPE.tan() * range / self.shoot_range_of(h).max(1.);
-        // Start on the nearest edge of the range ellipse. Try nearby bearings
-        // before shortening the shot. Project back onto the actual walk layer.
         for fraction in [0.985, 0.94, 0.85, 0.7, 0.5, 0.3, 0.15, 0.1] {
-            // In a narrow passage (H01, guard 65) the only clear bearings
-            // may run almost parallel to the wall. Sweep the full circle
-            // near the target, where neighbouring samples are a few pixels apart.
             let bearings = [0., 0.08, -0.08, 0.2, -0.2, 0.4, -0.4, 0.8, -0.8, 1.3, -1.3, 2., -2., std::f32::consts::PI];
             let close = fraction <= 0.15;
             let samples = if close { 64 } else { bearings.len() };

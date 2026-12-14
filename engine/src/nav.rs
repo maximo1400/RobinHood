@@ -1,22 +1,7 @@
-//! Walk-area navigation: the `.rhp` STAT pathfinder graph, doors and lifts (see `notes/movement.md`).
-//!
-//! Confirmed from Game.exe (RHpathfinder.cpp):
-//! * STAT holds, per layer → walk area → polygon (B = 0 outline, B = i hole i−1) → corner, a node with
-//!   one quadrant mask per character size class, and directed edges between corners of the **same
-//!   area** (loader `FUN_00558670`). An edge's cost is the corner-to-corner distance; its "extra" record
-//!   says which quadrant is used at each end.
-//! * A waypoint is the corner moved by the size-class box (6, 4) into the quadrant: 1 = (−,−),
-//!   2 = (+,−), 4 = (+,+), 8 = (−,+) (`FUN_00553d20`). Masks 5 and 10 (saddle corners) are never
-//!   expanded (`FUN_00556490`).
-//! * A straight move is allowed when the character box (half size box − 1 = 5 × 3) swept along the
-//!   segment does not cross the area outline or a hole (`FUN_00556990`, 64-px grid cells).
-//! * Search (`FUN_005547c0`): direct line first; otherwise A* over the corner graph (`FUN_00556490`),
-//!   the start and goal joined to the corners they can see; then every point whose neighbours see
-//!   each other is dropped (string pulling).
-//!
-//! **[inf]** The graph has no edge between areas. Doors (FARM) and lift stops (` AZ `) are crossed by
-//! chained orders in the game (`FUN_00467a50`); here a Dijkstra over door/stop ends picks the areas,
-//! and the in-area search above fills each leg.
+//! STAT has no edges between areas. Dijkstra connects door and lift ends, then A* fills each leg using visible
+//! corners. See notes/movement.md.
+//! Corner graph — FUN_00558670 FUN_00553d20 FUN_00556490 FUN_00556990 FUN_005547c0
+//! Between areas — [inf] FUN_00467a50
 
 use crate::formats::chunk;
 use crate::formats::level::{Level, Point, read_poly};
@@ -27,35 +12,26 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 
 pub type Vec2 = (f32, f32);
 
-/// Box of size class 0 (STAT `(f32, f32)` list, `DAT_006c0db8`): corner offset of waypoints.
+/// DAT_006c0db8
 pub const DEFAULT_BOX: Vec2 = (6.0, 4.0);
 /// Grid cell used to bucket boundary edges (the game uses 64-px cells too).
 const CELL: f32 = 64.0;
 
-/// How two areas are joined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkKind {
-    /// FARM door or gate outside buildings (type 0 default, 3 gate, 7).
     Door,
-    /// FARM door of a building record (kind != 0): end `a` is the outside walk area, end `b` the
-    /// building's hidden interior node ([`NavArea::interior`], `NavMesh::add_interior`). Game.exe
-    /// ignores the door's stored side-B area (`FUN_0051b2a0` `0x51b4e4..0x51b51e`) **[bin]**.
+    /// FUN_0051b2a0 0x51b4e4..0x51b51e [bin]
     BuildingDoor,
-    /// ` AZ ` lift stop; `kind` 1 stairs (`FUN_0046a900`), 2 ladder (`FUN_00469770`), 3 climbing wall
-    /// (`FUN_0046a000`), dispatched on the lift area's `+0xf0` in `FUN_00467a50` case 0x13.
+    /// FUN_0046a900 FUN_00469770 FUN_0046a000 FUN_00467a50
     Lift { kind: u8 },
-    /// PPPP jump between two zones. `kind` 0: a jump up / drop down when the heights differ by 60 or
-    /// more, else a hop; `kind` ≠ 0: always a hop (`FUN_0049dbc0`). PCs with the jump skill only.
+    /// FUN_0049dbc0
     Jump { kind: u8 },
 }
 
-/// Who asks a door to let him through: the actor tests of `FUN_0051abe0` (door vtable `0x6790a4`
-/// slot 0), used by the route planners `0x4f9a80` / `0x4fa080` and again at every crossing
-/// (`FUN_00467a50` case 0x13) for every actor **[bin]**.
+/// FUN_0051abe0 0x6790a4 0x4f9a80 0x4fa080 FUN_00467a50 [bin]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DoorUser {
-    /// Player character: lock flag `+0x8c`; with `pick` (skill 0x1c, `FUN_0049d560`) a locked door
-    /// also lets him plan through when it may be picked (`+0x8f`).
+    /// FUN_0049d560
     Pc { pick: bool },
     /// Soldier on foot, the merry-men soldiers included (class 0x14): `+0x8d`.
     Soldier,
@@ -65,39 +41,30 @@ pub enum DoorUser {
     Civilian,
 }
 
-/// What a character may cross besides doors, stairs and ladders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caps {
-    /// Whose lock flags the doors on the route are asked with.
     pub user: DoorUser,
-    /// PPPP jumps: player characters holding skill 0x16 "jump" (`0x51b870` calls `FUN_0049d560(0x16)`).
+    /// 0x51b870 FUN_0049d560
     pub jump: bool,
-    /// Climbing walls (lift type 3, anims 19–24): skill 0x15 "climb" **[inf: only climbers have the anims]**.
+    /// [inf: only climbers have the anims]
     pub climb: bool,
-    /// Standing on Little John's hands (PC posture 0x10, `crate::actions::legup`): the jump crossing
-    /// test `0x51b870` then also lets the hero jump up onto an end flagged `+0x39` (see
-    /// [`Link::legup`]) **[bin]**.
+    /// 0x51b870 [bin]
     pub legup: bool,
 }
 
 impl Caps {
     pub const ALL: Caps = Caps { user: DoorUser::Pc { pick: false }, jump: true, climb: true, legup: false };
-    /// Soldiers on foot: doors, stairs and ladders only. Riders and civilians: [`Caps::npc`].
     pub const NPC: Caps = Caps { user: DoorUser::Soldier, jump: false, climb: false, legup: false };
     /// From a PC's skill ids (profile.cpf `+0x5c..+0x68`; names at `0x56c700`: 0x15 climb, 0x16 jump).
     pub fn from_skills(skills: &[u32]) -> Caps {
         Caps { user: DoorUser::Pc { pick: skills.contains(&0x1c) }, jump: skills.contains(&0x16), climb: skills.contains(&0x15), legup: false }
     }
-    /// Caps of a soldier, rider or civilian.
     pub fn npc(user: DoorUser) -> Caps {
         Caps { user, ..Caps::NPC }
     }
-    /// These caps from Little John's hands (`legup`), see [`Caps::legup`].
     pub fn with_legup(self, legup: bool) -> Caps {
         Caps { legup, ..self }
     }
-    /// Whether a link entered from end `side` (0 = a, 1 = b) can be crossed: [`Link::start_ok`], or a
-    /// leg-up jump ([`Link::legup`]) from Little John's hands.
     pub fn can_enter(&self, link: &Link, side: usize) -> bool {
         link.start_ok[side] || (self.legup && link.legup[side])
     }
@@ -123,70 +90,45 @@ pub struct Link {
     pub b: LinkEnd,
     /// Doorway point (FARM door `+0x94`), drawn in the overlay.
     pub door: Option<Vec2>,
-    /// Usable one way only (`start_ok[0] != start_ok[1]`; see `start_ok` for which).
     pub oneway: bool,
-    /// Whether the link can be entered from end `a` / end `b`.
     pub start_ok: [bool; 2],
-    /// Jumps entered from end `a` / `b` that land on an end flagged `+0x39` (more than 40 above the
-    /// take-off end, either zone flagged; `FUN_0051e800`): only a hero on Little John's hands (posture
-    /// 0x10) may take them (`0x51b870`). `start_ok` is false for them [bin + inf: which end the test
-    /// reads, see `add_jumps`].
+    /// FUN_0051e800 0x51b870 [bin + inf: which end the test reads, see `add_jumps`]
     pub legup: [bool; 2],
-    /// FARM / AZ door type (`door+0x88`): 4 = top lift stop, 5 = bottom stop, 0/3/7 doors, 1/2 building
-    /// doors (`FUN_00467a50` case 0x13). 0 for jumps.
+    /// FUN_00467a50
     pub stop: u8,
-    /// PPPP jump heights `h` of end `a` and end `b` (0 for other links).
     pub heights: (i16, i16),
     /// Can be traversed (`NavMesh::set_door_enabled`; `SetDoorActivation` sets
     /// [`Self::trigger_active`] instead).
     pub enabled: bool,
     /// `FARM` door `+0x08` active flag (default `true` for non-door links).
     pub door_active: bool,
-    /// `FARM` door lock flags `[+0x8c, +0x8d, +0x8e, +0x8f]` (`[locked_pc, locked_soldier,
-    /// locked_civilian, lockpickable]`). All `false` for non-door links.
     pub door_flags: [bool; 4],
-    /// Active flag (`+0x34`) of the door's trigger sector (`door+0xac`), set by `SetDoorActivation`
-    /// (#191, `FUN_005787f0`). The sector query `FUN_004e89d0` skips inactive sectors, so the mouse
-    /// pick `FUN_004debf0` never returns the door: no door highlight / cursor (`0x4d0df8`) and no
-    /// click-through-door order (`0x4cc6a0`) **[obs]**. Nothing else reads it (the only access to
-    /// `door+0xac` outside the loader is the #191 writer): the door traversal (`0x51abe0`) and route
-    /// planning ignore it, so hero and NPC routes still cross the door **[obs]**. Scripts switch it
-    /// when a cutaway opens (H01 `ZP04CentralBas`: gate 37 on, entrance gate 6 off; H02
-    /// `prison02`: 83/84 on, 81/82 off), so the hot door follows the visible frame. `true` for
-    /// every other link.
+    /// Scripts switch it when a cutaway opens (H01 `ZP04CentralBas`: gate 37 on, entrance gate 6 off; H02
+    /// `prison02`: 83/84 on, 81/82 off), so the hot door follows the visible frame.
+    /// FUN_005787f0 FUN_004e89d0 FUN_004debf0 0x4d0df8 0x4cc6a0 [obs] 0x51abe0
     pub trigger_active: bool,
 }
 
-/// One walk area with its corner graph.
 #[derive(Debug, Clone)]
 pub struct NavArea {
     pub layer: u16,
-    /// Index inside its layer (STAT order).
     pub index: u16,
     /// Index in the flat (area + holes) list that actors and doors use (`level+0x4064`).
     pub flat: u16,
     pub outline: Vec<Vec2>,
-    /// Static obstacles (hole `id` 0).
     pub holes: Vec<Vec<Vec2>>,
-    /// Switchable obstacles: holes with a non-zero `id` bit (0x2, 0x8, 0x400 …). The shipped corner graph
-    /// ignores them, so they are off by default **[inf: toggled by traps / patches at run time]**.
+    /// [inf: toggled by traps / patches at run time]
     pub switch_holes: Vec<(u32, Vec<Vec2>)>,
     pub bbox: (f32, f32, f32, f32),
-    /// Corner waypoints (corner + quadrant offset).
     pub waypoints: Vec<Vec2>,
-    /// adjacency: waypoint → (waypoint, cost)
     pub adj: Vec<Vec<(u32, f32)>>,
-    /// Link ids with an end in this area.
     pub links: Vec<usize>,
-    /// ` AZ ` lift type when this area is a lift shaft: 1 stairs, 2 ladder, 3 climbing wall (0 = none).
     pub lift: u8,
-    /// Hidden inside of a building (FARM record with kind != 0, see `NavMesh::add_interior`): not a
-    /// `STAT` area, never returned by point queries (`areas_at`, `locate`, `resolve`). Game.exe's
-    /// building object has bit 13 set in its `+0x30` flags (`0x2003`, `FUN_0057e4d0`) **[bin]**.
+    /// Hidden inside of a building (FARM record with kind != 0, see `NavMesh::add_interior`): not a `STAT`
+    /// area, never returned by point queries (`areas_at`, `locate`, `resolve`).
+    /// FUN_0057e4d0 [bin]
     pub interior: bool,
-    /// Building of an interior node: its index among the FARM records with kind != 0, the order
-    /// `FUN_004ebc80` creates the building objects in (`GetBuilding` index, list `level+0x40c4`)
-    /// **[inf: the list order]**.
+    /// FUN_004ebc80 [inf: the list order]
     pub building: Option<usize>,
     edges: Vec<(Vec2, Vec2)>,
     grid: EdgeGrid,
@@ -223,32 +165,25 @@ impl EdgeGrid {
     }
 }
 
-/// A point of a computed path.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PathPoint {
     pub pos: Vec2,
     pub area: usize,
     pub layer: u16,
-    /// Set when the segment from this point to the next crosses this link (door, lift stop).
     pub link: Option<usize>,
 }
 
-/// The walk areas of a level and how they connect.
 #[derive(Debug, Clone)]
 pub struct NavMesh {
     pub areas: Vec<NavArea>,
     pub links: Vec<Link>,
-    /// Flat `FARM` door index (`GetGate(i)`) → link index in [`Self::links`], if connected.
     pub door_links: Vec<Option<usize>>,
-    /// Flat (area + holes) index → nav area (holes map to `None`).
     pub flat: Vec<Option<usize>>,
-    /// Waypoint offset box (size class 0).
     pub size: Vec2,
-    /// Half extents of the swept box (size − 1).
     pub half: Vec2,
 }
 
-// ---------------------------------------------------------------- STAT graph (FUN_00558670)
+// FUN_00558670
 
 struct RawNode {
     pos: Point,
@@ -265,7 +200,6 @@ struct Extra {
 }
 struct StatGraph {
     sizes: Vec<Vec2>,
-    /// [layer][area][polygon][corner]
     nodes: Vec<Vec<Vec<Vec<RawNode>>>>,
     edges: Vec<RawEdge>,
     extras: Vec<Option<Extra>>,
@@ -275,7 +209,6 @@ fn read_stat_graph(rhp: &[u8]) -> Result<StatGraph> {
     let (_, chunks) = chunk::read_container(rhp, b"MEUH")?;
     let c = chunks.iter().find(|c| &c.tag == b"STAT").context("no STAT chunk")?;
     let mut r = Reader::range(rhp, c.start, c.end);
-    // Areas (already in Level; skipped here).
     for _ in 0..r.u16()? {
         for _ in 0..r.u16()? {
             r.u8()?;
@@ -326,7 +259,7 @@ fn read_stat_graph(rhp: &[u8]) -> Result<StatGraph> {
     Ok(StatGraph { sizes, nodes, edges, extras })
 }
 
-/// Door record (`FUN_0051b2a0`): (x, y, area, layer) on each side.
+/// FUN_0051b2a0
 struct RawDoor {
     kind: u8,
     active: bool,
@@ -351,7 +284,7 @@ fn read_raw_door(r: &mut Reader) -> Result<RawDoor> {
     Ok(RawDoor { kind, active, flags: [f8c, f8d, f8e, f8f], a, door, b })
 }
 
-/// ` AZ ` lifts (`FUN_004ebbd0` → `FUN_0057e060`): `u16 area, u16, u8 type, poly, u16 n × door, u16`.
+/// FUN_004ebbd0 FUN_0057e060
 fn read_lifts(data: &[u8]) -> Result<Vec<(u16, u8, Vec<RawDoor>)>> {
     let mut r = Reader::new(data);
     let v = r.list(|r| {
@@ -385,9 +318,6 @@ fn dist(a: Vec2, b: Vec2) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
-// ---------------------------------------------------------------- geometry
-
-/// Convex hull (monotone chain), counter-clockwise in y-down screen terms irrelevant for SAT.
 fn hull(mut pts: Vec<Vec2>) -> Vec<Vec2> {
     pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     pts.dedup();
@@ -410,7 +340,6 @@ fn hull(mut pts: Vec<Vec2>) -> Vec<Vec2> {
     h
 }
 
-/// Separating-axis test: does segment `a`–`b` touch the convex polygon `poly`?
 fn seg_hits_convex(a: Vec2, b: Vec2, poly: &[Vec2]) -> bool {
     let n = poly.len();
     let mut axes: Vec<Vec2> = (0..n)
@@ -465,7 +394,6 @@ impl PartialOrd for Open {
 }
 
 impl NavArea {
-    /// Point inside the outline and outside every hole (box not tested).
     pub fn contains(&self, p: Vec2) -> bool {
         p.0 >= self.bbox.0
             && p.0 <= self.bbox.2
@@ -475,7 +403,6 @@ impl NavArea {
             && !self.holes.iter().any(|h| in_poly(h, p))
     }
 
-    /// Does the box (half extents `half`) swept from `a` to `b` stay clear of the area boundary?
     pub fn segment_free(&self, a: Vec2, b: Vec2, half: Vec2) -> bool {
         let corners = |p: Vec2| {
             [(p.0 - half.0, p.1 - half.1), (p.0 + half.0, p.1 - half.1), (p.0 + half.0, p.1 + half.1), (p.0 - half.0, p.1 + half.1)]
@@ -506,7 +433,6 @@ impl NavArea {
         true
     }
 
-    /// Inside the area with the whole box clear of the boundary.
     pub fn point_free(&self, p: Vec2, half: Vec2) -> bool {
         self.contains(p) && self.segment_free(p, p, half)
     }
@@ -598,7 +524,7 @@ impl NavArea {
     }
 }
 
-/// String pulling as in `FUN_005547c0`: drop point i−1 whenever i−2 sees i.
+/// FUN_005547c0
 fn smooth(mut pts: Vec<Vec2>, free: impl Fn(Vec2, Vec2) -> bool) -> Vec<Vec2> {
     let mut i = 2;
     while i < pts.len() {
@@ -612,7 +538,6 @@ fn smooth(mut pts: Vec<Vec2>, free: impl Fn(Vec2, Vec2) -> bool) -> Vec<Vec2> {
 }
 
 impl NavMesh {
-    /// Build from a parsed level and the raw `.rhp` bytes (the graph is not kept by `Level`).
     pub fn build(level: &Level, rhp: &[u8]) -> Result<NavMesh> {
         let sg = read_stat_graph(rhp)?;
         let size = sg.sizes.first().copied().unwrap_or(DEFAULT_BOX);
@@ -658,7 +583,6 @@ impl NavMesh {
                 });
             }
         }
-        // Waypoints: (layer, area, polygon, corner, quadrant bit) → index in its area.
         let mut wp: HashMap<([u16; 4], u8), u32> = HashMap::new();
         for (li, l) in sg.nodes.iter().enumerate() {
             for (ai, a) in l.iter().enumerate() {
@@ -686,8 +610,6 @@ impl NavMesh {
         for a in &mut areas {
             a.adj = vec![Vec::new(); a.waypoints.len()];
         }
-        // The game's nodes are corners; the quadrant only places the waypoint per edge end. Going round a
-        // corner therefore switches between its waypoints of neighbouring quadrants (1-2, 2-4, 4-8, 8-1).
         for (&(key, bit), &u) in &wp {
             let next = if bit == 8 { 1 } else { bit << 1 };
             if let Some(&v) = wp.get(&(key, next)) {
@@ -703,8 +625,6 @@ impl NavMesh {
             }
             let Some(&ni) = by_la.get(&(e.from[0] as usize, e.from[1] as usize)) else { continue };
             let Some(Some(x)) = e.extras.first().and_then(|&i| sg.extras.get(i as usize)) else { continue };
-            // l2 belongs to the `from` corner, l1 to `to` (this pairing resolves more edges and none of them
-            // crosses a static obstacle; the other one leaves blocked edges in every level).
             for (&q2, &q1) in x.l1.iter().zip(&x.l2) {
                 let (Some(&u), Some(&v)) = (wp.get(&(e.from, q1)), wp.get(&(e.to, q2))) else { continue };
                 let area = &mut areas[ni];
@@ -717,8 +637,8 @@ impl NavMesh {
             }
         }
         let mut mesh = NavMesh { areas, links: Vec::new(), door_links: Vec::new(), flat, size, half };
-        // FARM doors and gates. A building record's doors all lead into the building itself
-        // (`FUN_0057e710` passes the building to `FUN_0051b2a0`), never onto a STAT walk area.
+        // A building record's doors all lead into the building itself (`FUN_0057e710` passes the building to
+        // `FUN_0051b2a0`), never onto a STAT walk area.
         let mut building_index = 0;
         for b in &level.buildings {
             let mut inner = Vec::new();
@@ -770,8 +690,6 @@ impl NavMesh {
         Ok(mesh)
     }
 
-    /// Resolve a door side: its stored (flat area, layer) when the point lies there, else the area
-    /// that contains the point on that layer, else any area containing it.
     fn side_area(&self, (p, area, layer): (Point, u16, u16)) -> Option<usize> {
         let pos = to_f(p);
         if let Some(Some(a)) = self.flat.get(area as usize)
@@ -784,19 +702,9 @@ impl NavMesh {
         c.first().copied()
     }
 
-    /// Hidden inside of building `building` (FARM kind != 0, see [`NavArea::building`]). In Game.exe the building is an
-    /// area of the route graph: `FUN_0051b2a0` stores the building as every door's side B
-    /// (`door+0x10`, `0x51b4e4..0x51b51e`) and lists the door in both the side-A area and the
-    /// building (`FUN_0057d760` at `0x51b42e` / `0x51b521`); the stored side-B (area, layer) only
-    /// picks the door polygon's draw layer **[bin]**. So a building with two or more doors is a
-    /// passage, a single-door house a dead end, and no building door lands on a STAT walk area.
-    /// Crossing a building door (`FUN_00467a50` case 0x13, types 1/2, `FUN_00469300`): going in =
-    /// doorway `+0x94`, then the inside point `+0x20` (side B; type 2 plays action 0x26 there);
-    /// coming out = doorway, then the outside point `+0x18` (side A) **[bin]**. Inside, a move order
-    /// places the actor at its target at once (case 0x14, area bit 13; `climb::prepare`) **[bin]**.
-    /// The engine adds a rectangle around the inside points as the hidden node (not a `STAT` area,
-    /// ignored by point queries) and links each door to it as a `BuildingDoor`, so per-door locks,
-    /// `SetDoorActivation` and the hide/show crossing (`climb::prepare`) apply **[eng]**.
+    /// A building with two or more doors is a passage, a single-door house a dead end, and no building door
+    /// lands on a STAT walk area.
+    /// FUN_0051b2a0 0x51b4e4..0x51b51e FUN_0057d760 0x51b42e 0x51b521 [bin] FUN_00467a50 FUN_00469300 [eng]
     fn add_interior(&mut self, building: usize, doors: &[(usize, usize, RawDoor)]) {
         const MARGIN: f32 = 16.0;
         let bbox = doors.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |m, (_, _, d)| {
@@ -865,8 +773,6 @@ impl NavMesh {
         Some(idx)
     }
 
-    /// Set the trigger-sector active flag of a `FARM` door by flat door index (`SetDoorActivation`,
-    /// #191; see [`Link::trigger_active`]).
     pub fn set_door_trigger(&mut self, door_idx: usize, active: bool) -> bool {
         let Some(Some(li)) = self.door_links.get(door_idx).copied() else { return false };
         if let Some(link) = self.links.get_mut(li) {
@@ -877,11 +783,7 @@ impl NavMesh {
         }
     }
 
-    /// Update one lock flag (`slot`: `0`=+0x8c PC, `1`=+0x8d soldier, `2`=+0x8e civilian,
-    /// `3`=+0x8f lockpickable) on a `FARM` door (`#186..#189`).
-    ///
-    /// Matches `Game.exe` (`0x579850`, `0x579880`, `0x5798a0`): clearing any of `+0x8c..+0x8e`
-    /// also sets `door_active = true` (`door+0x08`).
+    /// 0x579850 0x579880 0x5798a0
     pub fn set_door_flag(&mut self, door_idx: usize, slot: usize, value: bool) -> bool {
         if slot >= 4 {
             return false;
@@ -909,8 +811,7 @@ impl NavMesh {
         }
     }
 
-    /// True if link `link_idx` is open for a normal PC (`FUN_0051abe0`: `enabled`, `door_active`,
-    /// and for `Door | BuildingDoor`, `+0x8c` / `door_flags[0]` is clear).
+    /// FUN_0051abe0
     pub fn is_door_open_for_pc(&self, link_idx: usize) -> bool {
         let Some(link) = self.links.get(link_idx) else { return false };
         if !link.enabled || !link.door_active {
@@ -922,8 +823,7 @@ impl NavMesh {
         }
     }
 
-    /// Whether link `link_idx` lets `user` through (`FUN_0051abe0`, see [`DoorUser`]) **[bin]**. For a
-    /// lock picker a locked door with `+0x8f` counts: he picks it on arrival (`crate::climb`).
+    /// FUN_0051abe0 [bin]
     pub fn is_link_open(&self, link_idx: usize, user: DoorUser) -> bool {
         let Some(link) = self.links.get(link_idx) else { return false };
         if !link.enabled || !link.door_active {
@@ -946,13 +846,10 @@ impl NavMesh {
         }
     }
 
-    /// `FARM` door index of link `link_idx`.
     pub fn door_of_link(&self, link_idx: usize) -> Option<usize> {
         self.door_links.iter().position(|&l| l == Some(link_idx))
     }
 
-    /// True if `link_idx` is locked for normal PCs (`+0x8c`) but lockpickable (`+0x8f`) by a PC
-    /// with skill `0x1c` (Friar Tuck / Stuteley / MerryManB).
     pub fn is_door_lockpickable(&self, link_idx: usize) -> bool {
         let Some(link) = self.links.get(link_idx) else { return false };
         matches!(link.kind, LinkKind::Door | LinkKind::BuildingDoor)
@@ -962,17 +859,9 @@ impl NavMesh {
             && link.door_flags[3]
     }
 
-    /// PPPP (`FUN_004fb510`): `u16 n × {poly, u16 area, u16 id, u8 flag}` zones, then
-    /// `u16 n × {end, end, u8 kind}`, end = `s16 x, y, h, s16 x, y, h, u16 zone` (`FUN_0051e230`). The game
-    /// builds one link object per jump (`FUN_0051b6e0`, class 2) joining the midpoints of the two end
-    /// segments, with path cost `|B − A| + 200`. Both directions can be jumped (`FUN_0049dbc0` has a
-    /// jump-up and a drop-down sequence). `FUN_0051e800` flags an end (`+0x39`) that lies more than 40
-    /// above the other one when either zone has its flag set (`+0x9c`) [bin]; the crossing test
-    /// `0x51b870` lets a PC with skill 0x16 onto a flagged end only from posture 0x10, Little John's
-    /// hands [bin]. The flag guards the **landing** (high) end: posture 0x10 only exists at the foot of
-    /// the wall, and `FUN_0049dbc0` handles posture 0x10 only for jumps up (131 / 132) **[inf: the
-    /// direction argument of `0x51b870` was not traced to a caller]**. So the jump up onto a flagged end
-    /// needs a leg-up ([`Link::legup`]); the drop down from it is free.
+    /// The jump up onto a flagged end needs a leg-up ([`Link::legup`]); the drop down from it is free.
+    /// FUN_004fb510 FUN_0051e230 FUN_0051b6e0 FUN_0049dbc0 FUN_0051e800 [bin] 0x51b870 [inf: the direction
+    /// argument of `0x51b870` was not traced to a caller]
     fn add_jumps(&mut self, data: &[u8]) -> Result<()> {
         let mut r = Reader::new(data);
         let zones = r.list(|r| {
@@ -997,7 +886,6 @@ impl NavMesh {
             }
             let flag = |z: u16| zones.get(z as usize).is_some_and(|z| z.1 != 0);
             let restricted = flag(za) || flag(zb);
-            // Entering from a lands on b: closed when b is the flagged (high) end, and vice versa.
             let legup = [restricted && hb - ha > 40, restricted && ha - hb > 40];
             let start_ok = [!legup[0], !legup[1]];
             self.links.push(Link {
@@ -1019,13 +907,11 @@ impl NavMesh {
         Ok(())
     }
 
-    /// Areas whose polygon contains `p` (holes excluded).
     pub fn areas_at(&self, p: Vec2) -> Vec<usize> {
         (0..self.areas.len()).filter(|&i| !self.areas[i].interior && self.areas[i].contains(p)).collect()
     }
 
-    /// Area for a click at map point `p`: the highest layer containing it (upper floors are drawn over
-    /// the ground) **[inf]**; `prefer_layer` wins when it also contains `p`.
+    /// [inf]
     pub fn locate(&self, p: Vec2, prefer_layer: Option<u16>) -> Option<usize> {
         let c = self.areas_at(p);
         if let Some(l) = prefer_layer
@@ -1036,8 +922,6 @@ impl NavMesh {
         c.into_iter().max_by_key(|&a| (self.areas[a].layer, std::cmp::Reverse(a)))
     }
 
-    /// Like [`locate`](Self::locate), returning a free target point; when `p` lies outside every area
-    /// (or too close to a wall) the nearest free point within `radius` px is used.
     pub fn resolve(&self, p: Vec2, prefer_layer: Option<u16>, radius: i32) -> Option<(usize, Vec2)> {
         if let Some(a) = self.locate(p, prefer_layer)
             && let Some(q) = self.areas[a].nearest_free(p, self.half, radius)
@@ -1060,7 +944,6 @@ impl NavMesh {
         best.map(|(_, a, q)| (a, q))
     }
 
-    /// Area for an actor/hero start: stored flat index if it contains the point, else [`locate`](Self::locate).
     pub fn area_of(&self, p: Vec2, flat: i32, layer: u16) -> Option<usize> {
         if flat >= 0
             && let Some(Some(a)) = self.flat.get(flat as usize)
@@ -1071,12 +954,10 @@ impl NavMesh {
         self.locate(p, Some(layer))
     }
 
-    /// Full path from `from` (in area `fa`) to `to` (in area `ta`), through doors, lifts and jumps.
     pub fn find_path(&self, fa: usize, from: Vec2, ta: usize, to: Vec2) -> Option<Vec<PathPoint>> {
         self.find_path_caps(fa, from, ta, to, Caps::ALL)
     }
 
-    /// [`find_path`](Self::find_path) using only the links `caps` allows.
     pub fn find_path_caps(&self, fa: usize, from: Vec2, ta: usize, to: Vec2, caps: Caps) -> Option<Vec<PathPoint>> {
         let half = self.half;
         let from = self.areas[fa].nearest_free(from, half, 16).unwrap_or(from);
@@ -1084,7 +965,6 @@ impl NavMesh {
         let mut banned: HashSet<(usize, usize)> = HashSet::new(); // (link end id, link end id) legs that failed
         for _ in 0..12 {
             let route = self.area_route(fa, from, ta, to, &banned, caps)?;
-            // route: list of (area, a, b, crossing link) legs
             let mut out: Vec<PathPoint> = Vec::new();
             let mut failed = None;
             for leg in &route {
@@ -1119,9 +999,7 @@ impl NavMesh {
         None
     }
 
-    /// Path from `(fa, from)` through `enter_link` into its building interior, across to
-    /// `exit_link`, and out to `(ta, to)` **[eng]**. Forces the route through the clicked passage
-    /// even when an outdoor detour exists, and skips the interior via [`crate::climb`].
+    /// [eng]
     #[allow(clippy::too_many_arguments)]
     pub fn find_path_through_passage(
         &self,
@@ -1175,12 +1053,10 @@ impl NavMesh {
         Some(path)
     }
 
-    /// Dijkstra over link ends with straight-line costs inside areas.
     fn area_route(&self, fa: usize, from: Vec2, ta: usize, to: Vec2, banned: &HashSet<(usize, usize)>, caps: Caps) -> Option<Vec<Leg>> {
         if fa == ta && !banned.contains(&(START, GOAL)) {
             return Some(vec![Leg { area: fa, a: from, b: to, ka: START, kb: GOAL, exit: None }]);
         }
-        // End id = link*2 + side; START / GOAL are special.
         let end = |k: usize| {
             let l = &self.links[k / 2];
             if k.is_multiple_of(2) { l.a } else { l.b }
@@ -1200,7 +1076,6 @@ impl NavMesh {
             if u == t {
                 break;
             }
-            // Node k = standing at link end k after crossing into it. Walk to the ends / goal of that area.
             let (area, pos, uid) = if u == s {
                 (fa, from, START)
             } else {
@@ -1214,7 +1089,7 @@ impl NavMesh {
                     heap.push(Open(gu + c, v as u32));
                 }
             };
-            // Inside a building a move is instant (`climb::prepare`), so it costs nothing [inf].
+            // [inf]
             let walk = |p: Vec2| if self.areas[area].interior { 0.0 } else { dist(pos, p) };
             if area == ta && !banned.contains(&(uid, GOAL)) {
                 push(t, walk(to), &mut heap);
@@ -1240,7 +1115,6 @@ impl NavMesh {
         if prev[t] == usize::MAX {
             return None;
         }
-        // Rebuild: node k was entered through end k^1.
         let mut chain = vec![t];
         let mut u = t;
         while u != s {
@@ -1266,17 +1140,14 @@ impl NavMesh {
 
 const START: usize = usize::MAX - 1;
 const GOAL: usize = usize::MAX;
-/// Extra cost of a building door (types 1 / 2): `FUN_0051b2a0` stores `|+0x20 − +0x18| + 100.0`
-/// (`[0x67755c]`) in the door's link cost `+0x28` (`0x51b5c5..0x51b621`) **[bin]**.
+/// FUN_0051b2a0 0x67755c 0x51b5c5..0x51b621 [bin]
 const BUILDING_DOOR_PENALTY: f32 = 100.0;
-/// Extra cost of every other door type, gates and ` AZ ` lift stops (`FUN_0057e060` loads its stops
-/// with `FUN_0051b2a0` too): `+ 50.0` (`[0x677484]`) **[bin]**.
+/// FUN_0057e060 FUN_0051b2a0 0x677484 [bin]
 const DOOR_PENALTY: f32 = 50.0;
-/// Extra cost of a PPPP jump (`FUN_0051b6e0`: `|B − A| + 200.0`).
+/// FUN_0051b6e0
 const JUMP_PENALTY: f32 = 200.0;
 
-/// Cost added to a link's length by the route planner (the link's `+0x28` minus its length; the
-/// planner's use of `+0x28` is **[inf]**).
+/// [inf]
 fn link_penalty(link: &Link) -> f32 {
     match link.kind {
         LinkKind::Jump { .. } => JUMP_PENALTY,
@@ -1291,16 +1162,14 @@ struct Leg {
     b: Vec2,
     ka: usize,
     kb: usize,
-    /// Link crossed after this leg.
     exit: Option<usize>,
 }
 
-/// Total length of a path.
 pub fn path_length(p: &[PathPoint]) -> f32 {
     p.windows(2).map(|w| dist(w[0].pos, w[1].pos)).sum()
 }
 
-/// A PPPP jump is one-way when exactly one end may start it (either end, `0x51e800` drop rule).
+/// 0x51e800
 pub(crate) fn jump_oneway(start_ok: [bool; 2]) -> bool {
     start_ok[0] != start_ok[1]
 }
@@ -1335,7 +1204,6 @@ mod tests {
         Some((lv, nav))
     }
 
-    /// Small deterministic generator.
     struct Lcg(u64);
     impl Lcg {
         fn next(&mut self) -> u32 {
@@ -1383,17 +1251,12 @@ mod tests {
                 *kc.entry(k).or_insert(0) += 1;
             }
             eprintln!("{name}: {} areas, {wps} waypoints ({free} free), {edges} edges ({bad_edges} blocked by box test), links {kc:?}", nav.areas.len());
-            // The quadrant offsets put ~all corner waypoints in free space, and no graph edge (with the
-            // swapped quadrant pairing, switchable holes off) crosses a static obstacle.
             assert!(free * 100 >= wps * 94, "{name}: {free}/{wps} waypoints free");
             assert!(bad_edges * 100 <= edges, "{name}: {bad_edges}/{edges} edges blocked");
             assert!(!nav.links.is_empty() || name == "Croisement02");
         }
     }
 
-    /// Is every segment of `path` walkable: in-area segments stay inside the area (the corner graph
-    /// edges come from the game and may graze walls by a pixel, so a 1 px box is used here), link
-    /// segments join two areas through a door/lift.
     fn check_path(nav: &NavMesh, path: &[PathPoint]) -> Result<(), String> {
         for w in path.windows(2) {
             let (p, q) = (w[0], w[1]);
@@ -1444,7 +1307,6 @@ mod tests {
         }
     }
 
-    /// Areas reachable from `a` through links (one-way jumps respected).
     fn reachable(nav: &NavMesh, a: usize) -> Vec<bool> {
         let mut seen = vec![false; nav.areas.len()];
         let mut stack = vec![a];

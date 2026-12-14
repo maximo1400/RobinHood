@@ -26,18 +26,13 @@ fn group(unk: u16, durs: &[u16]) -> RhsGroup {
 
 #[test]
 fn key_frame_rule() {
-    // Normal: frame `unk`, tick 0.
     assert_eq!(key_tick(&group(2, &[1, 2, 0, 3])), Some(2 + 3));
-    // unk 0: frame 1 if frame 0 lasts one tick, else tick 1 of frame 0.
     assert_eq!(key_tick(&group(0, &[0, 4, 4])), Some(1));
     assert_eq!(key_tick(&group(0, &[3, 4, 4])), Some(1));
-    // unk at the last frame (n > 2): last tick of frame n−2.
     assert_eq!(key_tick(&group(3, &[1, 1, 2, 5])), Some(2 + 2 + 2));
-    // One short frame: no key frame.
     assert_eq!(key_tick(&group(0, &[1])), None);
 }
 
-/// Scene with the AI switched off (deterministic), and the clock at `t`.
 fn scene() -> Option<(Scene, u64)> {
     let gd = test_game_data()?;
     let mut s = Scene::load(&gd, MISSION).unwrap();
@@ -53,7 +48,6 @@ pub(super) fn hero(s: &Scene, stem: &str) -> usize {
         .unwrap_or_else(|| panic!("no {stem}"))
 }
 
-/// An enemy soldier with all the reaction animations, standing on a walk area.
 pub(super) fn soldier(s: &Scene, skip: usize) -> usize {
     let mut v: Vec<usize> = s
         .actions
@@ -87,7 +81,6 @@ pub(super) fn soldier(s: &Scene, skip: usize) -> usize {
     v[skip]
 }
 
-/// Put hero `h` `dx` ground pixels to the right of sprite `t` (same walk area).
 pub(super) fn place_near(s: &mut Scene, h: usize, t: usize, dx: f32) {
     let tp = s.feet_of(t);
     let (area, layer) = s.sprites[t]
@@ -106,7 +99,6 @@ pub(super) fn place_near(s: &mut Scene, h: usize, t: usize, dx: f32) {
     sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
 }
 
-/// Step `n` ticks, recording the animation changes of `watch`.
 pub(super) fn run(s: &mut Scene, t: &mut u64, n: u64, watch: &[usize], seen: &mut [Vec<u16>]) {
     for _ in 0..n {
         *t += 1;
@@ -143,7 +135,7 @@ fn profile_stats() {
     assert_eq!(st.soldiers[51].health, 90);
     assert_eq!(st.soldiers[51].sword, 27);
     assert_eq!(st.soldiers[54].health, 125);
-    // KO recovery period, record +0x7c (FUN_0056a7d0): 64 for ordinary soldiers.
+    // FUN_0056a7d0
     assert_eq!(st.soldiers[0].ko_period, 64);
     assert_eq!(st.soldiers[6].ko_period, 64);
     assert_eq!(st.soldiers[12].ko_period, 64);
@@ -151,7 +143,6 @@ fn profile_stats() {
     assert_eq!(st.soldiers[59].ko_period, 10);
     assert_eq!(st.soldiers[65].health, 150);
     assert_eq!(st.soldiers[6].sword, 15);
-    // The "Mechant" crossbowman's 27 is the last record (1-based).
     assert_eq!(sword_index(Some(st.soldiers[51].sword), st.swords.len()), Some(26));
 }
 
@@ -167,7 +158,6 @@ fn crouch_sneak_and_stand() {
         run(&mut s, &mut t, 40, &[h], &mut seen);
         assert!(s.crouched(h));
         assert_eq!(s.sprites[h].anim, ids::CROUCH_IDLE, "{stem}");
-        // Sneak: a walk order while crouched uses 16, then idles crouched.
         let p = s.feet_of(h);
         assert!(
             s.order_move(&[h], (p.0 + 40.0, p.1 + 10.0), false) > 0
@@ -224,7 +214,6 @@ fn punches_knock_out_and_soldier_gets_up() {
         assert_eq!(s.sprites[v].anim, ids::FALL_KO);
         assert!(s.sprites[v].anim_hold);
         assert!(s.npc_disabled(v));
-        // Little John's strong punch (item 3, 150) drops anyone in one blow.
         if stem == "LittleJohn" {
             assert_eq!(punches, 1);
         }
@@ -240,7 +229,6 @@ fn punches_knock_out_and_soldier_gets_up() {
                 ..
             }
         )));
-        // A knocked-out character can no longer be punched; wake-up follows its KO meter.
         assert!(s.can_order(h, Order::Punch, v).is_err());
         let until = match s.npc_state(v).unwrap() {
             NpcState::KnockedOut { until } => until,
@@ -336,10 +324,9 @@ fn downed_character_takes_additional_ko_damage() {
 fn downed_pc_recovers_at_pc_rate() {
     let Some((mut s, _)) = scene() else { return };
     let h = hero(&s, "RobinHood");
-    // Profile `+0x8e` = 64 for every PC (PC vfunc `+0xc0`, `0x49ff60`).
+    // 0x49ff60
     assert_eq!(s.actions.heroes[&h].ko_period, 64);
     assert_eq!(s.actions.heroes[&h].stats.as_ref().unwrap().ko_period, 64);
-    // Scale = current health (100): KO 80 → meter 80.
     s.on_hero_hit(h, None, Hit { health: 0, ko: 80 });
     assert_eq!(s.actions.heroes[&h].ko_meter, 80);
     let duration = ko_recovery_ticks(80, 64, 64);
@@ -357,8 +344,7 @@ fn downed_pc_recovers_at_pc_rate() {
     );
 }
 
-/// The PC KO scale is the hero's health before the blow (`+0xcc` = `0x49f500`, band member `+0x14`):
-/// a wounded hero goes down from a blow a healthy one shrugs off.
+/// 0x49f500
 #[test]
 fn pc_ko_scales_with_current_health() {
     let Some((mut s, _)) = scene() else { return };
@@ -368,7 +354,6 @@ fn pc_ko_scales_with_current_health() {
     assert!(!s.hero_down(h));
     s.actions.heroes.get_mut(&h).unwrap().ko_meter = 0;
     s.actions.heroes.get_mut(&h).unwrap().health = 50;
-    // KO applied before the health damage: 40 × 100 / 50 = 80 > 69.
     s.on_hero_hit(h, None, Hit { health: 10, ko: 40 });
     assert_eq!(s.actions.heroes[&h].ko_meter, 80);
     assert_eq!(s.actions.heroes[&h].health, 40);
@@ -418,7 +403,6 @@ fn punch_walks_to_the_target_first() {
     };
     let h = hero(&s, "LittleJohn");
     let v = soldier(&s, 2);
-    // A start point 90 px away from which the soldier can be reached.
     let started = [90.0, -90.0, 70.0, -70.0].into_iter().any(|dx| {
         place_near(&mut s, h, v, dx);
         s.order_action(h, Order::Punch, v).is_ok() && s.actions.heroes[&h].busy()
@@ -444,7 +428,7 @@ fn arrow_flies_and_hits_a_soldier() {
     let h = hero(&s, "RobinHood");
     let v = soldier(&s, 0);
     place_near(&mut s, h, v, 220.0);
-    // Robin's `profile.cpf` section 2 direct arrow damage is 100 (`0x4502e0`, file +0x26).
+    // 0x4502e0
     let dmg = s.arrow_damage_of(h);
     assert_eq!(dmg, 100);
     // Give the soldier >100 HP first so we verify exact damage, HIT flinch, and a lethal 2nd arrow.
@@ -469,7 +453,7 @@ fn arrow_flies_and_hits_a_soldier() {
             break;
         }
     }
-    // `FUN_0047bb60` + `FUN_004b4260` + `0x4b52b2`: direct shot at 220 px (`< 333.33`) = 1 segment × 4 ticks [bin].
+    // FUN_0047bb60 FUN_004b4260 0x4b52b2 [bin]
     assert_eq!(flight.len(), 4, "arrow flew {} ticks", flight.len());
     assert!(
         flight.windows(2).all(|w| w[0] != w[1]),
@@ -477,7 +461,7 @@ fn arrow_flies_and_hits_a_soldier() {
     );
     assert_eq!(s.actions.heroes[&h].arrows(), 11);
     assert_eq!(s.actions.npcs[&v].health, hp0 - dmg as i32);
-    // `0x4739cb..0x4739e4`: the blow turns him to where the arrow came from.
+    // 0x4739cb..0x4739e4
     let (hp, vp) = (s.feet_of(h), s.feet_of(v));
     let back = crate::anim::dir_from_vector(hp.0 - vp.0, hp.1 - vp.1);
     let dir = s.sprites[v].motion.as_deref().unwrap().dir;
@@ -492,13 +476,11 @@ fn arrow_flies_and_hits_a_soldier() {
         seen[0]
     );
     assert!(seen[1].contains(&ids::HIT), "{:?}", seen[1]);
-    // Second arrow kills him outright.
     s.order_action(h, Order::Shoot, v).unwrap();
     run(&mut s, &mut t, 60, &[h, v], &mut seen);
     assert_eq!(s.npc_state(v), Some(NpcState::Dead));
     assert_eq!(s.sprites[v].anim, ids::HIT_DEAD);
     assert!(s.actions.projectiles.iter().all(|p| p.landed.is_some()));
-    // A fresh light soldier (<= 100 HP) dies in a single Robin arrow.
     let v2 = soldier(&s, 1);
     assert!(s.actions.npcs[&v2].health <= dmg as i32);
     place_near(&mut s, h, v2, 200.0);
@@ -547,7 +529,7 @@ fn carry_and_drop_a_body() {
         );
         s.sprites[h].hidden = false;
         if stem == "RobinHood" {
-            // Only skill-25/26 heroes (Little John, MerryManC) may take a body [bin].
+            // [bin]
             assert_eq!(s.can_order(h, Order::Carry, v), Err("cannot carry"));
             continue;
         }
@@ -556,14 +538,12 @@ fn carry_and_drop_a_body() {
         let mut seen = vec![vec![], vec![]];
         run(&mut s, &mut t, 40, &[h, v], &mut seen);
         assert_eq!(s.actions.heroes[&h].carrying, Some(v), "{stem}");
-        // Little John lifts with 185 (element 0x65 → order 185, `legup.rs`).
         assert!(seen[0].contains(&s.take_body_anim(h)), "{:?}", seen[0]);
         assert!(
             contains_seq(&seen[1], &[ids::BODY_LIFTED, ids::BODY_CARRIED]),
             "{:?}",
             seen[1]
         );
-        // The body rides along.
         let p = s.feet_of(h);
         let n = s.order_move(&[h], (p.0 + 50.0, p.1), false)
             + s.order_move(&[h], (p.0 - 50.0, p.1), false);
@@ -614,7 +594,7 @@ fn tied_soldier_stays_down() {
     // The plain click offers it, with or without the modifier.
     assert_eq!(s.npc_context_order(h, v, false), Ok(Order::Tie));
     assert_eq!(s.order_context(h, v, true), Ok(Order::Tie));
-    // 43 ticks, key frame at 33 [data].
+    // [data]
     let mut started = None;
     for _ in 0..200 {
         run(&mut s, &mut t, 1, &[h, v], &mut seen);
@@ -648,9 +628,7 @@ fn tied_soldier_stays_down() {
     );
 }
 
-/// Will (skill 29) finishes off a knocked-out enemy soldier: the plain click offers it after the loot
-/// (`0x48c065`, `0x48c1c4`); element 0x45 → order 100, dead at the key frame without a noise (`0x477166`,
-/// `0x4737fe`) [bin]. Nobody on his feet, tied, in full armour or of the player's side (`0x48af40`).
+/// 0x48c065 0x48c1c4 0x477166 0x4737fe [bin] 0x48af40
 #[test]
 fn finishing_blow_kills_a_knocked_out_soldier() {
     let Some((mut s, mut t)) = scene() else {
@@ -680,7 +658,6 @@ fn finishing_blow_kills_a_knocked_out_soldier() {
     set(&mut s, false, true);
     assert_eq!(s.can_order(h, Order::Finish, v), Err("in full armour"));
     set(&mut s, false, false);
-    // What can be looted goes first.
     s.actions.npcs.get_mut(&v).unwrap().money = 10;
     if s.can_order(h, Order::Search, v).is_ok() {
         assert_eq!(s.npc_context_order(h, v, false), Ok(Order::Search));
@@ -698,19 +675,18 @@ fn finishing_blow_kills_a_knocked_out_soldier() {
             noises += s.actions.stimuli.noises.iter().filter(|n| n.source == v).count();
         }
     }
-    // 15 ticks, key frame at 10 [data].
+    // [data]
     let d = t - started.expect("order 100");
     assert!((9..=11).contains(&d), "dead {d} ticks into order 100");
     assert_eq!(noises, 0);
     let evs = s.drain_action_events();
     assert!(evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, source, .. } if *target == v && *source == Some(h))));
     assert!(evs.iter().any(|e| matches!(e, ActionEvent::Died { target, .. } if *target == v)));
-    // The body lies on as it was: no death fall.
     run(&mut s, &mut t, 60, &[h, v], &mut seen);
     assert!(!seen[1].contains(&ids::HIT_DEAD), "{:?}", seen[1]);
 }
 
-/// A soldier who comes round before the key frame is not finished off (check `0x47708f`) [bin].
+/// 0x47708f [bin]
 #[test]
 fn finishing_blow_needs_him_still_out() {
     let Some((mut s, mut t)) = scene() else {
@@ -735,7 +711,7 @@ fn finishing_blow_needs_him_still_out() {
     assert_eq!(s.actions.npcs[&v].health, health);
 }
 
-/// A soldier who comes round while being tied is not tied (check `0x49cf79` at the key frame) [bin].
+/// 0x49cf79 [bin]
 #[test]
 fn tie_needs_a_body_out_cold() {
     let Some((mut s, mut t)) = scene() else {
@@ -759,9 +735,7 @@ fn tie_needs_a_body_out_cold() {
     assert!(seen[1].contains(&ids::GET_UP), "{:?}", seen[1]);
 }
 
-/// `0x48af40` case 3 (`0x48b2e6..0x48b313`) and QuickAction mode 0x10 (`0x4833ef..0x483409`):
-/// tying refuses riders (`vfunc +0xf4`), armoured bosses (`vfunc +0xf8`) and forest friendlies
-/// on foot (`FUN_0048efa0`) [bin].
+/// 0x48af40 0x48b2e6..0x48b313 0x4833ef..0x483409 FUN_0048efa0 [bin]
 #[test]
 fn cannot_tie_rider_armoured_boss_or_forest_friendly() {
     let Some((mut s, _)) = scene() else {
@@ -779,21 +753,19 @@ fn cannot_tie_rider_armoured_boss_or_forest_friendly() {
     }
     assert_eq!(s.can_order(h, Order::Tie, v), Ok(()));
 
-    // Rider: refused for tying and context click.
     s.actions.npcs.get_mut(&v).unwrap().rider = true;
     assert_eq!(s.can_order(h, Order::Tie, v), Err("cannot tie a rider"));
     assert_eq!(s.order_context(h, v, false), Err("cannot tie a rider"));
     assert_eq!(s.order_context(h, v, true), Err("cannot tie a rider"));
     s.actions.npcs.get_mut(&v).unwrap().rider = false;
 
-    // Armoured boss: refused for tying and context click.
     s.actions.npcs.get_mut(&v).unwrap().armoured = true;
     assert_eq!(s.can_order(h, Order::Tie, v), Err("in full armour"));
     assert_eq!(s.order_context(h, v, false), Err("in full armour"));
     assert_eq!(s.order_context(h, v, true), Err("in full armour"));
     s.actions.npcs.get_mut(&v).unwrap().armoured = false;
 
-    // Forest friendly on foot (`FUN_0048efa0`: side 0, forest, !rider): refused only in forest levels.
+    // FUN_0048efa0
     let k = s.ai.npc_of(v).unwrap();
     s.ai.npcs[k].role = crate::ai::Role::Friendly;
     s.level.forest = false;
@@ -803,9 +775,7 @@ fn cannot_tie_rider_armoured_boss_or_forest_friendly() {
     assert_eq!(s.order_context(h, v, false), Err("friendly in the forest"));
 }
 
-/// Element 0xa1 (`FUN_00464630`) after waking a teammate or healing him: the idle of the lying posture
-/// with the KO flag cleared is the get-up 49 (`0x47245c`, `0x4724e7`); a healed hero on his feet plays
-/// nothing (0x16 / 0x17 are barks, vfunc `+0x104` = `0x49bfd0`) [bin].
+/// FUN_00464630 0x47245c 0x4724e7 0x49bfd0 [bin]
 #[test]
 fn healed_or_woken_hero_only_gets_up() {
     for ko in [true, false] {
@@ -882,8 +852,6 @@ fn search_body_wins_emb02_steal_mission() {
     }
     assert!(matches!(s.npc_state(tc), Some(NpcState::KnockedOut { .. })));
 
-    // Step 2: right-click context on the downed body with money picks Order::Search, steals the
-    // 4000 purse into EngineHost::purse, zeroes property 1, and triggers CheckVictoryCondition == 1.
     assert_eq!(s.order_context(robin, tc, false), Ok(Order::Search));
     let mut stole = false;
     for t in (s.actions.now + 1)..=(s.actions.now + 200) {
@@ -903,8 +871,7 @@ fn search_body_wins_emb02_steal_mission() {
     assert_eq!(s.actions.npcs[&tc].money, 0);
     assert_eq!(rt.host.purse, 4000);
     assert_eq!(rt.outcome(), Some(crate::script::host::Outcome::Victory));
-    // Now that the body has been searched, Robin has nothing left to do with it: only
-    // Little John / MerryManC may carry bodies [bin].
+    // [bin]
     assert_ne!(s.order_context(robin, tc, false), Ok(Order::Search));
     assert_eq!(s.can_order(robin, Order::Carry, tc), Err("cannot carry"));
 }
@@ -929,7 +896,6 @@ fn pickpocket_unaware_npc_and_crouched_search() {
         .map(|(&i, _)| i)
         .expect("Emb08 TaxeCollector with 3000 wealth");
 
-    // Standing unaware civilian with money: context picks Order::Pickpocket (anim 124).
     assert_eq!(s.order_context(robin, tc, false), Ok(Order::Pickpocket));
     let mut seen_pickpocket = false;
     for t in 1..=800 {
@@ -990,8 +956,6 @@ fn pickpocket_unaware_npc_and_crouched_search() {
     assert_eq!(s2.actions.purse, 4500);
 }
 
-/// A visible shootable `BOOM` target sprite (a clone of `h`'s sprite) placed at map point `tp`;
-/// returns its sprite and `targets` index.
 fn spawn_bow_target(s: &mut Scene, h: usize, tp: (i32, i32)) -> (usize, usize) {
     let mut sp = s.sprites[h].clone();
     sp.kind = SpriteKind::Target;
@@ -1025,26 +989,20 @@ fn spawn_bow_target(s: &mut Scene, h: usize, tp: (i32, i32)) -> (usize, usize) {
     (si, ti)
 }
 
-/// Playtest R43 ("the targets that trigger the traps are too permissive in the distance"): a bow
-/// shot at a `BOOM` target is taken only from within range, measured as `FUN_0047b8a0` does
-/// (`|(dx, 1.33·dy)|² < range²`), and out of range it is refused (`FUN_004df070` posts nothing)
-/// instead of walking the hero over. Town mission: the plain 400 px.
+/// FUN_0047b8a0 FUN_004df070
 #[test]
 fn bow_target_range_is_checked_not_walked() {
     let Some((mut s, mut t)) = scene() else { return };
     assert!(!s.level.forest);
     let h = hero(&s, "RobinHood");
-    // Only the range matters here: no walls in the way of the shot below.
     s.ai.prisms.clear();
     s.ai.area_prism.clear();
     let range = s.shoot_range_of(h);
     assert_eq!(range, 400.0);
     let hp = s.feet_of(h);
     let at = |dx: f32, dy: f32| ((hp.0 + dx).round() as i32, (hp.1 + dy).round() as i32);
-    // The target's own point lies 25 under the bow hand: the downhill bonus is tan(0.3) · 25 = 7.7.
     let (far, _) = spawn_bow_target(&mut s, h, at(range + 9.0, 0.0));
     let (near, _) = spawn_bow_target(&mut s, h, at(range - 2.0, 0.0));
-    // 266 px down: 1.33 · 266 = 354 < 400, but 1 / ISO_Y · 266 = 464 (the ground metric) would refuse.
     let (below, below_ti) = spawn_bow_target(&mut s, h, at(0.0, 266.0));
     assert!(ground_dist(hp, s.feet_of(below)) > range);
     assert_eq!(s.can_shoot_target(h, far), Err("out of range"));
@@ -1064,14 +1022,10 @@ fn bow_target_range_is_checked_not_walked() {
     );
 }
 
-/// `order_shoot_target` shoots `SpriteKind::Target` (`BOOM` objects) and records the hit in
-/// `drain_target_arrow_hits`, and `Step::Play { effect: Effect::Shoot }` approaching back inside
-/// `SHOOT_RANGE` stops cleanly instead of self-cancelling.
 #[test]
 fn shoot_target_records_hit_and_approach_does_not_self_cancel() {
     let Some((mut s, mut t)) = scene() else { return };
     let h = hero(&s, "RobinHood");
-    // Spawn a visible `SpriteKind::Target` (`BOOM`) 180 px from Robin.
     let mut target_sp = s.sprites[h].clone();
     let hp = s.feet_of(h);
     let tp = ((hp.0 + 180.0).round() as i32, hp.1.round() as i32);
@@ -1121,7 +1075,6 @@ fn shoot_target_records_hit_and_approach_does_not_self_cancel() {
     let nav = s.nav.clone().unwrap();
     let ha = s.sprites[h].motion.as_deref().unwrap().area.unwrap();
     let hp0 = s.feet_of(h);
-    // Pick walkable, reachable near (< SHOOT_RANGE) and far (> SHOOT_RANGE) spots for `v`.
     let place_char = |s: &mut Scene, idx: usize, area: usize, pos: (f32, f32)| {
         let layer = nav.areas[area].layer;
         let sp = &mut s.sprites[idx];
@@ -1205,8 +1158,7 @@ fn is_hostile_npc_and_order_context_skip_non_hostiles() {
         assert!(!s.is_hostile_npc(civ));
         s.actions.npcs.get_mut(&civ).unwrap().money = 0;
         assert_eq!(s.order_context(h, civ, false), Err("not hostile"));
-        // The armed punch (element 0x56, `0x47ac90`) works on the sheriff's civilians only, the strangle
-        // and the bow on none (the sword gesture only takes enemies in `main.rs`).
+        // 0x47ac90
         let k = s.ai.npc_of(civ).unwrap();
         let a = s.ai.npcs[k].actor;
         for sheriff in [true, false] {
@@ -1218,21 +1170,17 @@ fn is_hostile_npc_and_order_context_skip_non_hostiles() {
             assert_eq!(s.order_context(h, civ, false), Err("not hostile"));
         }
     }
-    // A friendly (ally) AI role is also non-hostile and rejected by `order_context`.
     if let Some(k) = s.ai.npc_of(guard) {
         s.ai.npcs[k].role = crate::ai::Role::Friendly;
         assert!(!s.is_hostile_npc(guard));
         assert_eq!(s.order_context(h, guard, false), Err("not hostile"));
-        // Restoring Guard role allows normal context punch/sword again.
         s.ai.npcs[k].role = crate::ai::Role::Guard;
         assert!(s.is_hostile_npc(guard));
         assert!(matches!(s.order_context(h, guard, false), Ok(Order::Punch | Order::Sword)));
     }
 }
 
-/// Melee fatigue (`human +0x1cc`, element `0x44` -> order `0x65` / anim `101`, `FUN_00481d40`):
-/// rises by `strike.fatigue_cost()` (`FUN_005c1fb0`), exhausts at `>= 100` draining `-5/tick`
-/// until `0`, and recovers `endurance / 10` every 64 stationary out-of-combat ticks (`FUN_00471b00`).
+/// FUN_00481d40 FUN_005c1fb0 FUN_00471b00
 #[test]
 fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
     let Some((mut s, _)) = scene() else { return };
@@ -1245,14 +1193,12 @@ fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
         .find(|&i| !s.usable_strikes(i).is_empty())
         .expect("melee guard in H02");
 
-    // Profile.cpf combat extras: PC melee skill (+0x38) and endurance (+0x3a).
     assert_eq!(s.melee_skill(robin), 20);
     assert_eq!(s.endurance(robin), 50);
     assert_eq!(s.melee_skill(john), 30);
     assert_eq!(s.endurance(john), 70);
     assert!(s.endurance(guard) > 0, "soldier endurance should be parsed");
 
-    // Place Robin next to a tough guard so he can land two heavy 50-fatigue sweeps (slots 7 & 8).
     let gp = s.feet_of(guard);
     {
         let m = s.sprites[robin].motion.as_deref_mut().unwrap();
@@ -1276,7 +1222,6 @@ fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
     assert_eq!(s.melee_fatigue(robin), 50, "sweep slot 7 should add 50 fatigue");
     assert!(!s.is_exhausted(robin));
 
-    // Second 50-fatigue sweep reaches 100 -> triggers order 0x65 (anim 101) exhaustion.
     s.actions.npcs.get_mut(&guard).unwrap().state = NpcState::Active;
     s.actions.npcs.get_mut(&guard).unwrap().ko_meter = 0;
     s.order_sword_strike(robin, guard, 8).expect("second sweep");
@@ -1295,7 +1240,6 @@ fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
     assert!(saw_exhausted, "hero should exhaust at fatigue >= 100");
     assert!(saw_pant_anim, "exhausted hero should play anim 101");
 
-    // Stepping drains fatigue by -5/tick down to 0 and exits exhaustion once the anim completes.
     for _ in 0..60 {
         t += 1;
         s.step(t);
@@ -1306,7 +1250,7 @@ fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
     assert!(!s.is_exhausted(robin), "hero should recover from exhaustion");
     assert_eq!(s.melee_fatigue(robin), 0);
 
-    // Out-of-combat stationary recovery (`FUN_00471b00`): -endurance/10 (-5 for Robin) per 64 ticks.
+    // FUN_00471b00
     s.set_melee_fatigue(robin, 30);
     for _ in 0..64 {
         t += 1;
@@ -1314,7 +1258,6 @@ fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
     }
     assert_eq!(s.melee_fatigue(robin), 25, "stationary Robin should recover 5 fatigue over 64 ticks");
 
-    // Soldier exhaustion: pushing a guard to fatigue >= 100 via a sword strike makes them pant too.
     s.actions.npcs.get_mut(&guard).unwrap().recover_at = None;
     s.actions.npcs.get_mut(&guard).unwrap().state = NpcState::Active;
     s.actions.npcs.get_mut(&guard).unwrap().ko_meter = 0;
@@ -1345,14 +1288,10 @@ fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
     assert_eq!(s.melee_fatigue(guard), 0);
 }
 
-/// Difficulty scaling (`0x438710`): scales enemy soldiers' melee skill (`0x4a1cc0`, ×0.5/1.0/2.0
-/// capped at 100), ranged skill (`0x4a5ba0`, ×0.5/1.0/2.0 capped at 100), tactical/intel skill
-/// (`0x438600`, ×0.5/1.0/2.0 capped at 100), and non-armoured health (`0x4a1d00`/`0x435ec6`,
-/// ×0.5/1.0/1.5), leaving PCs and allied soldiers (`vfunc +0x130 == 0`) untouched.
+/// 0x438710 0x4a1cc0 0x4a5ba0 0x438600 0x4a1d00 0x435ec6
 #[test]
 fn difficulty_scaling_scales_enemy_soldier_stats_only() {
     let Some(gd) = test_game_data() else { return };
-    // Emb01 has PCs, enemy melee guards, enemy archers, and allied Merry Men (`SDMD`).
     let mut s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
     let robin = hero(&s, "RobinHood");
     let enemy_melee = s
@@ -1370,7 +1309,6 @@ fn difficulty_scaling_scales_enemy_soldier_stats_only() {
         .expect("allied merry man")
         .sprite;
 
-    // Normal (difficulty 1): baseline values.
     assert_eq!(s.difficulty(), 1);
     let robin_normal = s.melee_skill(robin);
     let ally_normal = s.melee_skill(ally);
@@ -1379,7 +1317,6 @@ fn difficulty_scaling_scales_enemy_soldier_stats_only() {
     let guard_intel_normal = s.soldier_intel(enemy_melee);
     let guard_hp_normal = s.actions.npcs[&enemy_melee].max_health;
 
-    // Easy (difficulty 0): enemy melee/intel ×0.5, non-armoured enemy health ×0.5; PC & ally unchanged.
     s.set_difficulty(0);
     assert_eq!(s.melee_skill(robin), robin_normal);
     assert_eq!(s.melee_skill(ally), ally_normal);
@@ -1390,7 +1327,6 @@ fn difficulty_scaling_scales_enemy_soldier_stats_only() {
     assert_eq!(s.actions.npcs[&enemy_melee].max_health, guard_hp_normal / 2);
     assert_eq!(s.actions.npcs[&enemy_melee].health, i32::from(guard_hp_normal / 2));
 
-    // Hard (difficulty 2): enemy melee/intel ×2.0 capped at 100, non-armoured enemy health ×1.5.
     s.set_difficulty(2);
     assert_eq!(s.melee_skill(robin), robin_normal);
     assert_eq!(s.melee_skill(ally), ally_normal);
@@ -1401,7 +1337,7 @@ fn difficulty_scaling_scales_enemy_soldier_stats_only() {
     assert_eq!(s.actions.npcs[&enemy_melee].max_health, expected_hard_hp);
     assert_eq!(s.actions.npcs[&enemy_melee].health, i32::from(expected_hard_hp));
 
-    // Ranged skill (`0x4a5ba0`) on an enemy archer in H02_Not_EC: ×0.5 / ×1.0 / ×2.0 capped at 100 + drunk.
+    // 0x4a5ba0
     let mut s2 = Scene::load(&gd, "H02_Not_EC").unwrap();
     let archer = s2
         .ai
@@ -1420,9 +1356,6 @@ fn difficulty_scaling_scales_enemy_soldier_stats_only() {
     assert_eq!(s2.ranged_skill(archer), (f32::from(r_norm) * 0.5) as u16);
 }
 
-/// P1-2 regression: Friar Tuck and Will Scarlet lack punch anim 123, so right-clicking an
-/// unalerted hostile guard via `order_context` falls back to `Order::Sword` (matching
-/// `context_cursor`).
 #[test]
 fn sword_only_heroes_attack_unalerted_guard_via_order_context() {
     let Some(gd) = test_game_data() else { return };
@@ -1452,7 +1385,7 @@ fn sword_only_heroes_attack_unalerted_guard_via_order_context() {
 fn heroes_and_soldiers_get_profile_experience() {
     let Some((s, _)) = scene() else { return };
     let h = hero(&s, "RobinHood");
-    // `0x51d480`: combat = section 3 `+0x38` (20), archery = `+0x36` (100); vfunc `+0x128` = `+0x36`.
+    // 0x51d480
     assert_eq!(s.actions.experience[&h].level, [20, 100]);
     assert_eq!(s.ranged_skill(h), 100);
     let v = soldier(&s, 0);
@@ -1465,7 +1398,7 @@ fn heroes_and_soldiers_get_profile_experience() {
 fn missed_arrows_scatter_by_archery_level() {
     let Some((mut s, _)) = scene() else { return };
     let h = hero(&s, "RobinHood");
-    // At 400 px Robin's hit chance is 50% (`FUN_004500c0`).
+    // FUN_004500c0
     assert_eq!(s.ranged_profile_of(h).unwrap().hit_chance(100, 400), 50);
     s.actions.rng = 7;
     s.actions.experience.get_mut(&h).unwrap().level[1] = 0;
@@ -1473,13 +1406,11 @@ fn missed_arrows_scatter_by_archery_level() {
     for _ in 0..200 {
         let j = s.arrow_scatter(h, 400.0);
         for c in [j.0, j.1, j.2] {
-            // `rand() % 5 − 2` per velocity component.
             assert!(c.abs() <= 2.0 && c.fract() == 0.0, "{c}");
         }
         moved += usize::from(j != (0.0, 0.0, 0.0));
     }
     assert!(moved > 40, "only {moved} of 200 shots scattered");
-    // Deterministic for a given RNG state.
     s.actions.rng = 7;
     let a = s.arrow_scatter(h, 400.0);
     s.actions.rng = 7;
@@ -1503,10 +1434,9 @@ fn arrow_kill_gives_the_shooter_archery_experience() {
     let mut seen = vec![vec![], vec![]];
     run(&mut s, &mut t, 80, &[h, v], &mut seen);
     assert_eq!(s.npc_state(v), Some(NpcState::Dead));
-    // `0x4739af`: +20 archery points; level 100 only accumulates progress, no level-up score.
+    // 0x4739af
     assert_eq!(s.actions.experience[&h].progress, [0, stats::ARROW_KILL_XP]);
     assert_eq!(s.actions.level_ups, 0);
-    // Experience survives a save round trip (mission save v16).
     let mut w = crate::save::codec::BinWriter::new();
     s.actions.serialize_state(&mut w);
     let bytes = w.into_bytes();
@@ -1516,9 +1446,6 @@ fn arrow_kill_gives_the_shooter_archery_experience() {
     assert_eq!(restored.experience, s.actions.experience);
 }
 
-/// Round 49 review of commit 443d870: `Order::Finish` cancelled before key frame leaves the
-/// soldier alive, a body picked up or tied by another hero is not killed, and a full mission
-/// save/load mid-animation completes the kill cleanly once.
 #[test]
 fn finishing_blow_edge_cases_and_save_load() {
     let Some(gd) = test_game_data() else { return };
@@ -1538,7 +1465,6 @@ fn finishing_blow_edge_cases_and_save_load() {
     };
     set_ko(&mut s, v);
 
-    // 1) Cancelled before key frame: soldier stays alive and knocked out.
     let (mut t, mut seen) = (1, vec![vec![], vec![]]);
     s.order_action(will, Order::Finish, v).unwrap();
     while s.sprites[will].anim != ids::FINISH_OFF {
@@ -1553,7 +1479,6 @@ fn finishing_blow_edge_cases_and_save_load() {
     run(&mut s, &mut t, 40, &[will, v], &mut seen);
     assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })), "cancelled finish killed target");
 
-    // 2) Another hero picks up the body during FINISH_OFF: key frame refuses to kill a carried body.
     place_near(&mut s, will, v, 20.0);
     s.order_action(will, Order::Finish, v).unwrap();
     while s.sprites[will].anim != ids::FINISH_OFF {
@@ -1565,7 +1490,6 @@ fn finishing_blow_edge_cases_and_save_load() {
     assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })), "carried body was killed");
     s.actions.npcs.get_mut(&v).unwrap().carried_by = None;
 
-    // 3) Target dies during FINISH_OFF (e.g. shot/finished by a second hero): no second Died event.
     s.order_action(will, Order::Finish, v).unwrap();
     while s.sprites[will].anim != ids::FINISH_OFF {
         run(&mut s, &mut t, 1, &[will, v], &mut seen);
@@ -1581,7 +1505,6 @@ fn finishing_blow_edge_cases_and_save_load() {
         .count();
     assert_eq!(extra_died, 0, "dead target should not be killed again");
 
-    // 4) Save/load mid-FINISH_OFF animation completes the kill cleanly once.
     let v2 = soldier(&s, 2);
     set_ko(&mut s, v2);
     place_near(&mut s, will, v2, 20.0);
@@ -1665,8 +1588,7 @@ fn removed_body_frees_the_carrier_after_lift() {
     s.order_crouch(h, true).unwrap();
 }
 
-/// Playtest B1 (`FUN_004e0550` → `FUN_004a0020`): a crouching hero sneaks up to his victim and only
-/// gets up beside him for the blow.
+/// FUN_004e0550 FUN_004a0020
 #[test]
 fn crouched_hero_sneaks_up_to_punch() {
     let Some((mut s, mut t)) = scene() else { return };
@@ -1686,9 +1608,7 @@ fn crouched_hero_sneaks_up_to_punch() {
     assert!(!before.contains(&anim::ids::WALK), "{:?}", seen[0]);
 }
 
-/// C1 (`Game.exe` `FUN_004a66f0` + `FUN_004a6cb0`): arrow pitch frame follows the unstretched
-/// trajectory angle (`0` = −60° down, `4` = level, `8` = +60° up) and stays frozen on the impact
-/// frame while stuck in the ground instead of cycling through all 9 pitch frames.
+/// FUN_004a66f0 FUN_004a6cb0
 #[test]
 fn arrow_pitch_matches_flight_slope_and_freezes_when_stuck() {
     use crate::actions::flight::{Flight, arrow_pose};
@@ -1710,24 +1630,18 @@ fn arrow_pitch_matches_flight_slope_and_freezes_when_stuck() {
         beggar_ignored: false,
     };
 
-    // Level shot east: dir = 4, pitch frame = 4 (horizontal).
     assert_eq!(arrow_pose(&make((20.0, 0.0, 0.0), -1.602, 20, None), 100), (4, 4));
-    // Climbing arc shot (+45°): pitch > 4 (pointing up, frame 7).
     let (dir_up, f_up) = arrow_pose(&make((10.0, 0.0, 10.0), -14.418, 20, None), 100);
     assert_eq!(dir_up, 4);
     assert_eq!(f_up, 7, "climbing +45° arrow must point up (frame 7)");
-    // Falling arrow (-45°): pitch < 4 (pointing down, frame 2).
     let (dir_dn, f_dn) = arrow_pose(&make((10.0, 0.0, -10.0), -14.418, 20, None), 100);
     assert_eq!(dir_dn, 4);
     assert_eq!(f_dn, 2, "falling -45° arrow must point down (frame 2)");
-    // Steep climb (> 60°) clamps to 60° (frame 8).
     assert_eq!(arrow_pose(&make((1.0, 0.0, 100.0), -14.418, 20, None), 100).1, 8);
-    // Landed arrow keeps its impact pitch frame across every stuck tick.
     let stuck = make((10.0, 0.0, -10.0), -14.418, 20, Some(120));
     let at_land = arrow_pose(&stuck, 120);
     assert_eq!(arrow_pose(&stuck, 150), at_land);
 
-    // End-to-end: fire an actual arrow in a scene and verify it does not cycle frames while stuck.
     let Some((mut s, mut tick)) = scene() else { return };
     let h = hero(&s, "RobinHood");
     let t = soldier(&s, 0);
