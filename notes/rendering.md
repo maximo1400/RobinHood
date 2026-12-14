@@ -50,7 +50,7 @@ registered on the special layer index `level+0x3e9c`.
 `h` rows, each `u8 len` + `len` bytes of tokens. Token header `t`: `n = t & 0x7f` bytes of bitmap;
 `t & 0x80 == 0` → `n` literal bytes follow; else one byte follows, repeated `n` times. Each bitmap byte is
 8 pixels, bit 7 = leftmost. Every row decodes to exactly `ceil(w/8)` bytes; the whole blob is consumed.
-Accessor `FUN_00524800(i)` = `data[i]`. Test: `level::tests::face_masks_decode_exactly`.
+Accessor `FUN_00524800(i)` = `data[i]`.
 
 ### Which masks hide a character (draw mode 0, `FUN_004ede00`) [obs]
 Collect masks from the grid cells covering the sprite rectangle with `(flags & 1) == 1` and enabled
@@ -163,12 +163,6 @@ lit doorways): almost all have modes = 4 (night) **[inf: purpose]**.
     color-coded transitions (`nav.links`: green open doors, red locked doors, cyan lifts/ladders, gold jumps).
 - `bin/rhshots.rs`: before/after/outline screenshots (`rhshots OUT MISSION[@X,Y]...`).
 
-Screenshots (`extracted/round3/`, `*_before` = round-2 rendering, `*_after`, `*_outline`):
-day `H12_Not_MP_1326_389_*` (guards behind the gatehouse wall / under the arch),
-night `H05_Lin_EC_1951_781_*` (guard behind the turret spire; night tint, lit guards near the lanterns),
-fog `Str03_Yor_MK_*` (guards behind a roof ridge; fog tint). Others: `H09_Not_VL` (fog), `H02_Not_EC`,
-`H10_Yor_VL`, `S04_Der_EC` (night), `H12_Not_MP` (day, rider behind a bush).
-
 ## Far zoom and readability from afar [eng]
 
 Engine extra, not original parity: the player can play from higher up.
@@ -181,10 +175,10 @@ Engine extra, not original parity: the player can play from higher up.
 
   than the window eases to the centred position with the zoom (`recentre_small_level`, finished on
   the last zoom step), since the wheel zooms about the cursor; panning afterwards still has the
-  overscroll padding below. Test `zooming_out_centres_a_level_smaller_than_the_window`. Centring
+  overscroll padding below.
   the camera on a point (`camera_on`: mission start, jump to hero) also centres any axis on which the
   level is smaller than the window (`Camera::centre_small_axes`) **[eng]**.
-  `Camera::clamp` (round 43, after the R42 playtest "the map padding is gone"): the overscroll
+  `Camera::clamp`: the overscroll
   padding is `OVERSCROLL_SHARE = 0.35` of the window on each axis, in screen pixels, at every zoom
   (R42 had shrunk it to `0.35 · min(zoom, 1)`, which made edge play cramped — the map edge could
   not be pulled out from under the HUD bar). The allowed range `[-pad, map - view + pad]` is
@@ -197,20 +191,20 @@ Engine extra, not original parity: the player can play from higher up.
   (`Session::zoom_by`, step ×1.12); `Session::step_zoom` eases toward it every frame
   (`1 - e^(-18·dt)`, ≈150 ms per notch) keeping the map point under the cursor (wheel) or the view
   centre fixed (`set_zoom`). `0` goes to the default zoom, pressed there to 1:1.
-- **Filtering**: backdrop tiles and sprite frames are always `ScaleMode::Linear` (round 39 dropped
-  the nearest / sharp2x choice), so zoom < 1 is bilinear-minified. SDL3's 2D renderer has no
+- **Filtering**: backdrop tiles and sprite frames use ScaleMode::Linear. Zoom < 1 uses bilinear minification. SDL3’s 2D renderer has no
+
   mipmaps; at 0.4 bilinear skips texels, which reads fine in stills but can shimmer slightly while
   scrolling **[open]**. FACE masks and outlines are baked into the frame textures, so they stay
-  aligned at fractional zooms; tiles share rounded corners (no seams) — checked with `rhshots` at
-  0.4 / 0.6 / 1 / 2.
+  aligned at fractional zooms. Tiles share rounded corners to avoid seams.
+
 - **Screen-space markers**: `Camera::marker_scale() = max(zoom, MARKER_MIN_SCALE = 0.8)` sizes the
   selection ellipses (doubled to a 2-px ring when zoomed out), KO / exhaustion stars (size and the
   10-px lift above the head) and QuickAction icons (size, the 50-px lift above the feet, the
   cross-layer shadow offset), so they never shrink below 80 % when zoomed out. (The engine has no
   on-map health bars or alert `!`/`?` icons; health is on the portraits.)
-- **Occluded-enemy outline** (round 43, `SceneRenderer::occluded_outlines`, on with the "Display
-  outlines" option, which defaults on): playtest "the enemy is basically invisible" behind a leafy
-  tree. Not an engine bug: the animated tree canopies (bank frames 8793-8864, 8866-8929,
+- **Occluded-enemy outline** (`SceneRenderer::occluded_outlines`, on with the "Display
+  outlines" option, enabled by default): animated tree canopies (bank frames 8793-8864, 8866-8929,
+
   8994-9057, e.g. 424×337 / 140×241 swaying leaves) are drawn with every other leaf pixel clear (a
   50 % checker) **[obs: data]**, y-sorted over characters behind them like any element, and FACE
   masks additionally clear the hidden part; Game.exe draws the same ghost (its only aid is the
@@ -275,13 +269,12 @@ Engine: `render::ko_star_picc`, `ko_star_targets` (NPCs and heroes in `KnockedOu
 hidden), `draw_ko_stars` (called after the scene in `main.rs`, and in `rhui`). Titbits are centred
 `TITBIT_ABOVE_HEAD` = 10 px above `Scene::head_point` (`Sprite::head_point_at`): lying (KO, dead, tied)
 → canvas origin + group point; the engine holds the fall anim 44 (its last frame is the 48 pose), whose
-groups have no point, so the point of anim 48 (else 0x6c) with the same facing is used **[inf]**. Round 29 **[bin]**:
+groups have no point, so the point of anim 48 (else 0x6c) with the same facing is used **[inf]**. **[bin]**:
 the type-1 titbit is drawn only while the current action is 0x30 / 0x6c / 0x73 (`FUN_0047ac60`) = KO_LIE 48 /
 KO_LIE_SWORD 108 / KO_LIE_BOW 115, not during the fall (`render::ko_lying_pose`); no
 authored point → feet − 5; crouched mover → feet − 25; else feet − 45 (exhaustion titbit) [bin]. Frame
 step every 3 ticks [bin], phase offset by sprite index instead of `rand()` **[inf]**. Tied bodies keep
-their stars **[inf]**. Test `render::tests::ko_stars_anchor_on_lying_head_point` (`RH_SHOT_DIR=dir` writes
-`ko_stars_head.png`).
+their stars **[inf]**.
 
 ### Climbers and the ledge masks [data + inf]
 - Mask mode 2 (`FUN_004ee120`) is **not** the climbing state: posture 9 (`sprite+0x8c`) is set only by
@@ -296,7 +289,7 @@ their stars **[inf]**. Test `render::tests::ko_stars_anchor_on_lying_head_point`
   are tested from its lower end, the hang point (`ClimbState::occlusion_feet`, used by
   `SceneRenderer::draw`) **[inf: Game.exe's `sprite+0x24` during these anims not traced]**.
 
-### Cutaway patches (playtest fix, H01 drawbridge tower) [bin + data]
+### Cutaway patches (H01 drawbridge tower) [bin + data]
 Bug: on lincoln a hero entering the gate tower's room vanished, and the room was only visible
 while he was away. The room interior is painted in the backdrop. The closed front wall is a
 single-group `TUPO` patch (`Lincoln - Patch01`, anim flags `[1, 0, 0]`). The zone script
@@ -346,19 +339,19 @@ reversed:
   sector / sight code. Masks with only bit 2 (no front) are never used for characters.
 - `sprite+0x8c == 9` state that switches to mask modes 1/2, and `level+0x3e9c`: posture 9 is set only by
   human action 0x12c with `+0x148` (`0x477349`); no issuer of that action was found (the many
-  `push 0x12c` sites are KO = 300 via `vfunc +0xdc`) **[unk]**. Mask modes 1/2 stay unmodelled (WP-4).
+  `push 0x12c` sites are KO = 300 via `vfunc +0xdc`) **[unk]**. Mask modes 1/2 stay unmodelled.
 - TUPO/POUF toggle mask `+0` (`FUN_0054fe50`, see Cutaway patches).
 - Is `sprite+0x24` exactly the feet for every actor (the frame offsets of some walking frames are large)?
 - BOOM targets: which draw path (tint/mask) they use; the engine gives them a translucent shadow only.
 - Hero / civilian outline colours; where the outline option is set in the UI.
 - `DAT_006c069b` (disables tint) and `DAT_006c0714` (50 % alpha characters).
 
-## Head point of riders (WP-4) [bin]
+## Head point of riders [bin]
 `FUN_00478c20`: standing postures (1, 4, 5, 6, 9, 0xb, 0xe, 0xf, 0x15, 0x17, 0x18) add `z + 60` when
 `vfunc +0xf4` (rider) is true, else `z + 45`. Engine: `scene::HEAD_Z_RIDER`, `Scene::head_point` reads
 `NpcCombat::rider`. Posture 0x10 (`z + 85`) and 0x13 (40 px ahead, `z + 45`) are not modelled.
 
-## Options animation toggles (WP-4)
+## Options animation toggles
 `Level.res TEXT [49]` "Effect animations" and `[50]` "Background animations" (`[46]` "Special effects" is
 the section header) [obs]. `RHGraphicConfig` serializes 4 bytes in the order `+0, +1, +3, +2` then the
 resolution string `+4` (`0x51ba00`); the menu keeps a copy at `+0xdbc..+0xdbf` (`0x52d0d0`) [bin]; which
