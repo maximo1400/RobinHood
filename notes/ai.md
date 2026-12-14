@@ -40,7 +40,7 @@ an engine stand-in.
   soldier `path2` 1466 (311 valid indices), civilians 465.
 - `path2` **[I]**: probably the alert path (native #220 `SwitchToAlertPath`); not used yet.
 - Engine stand-ins **[I]**: turns are instant (game turns over several ticks);
-  `CheckFor*` = 25-tick pause; LookLeft/Right last 25 ticks; patrol squad commands: Round 50;
+  `CheckFor*` = 25-tick pause; LookLeft/Right last 25 ticks; patrol squad commands: see Patrols;
   NPCs start by walking to the nearest waypoint of their path; an unreachable waypoint is handled
   as reached where the NPC stands (the game posts `EVENT-COULDNT-REACHPOINT` 4).
 
@@ -58,11 +58,11 @@ an engine stand-in.
   `Game.exe` `0x41058c` → `0x41032f` → `0x418600(0xffff)`) on `wp 0`. Soldier 58 unlocks at tick 254, walks all 10
   waypoints (`wp 9..0`), and posts permanently at `(880, 609)` facing 7 at tick 520.
 
-- **`BuildingDoor` interior hide stall (`H02_Not_EC` path 16, `S02_Lei_MP` path 4)** **[C]**: in `Game.exe`
+- **`BuildingDoor` interiors (`H02_Not_EC` path 16, `S02_Lei_MP` path 4)** **[C]**: in `Game.exe`
   (`FUN_0051b2a0`, `0x51b4e4..0x51b521`), `FARM` building doors hide the actor (`inside = true`) while traversing
   the interior. Hidden sprites keep moving while `climb.inside`.
 
-## patrols, one for all (`ai::patrol`)
+## Patrols, one for all (`ai::patrol`)
 
 Data **[D]**: some 60 BORG soldiers have a squad list (file field → human `+0x79c`, AI `+0x300`); most are officers
 with a route of many points, their men stand 30..300 px away, mostly without a path of their own.
@@ -79,7 +79,7 @@ Called by the soldier dispatcher `FUN_0042e450` before the handler; 1 = the hand
 | SEESOBJECT 0xa | 0..3 | `0x42eaad` |
 | GET-ARROW 0x20 | 0..3 | `0x42e84d` |
 | CALL-LOOKTHERE 0x27 | any | `0x42e8fd` |
-| CALL-TOWER-GUARD-ALERT 0x2e | 1..2 | `0x42e93d` (nobody ever calls it: Round 51) |
+| CALL-TOWER-GUARD-ALERT 0x2e | 1..2 | `0x42e93d` (nobody ever calls it) |
 | SEES-SHADOW 0x35 | 1 | `0x42e6b2` |
 
 Blows (0xe, 0x17), apples (0x1c) and the calls of officers (0x22..0x24) are nobody else's business.
@@ -180,7 +180,7 @@ Seeing a human, `FUN_00489680` **[C]**:
 - Target point height (WP-8, **[bin]**): z+45 standing (riders z+60), z+25 crouched, z+2 lying, z+85 on Little John's hands — target vfunc `+0x30` = `0x478960`.
 - Bushes (`Scene::is_in_bush`) **[inf]**: a crouched hero inside a `HIRN/BUSH` spot is hidden beyond 20 px unless already in close melee (`ATTACKING` within 60 px); a standing/walking hero in a bush gets ×0.25 visibility beyond 40 px.
 - Dynamic sight obstacles (`Ai::visibility`) **[D/I]**: static `WOAW` prisms are filtered by toggled patches (`world.patches.is_obstacle_enabled`), and moving carts contribute their translated `WOAW` prisms (`world.carts.sight_obstacles()`), matching `Scene::active_sight_obstacles`.
-- **Doors and sight (round 39, playtest "this door is see-through")** [bin]: Game.exe has no door test in
+- **Doors and sight** [bin]: Game.exe has no door test in
   its sight path. `FUN_004eff80(…, 2)` gathers only WOAW obstacles (`FUN_004eef30` grid cells →
   `FUN_004ee770`: `flags & mode == mode` and the `+8` enabled byte) plus moving carts (`FUN_004eea50`);
   FARM doors are never consulted. A door changes sight only through its owning patch, which toggles
@@ -196,11 +196,10 @@ Seeing a human, `FUN_00489680` **[C]**:
   building are hidden (`climb.inside`), so outside guards never see them and NPCs inside neither see
   nor hear (`Ai::step`). A soldier and a hero in the **same** building score 0.5 (`0x489680`) **[bin]**: see
   "Searching a house" below.
-  Data (all 39 missions, round-39 probe, LOS between each door's two approach points at eye height
+  Data (all 39 missions, LOS between each door's two approach points at eye height
   45 with the initial patch states): of 425 on-map door links (kind 0), 338 have clear LOS and 72 are
   blocked by WOAW; only 5 are a narrow gap in an otherwise blocking WOAW wall (lines 30 px to either
-  side blocked). So a guard seeing through a doorway with no sight prism is Game.exe behaviour, and
-  `perception.rs` was left unchanged.
+  side blocked). So a guard seeing through a doorway with no sight prism is Game.exe behaviour.
 
 ### 3D model and occlusion
 
@@ -295,9 +294,8 @@ Seeing a human, `FUN_00489680` **[C]**:
   (type 8, 200), `0x48ed82` hit/KO/death cry (7), `0x497c4c` whistle (10), `0x4b0a75` net landing (1),
   `0x4b82c7` arrow impact (2), `0x4b87c4` projectile impact in the flight step `0x4b82e0` (0, 300),
   `0x4b941f` purse (9), `0x48cea4` / `0x5711e5` script `MakeNoise` (0xb / 0xc). There is **no**
-  bowstring and **no** sword-blow noise: the engine's `NoiseKind::Bowstring` (60) and
-  `NoiseKind::Sword` (200) were engine stand-ins **[eng]**; neither is emitted any more (Round 41,
-  variants kept for the save tags). The netted wriggle uses radius 200 (was the 60 bowstring radius).
+  bowstring or sword-blow noise. [eng] Both tags remain for saves. Netted wriggle radius: 200.
+
 - **`0x46f290` is not a footstep emitter** **[bin]**: it belongs to the animal class (`type & 7 == 0`,
   `IsActorAnimal` #83; its only callers are the animal state machine `FUN_0046ec50` and the script
   unlock `FUN_00576e00`, which takes the `& 7 == 0` branch). `FUN_0046ec50(5)` (startle) calls it:
@@ -314,7 +312,7 @@ Seeing a human, `FUN_00489680` **[C]**:
 - The engine takes the material from the level TEXT chunk (`u16 n × {u8 material, poly}` **[D]**:
   parses exactly in all tested levels).
 - NPCs check every 3 ticks while not in state 4. On the rising edge they get HEAR type 3 (walk) or
-  13 (the hero has melee opponents, not "run": Round 49) **[bin]**; crouched sneak-walking scales footstep noise by ×0.5 **[inf]**. Both `DEFAULT` and `WONDERING` guards react with `HEARDSTEPS`; a `SEEKING` guard does so (`(3, 0x47)`) only if the noise outranks what he is busy with, so not during a search (Round 49 **[bin]**).
+  13 (the hero has melee opponents) **[bin]**; crouched sneak-walking scales footstep noise by ×0.5 **[inf]**. Both `DEFAULT` and `WONDERING` guards react with `HEARDSTEPS`; a `SEEKING` guard does so (`(3, 0x47)`) only if the noise outranks what he is busy with, so not during a search (**[bin]**).
 
 ## Suspicion meter (`FUN_00487d00`, `FUN_00488f60`, `FUN_004887a0`, `FUN_00488e00`, `FUN_00488b80`)
 
@@ -427,7 +425,7 @@ Seeing a human, `FUN_00489680` **[C]**:
   - **Shadow** (`FUN_00433790`): (1, 0x19), look at the position, 10-tick timer.
   - **Hear** (`FUN_00433830`):
     - Reached only in main states 0..3 (dispatcher `FUN_0042e450` case 2) and through the gate
-      `FUN_00438cb0(0xf, 0)` (is this more important than what he is busy with? Round 49). Full switch on the noise type (Round 41, **[bin]**):
+      `FUN_00438cb0(0xf, 0)` (is this more important than what he is busy with?). Full switch on the noise type (**[bin]**):
     - Noise types 1/2/9 in DEFAULT only → (2, 0x1d), look, 50 ticks (type 2 adds remark 0x1c).
     - Types 3/13 (footsteps; 13 while the hero has melee opponents, `0x488ad9`), 7 (hit cry), 8 (netted wriggle; ignored by riders `vfunc +0xf4` and in
       0x52): ignored in substates 0x29..0x34 (money/ale), 0x47, 0xf8. Else, if main ≠ 3 or sub = 0xfc
@@ -504,7 +502,7 @@ Seeing a human, `FUN_00489680` **[C]**:
 
   Also: meter bar (yellow, orange past 100), `main SUBSTATE` label, cyan line to the route target.
 
-## post-detection behaviour
+## Post-detection behaviour
 
 - Carriers remain visible hero targets: carrying does not set `hidden` or `hero_down` **[D]**. Guards build suspicion 4× faster against a carrier **[I: multiplier not checked in Game.exe]**. A shipped-data test verifies guards detect, attack, and hit a carrier; being hit drops the body **[I: plausible reaction; not verified against Game.exe]**.
 - Full substate and event name tables, read from `FUN_0041c130` / `FUN_0041f540`, are in
@@ -545,12 +543,12 @@ Seeing a human, `FUN_00489680` **[C]**:
       `Hunter01` tests code 11, falling through into the same block as 8 / 13 / 33 / 34
       (`SetScriptGlobal(0, 0)`, sequence `Stub58(GetActor(57))`, return 1): dead code in Game.exe.
 
-  - **How Game.exe draws guards to a fight** (Round 41, **[bin]**): (1) the victim's **hit cry**:
+  - **How Game.exe draws guards to a fight** (**[bin]**): (1) the victim's **hit cry**:
     every NPC hit reaction (`FUN_004748f0` standing hit / killed, `FUN_00474ad0` KO, `FUN_00474d60`
     blow, `FUN_00483d90` knock-down) first calls the human vfunc `+0x164` = `0x48ec70`: a speech
     line plus `FUN_0048cca0(7, pos)` (70 px) unless AI substate `0x29..0x34` or flag `+0x1ce`; soldiers
     within 70 px go (3, 0xf8) at the cry (engine: `Scene::npc_cry` → `NoiseKind::Cry`); (2) the
-    detecting soldier's look-there call (`FUN_00439cb0(pos, 100)`, posts only 0x27: Round 45); (3) ENEMY-NEAR 0x43 from the soldier tick
+    detecting soldier's look-there call (`FUN_00439cb0(pos, 100)`, posts only 0x27); (3) ENEMY-NEAR 0x43 from the soldier tick
     (`FUN_0044da40`, only in 0x98/0x99/0xa6/0xa7). No sword-clash noise and no "sees a fight" event
     handler exist in the soldier AI.
   - **Bodies**: dead / KO / tied NPCs in the cone fill a body meter (100 × sight score every 2 ticks;
@@ -597,10 +595,8 @@ Seeing a human, `FUN_00489680` **[C]**:
 - **Script feed** (`Ai::script_state`, `ScriptRuntime::sync_ai`): it sets `e.alert` (0 calm,
   1 WONDERING/SEEKING, 2 ATTACKING or above **[inf]**) and `e.ai_state` (main state). Natives 121–126
   read these. Script-locked or disabled NPCs are not overwritten.
-- Round-5 values checked:
-  - REACTIONTIME 0x98/0x99 and the 20 / 5-tick timers **[C]**;
-  - the 40 px "reached hero" distance is replaced by the sword reach **[inf → profile data]**;
-  - the 75-tick lost-target timing and the 300 px call after a body stay **[inf]** (the call on sight is 100 px); the look timings are decoded (WP-8, below).
+- [C] REACTIONTIME 0x98/0x99 uses 20 / 5 ticks. Hero reach comes from the sword profile. [inf] Lost-target timing 75 ticks, body call 300 px. Sight call 100 px.
+
 - **WONDERING-LOOKING chain (WP-8) [C]** (`FUN_00424d50`, case = substate − 4; names `0x6a9dc4..`):
   - Entering `(2, 0x1e)` LOOKING-1 always sets timer 30 (`FUN_00416710(0x1e)`; e.g. case 0, wasp-away `0x42d91f`).
   - LOOKING-n TIMER (cases 0x1a / 0x1c / 0x1e) → `(2, n-SIDEWARDS = sub + 1)` and a side glance, view mode 2
@@ -636,12 +632,12 @@ Seeing a human, `FUN_00489680` **[C]**:
 - Engine: `QueuedEvent::Stop`, `ScriptWatch::Walk` (a man walking in a sequence: other events still wait for his arrival **[eng]**).
   New tags 9 and 3 in the save, layout v36 unchanged.
 
-## reactions to hero items
+## Reactions to hero items
 
 - **EVENT-APPLE 0x1c** **[C]**: soldier dispatcher `FUN_0042e450`. Unless flag `+0x268` is set, it stores the thrower's position at AI `+0xd0` and sets main state 2 (WONDERING).
   - Engine: `HeardKind::Apple` goes only to the guard hit; it blinds him (`(2, 0xed)`).
 - **Purse** **[C]** noise type 9 (radius 200).
-  - **Round 39 (playtest "a soldier thought my purse was an arrow")** [C]: this is Game.exe behaviour.
+  - [C] Guards can mistake a purse for an arrow.
     The hearing handler `FUN_00433830` treats noise types 1 (net landing `0x4b0a75`), 2 (arrow impact
     `0x4b82c7`) and 9 (purse landing `0x4b941f`) in one branch: (2, 0x1d WONDERING-WATCHING), face
     the noise, 50 ticks, speech `SD_WHAT` 28. The purse posts no arrow event: `EVENT-GET-ARROW` 0x20 is
@@ -655,7 +651,7 @@ Seeing a human, `FUN_00489680` **[C]**:
   - Engine: by curiosity (`profile.cpf` `+0x56`).
 - **Stone dodge** (`0x4baa30`) **[C]**: armoured VIPs (`vfunc 0xf8`) or soldiers rolling `rand() % 100 < swordprofile +0x14` dodge catapult stones and receive `EVENT-APPLE` (`0x1c`, thrower pos) instead of damage (wired in `Scene::missile_landed`).
 
-## ale, coins, net and wasps
+## Ale, coins, net and wasps
 
 Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
 
@@ -677,7 +673,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
       - Engine: `Ai::stagger_drunk_path` applies this fractal midpoint stagger in `Ai::go_to` when `drunk > 0` **[C]**; `step_actions` swaps walking drunk guards to anim `143` (`ids::DRUNK_WALK`) when present in `.rhs` (with a pre-step restore in `Ai::step` so `Mover::step` advances frames smoothly without resetting) **[inf: anim 143 played whenever `drunk > 0` & walking]**.
 - **Coins** (object type 8) and the **purse** (type 7) **[C]**: → (2, 0x29 MONEY-REACTIONTIME). Pick-up is case 0x7e: purse = value × 10, coin = 10.
   - Engine: coins only (the landing purse turns into its 5 coins). (2, 0x29), 20 ticks **[inf]** → (2, 0x2a APPROACHING-MONEY) walk → verify ground distance ≤ 40 px (`CONTACT`; else resume) → `npc_take_coin` (+10 money, clears sprite from `known`) → (2, 0x2c TAKING-MONEY), 20 ticks → resume **[inf: timers, no pick-up anim]**.
-- **Net** **[C]**: a caught soldier gets AI message 0x1d EVENT-NET → (2, 0x3a WONDERING-UNDER-NET), view mode 0 (off, `0x410bde`); base AI pre-filter (`0x4109b7`) drops all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1e` (`EVENT-NET-AWAY`). Comrades free him through (3, 0x6f SEEKING-NET), (3, 0x70 SEEKING-TAKING-NET; no timer, orders 4 × 122 then 169, see `actions.md` round 48), then `EVENT-NET-AWAY` 0x1e (`0x42d930` → view mode 1, `(2, 0x1e WONDERING-LOOKING-1)`, timer 30).
+- **Net** **[C]**: a caught soldier gets AI message 0x1d EVENT-NET → (2, 0x3a WONDERING-UNDER-NET), view mode 0 (off, `0x410bde`); base AI pre-filter (`0x4109b7`) drops all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1e` (`EVENT-NET-AWAY`). Comrades free him through (3, 0x6f SEEKING-NET), (3, 0x70 SEEKING-TAKING-NET; no timer, orders 4 × 122 then 169, see `actions.md`), then `EVENT-NET-AWAY` 0x1e (`0x42d930` → view mode 1, `(2, 0x1e WONDERING-LOOKING-1)`, timer 30).
   - **Rescue trigger** [bin]: a netted human is noticed like a body. `FUN_0044a750` (body
     reaction) tests the body's net counter `human+0x23c` (incremented per catch by `FUN_004b0e50`
     `0x4b1142`): non-zero → `FUN_0044a830`: nearest netted human of the catch list (`FUN_004857b0`),
@@ -685,10 +681,9 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     `0x427b4b` re-enters `FUN_0044a830` on `EVENT-DONE` while the counter is set. Engine: netted,
     standing NPCs join `Ai::perceive_bodies` (body meter, `EVENT-SEESBODY` filter, 20-tick
     BODY-REACTIONTIME), which then goes to SEEKING-NET; on arrival `Scene::npc_take_net_off` kneels for
-    the 30-tick SEEKING-TAKING-NET and the net comes off at its end (was: any glimpse every 4 ticks,
-    net off at the kneel key frame ~12 ticks after arrival, so a guard with a partner was freed
-    within ~25 ticks and the playtester saw "the net catches nothing and disappears").
-  - Engine: the victim is held by the combat lock in (2, 0x3a) (blind in `visibility` and overlay, ignores `st.hits`) until freed. A guard (main < ATTACKING) that sees a netted comrade runs to him (3, 0x6f) **[inf: the trigger]**, kneels (anims 158/159/160) and takes the net off at the key frame (`NpcEffect::FreeNet`), then (3, 0x70) for 30 ticks and resume. The freed victim gets (2, WATCHING 0x1d), 50 ticks, is cleared from guards' `known` lists (so re-netting is noticed), and then resumes **[inf]**.
+    the 30-tick SEEKING-TAKING-NET (3, 0x70, anims 158/159/160). Release at completion.
+  - [inf] Combat lock holds victims blind in (2, 0x3a), ignoring hits. Release clears guards’ known lists for re-netting. Victims watch in (2, 0x1d) for 50 ticks before resuming.
+
 - **Wasps** **[C]**:
   - Sting (`0x4a2590` case `0x89`) posts AI message `0x1a` (`EVENT-WASP`). Base AI pre-filter (`0x410ab3` → `0x410b74..0x410bc6`) clears AI state (`0x410600`), cancels timer 7 (`0x419fb0`), sets `(2 WONDERING, 0x24 SUBSTATE-WONDERING-WASP-IN-ARMOUR)`, and turns sight off (`FUN_00486f30(0)`).
   - While in `0x24` (`0x410996..0x4109b2`), all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1b` (`EVENT-WASP-AWAY`) are dropped.
@@ -707,7 +702,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     - Multi-target sweeps `5..=8` require `enemies_hit > 1` (`0x4854d0..0x4854d8`) unless drunk or target is
       crouched (`knock_flat` fallback).
     - Expected score (`FUN_00482240` / `FUN_00485590`): `dmg.min(target_hp) * (100 - parry) / 100 + ko * (100 - ko_resist) / 100 + 30` per hit enemy, minus `3.0 * fatigue[slot]` (`0x677480` at `0x4854b2`; per-NPC `strike_fatigue` decays `-10` per call, `+50` when chosen at `0x485511`).
-- **Responsiveness** **[I]**: (searching guards no longer re-orient to footsteps) flanked attacking guards switch target when struck by a closer hero from behind.
+- **Responsiveness** **[I]**: Flanked attacking guards switch target when struck by a closer hero from behind.
 
 ## Body searches and melee turns
 
@@ -761,7 +756,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - **4-way look.** Flag bit 0 (or an empty route) always appends the look at `pos` (`FUN_00521d50`). Its
     directions are picked by `rand & 3` from `{0,3,7,11}`, `{2,5,10,14}`, `{2,7,13}` or `{4,10,15}`.
   - **`preferred_dir ≠ 666`** picks a same-layer point in that direction sector, plus a directional look at
-    `pos` when flag 2 is set. Implemented in round 26 (`Ai::start_seek_search_dir`, see “Officer reports”)
+    `pos` when flag 2 is set. Engine (`Ai::start_seek_search_dir`, see “Officer reports”)
     **[C]**.
 - **Walking the route** **[C unless tagged]**:
   - `FUN_0043d530` pops the next stop and frees the previous point's `+0x39`.
@@ -830,12 +825,12 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - Engine: `Ai::perceive_beggars`, `Ai::seek_beggars`, `sub::SEEKPOINT_APPROACHING_BEGGAR` /
     `SEEKPOINT_IDENTIFYING_BEGGAR_1`, saved in `.rhsav` v12 alongside `seek_flags`.
 
-## officer reports, directional searches, bush checks
+## Officer reports, directional searches, bush checks
 
 Engine: `ai/radio.rs`, `ai/ambush.rs`, `Ai::start_seek_search_dir`, `Ai::missing_comrade_search`,
 `Ai::start_lost_enemy_search`; saved at the end of the AI section of `.rhsav` v13 (`Ai::serialize_radio`).
 
-### P2-4: how an alarm reaches other squads **[C unless tagged]**
+### How an alarm reaches other squads **[C unless tagged]**
 
 There is no horn or radio. A soldier **runs to an officer** and reports; the officer gathers the soldiers
 around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 soldier, 1 officer,
@@ -882,10 +877,10 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   `Ai::radio_bark_ended` (`main.rs` sets `Ai::bark_end_feedback`), so with audio `0x60` ends on the
   bark end or 150 ticks like the original; headless runs keep the fixed 30 ticks **[eng]**. A bark
   that cannot start (out of range) is reported as ended at once **[unk: original]**.
-- Round 29 **[bin]**: 0x7a → 0x60 plays the bark (flags 0x102, timer 150) and ends on its end (event 0x3b) or the timer, sending 0x29 to the officer; the officer's 0x61 / 0x68 turn (element 0x1a) and point (element 0x77 = anim **206**, `FUN_0048d1b0`) and act on its DONE; 0x64 (gather) has no time limit. Engine: `Scene::npc_point` (`radio::POINT_ANIM`), ended on the anim; report 30 ticks stands in for the bark **[inf]**;
+- **[bin]**: 0x7a → 0x60 plays the bark (flags 0x102, timer 150) and ends on its end (event 0x3b) or the timer, sending 0x29 to the officer; the officer's 0x61 / 0x68 turn (element 0x1a) and point (element 0x77 = anim **206**, `FUN_0048d1b0`) and act on its DONE; 0x64 (gather) has no time limit. Engine: `Scene::npc_point` (`radio::POINT_ANIM`), ended on the anim; report 30 ticks stands in for the bark **[inf]**;
   a group that does not gather in 400 ticks is instructed anyway; barks: see *Radio barks* above.
 
-### P2-5: the missing search variants **[C]**
+### Search variants **[C]**
 
 - **Directional** (`FUN_0043a220` 4th argument ≠ 666): every same-layer seek point with `dx² + dy² < 65432`
   is binned by `((dir_from_vector(point − pos) − pref) + 16) % 15` (the `% 15` is the original's quirk):
@@ -898,7 +893,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
 - Flag `0x100` (`FUN_0043afc0`): the search spot jumps through the nearest door (type-1 object within
   300 px, same layer, direction within ±1 of `pref`) to its far side (`ai::house`, below).
 
-### P2-1: guards and bushes
+### Guards and bushes
 
 - **Bush checks** `FUN_004387e0` **[C]**: intel (`0x438600`) ≥ 31; only in `(3, 0x49)` or `0x4c/0x4d`,
   else the per-bush memory resets. Per bush of the guard's area/layer accepted by `FUN_00608400`: state 0 →
@@ -906,9 +901,9 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   1 → visible again → `FUN_00438aa0` and 2; 2 → 0 once out of range. `FUN_00438aa0`: side = sign of
   cross(bush − guard, heading); alone → `(3, 0x4e CHECKING-AMBUSH-POINT)` with the look anim (element
   `0x86`, `FUN_0043d890`), on DONE back to `0x49`; several uncovered → `0x4c`/`0x4d`, timer 3.
-- Round 29 **[bin]**: `FUN_00608400` is point-in-AABB; the box (`FUN_005215f0`) is the bush ±(100, 57.358) (100 ground px), and the guard's area and layer must equal the bush's. The look `FUN_0043d890` plays element 0x87 (anim 205 alert / 203 calm) for mode 0 or 0x88 (204 / 202) for mode 1, ending on its DONE. Engine: `ambush::in_bush_box`, `Scene::npc_glance`; a bush with no area (−1) checks the layer only **[inf]**.
+- **[bin]**: `FUN_00608400` is point-in-AABB; the box (`FUN_005215f0`) is the bush ±(100, 57.358) (100 ground px), and the guard's area and layer must equal the bush's. The look `FUN_0043d890` plays element 0x87 (anim 205 alert / 203 calm) for mode 0 or 0x88 (204 / 202) for mode 1, ending on its DONE. Engine: `ambush::in_bush_box`, `Scene::npc_glance`; a bush with no area (−1) checks the layer only **[inf]**.
 - **Hidden hero**: a mission-start pose 134 / 136 is posture 0x15 / 0x16 (`FUN_004a1450`), which
-  `FUN_00489680` never sees [bin] (`Scene::ambush_posture`, round 28, `notes/actions.md`). The engine's own
+  `FUN_00489680` never sees [bin] (`Scene::ambush_posture`, `notes/actions.md`). The engine's own
   crouch-dive (not in Game.exe) keeps the **[inf]** rule: a hero in pose 134–136 on a `BUSH` spot
   (`Scene::bush_hidden`) has visibility 0, except to a guard fighting him within 60 px or checking that bush
   (`0x4e`) within 120 px. `0x4bcec0` is the wasp, not a flush-out, so the original has no reveal at all; the older crouched-in-bush rule (> 20 px) still covers a crouched hero that has
@@ -949,7 +944,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   against him, or he strikes at somebody in front of him (`Scene::hero_sword_opponent`) **[eng]**. Used for the noise type of his steps, for civilians, and for the sword stance factor
   x 1.5 of his visibility. A guard who has to run after him (`0x9f`) still counts while within reach.
 
-## soldier shields and the phalanx (substates 0xb7–0xbc)
+## Soldier shields and the phalanx (substates 0xb7–0xbc)
 
 Code: `engine/src/ai/phalanx.rs` (`Ai::try_shield`, `behave_shield`, `lead_phalanx`, `archer_take_cover`), hooks in
 `Ai::chase` / `Ai::behave` / `Ai::step` (`prune_phalanx`); the bearer side is `actions/shield.rs`
@@ -1029,8 +1024,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   ±400 px of the middle probe whose 3D centre (`+0x64`, `FUN_0057ef70`: mean of the vertices on their
   area's plane) the eye sees (`FUN_004eff80(…, 2)`). Per lamp and probe: d < 10 → 1, d ≤ 110 →
   `1.05 − 0.005·d`, else 0.5; the best one counts. Reach = `(1 − t)·r + t·400`, `t = 2f − 1`.
-- So a guard sees further when **his cone covers a lamp**; the old engine rule (the hero stands in the
-  lit polygon) was wrong. Engine: `perception::{plane_reach, light_probes, lamps, lit_effective_range}`.
+- A lamp in the cone increases sight range.
 
 ### Noise reactions, from the first look to the end **[bin]**
 
@@ -1101,7 +1095,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 - Same building: `0x489680` gives a fixed score 0.5, whatever the target does, except in a doorway. VIEW
   indoors (`0x433060` / `0x42e450` → `0x41b220` → `0x41b5c0`) starts no fight inside: both sides come out by the
   nearest house door open to heroes and soldiers (no such door: nothing happens) and the soldiers attack.
-- **[eng]**: no 10-tick stagger between several soldiers. Civilians inside flee since Round 55 (`0x41b423`).
+- **[eng]**: no 10-tick stagger between several soldiers. Civilians inside flee (`0x41b423`).
 - Group-call variant `0x65` (`0x43b1b0`: an officer calls while himself in a house) is not modelled: practically
   unreachable **[inf]**.
 ### The call on sighting an enemy **[bin]**
@@ -1155,14 +1149,14 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   falls (`0x42cef4`, any merry man on foot), he runs (`FUN_0044d1d0`, `(6, 0xe8)`) to the nearest `HIRN/POW ` point and from
   there straight off the map (`(6, 0xe9)`, target from `FUN_004fc8f0`), where his AI is switched off and he is hidden. Without
   a reachable exit he flees [eng]. `Ai::start_leave_map`, `Ai::has_left_map` in `ai/archery.rs`.
-- **Empty quiver (round 46, re-checked round 48) [bin]**: a soldier starts with 20 arrows (`0x48646a`, `+0x4ca`). Without any, decision code
+- **Empty quiver [bin]**: a soldier starts with 20 arrows (`0x48646a`, `+0x4ca`). Without any, decision code
   0x14 (`FUN_00433680`) sends him to the nearest open building with a reserve (`FUN_00417ed0(0, 1)`, skipping closed/soldier-locked doors via `door->vfunc0(1, human)` at `0x417fff`, the building he is already in at `0x417fdb`, and for enemy soldiers any building containing a hero at `0x4181b7..0x418324`; +300 for another
   layer, +500 for another area) in `(6, 0xdf)`; enemies in sight do not stop him. `FUN_00417ed0` does **not** check pathability and `FUN_00433680` / `0x42cd9e` → `FUN_0044d0b0` does **not** try a second stocked building when the nearest open reserve is unreachable (on `COULDNT-REACHPOINT`, Game.exe returns to duty via `vfunc 0(2)`; the engine flees cleanly instead of looping **[eng]**). At the door he has 20 again
   (`0x42c06f`) and searches around the enemy's last place (`FUN_0043a220(pos, 300, 2, 666)`). Without a reserve: code 3,
   he flees (`FUN_00413240` / `FUN_004132d0`). Reserve = last byte of a building's `CAVE` record (`0x4c2078`), one record per
   enterable `FARM` entry: H07 34; S01 7, 19, 37; Str03 2, 45, 67 [data].
 
-## tower guards, archers at the parapet, EVENT-STOP
+## Tower guards, archers at the parapet, EVENT-STOP
 
 ### Tower guard call (0x2e / 0x2f): never happens **[bin]**
 
@@ -1207,7 +1201,7 @@ have the animations **[data]**.
 - The walk element itself puts 208 before any *run* (gait 10) from posture 0x13, whatever the reason. A walk (gait 6) has none.
 - Engine: `Ai::step_back_from_parapet`, `Scene::npc_leaves_parapet`: his way waits while 208 plays.
 
-## attention, being shot, how long a search lasts
+## Attention, being shot, how long a search lasts
 
 ### Attention: the gate `FUN_00438cb0(0xf)` **[bin]**
 
@@ -1232,8 +1226,7 @@ have the animations **[data]**.
 - So a **searching guard is deaf** to walking and running steps, cries, whistles and net wriggles; only a hero in a
   sword fight gets his ear. A guard who was shot hears nothing until he is back on duty.
 - A hero's steps post HEAR only when they *begin* to be heard (`FUN_00488a40`).
-- Engine: `ai::attention`, `Ai::attends`, `Ai::attention` (save v33). The Round-45 rule "a searching guard turns to fresh
-  footsteps" was wrong and is gone. [eng] "has melee opponents": `Ai::has_opponents`.
+- [eng] `Ai::attends` gates reactions, including footsteps during searches. `Ai::has_opponents` tests melee involvement. Attention persists in save v33 onward.
 
 ### Being shot (`EVENT-GET-ARROW` 0x20)
 
@@ -1257,7 +1250,7 @@ have the animations **[data]**.
 
 ### How long a search lasts **[bin]**
 
-- There is **no time limit**. Number of stops and the visiting chances: Round 22 (they matched). The search ends when
+- There is **no time limit**. See RHSeekPoint for stop counts and chances. The search ends when
   the list is empty (`0x43d6af`) → duty, bark 0x2d.
 - `FUN_0043d530` runs to each stop unless flag 4 is set (`!flags >> 2 & 1` → `FUN_00412240`). Noise searches (6) and the one after a
   shot (6 / 0xe) walk; the searches for a lost hero (0x102), a body, a comrade run.
@@ -1267,7 +1260,7 @@ have the animations **[data]**.
 - Engine: `advance_seek` walked everywhere, looked in every direction, and looked around on the spot for an unreachable
   place. With that fixed the hunt's 96 guards still searching after 4500 ticks became 8, and all finish within 9000.
 
-## civilians on the sheriff's side (`engine/src/ai/informer.rs`)
+## Civilians on the sheriff's side (`engine/src/ai/informer.rs`)
 
 ### Who **[bin + data]**
 
