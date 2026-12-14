@@ -22,10 +22,9 @@ use rhviewer::ai::{AiEvent, Role, main_state, patrol, sub};
 use rhviewer::anim::AnimTable;
 use rhviewer::gamedata::GameData;
 use rhviewer::nav::{Caps, LinkKind, NavMesh, Vec2};
-use rhviewer::save::{DecodedSave, SAVE_VERSION, SaveHeader, SessionState, decode_mission_save, encode_mission_save};
+use rhviewer::save::{DecodedSave, SessionState, decode_mission_save, encode_mission_save};
 use rhviewer::scene::Scene;
 use rhviewer::script::ScriptRuntime;
-use rhviewer::ui::Difficulty;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
@@ -50,26 +49,12 @@ fn step_one(scene: &mut Scene, script: &mut Option<ScriptRuntime>, tick: u64) {
     rhviewer::script::runtime::step_scene(scene, script.as_mut(), tick);
     let _ = scene.drain_action_events();
     if let Some(rt) = script.as_mut() {
-        while rt.tick <= tick {
-            rt.tick(scene);
-        }
-        let _ = rt.host.dialog_boxes.drain(..);
-        let _ = rt.take_ui_events();
-        let _ = rt.take_sound_events();
-        let _ = rt.errors.drain(..);
+        crate::catch_up(rt, scene, tick);
     }
 }
 
 fn snapshot(scene: &Scene, script: Option<&ScriptRuntime>, tick: u64) -> Result<DecodedSave> {
-    let hdr = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: scene.mission_name.clone(),
-        mission_title: scene.mission_name.clone(),
-        timestamp_secs: 0,
-        sim_tick: tick,
-        in_campaign: false,
-        difficulty: Difficulty::Medium,
-    };
+    let hdr = crate::make_save_header(scene, tick);
     let bytes = encode_mission_save(&hdr, &SessionState::default(), scene, script)?;
     decode_mission_save(&bytes)
 }

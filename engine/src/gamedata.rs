@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn backdrop_fallbacks() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         // Fog Leicester has no Fog map: falls back to Day.
         let p = gd.backdrop_path("leicester", 2).unwrap();
         assert!(p.to_string_lossy().contains("/Day/"), "{}", p.display());

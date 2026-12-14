@@ -7,14 +7,8 @@ use crate::ui::{Difficulty, KeySet, MenuSettings, UiScale};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 
-/// 2: the WASD key set became the default; version-1 files are migrated to it.
-/// 3: added `comments_volume` and `comments_frequency` (`RHSoundConfig+0x06/+0x08`).
-/// 4: added `KeySet::UserDefined` and `[custom_keys]` (`RHKeyConfig` per-slot DIK bindings).
-/// 5: added `background_animations` and `effect_animations` (`RHGraphicConfig+0x00/+0x03`).
-/// 6: dropped `upscale_mode` (texture filtering is always the smooth/linear filter after playtest:
-///    the three modes looked alike). Older files still load; the key is ignored.
-/// 7: added `wide_zoom`, `ui_scale` and `hd_backgrounds` **[eng]**. Older files get the defaults (far zoom on, UI
-///    size auto), whatever a stray hand-edited key says: zoomed-out play became the default.
+/// 2: WASD default; 3: comment volume / frequency; 4: user-defined keys; 5: animation toggles; 6: `upscale_mode`
+/// dropped; 7: `wide_zoom`, `ui_scale`, `hd_backgrounds` (defaults for older files) [eng].
 pub const SETTINGS_VERSION: u32 = 7;
 
 /// Serialize [`MenuSettings`] to a human-readable TOML string.
@@ -88,8 +82,7 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
         if line.starts_with('[') && line.ends_with(']') {
             let sec = line[1..line.len() - 1].trim();
             in_custom_keys = sec == "custom_keys";
-            // A partial `[custom_keys]` (hand-edited, or written before an action existed) keeps
-            // the user-defined base preset for every slot it omits instead of leaving them unbound.
+            // A partial `[custom_keys]` keeps the base preset for omitted slots.
             if in_custom_keys && !custom_seeded {
                 out.custom_keys = InputBindings::preset_diks(KeySet::UserDefined);
                 custom_seeded = true;
@@ -110,8 +103,8 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             if let Some(action) = BindAction::from_config_key(key) {
                 let dik = dik_from_toml(unquoted)
                     .with_context(|| format!("settings line {}: invalid custom key {unquoted:?}", line_no + 1))?;
-                // Same rules as the Shortcuts editor (`rebind_slot`): reserved (`FUN_005ce660`) or
-                // unknown keys are ignored, and a key moved onto this slot leaves its old holder.
+                // As the Shortcuts editor: reserved (`0x5ce660`) or unknown keys are ignored, a moved key leaves
+                // its old slot.
                 if dik != 0 && (is_reserved_dik(dik) || dik_to_scancode(dik).is_none()) {
                     eprintln!("warning: settings line {}: ignoring reserved/unknown key {unquoted:?}", line_no + 1);
                     continue;
@@ -204,13 +197,11 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             _ => {}
         }
     }
-    // Version-1 files (and unversioned ones) predate the WASD default: their "default1" was never chosen
-    // by the player, so move them to WASD camera keys.
+    // Version-1 and unversioned files never chose "default1": move them to WASD.
     if version.unwrap_or(1) < 2 && out.key_set == KeySet::Default1 {
         out.key_set = KeySet::Wasd;
     }
-    // Version-4 (and older) files predate the animation toggles: both stay on (the original's
-    // `RHGraphicConfig` defaults), whatever a stray hand-edited key says.
+    // Files before version 5 keep both animation toggles on.
     if version.unwrap_or(1) < 5 {
         out.background_animations = true;
         out.effect_animations = true;

@@ -1,6 +1,6 @@
 //! Isolated player orders, with the mission VM running but patrols and auto-repeat off.
 use super::{
-    Caps, DecodedSave, Difficulty, GameData, LAST_PANIC, Order, SAVE_VERSION, SaveHeader, Scene, ScriptRuntime,
+    Caps, DecodedSave, GameData, LAST_PANIC, Order, SaveHeader, Scene, ScriptRuntime,
     SessionState, Vec2, decode_mission_save, encode_mission_save,
 };
 use anyhow::{Context, Result, bail};
@@ -80,15 +80,7 @@ struct World {
 }
 impl World {
     fn save(&self) -> Result<DecodedSave> {
-        let hdr = SaveHeader {
-            version: SAVE_VERSION,
-            mission_name: self.s.mission_name.clone(),
-            mission_title: String::new(),
-            timestamp_secs: 0,
-            sim_tick: self.tick,
-            in_campaign: false,
-            difficulty: Difficulty::Medium,
-        };
+        let hdr = SaveHeader { mission_title: String::new(), ..crate::make_save_header(&self.s, self.tick) };
         decode_mission_save(&encode_mission_save(
             &hdr,
             &SessionState::default(),

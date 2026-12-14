@@ -228,11 +228,10 @@ pub fn parse_manager_cfg(text: &str) -> Result<Vec<FontRole>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_all_real_fonts_and_manager_cfg() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let font_dir = gd.require(&["DATA", "Interface", "Fonts"]).unwrap();
         let mut bfn_count = 0;
         let mut tfn_count = 0;

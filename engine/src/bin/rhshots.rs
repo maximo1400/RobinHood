@@ -7,6 +7,9 @@
 //! centres the view on it and writes `<mission>_before.png` (occlusion, tint and shadow blend off,
 //! the round-2 look), `<mission>_after.png` and `<mission>_outline.png` (silhouette option on).
 
+#[path = "support/png.rs"]
+mod png;
+
 use anyhow::{Context, Result, bail};
 use rhviewer::formats::bank::SpriteBank;
 use rhviewer::formats::{KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
@@ -17,7 +20,8 @@ use rhviewer::scene::{Scene, SpriteKind, TICK_SECONDS};
 use sdl3::pixels::PixelFormat;
 use sdl3::render::Canvas;
 use sdl3::surface::Surface;
-use std::path::{Path, PathBuf};
+use png::write_png;
+use std::path::PathBuf;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -146,19 +150,4 @@ fn layer_of(scene: &Scene, pos: (i32, i32)) -> u16 {
         .map(|h| h.layer)
         .or_else(|| scene.actors.iter().find(|a| (a.x as i32, a.y as i32) == pos).map(|a| a.layer))
         .unwrap_or(0)
-}
-
-fn write_png(path: &Path, shot: &Surface) -> Result<()> {
-    let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
-    let rgba: Vec<u8> =
-        shot.with_lock(|px| (0..h as usize).flat_map(|y| px[y * pitch..y * pitch + w as usize * 4].to_vec()).collect());
-    let file = std::io::BufWriter::new(std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?);
-    let mut enc = png::Encoder::new(file, w, h);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    let mut wr = enc.write_header()?;
-    wr.write_image_data(&rgba)?;
-    wr.finish()?;
-    eprintln!("  wrote {}", path.display());
-    Ok(())
 }

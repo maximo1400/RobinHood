@@ -1,7 +1,8 @@
 use super::*;
+use crate::save::mission::save_snapshot;
 use crate::actions::Order;
 use crate::campaign::Campaign;
-use crate::gamedata::test_game_data;
+use crate::gamedata::{GameData, test_game_data};
 use crate::scene::Scene;
 use crate::script::ScriptRuntime;
 use crate::ui::{Difficulty, KeySet, MenuSettings};
@@ -83,8 +84,7 @@ fn settings_round_trip() {
     assert_eq!(v3.comments_frequency, 3);
     assert!(!v3.has_custom_keys());
 
-    // v4 -> v5: a version-4 file (no animation keys) loads with both animation toggles on and
-    // keeps its other options; re-encoding writes version 5 and round-trips the toggles.
+    // v4 loads with both animation toggles on and re-encodes as v5.
     let v4 = decode_settings(
         "version = 4\nfx_volume = 0.25\nalpha_fov = false\nkey_set = \"default2\"\neffect_animations = false\n",
     )
@@ -136,8 +136,7 @@ fn settings_round_trip() {
     assert_eq!(decode_settings("version = 1\nkey_set = \"default1\"\n").unwrap().key_set, KeySet::Wasd);
     assert_eq!(decode_settings("version = 2\nkey_set = \"default1\"\n").unwrap().key_set, KeySet::Default1);
 
-    // A partial / hand-edited `[custom_keys]`: omitted slots keep the base preset, reserved keys
-    // (Escape 0x01) are ignored, and a duplicated key leaves its previous holder unbound.
+    // Partial `[custom_keys]`: base preset kept, Escape ignored, a duplicated key leaves its previous slot.
     use crate::input::{BindAction, InputBindings};
     let base = InputBindings::preset_diks(KeySet::UserDefined);
     let crouch = BindAction::CrouchDown.slot();
@@ -292,8 +291,7 @@ fn legacy_profile_migration_is_per_file_and_retried() {
     let idx = data_dir.join("profiles.toml");
     let root = data_dir.join("profiles");
 
-    // A pre-existing (partially migrated) Profile_000/saves still receives the missing files,
-    // and existing destination files are not overwritten.
+    // A partly migrated profile still receives the missing files; existing ones are kept.
     let p0_saves = root.join("Profile_000").join("saves");
     std::fs::create_dir_all(&p0_saves).unwrap();
     std::fs::write(p0_saves.join("slot_01.rhsav"), b"kept").unwrap();
@@ -347,7 +345,7 @@ fn missing_fields_default_only_in_older_layouts() {
 
 #[test]
 fn campaign_round_trip() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let dir = TempDir::new("campaign");
     let path = dir.0.join("campaign.toml");
 
@@ -430,7 +428,7 @@ fn campaign_round_trip() {
 
 #[test]
 fn campaign_v1_file_migrates() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     // A version 1 file (round 7): no HQ state.
     let v1 = "version = 1\nrenown = 2\nrng = 77\nrandom_appearance = true\n\
               done = [\"HA\", \"SA\", \"SB\", \"EZ\"]\nexpired = []\noffer = [\"SC\"]\n\n[age]\n\"SC\" = 1\n\n[failed]\n";
@@ -458,7 +456,7 @@ fn campaign_v1_file_migrates() {
 #[test]
 fn mission_save_carries_its_campaign() {
     use crate::save::campaign::{MissionCampaign, load_mission_campaign, mission_campaign_path, save_mission_campaign};
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let dir = TempDir::new("mission-campaign");
     let slot = dir.0.join("slot1.rhsav");
     let mut c = Campaign::load(&gd, 3).unwrap();
@@ -484,39 +482,69 @@ fn step_sim(scene: &mut Scene, rt: &mut Option<ScriptRuntime>, tick: u64) {
     }
 }
 
-fn canonical_bytes(scene: &Scene, rt: Option<&ScriptRuntime>, sim_tick: u64) -> Vec<u8> {
-    let hdr = SaveHeader {
+fn run(scene: &mut Scene, rt: &mut Option<ScriptRuntime>, ticks: std::ops::RangeInclusive<u64>) {
+    for t in ticks {
+        step_sim(scene, rt, t);
+    }
+}
+
+/// The mission's script after its start, popups closing after `popup` ticks.
+fn started(gd: &GameData, scene: &Scene, popup: u64) -> Option<ScriptRuntime> {
+    let mut rt = ScriptRuntime::load(gd, scene).unwrap();
+    if let Some(rt) = rt.as_mut() {
+        rt.popup_auto_close = Some(popup);
+        rt.start(scene);
+    }
+    rt
+}
+
+fn header(scene: &Scene, sim_tick: u64) -> SaveHeader {
+    SaveHeader {
         version: SAVE_VERSION,
         mission_name: scene.mission_name.clone(),
         mission_title: scene.mission_name.clone(),
-        timestamp_secs: 0,
+        timestamp_secs: 1_700_000_000,
         sim_tick,
-        in_campaign: true,
+        in_campaign: false,
         difficulty: Difficulty::Medium,
-    };
+    }
+}
+
+fn session(sim_tick: u64) -> SessionState {
+    let time_bits = (sim_tick as f64 * crate::scene::TICK_SECONDS).to_bits();
+    SessionState { time_bits, sim_tick, ..Default::default() }
+}
+
+/// Restore save `bytes` onto a fresh scene and script of its mission (script not started).
+fn reload(gd: &GameData, bytes: &[u8]) -> (Scene, Option<ScriptRuntime>, SessionState) {
+    let save = decode_mission_save(bytes).unwrap();
+    let mut scene = Scene::load_with_team(gd, &save.header.mission_name, save.team_for_load()).unwrap();
+    let mut rt = ScriptRuntime::load(gd, &scene).unwrap();
+    let st = save.restore(&mut scene, rt.as_mut()).unwrap();
+    (scene, rt, st)
+}
+
+fn canonical_bytes(scene: &Scene, rt: Option<&ScriptRuntime>, sim_tick: u64) -> Vec<u8> {
+    let hdr = SaveHeader { in_campaign: true, timestamp_secs: 0, ..header(scene, sim_tick) };
     let st = SessionState {
-        time_bits: (sim_tick as f64 * crate::scene::TICK_SECONDS).to_bits(),
-        sim_tick,
         cam_x: 120.5,
         cam_y: 80.25,
         cam_zoom: 1.5,
         selected_heroes: scene.heroes().into_iter().take(1).collect(),
         armed: Some(Order::Punch),
         script_focus: Some((200.0, 300.0)),
-        show_minimap: true,
         show_objectives: false,
         show_enemy_fov: true,
-        minimap_reveal: Default::default(),
         music_track: Some("Sherwood".to_string()),
         music_pos_secs: 12.5,
-        quick_actions: Default::default(),
+        ..session(sim_tick)
     };
     encode_mission_save(&hdr, &st, scene, rt).unwrap()
 }
 
 #[test]
 fn v33_without_header_checksum_restores_and_upgrades() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mission = "H01_Lin_VL";
     let scene = Scene::load(&gd, mission).unwrap();
     let current = canonical_bytes(&scene, None, 42);
@@ -552,16 +580,12 @@ fn v33_without_header_checksum_restores_and_upgrades() {
 }
 
 fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let dir = TempDir::new(&format!("mission_{mission}"));
     let save_path = dir.0.join("slot_01.rhsav");
 
     let mut scene_a = Scene::load(&gd, mission).unwrap();
-    let mut rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
-    if let Some(rt) = rt_a.as_mut() {
-        rt.popup_auto_close = Some(10);
-        rt.start(&scene_a);
-    }
+    let mut rt_a = started(&gd, &scene_a, 10);
 
     // Exercise player input: move hero 0, toggle crouch, collect scroll or toggle patch if present.
     let heroes = scene_a.heroes();
@@ -575,40 +599,23 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
         scene_a.set_patch_active(0, !cur, 0);
     }
 
-    // Run N ticks on A.
-    step_sim(&mut scene_a, &mut rt_a, 0);
-    for t in 1..=n_ticks {
-        step_sim(&mut scene_a, &mut rt_a, t);
-    }
+    run(&mut scene_a, &mut rt_a, 0..=n_ticks);
 
     // Save at tick N.
-    let hdr_n = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: scene_a.mission_name.clone(),
-        mission_title: mission.to_string(),
-        timestamp_secs: 1_700_000_000,
-        sim_tick: n_ticks,
-        in_campaign: true,
-        difficulty: Difficulty::Hard,
-    };
+    let hdr_n = SaveHeader { in_campaign: true, difficulty: Difficulty::Hard, ..header(&scene_a, n_ticks) };
     let st_n = SessionState {
-        time_bits: (n_ticks as f64 * crate::scene::TICK_SECONDS).to_bits(),
-        sim_tick: n_ticks,
         cam_x: 250.0,
         cam_y: 175.0,
         cam_zoom: 1.25,
         selected_heroes: heroes.iter().copied().take(2).collect(),
         armed: Some(Order::Shoot),
-        script_focus: None,
         show_minimap: false,
-        show_objectives: true,
         show_enemy_fov: true,
-        minimap_reveal: Default::default(),
         music_track: Some("Lincoln_D".to_string()),
         music_pos_secs: 4.25,
-        quick_actions: Default::default(),
+        ..session(n_ticks)
     };
-    save_mission_to(&save_path, &hdr_n, &st_n, &scene_a, rt_a.as_ref()).unwrap();
+    save_snapshot(&save_path, &hdr_n, &st_n, &scene_a, rt_a.as_ref(), &[], None).unwrap();
 
     // Header check & CRC tampering check.
     let raw_bytes = std::fs::read(&save_path).unwrap();
@@ -627,10 +634,9 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
     assert_eq!(restored_st, st_n);
 
     // Advance both A and B by M more ticks.
-    for t in (n_ticks + 1)..=(n_ticks + m_ticks) {
-        step_sim(&mut scene_a, &mut rt_a, t);
-        step_sim(&mut scene_b, &mut rt_b, t);
-    }
+    let more = (n_ticks + 1)..=(n_ticks + m_ticks);
+    run(&mut scene_a, &mut rt_a, more.clone());
+    run(&mut scene_b, &mut rt_b, more);
 
     let bytes_a = canonical_bytes(&scene_a, rt_a.as_ref(), n_ticks + m_ticks);
     let bytes_b = canonical_bytes(&scene_b, rt_b.as_ref(), n_ticks + m_ticks);
@@ -642,7 +648,7 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
 
 #[test]
 fn mission_save_determinism_three_missions() {
-    // H01 (story + patrols + scripts + patches), Emb01 (carts + scrolls + 5 heroes), H03 (patrols + doors + scripts), H09 (large city + many guards)
+    // H01, Emb01 (carts, scrolls, 5 heroes), H03 (doors), H09 (many guards).
     for (mission, n, m) in [
         ("H01_Lin_VL", 40, 60),
         ("Emb01_FoA_EC", 35, 55),
@@ -657,7 +663,7 @@ fn mission_save_determinism_three_missions() {
 
 #[test]
 fn custom_team_mission_save_round_trip() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let dir = TempDir::new("custom_team_mission");
     let save_path = dir.0.join("slot_custom.rhsav");
     let mission = "Emb01_FoA_EC";
@@ -668,54 +674,29 @@ fn custom_team_mission_save_round_trip() {
 
     let default_scene = Scene::load(&gd, mission).unwrap();
     let mut scene_a = Scene::load_with_team(&gd, mission, Some(&team)).unwrap();
-    // Friar Tuck's item pools add sprites not present in the default SCOT hero set, so loading
-    // without the persisted team would fail with a sprite-count mismatch.
+    // Tuck's item pools add sprites, so loading without the saved team fails.
     assert_ne!(
         default_scene.sprites.len(),
         scene_a.sprites.len(),
         "expected custom team to change sprite count on {mission}"
     );
-    let mut rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
-    if let Some(rt) = rt_a.as_mut() {
-        rt.popup_auto_close = Some(10);
-        rt.start(&scene_a);
-    }
-    for t in 0..=25 {
-        step_sim(&mut scene_a, &mut rt_a, t);
-    }
+    let mut rt_a = started(&gd, &scene_a, 10);
+    run(&mut scene_a, &mut rt_a, 0..=25);
 
-    let hdr = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: scene_a.mission_name.clone(),
-        mission_title: mission.to_string(),
-        timestamp_secs: 1_700_000_000,
-        sim_tick: 25,
-        in_campaign: true,
-        difficulty: Difficulty::Medium,
-    };
-    let st = SessionState {
-        time_bits: (25.0 * crate::scene::TICK_SECONDS).to_bits(),
-        sim_tick: 25,
-        selected_heroes: scene_a.heroes().into_iter().take(2).collect(),
-        ..Default::default()
-    };
-    save_mission_to_with_team(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &team).unwrap();
+    let hdr = SaveHeader { in_campaign: true, ..header(&scene_a, 25) };
+    let st = SessionState { selected_heroes: scene_a.heroes().into_iter().take(2).collect(), ..session(25) };
+    save_snapshot(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &team, None).unwrap();
 
     // Self-contained load (no sidecar): decoded.team restores the exact custom team.
     let decoded = load_mission_from(&save_path).unwrap();
     assert_eq!(decoded.team, team);
     assert_eq!(decoded.team_for_load(), Some(team.as_slice()));
-    let mut scene_b =
-        Scene::load_with_team(&gd, &decoded.header.mission_name, decoded.team_for_load()).unwrap();
+    let (mut scene_b, mut rt_b, restored_st) = reload(&gd, &std::fs::read(&save_path).unwrap());
     assert_eq!(scene_b.sprites.len(), scene_a.sprites.len());
-    let mut rt_b = ScriptRuntime::load(&gd, &scene_b).unwrap();
-    let restored_st = decoded.restore(&mut scene_b, rt_b.as_mut()).unwrap();
     assert_eq!(restored_st, st);
 
-    for t in 26..=50 {
-        step_sim(&mut scene_a, &mut rt_a, t);
-        step_sim(&mut scene_b, &mut rt_b, t);
-    }
+    run(&mut scene_a, &mut rt_a, 26..=50);
+    run(&mut scene_b, &mut rt_b, 26..=50);
     let bytes_a = encode_mission_save_with_team(&hdr, &st, &scene_a, rt_a.as_ref(), &team).unwrap();
     let bytes_b = encode_mission_save_with_team(&hdr, &st, &scene_b, rt_b.as_ref(), &team).unwrap();
     assert_eq!(bytes_a, bytes_b, "custom-team restored mission diverged");
@@ -737,20 +718,15 @@ fn place_hero_near(scene: &mut Scene, h: usize, npc: usize, dx: f32) {
     sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
 }
 
-/// Save v11 keeps beggar payments (`BeggarSystem::paid_counts`) and the scroll statuses a sale
-/// revealed (scene status and the script's `GetScrollStatus` mirror) across save / load.
+/// v11 keeps beggar payments and revealed scroll statuses.
 #[test]
 fn beggar_payment_round_trip() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mission = "H12_Not_MP";
     let dir = TempDir::new("beggar_payment");
     let save_path = dir.0.join("slot_beggar.rhsav");
     let mut scene_a = Scene::load(&gd, mission).unwrap();
-    let mut rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
-    if let Some(rt) = rt_a.as_mut() {
-        rt.popup_auto_close = Some(5);
-        rt.start(&scene_a);
-    }
+    let mut rt_a = started(&gd, &scene_a, 5);
     let bi = scene_a.world.beggars.beggars.iter().position(|b| !b.info[0].is_empty()).expect("H12 beggar with info");
     let b = scene_a.world.beggars.beggars[bi].clone();
     let list0: Vec<usize> = b.info[0].iter().map(|&s| s as usize).collect();
@@ -771,23 +747,12 @@ fn beggar_payment_round_trip() {
     }
     assert!(paid, "the hero never paid the beggar");
     // Let the script mirror the revealed statuses.
-    for _ in 0..3 {
-        t += 1;
-        step_sim(&mut scene_a, &mut rt_a, t);
-    }
+    run(&mut scene_a, &mut rt_a, t + 1..=t + 3);
+    t += 3;
     assert_eq!(scene_a.world.beggars.paid_counts()[bi], 1);
 
-    let hdr = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: scene_a.mission_name.clone(),
-        mission_title: mission.to_string(),
-        timestamp_secs: 1_700_000_000,
-        sim_tick: t,
-        in_campaign: false,
-        difficulty: Difficulty::Medium,
-    };
-    let st = SessionState { sim_tick: t, ..Default::default() };
-    save_mission_to(&save_path, &hdr, &st, &scene_a, rt_a.as_ref()).unwrap();
+    let (hdr, st) = (header(&scene_a, t), SessionState { sim_tick: t, ..Default::default() });
+    save_snapshot(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &[], None).unwrap();
 
     let decoded = load_mission_from(&save_path).unwrap();
     assert_eq!(decoded.header.version, SAVE_VERSION);
@@ -804,20 +769,17 @@ fn beggar_payment_round_trip() {
         }
     }
     // Both runs stay identical afterwards.
-    for tt in (t + 1)..=(t + 20) {
-        step_sim(&mut scene_a, &mut rt_a, tt);
-        step_sim(&mut scene_b, &mut rt_b, tt);
-    }
+    run(&mut scene_a, &mut rt_a, t + 1..=t + 20);
+    run(&mut scene_b, &mut rt_b, t + 1..=t + 20);
     let bytes_a = canonical_bytes(&scene_a, rt_a.as_ref(), t + 20);
     let bytes_b = canonical_bytes(&scene_b, rt_b.as_ref(), t + 20);
     assert_eq!(bytes_a, bytes_b, "beggar save diverged");
 }
 
-/// Beggar minimap reveal queue (`MinimapReveal`, `FUN_00549650`) survives a mission save/load
-/// mid-reveal (entries, shown flags, countdown timer, and popped minimap auto-close flag).
+/// The minimap reveal queue (`0x549650`) survives a save mid-reveal.
 #[test]
 fn minimap_reveal_queue_round_trip() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mission = "H12_Not_MP";
     let scene_a = Scene::load(&gd, mission).unwrap();
     let rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
@@ -843,28 +805,18 @@ fn minimap_reveal_queue_round_trip() {
 
     let dir = TempDir::new("minimap_reveal");
     let save_path = dir.0.join("reveal.rhsav");
-    let hdr = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: scene_a.mission_name.clone(),
-        mission_title: mission.to_string(),
-        timestamp_secs: 1_700_000_000,
-        sim_tick: 30,
-        in_campaign: false,
-        difficulty: Difficulty::Medium,
-    };
+    let hdr = header(&scene_a, 30);
     let st = SessionState {
         sim_tick: 30,
         show_minimap: hud_a.show_minimap,
         minimap_reveal: hud_a.reveal.clone(),
         ..Default::default()
     };
-    save_mission_to(&save_path, &hdr, &st, &scene_a, rt_a.as_ref()).unwrap();
+    save_snapshot(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &[], None).unwrap();
 
     let decoded = load_mission_from(&save_path).unwrap();
     assert_eq!(decoded.header.version, SAVE_VERSION);
-    let mut scene_b = Scene::load(&gd, mission).unwrap();
-    let mut rt_b = ScriptRuntime::load(&gd, &scene_b).unwrap();
-    let restored = decoded.restore(&mut scene_b, rt_b.as_mut()).unwrap();
+    let (scene_b, _, restored) = reload(&gd, &std::fs::read(&save_path).unwrap());
     assert_eq!(restored.minimap_reveal, hud_a.reveal);
 
     let mut hud_b = crate::ui::Hud::new(&gd, &sys, &scene_b).unwrap();
@@ -889,12 +841,11 @@ fn minimap_reveal_queue_round_trip() {
     assert!(!hud_b.reveal.active());
 }
 
-/// Round 51: save/load determinism during a patrol formation walk, a relayed script-held event,
-/// a guard search, and an arrow-hit run, plus loading v33 and v34 saves mid-mission.
+/// Determinism during a patrol walk, a relayed event, a search and an arrow hit; loads v33 and v34.
 #[test]
 fn save_load_patrol_relay_search_shot_and_v33_v34_compat() {
     use crate::ai::{LockOwner, ScriptWatch, main_state, patrol, sub};
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mission = "S02_Lei_MP";
     let mut scene_a = Scene::load(&gd, mission).unwrap();
     scene_a.ai.perception = false;
@@ -998,20 +949,14 @@ fn save_load_patrol_relay_search_shot_and_v33_v34_compat() {
     );
 }
 
-/// Round 54: save/load determinism in the middle of Round 51 + Round 53 behaviours:
-/// - `Scene::pursue` mid-chase (`aimed_tick`), `EVENT-STOP` (`SEEKING_GOT_STOP_EVENT`),
-///   parapet-bent archer (`Npc::bent`), and v35 -> v36 compatibility;
-/// - crouched approach (`Step::Approach` + `STAND_UP` + `Punch`), `archer_lost_sight` watch,
-///   blipped shadows restored with `ScriptRuntime` before the first step;
-/// - `shoot_walk` mid-approach to `firing_spot`, and `QuickActions::append` playback queue.
+/// Determinism mid-chase, mid-crouched-approach, mid-shoot-walk etc.; v35 loads.
 #[test]
 fn save_load_round51_and_53_behaviours_and_v35_compat() {
     use crate::actions::quick::{QuickActions, QuickCommand};
     use crate::ai::{Role, main_state, sub};
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
 
-    // 1. Mid-shoot-walk, mid-crouched-approach, mid-EVENT-STOP, mid-archer-lost-sight, bent archer,
-    //    and v35 -> v36 backward compatibility on H02_Not_EC.
+    // Mid-shoot-walk, crouched approach, EVENT-STOP, lost sight, bent archer, on H02_Not_EC.
     let mission = "H02_Not_EC";
     let mut scene_a = Scene::load(&gd, mission).unwrap();
     for t in 1..=25 {
@@ -1055,8 +1000,7 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
     scene_a.sprites[will].motion.as_deref_mut().unwrap().crouched = true;
     scene_a.order_action(will, Order::Strangle, punch_target).unwrap();
 
-    // Put one guard into EVENT-STOP (SEEKING_GOT_STOP_EVENT), one ranged guard mid archer_lost_sight,
-    // and one ranged guard bent over a parapet.
+    // One guard in EVENT-STOP, one archer that lost sight, one bent over a parapet.
     let stop_guard = scene_a
         .ai
         .npcs
@@ -1136,31 +1080,12 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
     let rf = scene_a.feet_of(robin);
     qa.append(QuickCommand::Move { hero: robin, target: (rf.0 + 40.0, rf.1), run: true });
     qa.append(QuickCommand::Move { hero: robin, target: (rf.0 + 80.0, rf.1), run: false });
-    let hdr = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: mission.to_string(),
-        mission_title: mission.to_string(),
-        timestamp_secs: 0,
-        sim_tick: 30,
-        in_campaign: true,
-        difficulty: Difficulty::Medium,
-    };
+    let hdr = SaveHeader { in_campaign: true, timestamp_secs: 0, ..header(&scene_a, 30) };
     let st = SessionState {
-        time_bits: (30.0 * crate::scene::TICK_SECONDS).to_bits(),
-        sim_tick: 30,
-        cam_x: 0.0,
-        cam_y: 0.0,
-        cam_zoom: 1.0,
         selected_heroes: vec![robin, will],
-        armed: None,
-        script_focus: None,
-        show_minimap: true,
         show_objectives: false,
-        show_enemy_fov: false,
-        minimap_reveal: Default::default(),
-        music_track: None,
-        music_pos_secs: 0.0,
         quick_actions: qa.clone(),
+        ..session(30)
     };
     scene_a.ai.fights.insert((robin, bent_sprite));
     scene_a.ai.examined.insert((stop_guard, bent_sprite));
@@ -1234,10 +1159,10 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
     dec_s.restore(&mut sc_b, Some(&mut rt_b)).unwrap();
     assert!(sc_b.is_blipped(blipped_guard), "blipped state must be restored before first step");
     for t in 16..=45 {
-        crate::script::runtime::step_scene(&mut sc_a, Some(&mut rt_a), t);
-        rt_a.tick(&mut sc_a);
-        crate::script::runtime::step_scene(&mut sc_b, Some(&mut rt_b), t);
-        rt_b.tick(&mut sc_b);
+        for (scene, rt) in [(&mut sc_a, &mut rt_a), (&mut sc_b, &mut rt_b)] {
+            crate::script::runtime::step_scene(scene, Some(rt), t);
+            rt.tick(scene);
+        }
     }
     assert_eq!(
         canonical_bytes(&sc_a, Some(&rt_a), 45),
@@ -1250,18 +1175,16 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
 fn interrupted_slot_upgrade_never_mixes_snapshots() {
     use campaign::save_mission_campaign;
     use crate::game::GameFlow;
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let dir = TempDir::new("atomic_slot");
     let path = dir.0.join("slot.rhsav");
     let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
     let mut hdr = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: scene.mission_name.clone(),
         mission_title: String::new(),
         timestamp_secs: 0,
-        sim_tick: 1,
         in_campaign: true,
         difficulty: Difficulty::Easy,
+        ..header(&scene, 1)
     };
     let mut st = SessionState { sim_tick: 1, ..Default::default() };
     let old = mission::encode_old_save(36, &hdr, &st, &scene, None).unwrap();

@@ -1,7 +1,5 @@
-//! Actor placements from the `.rhm` BOYZ sub-chunks (layouts in `notes/levels.md`, "BOYZ sub-chunks").
-//!
-//! [`Mission::parse`] keeps OILE/TOTO/BORG/BOOM raw; [`parse_actors`] decodes them with the
-//! [`Profiles`] tables (OILE needs the civilian kind to know the record length) into one list.
+//! Actor placements from the `.rhm` BOYZ sub-chunks (`notes/levels.md`); OILE records need the civilian kind from
+//! [`Profiles`].
 
 use super::level::{Point, read_poly};
 use super::mission::Mission;
@@ -59,14 +57,9 @@ pub struct Actor {
     pub script: Option<String>,
     /// BOOM outline (depth line = min y).
     pub poly: Vec<Point>,
-    /// BOOM interaction bitmask (`target+0x168`, loaded by `FUN_004bb820` at `0x4bb903`; 0 for
-    /// non-targets): `0x0001` shootable arrow target, `0x0002` lever/mechanism, `0x0004` handle /
-    /// search, `0x0008` armoured handle, `0x0010` kick/push (skill `0x09`), `0x0020` stone,
-    /// `0x0040` apple, `0x0080` heal, `0x0100` skill `0x17`, `0x0200` listenable, `0x0400` take
-    /// target (toggled from `0x0004` via `#247 TransformHandleTargetToTakeTarget`).
+    /// `BOOM` flags (`target+0x168`, `0x4bb903`), see `world::targets`; 0 for non-targets.
     pub target_flags: u32,
-    /// Beggars only (civilian kind 4, OILE, read by `FUN_00470a10` into `+0x700`): ten lists of
-    /// `SKRO` scroll indices. Payment `n` (`+0x704`) reveals list `n` (`FUN_00471090`).
+    /// Beggars only (kind 4, `+0x700`): ten `SKRO` index lists; payment `n` reveals list `n` (`0x471090`).
     pub beggar_info: Vec<Vec<u16>>,
 }
 
@@ -158,9 +151,7 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
                     let mut a = Actor::new(ActorKind::Civilian, i);
                     head(&mut r, &mut a)?;
                     a.path = path(r.s16()?);
-                    // Civilian purse (`+0x4f0`, `Game.exe` `0x4705f3` [bin]): read right after
-                    // `path`, same field as soldier `BORG` wealth (`0x4a1f77`), used for
-                    // pickpocketing and beggar alms (`FUN_0048e670` >= 200).
+                    // Civilian purse (`+0x4f0`, `0x4705f3`) [bin]; beggar alms need >= 200 (`0x48e670`).
                     a.wealth = r.u32()?;
                     let p = lookup(&prof.civilians, &a)?;
                     if p.kind == 4 {
@@ -219,11 +210,10 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_actors_of_all_missions() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let prof = Profiles::open_game(&gd).unwrap();
         let dir = gd.require(&["DATA", "Levels"]).unwrap();
         let mut counts = [0usize; 5];

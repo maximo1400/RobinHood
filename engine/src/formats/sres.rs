@@ -1,9 +1,5 @@
-//! SRES resource archive parser (`.res` / `.RES`).
-//!
-//! Layout (`FUN_005fd5c0` / `FUN_005fd710`, little-endian):
-//! - Header: `"SRES"`, `u32 version (0x100)`, `u32 count`
-//! - `count` entries: `char tag[4]`, `u32 id`, `u32 flags`, tag-specific body
-//! - Optional trailing offset table: `(count + 1) * u32` entry offsets, ending with table offset.
+//! SRES archives (`.res`, `0x5fd5c0` / `0x5fd710`): `"SRES", u32 0x100, u32 count`, entries `tag[4], u32 id, u32
+//! flags, body`, optional offset table.
 
 use super::reader::Reader;
 use super::sprite_pixel_rgba;
@@ -100,10 +96,7 @@ impl ResImage {
         Ok(Self { width, height, codec, compressed })
     }
 
-    /// Decompress into `width * height` RGB565 pixels.
-    ///
-    /// Note: 5 frames of `PICC` 0x10b in `DEFAULT.RES` inflate to 1.5× `w*h*2`; `Game.exe` passes
-    /// `destLen = w*h*2`, so only the first `w*h*2` bytes are read.
+    /// To RGB565. Five `PICC` 0x10b frames inflate to 1.5×; only the first `w*h*2` bytes are read, as in Game.exe.
     pub fn decode_rgb565(&self) -> Result<Vec<u16>> {
         let n = self.width as usize * self.height as usize;
         let need = n * 2;
@@ -349,11 +342,10 @@ impl ResArchive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_all_real_res_archives_byte_exact() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let paths = [
             gd.require(&["DATA", "Interface", "DEFAULT.RES"]).unwrap(),
             gd.require(&["2047", "data", "Text", "Level.res"]).unwrap(),
@@ -382,7 +374,7 @@ mod tests {
 
     #[test]
     fn resolves_level_and_default_text() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let level = ResArchive::parse(&gd.read(&["2047", "data", "Text", "Level.res"]).unwrap()).unwrap();
         let t = level.text(0xf4240).unwrap();
         assert_eq!(t[0], "Free Lincoln");

@@ -1,5 +1,4 @@
-//! Carts (`TING`, `RHelementmobile.cpp`): drawing, `RAIL` path motion, nested `WOAW` sight
-//! geometry translation, and hero boarding/hiding helpers.
+//! Carts (`TING`, `RHelementmobile.cpp`): drawing, `RAIL` motion, their `WOAW` sight geometry, boarding.
 
 use crate::anim::{AnimTable, dir_from_vector};
 use crate::formats::level::{Point, SightObstacle, point_in_poly};

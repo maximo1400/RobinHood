@@ -1,26 +1,6 @@
-//! Game shell: the state machine that turns the mission viewer into a game (workstream T).
-//!
-//! ```text
-//!            ┌──────────── QuitToMainMenu / "Main menu" ─────────────┐
-//!            v                                                        │
-//!   Menu (main / mission select / options) ──StartMission / Play!──> Briefing ──Enter──> Playing
-//!                                                                     ^   ^               │  ^
-//!                                                      Retry/Restart ─┘   │        Esc    v  │ Resume
-//!                                                                         │            Paused (pause menu, options)
-//!                                         "Next mission" (campaign) ──────┘               │
-//!   Outcome(Victory | Defeat) <── CheckVictoryCondition = 1/2, or the whole party down ───┘ (from Playing)
-//!        │ "Next" when the campaign goes through the HQ (`Campaign::advance`)
-//!        v
-//!   CampaignMap (over Sherwood.rhm) ──pick + "Select team"──> TeamSelect ──"Send"──> Briefing (next mission)
-//!        │ "Return to Sherwood" / Esc                    "Select another mission" ┘
-//!        v
-//!   Playing in the HQ (camp; M reopens the map)
-//! ```
-//!
-//! [`GameFlow`] is pure state (no SDL) and answers every input with a [`Command`] the window loop
-//! carries out (load a mission, apply settings, quit). The SDL side lives in `main.rs`; the helpers
-//! here (texts, context cursor, defeat check, screen drawing) are shared by the window loop and the
-//! headless screenshot mode. See `notes/game-flow.md`.
+//! Game state machine around the mission viewer. [`GameFlow`] is pure state (no SDL): it answers every input with
+//! a [`Command`] the window loop (`main.rs`) carries out. The helpers here (texts, context cursor, defeat check,
+//! screen drawing) are shared with the headless screenshot mode. State diagram: `notes/game-flow.md`.
 
 use crate::actions::Order;
 use crate::campaign::{Campaign, Destination, HQ_FILE, HqLink};
@@ -75,8 +55,7 @@ pub enum Command {
     Unload,
     /// Switch the menu to this screen.
     OpenMenu(MenuScreen),
-    /// Play this cinematic (`Data/Cinematics/<name>.vid`), then call [`GameFlow::cinematic_done`]
-    /// (also when it cannot play, e.g. without `ffmpeg`).
+    /// Play `Data/Cinematics/<name>.vid`, then call [`GameFlow::cinematic_done`] (also when it cannot play).
     PlayCinematic(String),
     ApplySettings(MenuSettings),
     /// Switch active player profile to `id` (reload settings, campaign, save slots).
@@ -131,8 +110,8 @@ pub struct GameFlow {
     /// Cinematic on screen, and the state / command it resumes with.
     pub cinematic: Option<String>,
     after_cinematic: Option<(State, Command)>,
-    /// Campaign as it was when the current campaign mission started: a defeat or a restart goes
-    /// back to it (only the failure counter is kept), so a lost attempt changes nothing **[eng]**.
+    /// Campaign at the start of the current campaign mission; defeat and restart go back to it, keeping only the
+    /// failure counter **[eng]**.
     mission_start: Option<Campaign>,
     /// The campaign changed since the window loop last saved `campaign.toml`.
     pub campaign_dirty: bool,
@@ -140,15 +119,15 @@ pub struct GameFlow {
     epilogue_locked: bool,
     /// Coats of arms (`WinBlazon`, #178) of the running mission already added to the campaign.
     blazons_taken: usize,
-    /// Coats of arms of the running level at the last [`Self::check_blazon_victory`]: only a new
-    /// `WinBlazon` checks the goal (`0x5795c0`).
+    /// Coats of arms at the last [`Self::check_blazon_victory`]: only a new `WinBlazon` checks the goal
+    /// (`0x5795c0`).
     blazons_checked: usize,
     /// Mission relics (static `ZORG` bonus indices) already pushed onto `Campaign::relics`.
     relics_taken: Vec<usize>,
     /// Active page of [`State::Outcome`] (`Debrief` → `Stats`).
     pub outcome_page: OutcomePage,
-    /// Debrief text index set by script native `#28 SetMissionEndState` (`[level+0x4a58]`,
-    /// `Game.exe` `0x50fde4` / `0x50fe60` → `0x52a130`) **[bin]**.
+    /// Debrief text index from script native #28 `SetMissionEndState` (`[level+0x4a58]`, `0x50fde4` / `0x50fe60` →
+    /// `0x52a130`) [bin].
     pub mission_end_state: i32,
     /// Statistics collected at mission end (`RHMissionStat`), shown on [`OutcomePage::Stats`].
     pub mission_stats: Option<crate::ui::stats::MissionStats>,
@@ -161,16 +140,14 @@ pub struct GameFlow {
     pub production_report: Option<crate::campaign::ProductionReport>,
     /// State to resume when [`State::ProductionReport`] is dismissed (`CampaignMap` or `Playing`).
     production_report_return: State,
-    /// Sherwood production of the last turn not looked at yet: arriving in the camp no longer
-    /// opens the report (Game.exe only opens it from the camp's `Production_Rapport` scroll, #239);
-    /// the campaign map offers it instead **[eng]**.
+    /// Sherwood production not looked at yet. Game.exe only opens the report from the camp's `Production_Rapport`
+    /// scroll (#239), so the campaign map offers it instead **[eng]**.
     pub report_unread: bool,
     /// One-line message for the camp (shown as a toast by the window loop) **[eng]**.
     pub camp_notice: Option<String>,
     /// First visible portrait row of the team screen's scrolling grid **[eng]**.
     pub team_scroll: usize,
-    /// Band indices of the merry men the last "Send" swapped for coats of arms
-    /// ([`Self::team_send_from_camp`] takes them).
+    /// Band indices of the merry men the last "Send" swapped for coats of arms.
     sent_men: Vec<usize>,
 }
 
@@ -212,8 +189,7 @@ impl GameFlow {
         }
     }
 
-    /// Game start-up: the intro plays before the main menu (WinMain `0x40b0b0`, skipped when a
-    /// mission is launched directly).
+    /// The intro plays before the main menu (WinMain `0x40b0b0`).
     pub fn startup(&mut self) -> Command {
         self.intro_seen = true;
         self.with_cinematic("Intro", Command::None)
@@ -230,8 +206,7 @@ impl GameFlow {
         Command::PlayCinematic(name.to_string())
     }
 
-    /// Play a cinematic explicitly chosen in [`MenuScreen::Movies`], returning to the Movies screen
-    /// when playback ends or is skipped (`RHMenuMovies` `0x5372e0` / `0x537370`).
+    /// Play a cinematic from [`MenuScreen::Movies`] and return there (`RHMenuMovies` `0x5372e0` / `0x537370`).
     pub fn play_movie(&mut self, name: &str) -> Command {
         self.after_cinematic = Some((State::Menu, Command::OpenMenu(MenuScreen::Movies)));
         self.state = State::Cinematic;
@@ -249,8 +224,8 @@ impl GameFlow {
         (self.campaign_total_score, spared_pct, self.campaign_total_duration_secs)
     }
 
-    /// Seed the running campaign score / play-time totals from the active player profile, so a
-    /// new session keeps accumulating instead of regressing the profile's stored totals.
+    /// Seed the campaign score / play time from the player profile, so a new session does not regress the stored
+    /// totals.
     pub fn seed_campaign_totals(&mut self, score: i32, duration_secs: u32) {
         self.campaign_total_score = score.max(0);
         self.campaign_total_duration_secs = duration_secs;
@@ -298,10 +273,9 @@ impl GameFlow {
                 .is_some_and(|m| m.eq_ignore_ascii_case(crate::campaign::OUTRO_FILE))
     }
 
-    /// Whether a script outcome may end the mission now. The epilogue's `CheckVictoryCondition`
-    /// answers 1 on its first poll, while its show runs with the user locked (`RecordLockUser` at
-    /// once, `RecordUnLockUser` ~92 s later, then looping crowd sequences); the engine lets the
-    /// victory through once the lock is released, or after [`EPILOGUE_MAX_TICKS`] **[eng]**.
+    /// Whether a script outcome may end the mission now. The epilogue's `CheckVictoryCondition` answers 1 on its
+    /// first poll, while its show runs with the user locked, so victory waits for the lock or
+    /// [`EPILOGUE_MAX_TICKS`] **[eng]**.
     pub fn outcome_ready(&mut self, rt: Option<&ScriptRuntime>) -> bool {
         if !self.in_epilogue() {
             return true;
@@ -321,17 +295,9 @@ impl GameFlow {
             .is_some_and(|m| m.eq_ignore_ascii_case(HQ_FILE))
     }
 
-    /// Team for loading `stem`: the campaign team when `stem` is the campaign's current mission,
-    /// and the whole band in the HQ.
-    ///
-    /// Sherwood (round 44, playtest "the team screen only shows Robin and Merry Men"): going to the
-    /// HQ (`FUN_004539f0`) makes the team the whole gang (`FUN_00455650`: `+0x1b4` := `+0x118..`), and
-    /// the level loader (`FUN_00453e60`, location 8 branch `0x454290..`) puts only those members on the
-    /// SCOT start points (a member's remembered point `+0x3c` first, the other points shuffled 100
-    /// times); points left over stay empty **[bin]**. The engine used to load Sherwood with no team,
-    /// so every one of its 39 points got the viewer's default heroes: the camp showed Little John,
-    /// Will, Marian and Tuck clones who were not in the band. Members fill the points in band order
-    /// (no remembered point, no shuffle) **[eng]**.
+    /// Team for loading `stem`: the campaign team on the campaign's current mission, the whole band in the HQ. The
+    /// original puts exactly the gang on the SCOT start points (`FUN_00455650`, `0x454290..`) [bin]; here in band
+    /// order, without remembered points or shuffle **[eng]**.
     pub fn team_for_load(&self, stem: &str) -> Option<Vec<String>> {
         let c = self.campaign.as_ref().filter(|_| self.in_campaign)?;
         if stem.eq_ignore_ascii_case(HQ_FILE) {
@@ -342,8 +308,7 @@ impl GameFlow {
             .then(|| c.team_rhs())
     }
 
-    /// Go to the campaign's next stop (`Campaign::advance`): a mission (briefing first), the HQ with
-    /// the campaign map, or the main menu when the campaign is over.
+    /// Go to the campaign's next stop: a mission (briefing first), the HQ with the map, or the main menu.
     pub fn advance_campaign(&mut self) -> Command {
         let Some(c) = self.campaign.as_mut() else {
             return Command::None;
@@ -385,12 +350,9 @@ impl GameFlow {
                 } else {
                     false
                 };
-                // Arriving in Sherwood is just the camp: the main loop builds the campaign map
-                // only while `game+0x54` is set, which only the HUD "Select mission" button
-                // (`hud+0x22b0` → `FUN_0050e880`) and a settled defence (`FUN_00514730` →
-                // `0x50e850`) do [bin]. The production report is not forced either (#239 is the
-                // camp's `Production_Rapport` scroll) [bin]; the engine offers it from the map
-                // and says so once [eng].
+                // The original builds the map only while `game+0x54` is set (HUD "Select mission" `0x50e880`,
+                // settled defence `0x514730`) [bin] and never forces the production report [bin]; the engine
+                // offers it from the map [eng].
                 self.report_unread = produced;
                 self.camp_notice = Some(if produced {
                     CAMP_NOTICE_REPORT.to_string()
@@ -421,9 +383,8 @@ impl GameFlow {
         }
     }
 
-    /// Campaign map: a click on the info panel (see [`MapHit`]). Mission markers select
-    /// ([`Self::map_select`]); "Select team" / "Return to Sherwood" confirm ([`Self::map_confirm`]);
-    /// the coat-of-arms buttons of a strategic mission act on the campaign (`FUN_00534770`).
+    /// Campaign map click: markers select, "Select team" / "Return" confirm, coat-of-arms buttons act on the
+    /// campaign (`0x534770`).
     pub fn map_click(&mut self, hit: MapHit) -> Command {
         if self.state != State::CampaignMap {
             return Command::None;
@@ -506,8 +467,8 @@ impl GameFlow {
         }
     }
 
-    /// Campaign map: confirm the highlighted mission. `prepare` = "Select team" (flag +0x57 = 1,
-    /// team screen next); otherwise back to the camp with the mission chosen (flag 0).
+    /// Confirm the highlighted mission. `prepare` = "Select team" (flag +0x57 = 1); else back to camp with it
+    /// chosen.
     pub fn map_confirm(&mut self, prepare: bool) -> Command {
         if self.state != State::CampaignMap {
             return Command::None;
@@ -546,8 +507,7 @@ impl GameFlow {
         }
     }
 
-    /// In the HQ: open the campaign map (a mission already chosen goes back on offer) or, with a
-    /// chosen mission, the team screen.
+    /// In the HQ: open the campaign map (a chosen mission goes back on offer) or the team screen.
     pub fn open_map(&mut self) {
         if self.state != State::Playing || !self.in_hq() {
             return;
@@ -600,8 +560,7 @@ impl GameFlow {
         }
     }
 
-    /// Team screen: the team can leave now ("Send" enabled): everything [`Campaign::team_complete`]
-    /// asks, or the merry men to swap for coats of arms.
+    /// "Send" enabled: [`Campaign::team_complete`], or the merry men to swap for coats of arms.
     pub fn team_send_ready(&self) -> bool {
         self.state == State::TeamSelect
             && self.campaign.as_ref().is_some_and(|c| {
@@ -645,10 +604,8 @@ impl GameFlow {
         self.state = State::CampaignMap;
     }
 
-    /// [`Self::team_send`] with the camp running behind the screen: merry men swapped for coats of
-    /// arms left the band (`FUN_00455a70`), so their characters leave the camp too. Otherwise the
-    /// camp's heroes would no longer pair with the band ([`Campaign::hq_member_for_hero`]) and a man
-    /// who stays would be taken for one who left **[eng]**.
+    /// [`Self::team_send`] with the camp running: swapped merry men left the band (`0x455a70`), so their
+    /// characters leave the camp too, else heroes no longer pair with the band **[eng]**.
     pub fn team_send_from_camp(&mut self, rt: &mut ScriptRuntime, scene: &mut Scene) -> Command {
         let mut used = Vec::new();
         let mut pairs = Vec::new();
@@ -740,14 +697,12 @@ impl GameFlow {
         }
     }
 
-    /// What the map's production-report button shows: `Some(unread)` in the camp (the report
-    /// is the one the camp's scroll opens, `#239`).
+    /// The map's production-report button: `Some(unread)` in the camp.
     pub fn report_button(&self) -> Option<bool> {
         (self.in_hq() && self.campaign.is_some()).then_some(self.report_unread)
     }
 
-    /// Open the Sherwood production report modal (`0x57b160` `#239 Debrief` → `0x5a1c30`),
-    /// returning to `return_to` when dismissed.
+    /// Production report modal (`0x57b160` #239 → `0x5a1c30`).
     pub fn open_production_report(&mut self, return_to: State) {
         self.report_unread = false;
         let spared_pct = self.campaign_spared_pct();
@@ -776,12 +731,9 @@ impl GameFlow {
         }
     }
 
-    /// Apply campaign band health and Sherwood-restocked slot ammunition to the loaded mission's
-    /// deployed heroes (`0x49d5e0`, `0x49f520`) **[bin]**. In Sherwood only the carried slot
-    /// charges: the PC's inventory is the same object in camp and on missions, so what a hero
-    /// brought back is what he has at the reserve piles (and what he picks up there leaves with
-    /// him, `Campaign::absorb_hero_ammo`) **[bin: `0x580430` recounts only the ground; inf: the
-    /// inventory persists with the PC]**.
+    /// Apply band health and slot ammunition to the deployed heroes (`0x49d5e0`, `0x49f520`) [bin]. In Sherwood
+    /// only the carried slot: what a hero brought back is at the reserve piles [bin `0x580430`; inf inventory
+    /// persists with the PC].
     pub fn apply_campaign_to_scene(&self, scene: &mut Scene) {
         let Some(c) = self.campaign.as_ref().filter(|_| self.in_campaign) else {
             return;
@@ -816,21 +768,15 @@ impl GameFlow {
             // The PC's experience object (`+0x1c4`) is its band member (`0x55bc90`) [bin].
             scene.actions.experience.insert(h, m.experience());
         }
-        // A named TOTO PC is built on the band's member of its profile (`0x4a0f10` →
-        // `0x455ce0`, `FUN_0048f280(member)`) [bin]: that member's experience.
+        // A named TOTO PC has the experience of the band member it is built on [bin].
         for (h, b) in self.toto_shared_members(scene) {
             scene.actions.experience.insert(h, c.band[b].experience());
         }
     }
 
-    /// Named TOTO PCs (profile flag `+0x35`) whose exact profile record already has a band member:
-    /// the RHPC factory (`FUN_004a0f10`, `0x4a1053`) takes the campaign's registered member of that
-    /// profile (`FUN_00455ce0`: first of `campaign+0x108` with `member+0x40 == profile`) instead of
-    /// building one, heals it to 100 (`0x4a1079`: `member+0x14 = 100`) and builds the PC on it, so
-    /// the PC's end state is that member's [bin]. `(sprite, band index)`; RobinTown and RobinHood
-    /// are different records. **[eng]**: members paired with a deployed SCOT hero are skipped (in
-    /// Game.exe both PCs would share the object), and lost members (`+0x128`, still registered in
-    /// `+0x108`) are not looked up.
+    /// Named TOTO PCs (profile flag `+0x35`) whose profile already has a band member are built on that member and
+    /// heal it to 100 (`FUN_004a0f10`, `0x4a1053` / `0x4a1079`) [bin]. `(sprite, band index)`. Members paired with
+    /// a deployed SCOT hero are skipped [eng], lost members (`+0x128`) are not looked up.
     pub fn toto_shared_members(&self, scene: &Scene) -> Vec<(usize, usize)> {
         let Some(c) = self.campaign.as_ref().filter(|_| self.in_campaign) else {
             return Vec::new();
@@ -856,8 +802,7 @@ impl GameFlow {
         out
     }
 
-    /// The RHPC factory's heal of a shared member (`0x4a1079`, see [`Self::toto_shared_members`]),
-    /// once the mission is loaded [bin].
+    /// Heal the shared members (`0x4a1079`) once the mission is loaded [bin].
     pub fn heal_toto_members(&mut self, scene: &Scene) {
         let shared = self.toto_shared_members(scene);
         if let Some(c) = self.campaign.as_mut() {
@@ -869,8 +814,7 @@ impl GameFlow {
         }
     }
 
-    /// Hand the campaign state to a freshly loaded mission's script host (HQ natives, #172/#173/#261,
-    /// campaign values).
+    /// Hand the campaign state to a freshly loaded mission's script host.
     pub fn link_script(&self, rt: &mut ScriptRuntime) {
         let (Some(c), Some(m)) = (
             self.campaign.as_ref().filter(|_| self.in_campaign),
@@ -887,7 +831,7 @@ impl GameFlow {
             h.campaign.insert(*k, *v);
         }
         if h.hq.in_hq {
-            // `Game.exe` `0x50f8b4`: trigger `sherwood.scb` `ProcessMessage(1001)` (`InitializeProductionZones`).
+            // `0x50f8b4`: `sherwood.scb` `ProcessMessage(1001)` (`InitializeProductionZones`).
             h.messages.push_back(crate::script::host::Message {
                 target: None,
                 msg: 1001,
@@ -917,22 +861,19 @@ impl GameFlow {
         }
     }
 
-    /// Take back what the mission's scripts did (team, recruits, experiences, values, money) and the
-    /// heroes' state, before the outcome is recorded or the HQ is left.
+    /// Take back the scripts' changes and the heroes' state, before the outcome is recorded or the HQ is left.
     pub fn absorb_script(&mut self, rt: &mut ScriptRuntime, scene: &Scene) {
         let shared = if self.in_hq() { Vec::new() } else { self.toto_shared_members(scene) };
         let Some(c) = self.campaign.as_mut().filter(|_| self.in_campaign) else {
             return;
         };
-        // A named TOTO PC built on an existing member leaves its end state on it (same object,
-        // `0x4a0f10`) [bin]; before `absorb`, which may add members (indices stay valid).
+        // A shared TOTO PC leaves its end state on the member; before `absorb`, which may add members.
         for (h, b) in shared {
             if let Some(hero) = scene.actions.heroes.get(&h) {
                 c.absorb_joined_pc(b, hero.health.clamp(0, 100) as u8, hero.ammo, scene.actions.experience.get(&h).copied());
             }
         }
-        // Only the deployed SCOT heroes pair with band members; TOTO PCs join through
-        // `AddPCToGang` below (review R36 H1).
+        // Only deployed SCOT heroes pair with band members; TOTO PCs join through `AddPCToGang` below.
         let heroes: Vec<(String, bool, bool)> = scene
             .campaign_heroes()
             .into_iter()
@@ -941,8 +882,8 @@ impl GameFlow {
                 Some((scene.sprites[h].label.clone(), e.dead || e.ko, e.tied))
             })
             .collect();
-        // Spared vs killed enemy soldiers set the victory's recruits (`FUN_004e3260`
-        // `0x4e32bf..0x4e3330`): type & 0x1f == 0x14 (soldier) and enemy side (`Role::Guard`).
+        // Spared vs killed enemy soldiers set the victory's recruits (`0x4e32bf..0x4e3330`): soldier type and
+        // `Role::Guard`.
         let mut survivors = (0u32, 0u32);
         for npc in scene.ai.npcs.iter().filter(|n| n.role == crate::ai::Role::Guard) {
             let dead = hero_entity(rt, npc.sprite).is_some_and(|e| e.dead)
@@ -957,14 +898,11 @@ impl GameFlow {
         }
         let link = std::mem::take(&mut rt.host.hq);
         let money = std::mem::take(&mut rt.host.purse);
-        // On the team screen the screen's selection is the team: the camp script's copy (#165 /
-        // #166 from the deployment zone, e.g. a hero pushed out of it by SendAway) must not
-        // replace it (playtest: Robin left the team on "Send") **[eng]**.
+        // On the team screen its selection wins over the camp script's copy (#165 / #166) **[eng]**.
         let screen_team = (self.state == State::TeamSelect && link.in_hq).then(|| c.team.clone());
         let keep_team = screen_team.is_some();
         if !link.in_hq {
-            // Before `absorb`: a captured merry man leaves the band there, and the pairing of every
-            // later hero of his profile would shift onto the wrong member.
+            // Before `absorb`, where a captured merry man leaves the band and the pairing by profile would shift.
             let inv: Vec<(String, u8, [u16; 3])> = scene
                 .campaign_heroes()
                 .into_iter()
@@ -985,9 +923,7 @@ impl GameFlow {
         if let Some(team) = screen_team {
             c.team = team;
         }
-        // A rescued TOTO PC brings its end state to the member `AddPCToGang` created for it (its
-        // own member object): S04's Tuck at life 27 comes back wounded. `gang_added` is keyed by
-        // profile, so the visible TOTO PC of that profile stands for it **[eng]**.
+        // A rescued TOTO PC brings its end state to the member `AddPCToGang` made, matched by profile **[eng]**.
         if !link.in_hq {
             let mut used = Vec::new();
             for h in scene.heroes().into_iter().filter(|&h| scene.is_toto_pc(h)) {
@@ -1002,8 +938,7 @@ impl GameFlow {
             // Sync `#199`/`#200` production zone metadata and snapshot PCs standing in camp zones (`0x580520`).
             c.sync_production_zones(&rt.host.production);
             if !rt.host.production.is_empty() {
-                // `0x580520` empties each sector's worker list (`0x581a90`) before re-adding the PCs
-                // standing in its zone, so a PC who walked out is unassigned [bin].
+                // `0x580520` empties each sector's worker list before re-adding the PCs in its zone [bin].
                 for b in 0..c.band.len() {
                     c.assign_production(b, None);
                 }
@@ -1024,8 +959,7 @@ impl GameFlow {
                     }
                 }
             }
-            // Piles picked up from the reserve left `stock` (the recount above); they ride on in
-            // the heroes' inventories (review R33 H2).
+            // Piles picked up from the reserve left `stock`; they ride on in the inventories.
             let ammo: Vec<(String, [u16; 3])> = scene
                 .campaign_heroes()
                 .into_iter()
@@ -1034,8 +968,8 @@ impl GameFlow {
             c.absorb_hero_ammo(&ammo);
         }
         c.survivors = survivors;
-        // Coats of arms won in the level: `WinBlazon` #178 adds the bonus' `+0xae` value to campaign
-        // value 3 (`0x5795c0`: `FUN_00450b60(3, +0xae)`), `LoseBlazon` #179 takes it back **[bin]**.
+        // Coats of arms won in the level: `WinBlazon` #178 adds the bonus' `+0xae` to campaign value 3
+        // (`0x5795c0`), `LoseBlazon` #179 takes it back [bin].
         let won = level_coats(rt, scene);
         c.blazons += i32::try_from(won.saturating_sub(self.blazons_taken)).unwrap_or(0);
         self.blazons_taken = won;
@@ -1062,11 +996,8 @@ impl GameFlow {
         };
     }
 
-    /// Coats of arms of an attack mission (type 1, Str01–Str03): `(goal, value 3 now)`, `None` for
-    /// any other mission. Campaign value 3 is the campaign's coats plus those won in the level and
-    /// not yet absorbed. Outside the campaign (mission select, `--mission`) the map's share
-    /// (`goal − reserve`) stands in for the coats bought / sent before the attack, so the level
-    /// itself must win the last `reserve` coats as in a campaign run **[eng]**.
+    /// `(goal, value 3 now)` of an attack mission (type 1, Str01–Str03). Value 3 = campaign coats plus those won
+    /// in the level. Outside the campaign the map's share stands in for the coats bought before **[eng]**.
     pub fn blazon_goal(&self, level_coats: usize) -> Option<(i32, i32)> {
         let stem = self.mission.as_deref()?;
         let c = self.campaign.as_ref()?;
@@ -1083,16 +1014,9 @@ impl GameFlow {
         Some((i32::from(m.strategy.goal), base + won))
     }
 
-    /// Attack missions are won with coats of arms, not by `CheckVictoryCondition` (it returns 0 in
-    /// Str01–Str03). `WinBlazon` #178 (`0x5795c0`) adds the bonus value to campaign value 3 and,
-    /// when the current mission's type (`+0x34`) is 1 and value 3 reaches its `+0x68` goal, calls
-    /// `FUN_004e3220(1)`, the same victory as a script result of 1 (`0x4c7243`); `FUN_00514730(0,
-    /// 0, 0, 0)` right after repeats the test **[bin]**. Call once per tick after the script tick:
-    /// a new coat that reaches the goal sets the script outcome to victory. `LoseBlazon` #179
-    /// (`0x5796d0`) only lowers value 3 and never takes a victory back **[bin]**.
-    ///
-    /// The outcome is the victory flag (`+0x4a50`); [`Self::mission_end`] then asks "You've won
-    /// the mission. Do you want to leave now?" as for a script victory (`VictoryGate`).
+    /// Attack missions are won with coats of arms, not `CheckVictoryCondition`: `WinBlazon` reaching the `+0x68`
+    /// goal is a script victory (`0x5795c0` → `FUN_004e3220(1)`); `LoseBlazon` never takes it back [bin]. Call
+    /// once per tick after the script tick.
     pub fn check_blazon_victory(&mut self, rt: &mut ScriptRuntime, scene: &Scene) -> bool {
         let won = level_coats(rt, scene);
         let new = won > self.blazons_checked;
@@ -1116,10 +1040,7 @@ impl GameFlow {
         c.missions.iter().find(|m| m.file.eq_ignore_ascii_case(stem)).map(|m| m.kind)
     }
 
-    /// `show` of `FUN_004e3220` for a script victory: 0 when the current mission's type is 3
-    /// (ambush) or 6 (tactical) (`0x4c7215..0x4c7243`), else 1 **[bin]**. Coat-of-arms victories
-    /// (`WinBlazon` `0x579654`) always pass 1; they only happen in attack missions, so the same
-    /// answer holds.
+    /// `show` of `FUN_004e3220`: false for ambush (type 3) and tactical (6) missions (`0x4c7215..0x4c7243`) [bin].
     pub fn victory_asks(&self) -> bool {
         !matches!(
             self.mission_kind(),
@@ -1127,14 +1048,11 @@ impl GameFlow {
         )
     }
 
-    /// Whether the mission ends now, and how; call once per frame while no popup is open, after
-    /// the script tick. A defeat (script 2 before any victory) or the party down without a victory
-    /// ends it lost. The victory flag (`host.outcome == Some(Victory)`) runs `FUN_004e3220`
-    /// ([`crate::script::host::VictoryGate::reach`], `show` from [`Self::victory_asks`]); the mission then ends won when
-    /// the player answers "yes" to "leave now?" (or clicks the leave button and does), when the
-    /// script returns 2 later, or when the party goes down (`FUN_004e3260` with `+0x4a50` set)
-    /// **[bin]**. The question opens on the first frame with no hero held by an enemy
-    /// (`FUN_004e3cd0`). The HQ and the epilogue keep ending at once **[eng]**.
+    /// Whether the mission ends now; call once per frame with no popup open, after the script tick. Lost: script 2
+    /// or party down before any victory. A victory runs `FUN_004e3220`
+    /// ([`crate::script::host::VictoryGate::reach`]) and ends won on "leave now?" = yes, the leave button, a later
+    /// script 2 or party down (`FUN_004e3260`) [bin]. The question waits until no hero is held. HQ and epilogue
+    /// end at once **[eng]**.
     pub fn mission_end(&mut self, scene: &Scene, rt: Option<&mut ScriptRuntime>) -> Option<Outcome> {
         let rt = rt?;
         let o = rt.outcome().or_else(|| party_down(scene, Some(rt)).then_some(Outcome::Defeat))?;
@@ -1219,8 +1137,7 @@ impl GameFlow {
         self.advance_campaign()
     }
 
-    /// Set the campaign difficulty (`0` Easy, `1` Normal, `2` Hard) on both the live campaign and
-    /// the current mission's defeat-rollback snapshot (used when starting a new campaign).
+    /// `0` Easy, `1` Normal, `2` Hard; also in the defeat-rollback snapshot.
     pub fn set_campaign_difficulty(&mut self, difficulty: u8) {
         let diff = difficulty.min(2);
         if let Some(c) = self.campaign.as_mut() {
@@ -1281,8 +1198,8 @@ impl GameFlow {
             self.state = State::Playing;
             return;
         }
-        // Without its campaign a save only counts for the campaign when it is the campaign's current
-        // mission: an older save plays as a free mission.
+        // Without its campaign a save only counts when it is the current campaign mission, else it plays as a free
+        // mission.
         let in_campaign = in_campaign
             && self.campaign.as_ref().is_some_and(|c| {
                 mission.eq_ignore_ascii_case(HQ_FILE) && c.current.as_deref() == Some("HQ")
@@ -1309,8 +1226,7 @@ impl GameFlow {
         }
     }
 
-    /// The mission ended (script victory check, or the party is down). A campaign victory advances
-    /// the campaign by one turn; a defeat increments the failure counter.
+    /// A victory advances the campaign by one turn; a defeat counts a failure.
     pub fn mission_over(&mut self, outcome: Outcome) {
         if self.state != State::Playing {
             return;
@@ -1321,8 +1237,7 @@ impl GameFlow {
         };
         self.campaign_dirty = true;
         if outcome == Outcome::Defeat {
-            // A lost attempt leaves the campaign as it was (band, recruits, values), apart from the
-            // failure counter and a strategic mission's defeat level.
+            // A lost attempt keeps only the failure counter and a strategic mission's defeat level.
             self.restore_mission_start();
         }
         if let Some(c) = self.campaign.as_mut() {
@@ -1333,10 +1248,8 @@ impl GameFlow {
         }
     }
 
-    /// End-of-mission transition (`FUN_004e3260` `0x4e3333..0x4e3374` → `FUN_004a05a0` **[bin]**):
-    /// restore any clover-saved heroes (lucky flag cleared, KO reset, health ≥ 50) and clear their
-    /// script KO flag before absorbing mission state into the campaign and entering
-    /// [`State::Outcome`]. Returns the sprite indices of heroes restored from lucky state.
+    /// End of mission (`0x4e3333..0x4e3374` → `FUN_004a05a0`) [bin]: restore clover-saved heroes (health ≥ 50, KO
+    /// flags cleared), absorb, enter [`State::Outcome`]. Returns the restored sprites.
     pub fn finish_mission(
         &mut self,
         scene: &mut Scene,
@@ -1411,8 +1324,7 @@ impl GameFlow {
         restored
     }
 
-    /// Advance from the debrief page to the mission statistics page (`0x529e60` → `0x52a090`).
-    /// Returns `true` if the page changed.
+    /// Debrief page → statistics page (`0x529e60` → `0x52a090`); `true` if the page changed.
     pub fn advance_outcome_page(&mut self) -> bool {
         if matches!(self.state, State::Outcome(_)) && self.outcome_page == OutcomePage::Debrief {
             self.outcome_page = OutcomePage::Stats;
@@ -1422,8 +1334,7 @@ impl GameFlow {
         }
     }
 
-    /// Whether the outcome screen is a lost strategic Attack mission (which settles on defeat and
-    /// can return to Sherwood via [`Self::advance_campaign`]).
+    /// A lost strategic attack: settles on defeat and can return to Sherwood.
     pub fn defeated_strategic_attack(&self) -> bool {
         self.state == State::Outcome(Outcome::Defeat)
             && self.in_campaign
@@ -1439,8 +1350,7 @@ impl GameFlow {
             })
     }
 
-    /// Whether the outcome screen offers "Next mission" (or "Return to Sherwood" after a lost
-    /// strategic Attack mission).
+    /// The outcome screen offers "Next mission" / "Return to Sherwood".
     pub fn has_next(&self) -> bool {
         (self.state == State::Outcome(Outcome::Victory)
             && self.in_campaign
@@ -1507,8 +1417,7 @@ impl GameFlow {
         })
     }
 
-    /// Answer a HUD/menu action. Scene-level actions (camera, selection, crouch …) are the caller's
-    /// and come back as [`Command::None`].
+    /// Answer a HUD/menu action; scene-level ones are the caller's and give [`Command::None`].
     pub fn on_ui(&mut self, action: &UiAction) -> Command {
         match (self.state, action) {
             (State::Menu, UiAction::StartMission(s)) => {
@@ -1586,16 +1495,11 @@ pub const CAMP_NOTICE: &str = "Sherwood: click the map button (top right) or pre
 pub const CAMP_NOTICE_REPORT: &str =
     "Sherwood: the band has produced new supplies. Open the mission map (top right, or M) to read the production report.";
 
-/// PC-local bark situation played by `FUN_004a05a0` (`0x4a05c8`: `vfunc+0x104(0x13, 0, 0xff)`)
-/// when a clover-saved hero recovers (`X_PC_{RH,LJ,FT,LM,ST,WS}_E19_V00.wav`, populated exclusively
-/// for the 6 named heroes) **[bin]**.
+/// PC bark when a clover-saved hero recovers (`0x4a05c8`: `vfunc+0x104(0x13, 0, 0xff)`, `*_E19_V00.wav`) [bin].
 pub const PC_BARK_CLOVER_LUCKY: usize = 0x13;
 
-/// Non-blocking HUD notice shown when a four-leaved clover saves a named hero from a lethal blow.
-/// Note: `Game.exe` `0x6aab64` `"Oh! Quelle chance!"` is NPC global bark #96 (`CV E18`, `0x4223c8`),
-/// not a clover popup, and `Level.res` has no dedicated clover-save message string; the original
-/// signals the save via portrait `BTTN 0x0a5` (`0x5d73d0`) and plays PC bark `E19` on recovery
-/// (`FUN_004a05a0`) **[bin]** / **[eng]**.
+/// HUD notice when a clover saves a hero. The original has no such string, only portrait `BTTN 0x0a5` and bark E19
+/// [bin] / [eng].
 pub fn clover_saved_message(hero_name: &str) -> String {
     if hero_name.is_empty() {
         "Saved by a four-leaved clover!".to_string()
@@ -1604,9 +1508,8 @@ pub fn clover_saved_message(hero_name: &str) -> String {
     }
 }
 
-/// Mission title, subtitle and briefing body. The `.red` title `TEXT` is `[name, subtitle,
-/// paragraph]`, but most missions mark the last two `NOTUSED`; the briefing then is the first
-/// dialog (one `Speaker: line` per line), followed by the objectives.
+/// Mission title, subtitle, briefing body. The `.red` title `TEXT` is `[name, subtitle, paragraph]`; when the last
+/// two are `NOTUSED`, the briefing is the first dialog and the objectives.
 pub fn briefing_text(sys: &TextSystem, mission: &str) -> Option<(String, String, String)> {
     let code = mission_to_red_code(mission)?;
     let red = sys.briefing(code)?;
@@ -1656,11 +1559,7 @@ fn usable_debrief_line(s: &str) -> Option<String> {
     }
 }
 
-/// The mission's `.red` victory or defeat text for `end_state` (`#28 SetMissionEndState`,
-/// `Game.exe` `0x50fde4`/`0x50fe60` → `0x52a130` `GetText(text_id, mission_end_state)`) **[bin]**.
-///
-/// Falls back to the first usable string when `end_state` is out of range or points at a blank /
-/// `"notused"` placeholder.
+/// The `.red` victory / defeat text for `end_state` (`0x52a130`) [bin]; else the first usable string.
 pub fn outcome_text_for(
     sys: &TextSystem,
     mission: &str,
@@ -1685,9 +1584,7 @@ pub fn outcome_text(sys: &TextSystem, mission: &str, outcome: Outcome) -> Option
     outcome_text_for(sys, mission, outcome, 0)
 }
 
-/// Script entity of hero sprite `h`, if the script runs.
-/// Coats of arms won in the running level (`WinBlazon` #178 minus `LoseBlazon` #179), each worth
-/// its bonus' `+0xae` value (1 when the actor is not a bonus) **[bin]**.
+/// Script entity of hero sprite `h`. Coats of arms won in the level, each the bonus' `+0xae` (else 1) [bin].
 pub fn level_coats(rt: &ScriptRuntime, scene: &Scene) -> usize {
     rt.host
         .blazons
@@ -1725,13 +1622,8 @@ pub fn hero_health(scene: &Scene, script: Option<&ScriptRuntime>, h: usize) -> (
     }
 }
 
-/// The whole party is out: no hero is both alive and free. `FUN_004c6ef0` (`0x4c72bd..0x4c72eb`)
-/// scans the PCs every tick and fails the mission (`FUN_004e3260`) unless one has `+0x4e8 != 0`
-/// (alive) and `+0x5e8 == 0` (no enemy holds him) [bin]. So a party whose living heroes are all
-/// downed and held by a guard loses, like a dead one. The engine reads "held" as a standing guard in
-/// `MENACING_PC_IN_COMA` targeting the downed hero ([`hero_held`], the same mapping as
-/// `Scene::lucky_captor`, **[inf]**) and keeps counting a tied (captured) hero as out **[inf]**.
-/// False when the script does not run or no hero is bound to it.
+/// No hero both alive and free: the mission fails (`FUN_004c6ef0` `0x4c72bd`: `+0x4e8` alive, `+0x5e8` held)
+/// [bin]. "Held" is [`hero_held`]; tied heroes are out too [inf].
 pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
     let Some(rt) = script else { return false };
     let states: Vec<bool> = scene
@@ -1755,8 +1647,7 @@ pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
     !states.is_empty() && states.iter().all(|&d| d)
 }
 
-/// Downed hero `h` is held by an enemy (PC `+0x5e8`, set by the soldier AI menacing a PC in a coma,
-/// `0x42adaf`, cleared when it leaves that state, `0x434e7b`) [bin; engine mapping inf].
+/// A standing guard menaces the downed hero (PC `+0x5e8`, `0x42adaf` / `0x434e7b`) [bin; engine mapping inf].
 pub fn hero_held(scene: &Scene, h: usize) -> bool {
     scene.actions.heroes.get(&h).is_some_and(|x| x.down())
         && scene.ai.npcs.iter().any(|n| {
@@ -1764,9 +1655,7 @@ pub fn hero_held(scene: &Scene, h: usize) -> bool {
         })
 }
 
-/// Fallback body box around a character's feet, used only when the sprite bank is not open (the
-/// pixel-exact pick needs it): a standing figure is about 28×70 px, a lying one about 60×30 px
-/// **[eng: no pixels to test]**.
+/// Body box around the feet, used only without the sprite bank **[eng]**.
 const BODY_HALF_W: f32 = 14.0;
 const BODY_ABOVE: f32 = 64.0;
 const BODY_BELOW: f32 = 6.0;
@@ -1774,8 +1663,7 @@ const LYING_HALF_W: f32 = 32.0;
 const LYING_ABOVE: f32 = 26.0;
 const LYING_BELOW: f32 = 8.0;
 
-/// Pick priority: standing hostile NPCs and standing heroes first, then other standing NPCs, then
-/// bodies (knocked out, tied, dead, netted).
+/// Pick priority: standing hostiles and heroes, other standing NPCs, then bodies.
 fn pick_tier(scene: &Scene, i: usize) -> u8 {
     if let Some(h) = scene.actions.heroes.get(&i) {
         return if h.down() || h.netted.is_some() { 1 } else { 3 };
@@ -1788,12 +1676,8 @@ fn pick_tier(scene: &Scene, i: usize) -> u8 {
     }
 }
 
-/// True if map point `p` lies on character `i`'s drawn body. Every character class's cursor test
-/// (soldier `0x4a4aa0`, civilian `0x470d00`, PC `0x48af40`) ends in `FUN_005b9e30`: inside the
-/// current frame's rectangle (`FUN_00608400`), the frame is drawn into a scratch surface and the
-/// pixel under the cursor must be neither the transparent key nor the shadow tint (`game+0x4aa6`,
-/// set per lighting mode in `0x4c0510`); shadow pixels count only for a blipped element (byte `+8`,
-/// passed as the third argument) **[bin]**. So the pick is pixel-exact, with no margin and no box.
+/// Whether map point `p` hits character `i`'s pixels: not the transparent key nor the shadow tint; shadows count
+/// only for a blipped element (`FUN_005b9e30`) [bin].
 pub fn on_body(scene: &Scene, i: usize, p: (f32, f32), tick: u64) -> bool {
     let Some(s) = scene.sprites.get(i) else { return false };
     if s.hidden {
@@ -1808,8 +1692,7 @@ pub fn on_body(scene: &Scene, i: usize, p: (f32, f32), tick: u64) -> bool {
             Some(_) => true,
         };
     }
-    // No pixel bank: fall back to the frame rectangle (when the `.dic` sizes are known) and the
-    // feet-anchored body box.
+    // No pixel bank: the frame rectangle, else the body box.
     if !scene.frame_sizes.is_empty()
         && !crate::scene::sprite_contains_point(s, &scene.frame_sizes, p, tick, crate::scene::PICK_TOLERANCE)
     {
@@ -1837,16 +1720,14 @@ fn pickable_characters(scene: &Scene) -> impl Iterator<Item = usize> + '_ {
         .filter(|&i| scene.sprites.get(i).is_some_and(|s| !s.hidden))
 }
 
-/// Character whose drawn body covers `p` (no slack): the highest [`pick_tier`] (a live enemy
-/// beats the corpse he stands on), then the front-most.
+/// Highest [`pick_tier`], then front-most, among the characters drawn at `p`.
 fn character_hit(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> {
     pickable_characters(scene)
         .filter(|&i| on_body(scene, i, p, tick))
         .max_by_key(|&i| (pick_tier(scene, i), scene.sprites[i].sort_y_at(tick), i))
 }
 
-/// Character under map point `p` for the cursor and clicks: the one whose drawn body covers `p`
-/// ([`character_hit`]), else, zoomed out, the nearest within the pick slack ([`near_pick`]).
+/// Character under `p`: [`character_hit`], else zoomed out the nearest within [`near_pick`].
 pub fn pick_character(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> {
     character_hit(scene, p, tick).or_else(|| match near_pick(scene, p, tick) {
         Some(NearPick::Character(i)) => Some(i),
@@ -1865,8 +1746,7 @@ pub enum NearPick {
     Door(usize),
 }
 
-/// Bonus a plain right click at `p` sends hero `h` to: the net over the character under the cursor when he
-/// can take it ([`Scene::net_to_take`]). Characters come before bonuses otherwise.
+/// The net over the character under the cursor, if hero `h` can take it. Characters come before bonuses otherwise.
 pub fn net_under(scene: &Scene, h: usize, p: (f32, f32), tick: u64) -> Option<usize> {
     scene.net_to_take(h, pick_character(scene, p, tick)?)
 }
@@ -1879,15 +1759,8 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
 }
 
-/// Zoomed-out proximity pick **[eng]**: with a non-zero [`Scene::pick_slack`] (camera zoom
-/// below 1, [`crate::scene::PickSlack::for_zoom`]) and nothing hit exactly at `p` (no character
-/// body, scroll, bonus, target or door outline under it), the nearest clickable thing within
-/// the minimum on-screen pick size: a character within `slack.character` of its body line
-/// (feet → head), a scroll / bonus / interactive or shootable target / hot door within
-/// `slack.item` of its centre. Nearest wins; at equal distance characters first. Exact picks
-/// always beat proximity, so zooming out never changes what a click on drawn pixels does, and
-/// at zoom >= 1 there is no slack at all (hitboxes match the sprites). The cursor and the
-/// clicks go through the same picks (`pick_character`, `Scene::scroll_at_tick`, ...).
+/// Zoomed out only, with nothing hit exactly at `p`: the nearest clickable thing within the minimum on-screen pick
+/// size, characters first at equal distance **[eng]**.
 pub fn near_pick(scene: &Scene, p: (f32, f32), tick: u64) -> Option<NearPick> {
     let slack = scene.pick_slack;
     if slack.is_exact() {
@@ -1942,9 +1815,8 @@ pub fn near_pick(scene: &Scene, p: (f32, f32), tick: u64) -> Option<NearPick> {
         let targets = &scene.world.targets;
         for t in targets.targets.iter().filter(|t| t.active && (t.flags != 0 || targets.is_shootable(t.index))) {
             let d = match t.sprite {
-                // Distance to the drawn frame, not its centre: a tall lever or gate mechanism is
-                // still found just beside its edge. A 1×1 placeholder frame (a used mechanism
-                // frozen on its anim 160, H04 bridges) draws nothing and is never offered **[eng]**.
+                // Distance to the drawn frame, so a tall lever is found beside its edge; a 1×1 placeholder frame
+                // is never offered **[eng]**.
                 Some(si) => scene
                     .sprites
                     .get(si)
@@ -1994,17 +1866,15 @@ pub fn pick_npc(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> {
     pick_character(scene, p, tick).filter(|i| scene.actions.npcs.contains_key(i))
 }
 
-/// Ctrl + right click at `p`: the first of the selected heroes who can finish off the man there, and
-/// that man **[eng, user choice]**. Game.exe does it on the plain click (`0x48c177`).
+/// Ctrl + right click: the first selected hero who can finish off the man at `p` **[eng, user choice]**; Game.exe
+/// does it on the plain click (`0x48c177`).
 pub fn finish_target(scene: &Scene, selected: &[usize], p: (f32, f32), tick: u64) -> Option<(usize, usize)> {
     let v = pick_npc(scene, p, tick)?;
     let h = selected.iter().copied().find(|&h| scene.can_order(h, Order::Finish, v).is_ok())?;
     Some((h, v))
 }
 
-/// Context cursor for the map point `p` (map pixels): what a click there would do for the selected
-/// heroes. `armed` = order armed by G/H/J. HUD hits are checked by the caller **[inf: the original
-/// cursor modes, `notes/hud-menus.md`]**.
+/// Cursor at map point `p`: what a click would do for the selected heroes. HUD hits are the caller's **[inf]**.
 pub fn context_cursor(
     scene: &Scene,
     hud: &Hud,
@@ -2016,9 +1886,7 @@ pub fn context_cursor(
     context_cursor_with_modifier(scene, hud, selected, armed, p, tick, false)
 }
 
-/// Walk-up preview of an armed bow over a character out of bow range **[eng]**: `(shooter,
-/// target, stop)` when [`context_cursor`] shows [`CursorKind::TargetWalk`] at map point `p`,
-/// `stop` being [`Scene::shoot_walk_stop`]. Drawn by `main.rs::draw_shoot_walk_preview`.
+/// `(shooter, target, stop)` when an armed bow hovers a character out of range **[eng]**.
 pub fn shoot_walk_preview(
     scene: &Scene,
     selected: &[usize],
@@ -2058,9 +1926,7 @@ pub fn context_cursor_with_modifier(
     tick: u64,
     modifier: bool,
 ) -> CursorKind {
-    // Ground-targeting (purse, net, wasps) and self-targeting (meat, whistle, ale) armed orders
-    // fire on any map click (`main.rs::fire_armed_at`), so show an actionable cursor everywhere
-    // when the armed hero can execute them, or `Cancel` otherwise.
+    // Armed ground and self orders fire on any map click (`main.rs::fire_armed_at`).
     if let Some(o) = armed
         && (o.targets_ground() || o.on_self())
     {
@@ -2137,8 +2003,8 @@ pub fn context_cursor_with_modifier(
         }
         let down = scene.actions.npcs.get(&v).is_some_and(|n| n.down());
         if !down && !modifier {
-            // Beggar (`FUN_00470f70`): give money `0x67`, or `0x68` when the purse holds under 50 [obs].
-            // The test ignores a scroll the beggar holds; the click then takes the scroll [obs].
+            // Beggar (`0x470f70`): cursor `0x67`, `0x68` with under 50 money [obs]; a held scroll does not count
+            // here [obs].
             if let Some(can_pay) = scene.beggar_cursor(h, v) {
                 return if can_pay {
                     CursorKind::GiveMoney
@@ -2146,8 +2012,7 @@ pub fn context_cursor_with_modifier(
                     CursorKind::GiveMoneyShort
                 };
             }
-            // An NPC holding a scroll (`AttachScrollToNPC`): talk cursor `0xf8`, the right click takes
-            // the scroll (`FUN_0048c380` / `FUN_0048be40`, `+0x500 != 0`) [obs].
+            // An NPC holding a scroll: talk cursor `0xf8`, right click takes it (`0x48c380` / `0x48be40`) [obs].
             if scene.npc_scroll_for(h, v).is_some() {
                 return CursorKind::Talk;
             }
@@ -2175,9 +2040,7 @@ pub fn context_cursor_with_modifier(
     if let Some(order) = armed
         && let Some(ti) = scene.aim_target_at(order, p, tick)
     {
-        // `FUN_004dd410` case 1: the bow cursor is green only when `FUN_0047b760` finds the
-        // target in range; out of range it is `CUR 0x113` (red target art) and the click shoots
-        // nothing (`FUN_004df070`) [bin]. Same test as the order (`Scene::can_aim_target`).
+        // Green only in range (`0x4dd410` → `0x47b760`), else `CUR 0x113` and no shot [bin].
         let sprite = scene.world.targets.targets.get(ti).and_then(|t| t.sprite);
         let can_shoot = scene
             .armed_hero(selected, order)
@@ -2201,13 +2064,8 @@ pub fn context_cursor_with_modifier(
     if scene.scroll_at_tick(p, tick).is_some() {
         return CursorKind::Interact;
     }
-    // Bonus pickup cursor (`RHElementBonus::vfunc+0x18` `0x4a7840` → `vfunc+0x1c` `0x4b29c0`):
-    // with no hero selected, fall through to ground cursor (`0x4a7851`); otherwise `vfunc+0x6c`
-    // (`FUN_004a78c0` = `can_collect_bonus`) chooses `CUR 0x5b` (`Interact`) or `CUR 0x5c`
-    // (`InteractDisabled`, greyed-out hand with red arrow, `0x4b2a55`) **[bin]**.
-    // (The original restricts bonus hover to 1 selected hero `[game+0x4a00] <= 1` and uses
-    // `0xca..=0xce` for normal bonuses of value 1..=5; our engine also supports multi-select via
-    // `selected.first()`, matching `main.rs` bonus click dispatch.)
+    // Bonus cursor (`0x4a7840` → `0x4b29c0`): `CUR 0x5b`, or `0x5c` when the lead hero cannot collect (`0x4b2a55`)
+    // [bin]. The original wants one selected hero and has `0xca..=0xce` by value; here the first selected.
     if let Some(h) = lead
         && let Some(b) = scene.bonus_at_tick(p, tick)
     {
@@ -2262,12 +2120,9 @@ fn lock_picker_alone(scene: &Scene, selected: &[usize]) -> bool {
         && scene.door_user_of(h) == crate::nav::DoorUser::Pc { pick: true })
 }
 
-/// Cursor over a `BOOM` target the hero can use, by interaction kind (`RHElementTarget::vfunc+0x1c`
-/// `0x4bb320` → `FUN_004baff0`) [bin]: the castle gate / drawbridge mechanisms show the sword
-/// `CUR 0xc5`, handles the cog `0xc6`, kickable logs and rocks the boot `0x112`, skill-`0x17`
-/// targets `0x70`, take targets the hand `0x5b`, an armoured handle `0x67`. Game.exe shows them
-/// only with one PC selected (`0x4bb240`: `[game+0x4a00] <= 1`); the engine takes the first
-/// selected hero who can use the target **[eng]**.
+/// `BOOM` target cursor by kind (`0x4bb320` → `0x4baff0`): gate mechanisms `0xc5`, handles `0xc6`, kickables
+/// `0x112`, skill `0x17` `0x70`, take `0x5b`, armoured handle `0x67` [bin]. The original wants one PC selected;
+/// here the first who can use it **[eng]**.
 pub fn target_cursor(kind: crate::world::TargetInteractKind) -> CursorKind {
     use crate::world::TargetInteractKind as K;
     match kind {
@@ -2524,8 +2379,7 @@ fn collect_scene_mission_stats(
     }
 }
 
-/// Draw the two-step victory/defeat screen (`0x529ab0`): page 1 shows the `.red` debrief scroll
-/// (`0x529e60`), page 2 shows the `RHMissionStat` statistics scroll (`0x52a090` → `0x528e00`).
+/// Victory/defeat screen (`0x529ab0`): debrief scroll (`0x529e60`), then statistics (`0x52a090` → `0x528e00`).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_outcome<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -2598,11 +2452,10 @@ mod tests {
     use super::*;
     use crate::campaign::{CampaignMission, MissionType};
 
-    /// Review R33 H2: a reserve pile picked up in Sherwood leaves `stock` (the `0x580430` recount)
-    /// and rides on in the hero's band ammo, so stock + band ammo is unchanged after leaving.
+    /// A reserve pile picked up in Sherwood: stock + band ammo is unchanged after leaving.
     #[test]
     fn sherwood_reserve_pickup_rides_on_in_band_ammo() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         c.production[0].stock = 12;
         let rb = c.band.iter().position(|m| m.profile <= 1).expect("Robin in the band");
@@ -2910,9 +2763,7 @@ mod tests {
 
     #[test]
     fn combat_lock_does_not_release_script_lock() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let mut ai = scene.ai.clone();
         let Some(g) = ai.npcs.first().map(|n| n.sprite) else {
@@ -2943,9 +2794,7 @@ mod tests {
 
     #[test]
     fn red_texts_and_context_cursor() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
         let (title, _, body) = briefing_text(&sys, "H01_Lin_VL").unwrap();
         assert!(!title.is_empty() && !body.is_empty());
@@ -3017,9 +2866,7 @@ mod tests {
 
     #[test]
     fn hud_and_party_defeat_use_live_hero_health() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let h = scene.heroes()[0];
         let max = scene.actions.heroes[&h].max_health;
@@ -3035,13 +2882,10 @@ mod tests {
         assert!(party_down(&scene, Some(&rt)));
     }
 
-    /// `FUN_004c6ef0` (`0x4c72bd`): the mission fails once no hero is alive and free, so every living
-    /// hero downed and held by a guard (a lucky hero's captor) loses it; one free hero keeps it going.
+    /// `0x4c72bd`: all living heroes downed and held loses; one free hero keeps going.
     #[test]
     fn mission_fails_when_every_living_hero_is_held() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
         let heroes: Vec<usize> = scene
@@ -3070,13 +2914,10 @@ mod tests {
         assert!(!hero_held(&scene, heroes[0]));
     }
 
-    /// Robin walks into bow range and shoots every enemy within a screen or two of his H01 start,
-    /// including ones on wall walks whose straight stand-off point is off the walk areas.
+    /// Robin walks into bow range and shoots the enemies around his H01 start, also on wall walks.
     #[test]
     fn bow_reaches_and_shoots_nearby_enemies() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let base = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let robin = *base
             .actions
@@ -3110,9 +2951,7 @@ mod tests {
 
     #[test]
     fn armed_bow_belongs_to_the_selected_archer() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let s = Scene::load(&gd, "H02_Not_EC").unwrap();
         let by = |stem: &str| *s.actions.heroes.keys().find(|&&h| s.sprites[h].label.starts_with(stem)).unwrap();
         let (robin, john) = (by("RobinHood"), by("LittleJohn"));
@@ -3123,13 +2962,10 @@ mod tests {
         assert_eq!(s.slot_order(robin, 0), Some(Order::Shoot));
     }
 
-    /// A corpse lying on / next to a live enemy never steals the cursor: picking prefers living,
-    /// hostile, standing characters (playtest: the attack cursor was displaced by a body).
+    /// A corpse next to a live enemy never steals the cursor.
     #[test]
     fn picking_prefers_the_live_enemy_over_a_corpse_in_front() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let mut live: Vec<usize> = scene
             .actions
@@ -3160,8 +2996,7 @@ mod tests {
         }
     }
 
-    /// Pick slack [eng]: none at zoom >= 1, ramping to the full minimum on-screen radii (24 px
-    /// characters, 20 px items) at 0.75 and below.
+    /// Pick slack [eng]: none at zoom >= 1, full (24 px characters, 20 px items) at 0.75 and below.
     #[test]
     fn pick_slack_follows_the_zoom() {
         use crate::scene::{PICK_CHARACTER_PX, PICK_ITEM_PX, PickSlack};
@@ -3179,13 +3014,10 @@ mod tests {
         assert_eq!(segment_distance((3.0, -5.0), (0.0, 0.0), (0.0, -10.0)), 3.0);
     }
 
-    /// Zoomed out, a click beside a character (off its pixels) picks it, the nearest of two
-    /// wins, exact hits are unchanged, and at zoom 1 the same click picks nothing [eng].
+    /// Zoomed out, a click beside a character picks the nearest; at zoom 1 it picks nothing [eng].
     #[test]
     fn zoomed_out_picks_have_a_minimum_size_and_nearest_wins() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let zoom = 0.6;
         // A point `dx` screen pixels right of character `v`'s body line, clear of any exact hit.
@@ -3248,13 +3080,10 @@ mod tests {
         }
     }
 
-    /// The cursor pick is pixel-exact (`FUN_005b9e30`): inside the drawn frame, a transparent or
-    /// shadow pixel misses and any other pixel hits; shadow pixels hit only a blipped element.
+    /// Pixel-exact pick (`0x5b9e30`): transparent and shadow pixels miss; shadows hit only a blipped element.
     #[test]
     fn cursor_pick_is_pixel_exact() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let bank = scene.bank.clone().expect("sprite bank");
         let mut npcs: Vec<usize> = scene.actions.npcs.keys().copied().collect();
@@ -3296,13 +3125,10 @@ mod tests {
         }
     }
 
-    /// Without a pixel bank the pick falls back to the frame rectangle and the feet-anchored body
-    /// box, and the frame sizes still come from the `.dic` index (shared bank reused across loads).
+    /// Without a pixel bank: frame rectangle and body box; frame sizes still come from the `.dic`.
     #[test]
     fn cursor_pick_falls_back_without_sprite_bank() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let again = Scene::load(&gd, "H01_Lin_VL").unwrap();
         assert!(std::rc::Rc::ptr_eq(scene.bank.as_ref().unwrap(), again.bank.as_ref().unwrap()), "bank not shared");
@@ -3324,15 +3150,11 @@ mod tests {
         assert_eq!(dims, again.frame_sizes);
     }
 
-    /// R44 playtest ("no hover icon to know where to click to open the castle door"): every castle
-    /// gate / drawbridge / portcullis mechanism (`0x0002`) shows Game.exe's sword `CUR 0xc5`
-    /// (`FUN_004baff0`) over its drawn pixels, and from afar (zoom 0.3) also just beside them
-    /// (pick slack).
+    /// Gate / drawbridge / portcullis mechanisms (`0x0002`) show the sword `CUR 0xc5` (`0x4baff0`), zoomed out
+    /// also beside them.
     #[test]
     fn gate_mechanisms_show_the_mechanism_cursor() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
         let missions = [
             "H01_Lin_VL", "H02_Not_EC", "H04_Lei_VL", "H05_Lin_EC", "H07_Not_MK", "H09_Not_VL", "H10_Yor_VL",
@@ -3375,8 +3197,7 @@ mod tests {
                 // Far zoom: a point a few screen pixels right of the frame still finds it.
                 scene.set_pick_zoom(0.3);
                 let beside = (x + w + 6.0, c.1);
-                // (Skipped where something else is under the point: an exact pick, e.g. the gate's
-                // own door poly, always beats proximity.)
+                // (Skipped where an exact pick under the point wins.)
                 let exact_other = scene.target_hit(beside, 0).is_some()
                     || scene.door_hit(beside).is_some()
                     || pick_npc(&scene, beside, 0).is_some()
@@ -3396,14 +3217,10 @@ mod tests {
         assert!(far_checked >= 10, "{far_checked}");
     }
 
-    /// Far-zoom pick aid for mechanisms (round 44): measured to the drawn frame, so a tall lever is
-    /// found beside its lower corner, and a used mechanism frozen on its blank 1×1 anim-160 frame
-    /// (H04 StartUp lowers two drawbridges) is not offered at all.
+    /// A tall lever is found beside its lower corner; a used mechanism's blank 1×1 frame (H04) is not offered.
     #[test]
     fn mechanism_pick_aid_uses_the_frame_and_skips_blank_frames() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut scene = Scene::load(&gd, "H04_Lei_VL").unwrap();
         scene.set_pick_zoom(0.3);
         let lever = |scene: &Scene, ti: usize| scene.world.targets.targets[ti].sprite.unwrap();
@@ -3430,9 +3247,7 @@ mod tests {
 
     #[test]
     fn context_cursor_accepts_sword_only_heroes() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let (scene, h) = scene_with_team_character(&gd, "Friar Tuck");
         let target = scene
             .actions
@@ -3459,9 +3274,7 @@ mod tests {
 
     #[test]
     fn armed_item_context_cursor() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut scene = Scene::load(&gd, "H02_Not_EC").unwrap();
         let sys = TextSystem::load(&gd).unwrap();
         let hud = Hud::new(&gd, &sys, &scene).unwrap();
@@ -3482,8 +3295,7 @@ mod tests {
         );
         let open = (1.0, 1.0);
 
-        // Ground-targeting orders (purse, net, wasps): the item's green cursor within range, its red
-        // one out of range (`FUN_004dd410`).
+        // Item cursor green in range, red out of range (`0x4dd410`).
         let near = |s: &Scene, h: usize, o: Order| {
             let f = s.feet_of(h);
             (0..16u8)
@@ -3564,9 +3376,7 @@ mod tests {
 
     #[test]
     fn victory_recruits_count_spared_enemy_soldiers_per_difficulty() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         let ha_idx = c.missions.iter().position(|m| m.id == "HA").unwrap();
         c.missions[ha_idx].recruits = (2, 10);
@@ -3589,7 +3399,7 @@ mod tests {
         let total = guards.len() as u32;
         assert!(total >= 4, "expected enemy guards in H01, got {total}");
 
-        // Knocking out (non-lethal) a guard still counts as spared; killing a player hero does not reduce enemy survivors.
+        // A knocked out guard counts as spared; a dead hero does not reduce the survivors.
         if let Some(g0) = scene.actions.npcs.get_mut(&guards[0]) {
             g0.state = crate::actions::NpcState::KnockedOut { until: 999 };
             assert!(g0.health > 0);
@@ -3653,9 +3463,7 @@ mod tests {
     fn walking_out_of_a_sherwood_zone_unassigns_the_member() {
         use crate::campaign::ProductionKind;
         use crate::script::world::{Location, LocationKind, handle, tag};
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let c = Campaign::load(&gd, 1).unwrap();
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
@@ -3696,9 +3504,7 @@ mod tests {
 
     #[test]
     fn campaign_experience_reaches_the_mission_and_comes_back() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         // A new Robin starts at his profile levels (`0x51d480`: combat +0x38 = 20, archery +0x36 = 100).
         assert_eq!(c.band[0].exp, [20, 100]);
@@ -3732,9 +3538,7 @@ mod tests {
 
     #[test]
     fn defeated_strategic_attack_returns_to_sherwood_and_continue_does_not_loop() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         c.random_appearance = false;
         c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF", "SE", "DB"].map(String::from));
@@ -3780,11 +3584,9 @@ mod tests {
 
     #[test]
     fn arriving_in_sherwood_is_the_camp_and_the_report_waits_on_the_map() {
-        // Game.exe builds the map only from the HUD button / a settled defence (`game+0x54`,
-        // `0x50e880`); the production report is the camp's scroll (#239) [bin].
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        // The map opens only from the HUD button / a settled defence; the report is the camp's scroll (#239)
+        // [bin].
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         c.random_appearance = false;
         c.done.extend(["HA", "SA", "EZ"].map(String::from));
@@ -3812,9 +3614,7 @@ mod tests {
 
     #[test]
     fn team_screen_says_what_is_missing_and_keeps_its_team_on_send() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         c.random_appearance = false;
         let mut mission = c.missions[0].clone();
@@ -3859,9 +3659,7 @@ mod tests {
 
     #[test]
     fn defence_result_clears_on_map_dismissal_and_failed_load_clears_slot() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         c.random_appearance = false;
         c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF"].map(String::from));
@@ -3878,7 +3676,7 @@ mod tests {
         f.state = State::CampaignMap;
         f.map_pick = Some(db_idx);
 
-        // Clicking "Return to Sherwood" (MapHit::Camp) with a Defence selected closes the map and clears defence_result.
+        // "Return to Sherwood" with a Defence selected closes the map and clears defence_result.
         assert_eq!(f.map_click(MapHit::Camp), Command::None);
         assert_eq!(f.state, State::Playing);
         assert!(f.campaign.as_ref().unwrap().chosen.is_none());
@@ -3893,9 +3691,7 @@ mod tests {
 
     #[test]
     fn context_cursor_civilians_locked_doors_and_boom_targets() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
 
         // 1. H01_Lin_VL: civilians never show Attack cursor; armed bow highlights hay target.
@@ -3947,8 +3743,7 @@ mod tests {
             (t.x as f32, t.y as f32 - 8.0)
         };
         if h01.target_at_tick(hay_pos, 0) == Some(hay_idx) {
-            // Green only within bow range (`FUN_004dd410` → `FUN_0047b760`); Robin's start is
-            // out of range of the archery butts, so the aim is the red target (`CUR 0x113`).
+            // Robin's start is out of bow range of the archery butts: red target `CUR 0x113`.
             let hay_sprite = h01.world.targets.targets[hay_idx].sprite.unwrap();
             let want = if h01.target_in_bow_range(robin, hay_sprite) {
                 CursorKind::Target
@@ -4056,9 +3851,7 @@ mod tests {
 
     #[test]
     fn finish_mission_restores_lucky_heroes_and_clears_script_ko() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let c = Campaign::load(&gd, 1).unwrap();
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
@@ -4098,9 +3891,7 @@ mod tests {
 
     #[test]
     fn bonus_cursor_matches_game_exe_interact_and_disabled_hand() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
         let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
         let hud = Hud::new(&gd, &sys, &scene).unwrap();
@@ -4137,13 +3928,10 @@ mod tests {
         assert!(clover_saved_message("Robin Hood").contains("Robin Hood"));
     }
 
-    /// Zoomed out, a bonus gets the minimum item pick radius around its centre (cursor and click
-    /// agree); at zoom 1 only its frame counts [eng].
+    /// Zoomed out, a bonus has a minimum pick radius; at zoom 1 only its frame counts [eng].
     #[test]
     fn zoomed_out_items_have_a_minimum_pick_radius() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
         let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
         let hud = Hud::new(&gd, &sys, &scene).unwrap();
@@ -4176,13 +3964,10 @@ mod tests {
         }
     }
 
-    /// Playtest R43: an armed bow over a character out of bow range shows the composite
-    /// "walk, then shoot" cursor ([`CursorKind::TargetWalk`]) and [`shoot_walk_preview`] returns
-    /// the stop inside range; in range it is the plain green target with no preview; a `BOOM`
-    /// target out of range keeps Game.exe's red target (refused, no walk).
+    /// Armed bow out of range: walk-then-shoot cursor and preview; in range plain; a `BOOM` target stays red.
     #[test]
     fn armed_bow_cursor_shows_walk_to_range_for_characters_only() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         scene.ai.enabled = false;
@@ -4291,13 +4076,11 @@ mod tests {
         }
     }
 
-    /// P3-1 & P3-2 regression: `context_cursor_with_modifier` agrees with `order_context` for:
-    /// - friendly non-civilians carrying money (Default without Shift, Interact with Shift);
-    /// - Shift (tie) modifier on downed bodies (Interact when KO'd and untied, Cancel when tied/dead);
-    /// - downed bodies with money where Carry is refused but Search succeeds (Interact, not Cancel).
+    /// `context_cursor_with_modifier` agrees with `order_context` for civilians with money, Shift tie and
+    /// search-only bodies.
     #[test]
     fn context_cursor_matches_order_context_for_friendly_shift_and_search() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
         let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
         scene.ai.enabled = false;
@@ -4382,8 +4165,7 @@ mod tests {
             context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, true),
             CursorKind::Tie
         );
-        // `0x48af40` case 3 (`0x48b2e6`, `0x48b2f8`): a tier pointing at a knocked-out rider or
-        // armoured boss does not get the tie cursor (neither plain nor with Shift) [bin].
+        // `0x48b2e6` / `0x48b2f8`: no tie cursor on a knocked out rider or armoured boss [bin].
         scene.actions.npcs.get_mut(&guard).unwrap().rider = true;
         assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, false), CursorKind::Cancel);
         assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, true), CursorKind::Cancel);
@@ -4392,8 +4174,7 @@ mod tests {
         assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, false), CursorKind::Cancel);
         assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, true), CursorKind::Cancel);
         scene.actions.npcs.get_mut(&guard).unwrap().armoured = false;
-        // Once tied: Shift+Tie fails -> Cancel. Robin cannot carry (only Little John /
-        // MerryManC may take a body [bin]).
+        // Tied: no Shift tie; only Little John / MerryManC carry [bin].
         scene.actions.npcs.get_mut(&guard).unwrap().tied = true;
         assert_eq!(scene.can_order(robin, Order::Carry, guard), Err("cannot carry"));
         assert_eq!(scene.can_order(tier, Order::Tie, guard), Err("already tied"));
@@ -4402,8 +4183,7 @@ mod tests {
             CursorKind::Cancel
         );
 
-        // P3-2 (Search-only body): hero who can Search but cannot Carry (e.g. Lady Marian) or
-        // body with money when Carry fails shows the loot cursor instead of Cancel.
+        // A hero who can search but not carry gets the loot cursor.
         let mut checked_search_only = false;
         let marian = scene
             .heroes()
@@ -4454,12 +4234,11 @@ mod tests {
 
     #[test]
     fn finish_mission_populates_stats_and_transitions_debrief_to_stats() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
         rt.start(&scene);
-        // Simulate 1 enemy killed (+50), 1 enemy KO'd (+70 on victory), 1 coffer (+50 for 500 gold),
-        // 1 relic (+1000), 1 hero level-up (+100), and 125 seconds elapsed (00:02).
+        // 1 kill (+50), 1 KO (+70), 500 gold (+50), 1 relic (+1000), 1 level-up (+100), 125 s.
         let mut enemies = rt
             .host
             .world
@@ -4507,12 +4286,11 @@ mod tests {
         assert_eq!(f.state, State::Outcome(Outcome::Victory));
     }
 
-    /// Review R36 H1/H2: H07's TOTO merry men (A, B, C; hidden until the script's `AddPCToGang`)
-    /// are their own level PCs. Shown and run through `absorb_script`, they must not take over the
-    /// deployed veteran MerryManC's record: his trained levels survive.
+    /// H07's TOTO merry men are their own PCs: added by script, they must not overwrite the deployed veteran's
+    /// record.
     #[test]
     fn r36_h07_toto_merry_men_leave_veteran_levels_alone() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         let robin = c.band.iter().position(|m| m.profile <= 1).expect("Robin");
         let vet = c.band.len();
@@ -4547,12 +4325,11 @@ mod tests {
         assert_eq!(c.band[vet].state, crate::campaign::MemberState::Ready);
     }
 
-    /// `0x4a0f10` → `0x455ce0` / `0x4a1079`: H03's TOTO LadyMarian, with Marian already in the band
-    /// (not deployed), is built on her member: her experience, the member healed to 100 at load,
-    /// and the PC's end state written back to it. A TOTO merry man never shares.
+    /// `0x4a0f10` → `0x455ce0`: H03's TOTO LadyMarian is built on the band's Marian and writes back to her; a TOTO
+    /// merry man never shares.
     #[test]
     fn named_toto_pc_shares_the_band_member_of_its_profile() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         let robin = c.band.iter().position(|m| m.profile <= 1).expect("Robin");
         c.band.retain(|m| m.profile != 6);
@@ -4591,11 +4368,10 @@ mod tests {
         assert_eq!(c.band[marian].exp, [45, 30]);
     }
 
-    /// Review R36 H1: in H09 the TOTO `RobinTown (PCRH)` sorts first; the SCOT Robin still gets the
-    /// band Robin's health and carried ammunition.
+    /// H09: TOTO `RobinTown` sorts first; the SCOT Robin still gets the band Robin's health and ammunition.
     #[test]
     fn r36_h09_scot_robin_keeps_campaign_health_and_ammo() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         let robin = c.band.iter().position(|m| m.profile <= 1).expect("Robin");
         c.band[robin].health = 60;
@@ -4628,11 +4404,10 @@ mod tests {
         }
     }
 
-    /// Review R36 M1/H2: in the six missions whose TOTO PC sorts first, the start selection is a
-    /// SCOT start hero that stays visible once the scripts' `Initialize` state is applied.
+    /// Where a TOTO PC sorts first, the start selection is a SCOT hero that stays visible after `Initialize`.
     #[test]
     fn r36_initial_selection_is_a_scot_start_hero() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         for stem in ["S01_Not_VL", "S02_Lei_MP", "S04_Der_EC", "S05_Yrk_EC", "H07_Not_MK", "H09_Not_VL"] {
             let mut scene = Scene::load(&gd, stem).unwrap();
             let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
@@ -4695,15 +4470,11 @@ mod tests {
         (scene, rt)
     }
 
-    /// B1: Str01–Str03 (attack missions, type 1) are won with coats of arms: `WinBlazon` →
-    /// `FUN_004e3220(1)` once campaign value 3 reaches the mission's goal (`0x5795c0`), never by
-    /// `CheckVictoryCondition` (always 0). The victory feeds the campaign through the usual
-    /// `FUN_004e3260` tally (recruits, +1000, coats back to 0, strategic level +0x60).
+    /// Attack missions are won by `WinBlazon` reaching the goal (`0x5795c0`), and feed the campaign through the
+    /// usual tally.
     #[test]
     fn strategic_attacks_are_won_with_coats_of_arms() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         for (id, stem) in [("AA", "Str01_Lin_EC"), ("AB", "Str02_Der_MP"), ("AC", "Str03_Yor_MK")] {
             let (mut f, idx) = attack_flow(&gd, id);
             assert_eq!(f.mission.as_deref(), Some(stem));
@@ -4759,13 +4530,11 @@ mod tests {
         }
     }
 
-    /// B1: below the goal the attack goes on; standalone (mission select) the map's share stands
-    /// in for the coats the campaign would bring **[eng]**; LoseBlazon never takes a victory back.
+    /// Below the goal the attack goes on; standalone the map's share stands in **[eng]**; `LoseBlazon` never takes
+    /// a victory back.
     #[test]
     fn coats_of_arms_victory_needs_the_goal() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         c.random_appearance = false;
         let mut f = GameFlow::new(Some(c));
@@ -4804,14 +4573,10 @@ mod tests {
         assert_eq!(f.blazon_goal(99), None);
     }
 
-    /// B1: an attack is lost when the party is down (`FUN_004c6ef0` `0x4c72bd` → `FUN_004e3260`
-    /// with `+0x4a50 == 0` → `+0x4a54`, result 3): a strategic loss (`FUN_00456540(0)`), the
-    /// coats of arms gone, "Return to Sherwood" offered.
+    /// An attack is lost when the party is down (`0x4e3260`, result 3): coats gone, "Return to Sherwood".
     #[test]
     fn strategic_attacks_are_lost_when_the_party_is_down() {
-        let Some(gd) = crate::gamedata::test_game_data() else {
-            return;
-        };
+        let gd = game_data!();
         for (id, stem) in [("AA", "Str01_Lin_EC"), ("AB", "Str02_Der_MP"), ("AC", "Str03_Yor_MK")] {
             let (mut f, _) = attack_flow(&gd, id);
             let (mut scene, mut rt) = load_attack(&gd, &f);
@@ -4844,11 +4609,10 @@ mod tests {
         f
     }
 
-    /// `FUN_004e3220(1)` + level tick `0x4c6fbe`: a story victory asks "leave now?" instead of
-    /// ending; "yes" (game message `0x2a` → `FUN_004e3260`) ends it as won.
+    /// A story victory asks "leave now?"; "yes" (message `0x2a`) ends it won (`0x4c6fbe`).
     #[test]
     fn victory_asks_to_leave_and_yes_ends_as_won() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut f = kind_flow(&gd, MissionType::Story);
         assert!(f.victory_asks());
         let (mut scene, mut rt) = load_attack(&gd, &f);
@@ -4863,12 +4627,10 @@ mod tests {
         assert_eq!(f.state, State::Outcome(Outcome::Victory));
     }
 
-    /// "No" keeps playing with the HUD leave button (`0x5367de` re-enables `+0x27d0`); the button
-    /// asks again, and any later end — here the party down — is still a won mission
-    /// (`FUN_004e3260` sees `+0x4a50`).
+    /// "No" keeps playing with the leave button (`0x5367de`); any later end is still a win.
     #[test]
     fn victory_no_keeps_playing_and_a_later_party_down_still_wins() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut f = kind_flow(&gd, MissionType::Story);
         let (mut scene, mut rt) = load_attack(&gd, &f);
         rt.host.outcome = Some(Outcome::Victory);
@@ -4899,12 +4661,10 @@ mod tests {
         assert_eq!(f.state, State::Outcome(Outcome::Victory));
     }
 
-    /// Ambush (3) and tactical (6) missions: `FUN_004e3220(0)` (`0x4c7215..0x4c7243`) asks nothing
-    /// and only enables the leave button (`FUN_0050eca0(1)`); the mission goes on until the player
-    /// leaves with it (or another end comes, here the script returning 2).
+    /// Ambush and tactical: nothing is asked, the leave button is enabled (`0x4c7215..0x4c7243`).
     #[test]
     fn ambush_and_tactical_victories_enable_the_leave_button_without_asking() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         for kind in [MissionType::Ambush, MissionType::Tactical] {
             let mut f = kind_flow(&gd, kind);
             assert!(!f.victory_asks(), "{kind:?}");
@@ -4926,7 +4686,7 @@ mod tests {
     /// A defeat before any victory still ends at once, and the victory gate survives a save.
     #[test]
     fn defeat_ends_at_once_and_the_victory_gate_is_saved() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut f = kind_flow(&gd, MissionType::Story);
         let (scene, mut rt) = load_attack(&gd, &f);
         rt.host.outcome = Some(Outcome::Defeat);
@@ -4942,12 +4702,11 @@ mod tests {
         assert_eq!(crate::script::host::VictoryGate::restore(&mut r).unwrap(), g);
     }
 
-    /// Review R44: a captured merry man leaves the band at the end of the mission; his comrade of the
-    /// same profile must still get his own wounds, arrows and experience, and a member who set out
-    /// wounded and was healed on the way comes back ready.
+    /// A captured merry man leaves the band; his comrade of the same profile keeps his own wounds, arrows and
+    /// experience.
     #[test]
     fn mission_end_state_survives_a_captured_comrade_of_the_same_profile() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         c.band = vec![c.new_member(0), c.new_member(7), c.new_member(7), c.new_member(7)];
         c.band[0].health = 40;
@@ -4982,12 +4741,11 @@ mod tests {
         assert_eq!(c.lost[0].exp[0], 11);
     }
 
-    /// Review R44: merry men swapped for coats of arms leave the camp as well, so the ones who stay
-    /// keep their own arrows; the jobs listed in the report follow the shifted band indices; and the
-    /// camp script's team check (#170) knows the chosen mission's required actions.
+    /// Swapped merry men leave the camp; the others keep their arrows and jobs; script #170 knows the mission's
+    /// actions.
     #[test]
     fn swapped_merry_men_leave_the_camp_and_the_others_keep_their_place() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         c.random_appearance = false;
         c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF"].map(String::from));
@@ -5028,13 +4786,10 @@ mod tests {
         assert_eq!(f.campaign.as_ref().unwrap().band[1].ammo, Some([2, 2, 2]), "the one who stayed keeps his arrows");
     }
 
-    /// Round 44 playtest: "the team screen only shows Robin and Merry Men" while the camp showed
-    /// Little John, Will and Marian. Sherwood loaded with no team, so its 39 start points got the
-    /// viewer's default heroes; Game.exe puts the whole gang there and nobody else (`FUN_00455650`,
-    /// `FUN_00453e60`). Leaving the camp then hands out jobs to who stays (option, default on).
+    /// Sherwood holds the whole gang and nobody else (`0x455650`, `0x453e60`); leaving it hands out jobs.
     #[test]
     fn sherwood_holds_the_band_and_leaving_it_hands_out_jobs() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         c.band = vec![c.new_member(0), c.new_member(4), c.new_member(7), c.new_member(7)];
         c.band[3].health = 50;
@@ -5070,13 +4825,10 @@ mod tests {
         }
     }
 
-    /// Sherwood deployment team (#163/#164/#165/#166/#170, `0x579210` / `0x579280` -> `0x455400` /
-    /// `0x4555f0`): with two merry men of the same profile, walking both into `Zone_de_deployement`
-    /// keeps both on the team, walking one out drops only that member, and the campaign save, team
-    /// screen and Send all keep the individual member.
+    /// Deployment zone (#163..#166, #170, `0x579210` / `0x579280`): members of one profile are kept individually.
     #[test]
     fn sherwood_deployment_team_tracks_same_profile_members_individually() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         c.random_appearance = false;
         c.current = Some("HQ".into());
@@ -5196,12 +4948,10 @@ mod tests {
         assert_eq!(f.campaign.as_ref().unwrap().team, [2, 0]);
     }
 
-    /// C5 (`Game.exe` `0x52a130`): the outcome debrief scroll picks the single `.red` string
-    /// selected by `#28 SetMissionEndState` instead of joining every variant (which duplicated the
-    /// paragraph on `S02_Lei_MP` and printed `"notused"` on other missions).
+    /// `0x52a130`: the debrief shows only the string chosen by `SetMissionEndState`.
     #[test]
     fn outcome_text_picks_mission_end_state_without_duplicating_sb_victory() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
 
         let sb_win = outcome_text_for(&sys, "S02_Lei_MP", Outcome::Victory, 0).unwrap();
@@ -5220,12 +4970,10 @@ mod tests {
         assert!(!aa_win.to_ascii_lowercase().contains("notused"), "{aa_win}");
     }
 
-    /// C6: returning to Sherwood produces supplies/healing whenever stay-behind members had camp
-    /// jobs (as `auto_jobs` assigns on departure since Round 44), and reports "Nothing" only when
-    /// no worker was assigned when the team left (e.g. a mission started before Round 44).
+    /// Supplies and healing when stay-behind members had jobs, "Nothing" only without workers.
     #[test]
     fn sherwood_production_runs_on_return_from_auto_assigned_departure() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
         let mut c = Campaign::load(&gd, 1).unwrap();
         // Match the user's campaign state after SB: 12-member band, auto_jobs on, departing HQ for EF.

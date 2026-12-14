@@ -12,30 +12,23 @@ use std::rc::Rc;
 pub const BONUS_PICKUP_REACH: f32 = 48.0;
 /// Base animation id on `Characters/BONUS_*.rhs` and `Characters/RELIC_*.rhs`.
 pub const BONUS_BASE_ANIM: u16 = 190;
-/// `ZORG` bonus kind used for dynamically dropped coins (thrown purse / beggar alms; `bonus_effect(9, 10)`
-/// returns `BonusEffect::AddMoney(10)`, matching `Game.exe` `Coin` `+0xb0 == 8` pickup at `0x497a07`) [bin].
+/// Dropped coins (purse, alms): +10 money (`0x497a07`) [bin].
 pub const COIN_BONUS_KIND: u16 = 9;
-/// `ZORG` bonus kind of a coat of arms (`BONUS_Shield`, subtype `0x12`): `WinBlazon` / `WINNER`
-/// add its value to campaign value 3 (`0x5795c0`, `0x45d4eb`) [bin].
+/// Coat of arms (subtype `0x12`): `WinBlazon` / `WINNER` add its value to campaign value 3 (`0x5795c0`,
+/// `0x45d4eb`) [bin].
 pub const SHIELD_BONUS_KIND: u16 = 11;
-/// A four-leaved clover cannot be picked up while the band holds this many (`FUN_004a78c0`: subtype
-/// 0xe refused when campaign counter 0 `> 9`) [bin].
+/// No clover pickup while the band holds this many (`0x4a78c0`) [bin].
 pub const CLOVER_CAP: i32 = 10;
 
 /// Items per Sherwood reserve pile: `0x580b70` lays `min(5, left)` on each `#200` point [bin].
 pub const RESERVE_STACK: u16 = 5;
-/// Hidden pile sprites allocated per item bonus kind `0..=8` in the HQ (the shipped
-/// `InitializeProductionZones` point counts, `ProductionKind::default_spawn_points`) [data]; the
-/// mission save needs a fixed sprite list, so piles cannot be created later [eng].
+/// Hidden pile sprites per kind `0..=8` in the HQ [data]; the mission save needs a fixed sprite list [eng].
 const RESERVE_POOL: [usize; 9] = [10, 5, 5, 5, 5, 7, 3, 3, 5];
 
-/// `BonusItem::area` of a Sherwood reserve pile or trophy (`spawn_reserve` / `spawn_trophies`): the
-/// explicit "laid by the camp" mark, carried by the mission save's dynamic bonuses (review R33 L7)
-/// [eng]. Other dynamic bonuses (coin drops) use `-1`.
+/// `BonusItem::area` of a reserve pile or trophy laid by the camp; other dynamic bonuses use `-1` [eng].
 pub const RESERVE_AREA: i16 = -2;
 
-/// Number of royal treasures (`RELIC_Ampulla`..`RELIC_Sword`, `ZORG` kinds `12..=18`, object
-/// subtypes `0x1a..=0x20`). One lies in each of S05, S04, H10, H09, H03, H04 and H07 [data].
+/// `RELIC_Ampulla`..`RELIC_Sword`, kinds `12..=18`, subtypes `0x1a..=0x20` [data].
 pub const RELIC_COUNT: usize = 7;
 /// First `ZORG` bonus kind of a relic (`RELIC_Ampulla`); relic `r` is kind `RELIC_BASE_KIND + r`.
 pub const RELIC_BASE_KIND: u16 = 12;
@@ -45,9 +38,7 @@ pub fn relic_of_kind(kind: u16) -> Option<u16> {
     (RELIC_BASE_KIND..RELIC_BASE_KIND + RELIC_COUNT as u16).contains(&kind).then(|| kind - RELIC_BASE_KIND)
 }
 
-/// `ZORG` bonus kind of the pile Sherwood lays out for production `item_id` (`0x580b70` →
-/// `FUN_004a70c0(item, 0, n)`, the same bonus object as a mission `ZORG` record; inverse of
-/// [`bonus_effect`]'s `AddItem`) [bin].
+/// Bonus kind of the pile for production `item_id` (`0x580b70`), inverse of [`bonus_effect`]'s `AddItem` [bin].
 pub fn reserve_bonus_kind(item_id: u32) -> Option<u16> {
     Some(match item_id {
         1 => 0,
@@ -63,8 +54,7 @@ pub fn reserve_bonus_kind(item_id: u32) -> Option<u16> {
     })
 }
 
-/// One Sherwood production sector's reserve to lay out: bonus `kind`, `stock`, and its `#200`
-/// spawn points `(pos, layer)` in script order.
+/// A sector's reserve: bonus `kind`, `stock`, and its #200 points `(pos, layer)` in script order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReservePile {
     pub kind: u16,
@@ -98,8 +88,7 @@ pub fn bonus_rhs_stem(kind: u16) -> Option<&'static str> {
     })
 }
 
-/// Engine object subtype (`actor+0xb0`) for a `ZORG` bonus `kind` (`0x4a7389`); relics `12..=18`
-/// map to `0x1a..=0x20` for `GetSpecialItem` (#215).
+/// Object subtype (`actor+0xb0`) of a bonus kind (`0x4a7389`).
 pub fn bonus_subtype(kind: u16) -> u16 {
     match kind {
         0 => 0x11,
@@ -125,18 +114,15 @@ pub fn bonus_subtype(kind: u16) -> u16 {
     }
 }
 
-/// Concrete gameplay effect of picking up a `ZORG` bonus (`Game.exe` `0x4a7240`, `0x4a7b30`,
-/// `0x49795b..0x497b15`, `0x49fbf0`).
+/// Effect of picking up a `ZORG` bonus (`0x4a7240`, `0x4a7b30`, `0x49795b..0x497b15`, `0x49fbf0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BonusEffect {
-    /// Add `amount` units of inventory item `item_id` (1=arrows, 4=throwable money bag,
-    /// 5=stones, 11=apples, 12=ale, 13=leg of lamb, 16=plants, 17=nets, 19=wasps' nest).
+    /// Item ids: 1 arrows, 4 money pouch, 5 stones, 11 apples, 12 ale, 13 meat, 16 plants, 17 nets, 19 wasps.
     AddItem { item_id: u32, amount: u16 },
     /// Credit gold to the mission/campaign purse (`FUN_00450b60(1, amount)`): `BONUS_GoldBagsRansom`.
     AddMoney(i32),
-    /// Four-leaved clover (`BONUS_FourLeavedClover`): adds `value` to campaign counter 0
-    /// (`0x497989`: `FUN_00450b60(0, value)`); refused at [`CLOVER_CAP`]. A clover turns a lethal
-    /// blow on a named hero into a knock-out (`0x49fa20`, see `Scene::clover_saves`).
+    /// Campaign counter 0 (`0x497989`), refused at [`CLOVER_CAP`]; turns a lethal blow on a named hero into a KO
+    /// (`0x49fa20`).
     Clover,
     /// Shield (`BONUS_Shield`, `kind == 11`).
     Shield,
@@ -144,13 +130,8 @@ pub enum BonusEffect {
     Relic(u16),
 }
 
-/// Map a `ZORG` bonus `(kind, value)` to its gameplay effect (`Game.exe` `0x4a7240` / `0x4a7b30` /
-/// `0x49795b..0x497b15`).
-///
-/// Notable distinction verified in `Game.exe`:
-/// - `kind == 8` (`BONUS_MoneyBag`, subtype `0x16`) adds throwable money-pouch item `4` (`0x4a7288`).
-/// - `kind == 9` (`BONUS_GoldBagsRansom`, subtype `0x17`) credits campaign purse gold (`0x4a7b30`:
-///   `1 => 100`, `2 => 500`, `3 => 1000`, `4 => 2500`, `5 => 5000`, other => `value as i32`).
+/// Kind 8 adds pouch item 4 (`0x4a7288`); kind 9 adds gold by value 1..=5: 100, 500, 1000, 2500, 5000
+/// (`0x4a7b30`).
 pub fn bonus_effect(kind: u16, value: u16) -> Option<BonusEffect> {
     Some(match kind {
         0 => BonusEffect::AddItem { item_id: 1, amount: value },
@@ -210,28 +191,21 @@ pub enum BonusEvent {
 #[derive(Debug, Clone, Default)]
 pub struct BonusSystem {
     pub bonuses: Vec<BonusItem>,
-    /// Number of static `ZORG` mission bonuses at the head of [`Self::bonuses`]; entries at
-    /// `base_count..` are dynamically spawned coin drops (purse scatter / beggar alms).
+    /// Static `ZORG` bonuses lead [`Self::bonuses`]; the rest are dynamic drops.
     base_count: usize,
     /// `(hero_sprite_idx, bonus_idx)` of an in-flight walk-to-collect order.
     pub pending: Option<(usize, usize)>,
     /// Script-facing collection queue (drained by `ScriptRuntime::bonuses_taken`).
     pub events: Vec<BonusEvent>,
-    /// Gameplay/inventory-facing collection queue (drained by `actions` / Phase 3 via
-    /// [`Self::drain_action_effects`]) so script polling never steals pickup effects from hero
-    /// inventories.
+    /// Pickup effects for the inventories, separate so script polling cannot take them.
     pending_action_effects: Vec<BonusEvent>,
-    /// Four-leaved clovers the band holds (campaign counter 0, `+0x94` of the campaign object; read by
-    /// `FUN_00452030(0)`) [bin].
+    /// Campaign counter 0 (`+0x94`) [bin].
     pub clovers: i32,
-    /// `(hero, bonus)` walk-to-collect orders that reached their bonus this tick; the scene decides
-    /// what the hero can take (`Scene::pick_up_bonus`).
+    /// `(hero, bonus)` walks that arrived this tick (`Scene::pick_up_bonus`).
     arrived: Vec<(usize, usize)>,
-    /// Heroes saved by a clover (`+0x600` → `+0x16`, `FUN_0049f510`): knocked out with the KO meter
-    /// held at 300 until the end of the mission [bin].
+    /// Heroes saved by a clover (`0x49f510`): KO meter held at 300 to mission end [bin].
     pub lucky: std::collections::BTreeSet<usize>,
-    /// Sherwood only: hidden pile sprites `(kind, sprite)` for [`Self::spawn_reserve`], and one
-    /// trophy sprite per relic kind `12..=18` for [`Self::spawn_trophies`].
+    /// Sherwood only: hidden pile sprites `(kind, sprite)` and one trophy sprite per relic kind.
     reserve_pool: Vec<(u16, usize)>,
 }
 
@@ -343,9 +317,7 @@ impl BonusSystem {
         }
     }
 
-    /// Sherwood reserve piles / trophies were laid out this visit (a dynamic bonus marked
-    /// [`RESERVE_AREA`]; the state is carried by the saved dynamic bonuses). Saves from before the
-    /// mark laid piles with area `-1`: a non-coin one still on a pool sprite counts too.
+    /// Piles / trophies already laid ([`RESERVE_AREA`]); older saves used area `-1` on a pool sprite.
     pub fn reserve_spawned(&self) -> bool {
         self.bonuses[self.base_count..].iter().any(|b| self.is_reserve(b))
     }
@@ -357,11 +329,8 @@ impl BonusSystem {
                 && b.sprite.is_some_and(|si| self.reserve_pool.iter().any(|&(_, p)| p == si)))
     }
 
-    /// `FUN_00580b70` (`RHSectorProduction`, run by `ApplyProduction` on entering Sherwood) **[bin]**:
-    /// walk the sector's `#200` points in order, laying a bonus pile of `min(5, left)` items of the
-    /// sector's item on each (`FUN_004a70c0(item, 0, n)`, point layer → `element+0xde`, registered with
-    /// `FUN_004d8460(.., 0, 1)`) until the stock is used up. Points beyond the allocated sprite pool
-    /// get no pile [eng]. Piles are ordinary bonus pickups: heroes take them into their inventory.
+    /// `0x580b70` [bin]: lay piles of `min(5, left)` on the #200 points in order until the stock is used up;
+    /// points beyond the pool get none [eng].
     pub fn spawn_reserve(&mut self, piles: &[ReservePile], sprites: &mut [Sprite]) {
         let mut used = vec![false; self.reserve_pool.len()];
         for pile in piles {
@@ -402,12 +371,7 @@ impl BonusSystem {
         }
     }
 
-    /// `FUN_00580e80` (sector 12, "Royal treasures", run with the piles on entering Sherwood)
-    /// **[bin]**: walk the sector's `#200` points in order and lay the campaign's collected relic
-    /// list (`campaign+0x84`, collection order) one per point (`FUN_004a71d0(subtype, 0, 1)`, point
-    /// layer → `element+0xde`, `FUN_004d8460(.., 1, 1)`) until either runs out. The engine has one
-    /// trophy sprite per relic, so a relic listed twice is shown once [eng]; trophies are display
-    /// only (see [`Self::is_trophy`]).
+    /// `0x580e80` [bin]: lay the collected relics, one per point, in order; a relic listed twice shows once [eng].
     pub fn spawn_trophies(&mut self, relics: &[u16], points: &[((f32, f32), u16)], sprites: &mut [Sprite]) {
         let mut laid: Vec<u16> = Vec::new();
         let mut points = points.iter();
@@ -443,16 +407,13 @@ impl BonusSystem {
         }
     }
 
-    /// A relic laid out in Sherwood by [`Self::spawn_trophies`]. Display only [eng]: Game.exe lays an
-    /// ordinary bonus, and picking it up would push the relic onto `campaign+0x84` again
-    /// (`0x497ade` → `FUN_00456af0` has no duplicate check) [bin], so each camp visit could double
-    /// the list towards the epilogue's 7.
+    /// Trophies are display only [eng]: picking one up would append it to `campaign+0x84` again (`0x456af0`)
+    /// [bin].
     pub fn is_trophy(&self, bonus_idx: usize) -> bool {
         bonus_idx >= self.base_count && self.bonuses.get(bonus_idx).is_some_and(|b| relic_of_kind(b.kind).is_some())
     }
 
-    /// Mission relics the heroes picked up: `(bonus index, relic 0..=6)` of the collected static
-    /// `ZORG` relics (`0x497ade`: `FUN_00456af0` pushes `+0xb0` onto `campaign+0x84`) **[bin]**.
+    /// `(bonus, relic 0..=6)` of collected static relics (`0x497ade`) [bin].
     pub fn relics_collected(&self) -> Vec<(usize, u16)> {
         self.bonuses[..self.base_count]
             .iter()
@@ -461,10 +422,8 @@ impl BonusSystem {
             .collect()
     }
 
-    /// `FUN_00580430` (on leaving Sherwood, `0x5804e0`) **[bin]**: a sector's stock becomes the sum
-    /// of its piles still lying on the ground (`+0xae` of every live bonus of its item). Returned
-    /// per bonus kind `0..=8`. Arrows also count arrows stuck in the ground (type 7, `+0xb0 == 5`),
-    /// which the engine does not keep [eng].
+    /// `0x580430` [bin]: stock = sum of the piles still on the ground, per kind `0..=8`; arrows stuck in the
+    /// ground are not kept here [eng].
     pub fn reserve_left(&self) -> [u16; 9] {
         let mut left = [0u16; 9];
         for b in &self.bonuses[self.base_count..] {
@@ -485,8 +444,7 @@ impl BonusSystem {
         bonus_idx >= self.base_count
     }
 
-    /// Register a dropped coin sprite (thrown purse or beggar alms, `Game.exe` `Coin` `+0xb0 == 8`,
-    /// PC pickup `0x497a07`: `+10` money) as a collectible bonus pickup [bin].
+    /// A dropped coin sprite as a pickup (`0x497a07`) [bin].
     pub fn spawn_coin_drop(&mut self, sprite: usize, pos: (f32, f32), value: u16) -> usize {
         self.spawn_drop(COIN_BONUS_KIND, value, sprite, pos)
     }
@@ -558,8 +516,7 @@ impl BonusSystem {
             .map(|(_, _, bonus)| bonus)
     }
 
-    /// Mark bonus `bonus_idx` taken by `hero` whose effect the caller already applied (no
-    /// [`Self::drain_action_effects`] entry; the script event is still queued).
+    /// Mark a bonus taken whose effect the caller applied.
     pub fn collect_applied(&mut self, hero: usize, bonus_idx: usize, sprites: &mut [Sprite]) -> Option<BonusEvent> {
         let ev = self.collect_now(hero, bonus_idx, sprites)?;
         if self.pending_action_effects.last() == Some(&ev) {
@@ -568,8 +525,7 @@ impl BonusSystem {
         Some(ev)
     }
 
-    /// The hero took only part of the bonus: `rest` units stay on the ground (`FUN_0049fbf0`: vfunc
-    /// `+0x70(amount − room)`, the element is not removed) [bin].
+    /// Only part was taken: `rest` stays on the ground (`0x49fbf0`) [bin].
     pub fn leave_rest(&mut self, bonus_idx: usize, rest: u16) {
         if let Some(b) = self.bonuses.get_mut(bonus_idx) {
             b.value = rest;
@@ -659,8 +615,7 @@ impl BonusSystem {
         std::mem::take(&mut self.events)
     }
 
-    /// Drain collected bonus events for the gameplay/inventory layer (`actions` / hero items)
-    /// independently of [`Self::drain_events`] (which [`crate::script::ScriptRuntime`] drains).
+    /// Collected events for the inventories, independent of [`Self::drain_events`] (the script's).
     pub fn drain_action_effects(&mut self) -> Vec<BonusEvent> {
         std::mem::take(&mut self.pending_action_effects)
     }
@@ -775,8 +730,7 @@ mod tests {
         assert_eq!(bonus_effect(19, 1), None);
     }
 
-    /// Review R33 L7: only a bonus the camp laid ([`RESERVE_AREA`]) marks the reserve as laid out;
-    /// another dynamic bonus (here a stray arrow bundle) neither blocks the laying nor counts as stock.
+    /// Only a camp-laid bonus marks the reserve as laid.
     #[test]
     fn only_camp_laid_bonuses_mark_the_reserve() {
         let mut b = BonusSystem::default();

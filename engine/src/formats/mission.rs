@@ -1,8 +1,5 @@
-//! Mission files (`.rhm`, root `DUTY` v2).
-//!
-//! Actor sub-chunks of `BOYZ` other than `SCOT` (OILE/BORG/BOOM/TOTO) are per-class virtual
-//! serializations that are still being decoded; they are kept as [`RawChunk`]s in
-//! [`Mission::actor_chunks`] so an actor parser can be slotted in later.
+//! Mission files (`.rhm`, root `DUTY` v2). `BOYZ` sub-chunks other than `SCOT` stay raw in
+//! [`Mission::actor_chunks`] for [`super::actors`].
 
 use super::chunk;
 use super::level::{Element, Patch, Point, RawChunk, SightObstacle, read_element, read_patch, read_poly, read_woaw_obstacles};
@@ -110,9 +107,8 @@ pub struct BushRecord {
     pub layer: u16,
 }
 
-/// Guard search look-point (`HIRN/HOLE`, `FUN_004fb1d0` → `FUN_005223f0` → `RHSeekPoint`
-/// `0x418390`) [obs]. Records within 10 px on the same layer are merged into one `RHSeekPoint`
-/// holding all deduplicated look directions (`dir & 15`).
+/// Guard search look-point (`HIRN/HOLE`, `0x4fb1d0` → `0x418390`) [obs]; records within 10 px on one layer are
+/// merged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeekPointRecord {
     pub x: i16,
@@ -143,11 +139,8 @@ pub struct ArcheryPath {
     pub points: Vec<ArcheryPoint>,
 }
 
-/// Reinforcement / map-exit point (`HIRN/POW `, `FUN_004faaa0` → `level+0x4104`) [bin].
-///
-/// `(x, y)` is the on-map point on `(area, layer)` (`+0x20/+0x24`, `+0x10`, `+0x16`), and `dir` is
-/// the 16-way facing pointing **into** the map (`FUN_004fc8f0` steps along `-dir` past the map
-/// border to compute the off-map run target `+0x18/+0x1c`).
+/// Reinforcement / exit point (`HIRN/POW `, `0x4faaa0`) [bin]: on-map point on `(area, layer)` and the 16-way
+/// facing **into** the map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitPoint {
     pub x: i16,
@@ -434,11 +427,10 @@ impl Mission {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_all_real_missions() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let dir = gd.require(&["DATA", "Levels"]).unwrap();
         let mut n = 0;
         for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -462,7 +454,7 @@ mod tests {
 
     #[test]
     fn parses_world_chunks_across_all_missions() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let dir = gd.require(&["DATA", "Levels"]).unwrap();
         let (mut scrolls, mut carts, mut bushes, mut archery, mut patches) = (0, 0, 0, 0, 0);
         for e in std::fs::read_dir(dir).unwrap().flatten() {

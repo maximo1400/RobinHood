@@ -1,12 +1,6 @@
-//! Sound-effect bank parser (`.fxg`, magic `FXBK`, `FUN_005ab960` in `RHsoundcache.cpp`).
-//!
-//! Each `.fxg` stores a flat pre-order list of nodes:
-//! - type 0/1: group (`param`, `child_count` recursive children)
-//! - type 2: sample (`name`, `.wav` appended if no extension)
-//!
-//! Group IDs and sample IDs share the same 16-bit ID namespace within a bank.
-//! In `Robin Hood.fxg`, type-0 groups all have 8 children (ground material variants),
-//! while type-1 groups hold 1..6 random variations.
+//! `.fxg` sound-effect banks (magic `FXBK`, `0x5ab960`): a pre-order node list, types 0/1 groups (`param`, child
+//! count), 2 samples (`name`). Group and sample IDs share one namespace; `Robin Hood.fxg` type-0 groups are 8
+//! ground materials, type-1 groups random variations.
 
 use super::reader::Reader;
 use anyhow::{Context, Result, bail};
@@ -192,11 +186,10 @@ fn read_node(r: &mut Reader, seen: &mut usize, total: usize) -> Result<FxgNode> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_real_fxg_banks() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
 
         let rh = FxgBank::parse(&gd.read(&["DATA", "Sounds", "Robin Hood.fxg"]).unwrap()).unwrap();
         assert_eq!(rh.len(), 417);

@@ -1,15 +1,8 @@
 //! `.rhs` animation sets over the sprite bank.
-//!
-//! ```text
-//! u32 magic 0x0003EBC9; u16 object_count
-//! object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 anchor_y
-//!   group: u16 frame_count; u16 key_frame; u32 point_x; u32 point_y; u16 anim_id
-//!     frame: u32 bank_frame; u16 duration (lasts duration+1 ticks); i16 extra (px moved); u16 x; u16 y; u16 flags (sfx id)
-//! ```
-//! Frame `x,y` is the top-left of the bank frame on the object's canvas. For most characters the canvas
-//! is 300×300 with the anchor (150,150) at the feet and groups come in blocks of 16 facings per anim_id
-//! (not all: 635 of 1,076 objects have anchor (0,0), and 20 character objects are not 16-direction blocks).
-//! Frame `extra` (−10..15 seen) and group `unk` (0..frame_count−1) are not understood yet.
+//! `u32 magic 0x0003EBC9, u16 objects`; object: `name[32], u16 groups, u16 max_w, max_h, u32 anchor_x, anchor_y`;
+//! group: `u16 frames, u16 key_frame, u32 point_x, point_y, u16 anim_id`; frame: `u32 bank_frame, u16 duration
+//! (ticks - 1), i16 extra (px moved), u16 x, y, flags (sfx id)`. Character canvases are mostly 300×300 with the
+//! feet at the anchor, groups in blocks of 16 facings. Frame `extra` and group `unk` are not understood.
 
 use super::reader::{Reader, latin1};
 use anyhow::{Result, bail};
@@ -28,8 +21,7 @@ pub struct RhsFrame {
 #[derive(Debug, Clone)]
 pub struct RhsGroup {
     pub unk: u16,
-    /// Canvas point; on the lying anims (48, 0x6c) the head (`FUN_00478e50` reads it as in-memory
-    /// group `+8` for lying postures), elsewhere the anchor or (0,0) [bin + data].
+    /// Canvas point; the head on lying anims (48, 0x6c; `0x478e50`), else the anchor or (0,0) [bin + data].
     pub point: (u32, u32),
     pub anim_id: u16,
     pub frames: Vec<RhsFrame>,
@@ -131,7 +123,6 @@ impl Rhs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn frame_timing_loops() {
@@ -145,7 +136,7 @@ mod tests {
 
     #[test]
     fn parses_all_real_rhs_files() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut files = Vec::new();
         for dir in [vec!["DATA", "Characters"], vec!["DATA", "Animations", "Day"], vec!["DATA", "Animations", "Fog"], vec!["DATA", "Animations", "Night"]] {
             let Some(p) = gd.find(&dir) else { continue };

@@ -10,17 +10,14 @@ use rhvm::{Instruction, Script};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// Fallback pickup distance for a scroll with no walk point (moved by `AttachScrollToNPC` / a
-/// drop); the hero must also stand on the scroll's layer **[eng]**. Scrolls with a walk point use
-/// the `BOOM` target reach (`FUN_004b26a0`: 6 px standing, 16 crouched) [bin].
+/// Pickup distance for a scroll without a walk point (moved), on its own layer [eng]; with one, the `BOOM` reach
+/// (`0x4b26a0`) [bin].
 pub const SCROLL_PICKUP_REACH: f32 = 48.0;
-/// A walk point further than this from the scroll's current position is stale (the scroll was
-/// moved) and the fallback applies **[eng]**.
+/// A walk point further from the scroll than this is stale [eng].
 const APPROACH_STALE: f32 = 64.0;
 
-/// `FUN_004ba7e0`: a scroll is drawn and pickable (`+0x8c`, filter `0x4ba470`) only while its
-/// status (`+0x164`) is 1 (revealed) or 3 (taken, still on the map) [bin]. Status 0 = not yet
-/// revealed (a beggar or the script shows it), 2 = carried by an NPC / taken off the map.
+/// Drawn and pickable only with status 1 (revealed) or 3 (taken, still on the map) (`0x4ba7e0`, `0x4ba470`) [bin];
+/// 0 hidden, 2 carried or gone.
 pub fn status_shown(status: u8) -> bool {
     matches!(status, 1 | 3)
 }
@@ -32,8 +29,7 @@ pub const SCROLL_BASE_ANIM: u16 = 190;
 /// Metadata extracted from a scroll's `.scb` class (`IsTaken` handler).
 #[derive(Debug, Clone, Default)]
 pub struct ScrollScriptInfo {
-    /// `.red` hint / popup / dialog indices passed to `DisplayPopupText`,
-    /// `RecordDisplayPopupText`, or `PlayDialog` inside `IsTaken`.
+    /// `.red` text ids shown by `IsTaken`.
     pub text_ids: Vec<i32>,
     /// True when `IsTaken` returns non-zero (scroll disappears after being taken).
     pub consumable: bool,
@@ -53,9 +49,8 @@ pub struct Scroll {
     pub script: Option<String>,
     pub text_ids: Vec<i32>,
     pub consumable: bool,
-    /// Status `+0x164` `0..=3` (`BONUS_parchment.rhs` anim `190 + status`); the scroll is only
-    /// drawn and pickable with status 1 or 3 ([`status_shown`]). Starts at 1 when the SKRO flag
-    /// byte is set (`FUN_004ba030` → `FUN_004ba7a0(1)`), else 0 [bin].
+    /// `+0x164` 0..=3 (anim `190 + status`, [`status_shown`]); 1 when the SKRO flag byte is set, else 0
+    /// (`0x4ba030`) [bin].
     pub status: u8,
     pub collected: bool,
     pub sprite: Option<usize>,
@@ -85,9 +80,7 @@ pub struct ScrollSystem {
     pub scrolls: Vec<Scroll>,
     /// `(hero_sprite_idx, scroll_idx)` of an in-flight walk-to-collect order.
     pub pending: Option<(usize, usize)>,
-    /// Walk point `(nav area, point)` per scroll: its own point on its own area (`+0xe0`) and layer
-    /// (`+0xde`), as the generic target action `FUN_004b26a0` walks to it [bin]
-    /// (`Scene::scroll_approaches`, static level data).
+    /// Walk point `(nav area, point)` per scroll, on its own area and layer (`0x4b26a0`) [bin].
     pub approach: Vec<Option<(usize, (f32, f32))>>,
     pub events: Vec<ScrollEvent>,
 }
@@ -204,8 +197,7 @@ impl ScrollSystem {
             .map(|(_, _, scroll)| scroll)
     }
 
-    /// Apply the result of the scroll script's `IsTaken(hero)` (`FUN_004ba4e0`): a non-zero return
-    /// takes the scroll off the map (state 2, +0x8c = 0); zero leaves it there to be taken again.
+    /// Result of `IsTaken` (`0x4ba4e0`): non-zero takes the scroll off the map, zero leaves it.
     pub fn set_taken(&mut self, scroll_idx: usize, taken: bool, sprites: &mut [Sprite]) -> bool {
         let Some(s) = self.scrolls.get_mut(scroll_idx) else {
             return false;
@@ -218,8 +210,7 @@ impl ScrollSystem {
         true
     }
 
-    /// Move scroll `scroll_idx` to map point `pos` and show or hide it (carried by an NPC with
-    /// `AttachScrollToNPC`, dropped where the NPC goes down).
+    /// Move a scroll and show or hide it (`AttachScrollToNPC`, or dropped with the NPC).
     pub fn place(
         &mut self,
         scroll_idx: usize,
@@ -315,9 +306,8 @@ impl ScrollSystem {
             return;
         };
         let moving = hs.motion.as_deref().is_some_and(|m| m.is_moving());
-        // A hero walking through a building door is hidden while inside (`ClimbState::inside`):
-        // the route to a scroll may cross a hut (Sherwood treehouses), so only a hidden hero who
-        // stopped drops the order **[eng]**.
+        // A hero is hidden while crossing a building door (Sherwood treehouses): only a hidden one who stopped
+        // drops the order [eng].
         if (hs.hidden && !moving) || s.sprite.and_then(|i| sprites.get(i)).is_some_and(|sp| sp.hidden) {
             self.pending = None;
             return;
@@ -334,17 +324,15 @@ impl ScrollSystem {
         std::mem::take(&mut self.events)
     }
 
-    /// Current walk point of `scroll_idx` (see [`Self::approach`]); `None` once the scroll was
-    /// moved away from it.
+    /// `None` once the scroll was moved away from its walk point.
     pub fn approach_of(&self, scroll_idx: usize) -> Option<(usize, (f32, f32))> {
         let s = self.scrolls.get(scroll_idx)?;
         let (a, q) = self.approach.get(scroll_idx).copied().flatten()?;
         ((q.0 - s.x as f32).hypot(q.1 - s.y as f32) <= APPROACH_STALE).then_some((a, q))
     }
 
-    /// True if hero sprite `hs` can take `scroll_idx` where it stands: within the target reach
-    /// of the scroll's walk point (`FUN_004b26a0`, element 0x15) [bin], or, without a walk point,
-    /// within [`SCROLL_PICKUP_REACH`] on the scroll's own layer **[eng]**.
+    /// In reach of the walk point (`0x4b26a0`) [bin], or without one within [`SCROLL_PICKUP_REACH`] on the
+    /// scroll's layer [eng].
     pub fn in_reach(&self, scroll_idx: usize, hs: &Sprite) -> bool {
         let Some(s) = self.scrolls.get(scroll_idx) else { return false };
         let (pos, layer, crouched) = hs
@@ -352,8 +340,7 @@ impl ScrollSystem {
             .as_deref()
             .map_or(((hs.pos.0 as f32, hs.pos.1 as f32), None, false), |m| (m.pos, Some(m.layer), m.crouched));
         match self.approach_of(scroll_idx) {
-            // On the scroll's own layer (`+0xde`): the ground under a treehouse deck shares its
-            // map coordinates [bin: the walk targets area `+0xe0` / layer `+0xde`].
+            // On the scroll's layer: the ground under a treehouse deck shares its map coordinates [bin].
             Some((_, q)) => {
                 layer.is_none_or(|l| l == s.layer) && (q.0 - pos.0).hypot(q.1 - pos.1) <= super::target_reach(crouched)
             }
@@ -466,8 +453,7 @@ fn spawn_scroll_sprite(
     Some(idx)
 }
 
-/// Scan every class in `script` for an `IsTaken` handler and extract popup/dialog text ids and
-/// return behavior.
+/// Text ids and return value of every `IsTaken` handler.
 pub fn extract_all_scroll_scripts(script: &Script) -> HashMap<String, ScrollScriptInfo> {
     let mut out = HashMap::new();
     for cls in &script.classes {

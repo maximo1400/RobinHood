@@ -1,7 +1,5 @@
-//! bzip2-compressed 16-bit images (`.map` backdrops, `.min` minimaps, `.pak` image packs).
-//!
-//! Repeated: `u16 w, u16 h, u32 codec (2 = bzip2, 1 = zlib), u32 compressed_size, stream of w*h RGB565 u16`.
-//! (zlib is used by `Levels/{Day,Fog}/sherwood.min`.)
+//! Compressed RGB565 images (`.map`, `.min`, `.pak`), repeated: `u16 w, u16 h, u32 codec (2 bzip2, 1 zlib), u32
+//! size, stream`.
 
 use anyhow::{Context, Result, bail};
 use std::io::Read;
@@ -64,11 +62,10 @@ pub fn read_backdrop(data: &[u8]) -> Result<Image565> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn decodes_real_backdrops() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let img = read_backdrop(&gd.read(&["DATA", "Levels", "Day", "Croisement01.map"]).unwrap()).unwrap();
         assert_eq!(img.pixels.len(), (img.width * img.height) as usize);
         let img = read_backdrop(&gd.read(&["DATA", "Levels", "Day", "Nottingham.map"]).unwrap()).unwrap();

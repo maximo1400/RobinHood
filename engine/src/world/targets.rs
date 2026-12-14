@@ -1,22 +1,8 @@
-//! Interactive `BOOM` targets (`RHElementTarget`, `FUN_004bb820` / `0x4baf40..0x4bc600`):
-//! shootable arrow targets (hay bales, bullseyes, H07 archery contest targets), levers/mechanisms,
-//! kickable logs/rocks, handles/search points, and take targets.
-//!
-//! `target_flags` (`[target+0x168]`, verified in `Game.exe` `0x4baf50..0x4bafea` and `0x4bc374`):
-//! - `0x0001`: shootable arrow target (`ActivatedByArrow`)
-//! - `0x0002`: lever / drawbridge / portcullis mechanism (action `0x70`, all 23 shipped `.scb`
-//!   handlers use `ActivatedBySword`)
-//! - `0x0004`: handle / search (action `0x6f`, shipped `.scb` handlers use `ActivatedByHand`)
-//! - `0x0008`: armoured handle (vfunc `+0xf8`, action `0x71`)
-//! - `0x0010`: kick / push rock or log (checks PC skill `0x09` — Little John / MerryManC; action
-//!   `0x6e`, all 31 shipped `.scb` handlers use `ActivatedByLever`)
-//! - `0x0020`: stone target (`ActivatedByStone`)
-//! - `0x0040`: apple target (`ActivatedByApple`)
-//! - `0x0080`: heal target (`ActivatedByHeal`)
-//! - `0x0100`: skill `0x17` interaction (Robin / Marian; action `0x55`)
-//! - `0x0200`: listenable (`0x4bc3d0`, `ActivatedByListenable`)
-//! - `0x0400`: take target (action `0x74`, toggled from `0x0004` via `xor 0x404` by `#247
-//!   TransformHandleTargetToTakeTarget`, `0x57b450..0x57b4cb`)
+//! Interactive `BOOM` targets (`RHElementTarget`, `0x4baf40..0x4bc600`): arrow targets, mechanisms, kickable logs
+//! and rocks, handles, take targets.
+//! `target_flags` (`+0x168`) [bin]: `0x1` arrow target, `0x2` mechanism (`ActivatedBySword`), `0x4` handle
+//! (`ByHand`), `0x8` armoured handle, `0x10` kick/push (PC skill 9, `ByLever`), `0x20` stone, `0x40` apple, `0x80`
+//! heal, `0x100` skill 0x17, `0x200` listen, `0x400` take (from 0x4 via #247, `0x57b450`).
 
 use crate::formats::level::{Point, point_in_poly, read_poly};
 use crate::formats::mission::Mission;
@@ -25,8 +11,7 @@ use crate::formats::bank::SpriteBank;
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT};
 use crate::scene::{PICK_TOLERANCE, Sprite, SpriteKind, sprite_contains_point};
 
-/// Reach of the walk onto a `BOOM` target's point (`FUN_004bb3a0` → `FUN_00582640` third
-/// argument, element 0x14): 6 px standing, 16 px crouched (posture 10); a call with flag 8 uses 10 [bin].
+/// Walk reach at a `BOOM` target (`0x4bb3a0`): 6 px standing, 16 crouched; flag 8 uses 10 [bin].
 pub const TARGET_REACH: f32 = 6.0;
 pub const TARGET_REACH_CROUCHED: f32 = 16.0;
 
@@ -73,14 +58,8 @@ pub enum TargetInteractKind {
 }
 
 impl TargetInteractKind {
-    /// `.scb` handler name dispatched in shipped missions for this interaction kind.
-    ///
-    /// Verified across all 39 `.scb` files and `RHElementTarget::HandleEvent` (`0x4bc374`):
-    /// - `0x0002` (`Lever` mechanisms) → `ActivatedBySword` (all 23 mechanisms in shipped data)
-    /// - `0x0010` (`Kick` logs/rocks) → `ActivatedByLever` (all 31 kickable targets in shipped data)
-    /// - `0x0004`/`0x0400`/`0x0008`/`0x0100` (`Search`/`Take`/`ArmourHandle`/`Skill17`) →
-    ///   `ActivatedByHand`
-    /// Hero action (= animation) id played for this interaction (`FUN_00464b20` order ids).
+    /// Order (animation) id of the interaction (`0x464b20`). Script handlers (`0x4bc374`): mechanism
+    /// `ActivatedBySword`, kick `ActivatedByLever`, the rest `ActivatedByHand`.
     pub fn hero_action(self) -> u16 {
         match self {
             Self::Skill17 => 0x55,
@@ -126,8 +105,7 @@ pub struct TargetItem {
     pub object: String,
     pub poly: Vec<Point>,
     pub script: Option<String>,
-    /// Mirrors script `Entity::present()` (`active && !removed`); inactive targets cannot be picked
-    /// or activated.
+    /// `Entity::present()`; inactive targets cannot be picked or used.
     pub active: bool,
 }
 
@@ -264,15 +242,8 @@ impl TargetSystem {
         }
     }
 
-    /// Visible active `BOOM` target drawn under map point `p`.
-    ///
-    /// With the sprite bank this is Game.exe's pick, pixel-exact: the target cursor test `0x4bb240`
-    /// (`[target+0x12]` active, flag mask of the armed mode) calls `FUN_005b9e30(p, [target+0x54],
-    /// 0)`, which is true only on a pixel of the drawn frame that is neither the transparent key
-    /// (`0x7c0` / `0x3e0`) nor the shadow colour (`FUN_004d2340(0xf)`, accepted only with the third
-    /// argument set) [bin]. No margin and no `BOOM` polygon: a 36×40 forest bow target is picked on
-    /// its painted board only. Without a bank (frame sizes from the `.dic` only) the frame
-    /// rectangle with [`PICK_TOLERANCE`], or the outline polygon, stands in **[eng]**.
+    /// Visible active target drawn under `p`: pixel-exact as `0x4bb240` → `0x5b9e30` (not transparent, not
+    /// shadow), no margin [bin]. Without a bank the frame rectangle with [`PICK_TOLERANCE`], or the outline [eng].
     pub fn target_at(
         &self,
         p: (f32, f32),
@@ -322,12 +293,8 @@ impl TargetSystem {
             .is_some_and(|t| t.active && t.flags & TARGET_FLAG_ARROW != 0)
     }
 
-    /// Resolve the walk-up interaction kind for `target` given the acting hero's skill predicate
-    /// (`profile.cpf` skill ids: `0x09` kick, `0x17` special) and armour flag (`vfunc +0xf8`).
-    ///
-    /// Exact priority order from `Game.exe` `0x4baf50..0x4bafea`:
-    /// `Skill17` (0x100) > `Kick` (0x10) > `Lever` (0x02) > `Search` (0x04) > `Take` (0x400) >
-    /// `ArmourHandle` (0x08).
+    /// Walk-up interaction by skill predicate and armour flag, in the order of `0x4baf50..0x4bafea`: Skill17 >
+    /// Kick > Lever > Search > Take > ArmourHandle.
     pub fn interact_kind(
         &self,
         target: usize,
@@ -365,8 +332,7 @@ impl TargetSystem {
         true
     }
 
-    /// Apply `#247 TransformHandleTargetToTakeTarget` (`0x57b450..0x57b4cb`): toggles `0x0004` ↔
-    /// `0x0400` (`flags ^= 0x404`).
+    /// #247 `TransformHandleTargetToTakeTarget`: `flags ^= 0x404` (`0x57b450`).
     pub fn toggle_take_target(&mut self, target: usize) -> bool {
         let Some(t) = self.targets.get_mut(target) else {
             return false;
@@ -382,8 +348,7 @@ impl TargetSystem {
         }
     }
 
-    /// Queue a walk-to-interact order for `hero` (sprite index) on `target` with an explicit
-    /// [`TargetInteractKind`].
+    /// Queue a walk-to-interact order for `hero` on `target`.
     pub fn order_walk_to_interact_kind(
         &mut self,
         hero: usize,
@@ -427,8 +392,7 @@ impl TargetSystem {
             self.pending = None;
             return;
         };
-        // Hidden inside a building door on the way (`ClimbState::inside`): keep the order while
-        // the hero still walks **[eng]**.
+        // Hidden inside a building door on the way: keep the order while he still walks [eng].
         if hs.hidden && !hs.motion.as_deref().is_some_and(|m| m.is_moving()) {
             self.pending = None;
             return;
@@ -455,8 +419,7 @@ impl TargetSystem {
         }
     }
 
-    /// Record an arrow hit on `target_sprite` (`SpriteKind::Target` sprite index) fired by
-    /// `shooter_sprite`. Emits [`TargetEvent::Arrow`] when the target is active and shootable.
+    /// An arrow hit fires [`TargetEvent::Arrow`] on an active shootable target.
     pub fn on_arrow_hit_sprite(&mut self, target_sprite: usize, shooter_sprite: usize) -> bool {
         let Some(target) = self.target_of_sprite(target_sprite) else {
             return false;
@@ -514,9 +477,7 @@ impl TargetSystem {
         true
     }
 
-    /// Marian's listen scan reached `target` (`FUN_004bc3d0`, from `0x496510` case 0x39): an active
-    /// listenable target (`flags & 0x0200`) fires `ActivatedByListenable` once; the flag is cleared
-    /// (`and 0xfffffdff`) [bin].
+    /// Marian's listen scan (`0x4bc3d0`): a listenable target fires once and loses the flag [bin].
     pub fn on_listen(&mut self, target: usize, hero_sprite: usize) -> bool {
         let Some(t) = self.targets.get_mut(target) else {
             return false;
@@ -537,8 +498,7 @@ impl TargetSystem {
     }
 }
 
-/// True when `p` lies on a drawn pixel of `sprite` (not the transparent key, not the shadow colour),
-/// as `FUN_005b9e30(p, graphic, 0)` [bin].
+/// `p` is on a drawn, non-shadow pixel (`0x5b9e30`) [bin].
 fn sprite_opaque_at(sprite: &Sprite, bank: &SpriteBank, p: (f32, f32), tick: u64) -> bool {
     let Some(pl) = sprite.placement_at(tick) else {
         return false;

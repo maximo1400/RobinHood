@@ -1,44 +1,12 @@
-//! Campaign: the mission table (`profile.cpf` section 5, compiled from `Missions.csv`) and the rules
-//! that decide which missions the campaign map offers (`RHCampaign.cpp`). See `notes/game-flow.md`.
-//!
-//! Record layout from the serializer `FUN_00566570` (offsets are the in-memory 0xf4-byte object):
-//! `u32 id` (two ASCII letters, e.g. `HA`), `str location` (+4), `str file` (+0x14, `.rhm` stem or
-//! `Impossible_mission`), `str name` (+0x24), `u32 type` (+0x34), `u32 location id` (+0x3c),
-//! `u8` (+0x38), `u16 lifetime` (+0x4c), `u8 obligatory` (+0x5f), `u16` (+0x52), `u32 min, max`
-//! (+0x40/+0x44), `u32 n + n × u32 required ids` (+0x98), `u32 n + n × u32 excluded ids` (+0xa8),
-//! `u16` ×3 (+0x48/+0x4a band size window, +0x4e appearance chance %), `u16 priority` (+0x50),
-//! `u32 n + n × u32 PC index` (+0x78, required PCs), `u8` (+0x54, 1 = level gated), `u8 × 9` (+0x55,
-//! allowed strategic levels), `u8 × 3` (+0x60), `u16 × 7` (+0x64; +0x68..+0x70 = [`Strategy`]),
-//! `str × 3` music (ambient, alarm, fight; +0xc4/+0xd4/+0xe4). Strings are `u16 length + bytes`.
-//!
-//! Selection (`FUN_00451b70`, two passes): candidates (`FUN_0054c800`, round 15) are the missions
-//! whose money window (+0x40/+0x44, campaign value 1), band size window (+0x48/+0x4a) and level gate
-//! (+0x54/+0x55) pass, whose required missions have an outcome and whose excluded missions have none
-//! (`FUN_0054c6f0`, entry +8 = 1 won / 2 lost); then
-//! - lifetime (`FUN_004526f0`): each candidate counts the campaign turns it has been on offer; a story
-//!   mission (type 0) on its last turn (`age == lifetime − 1`) is the only choice, one whose age reaches
-//!   its lifetime drops out (a strategic one is lost, `FUN_00456540(0)`);
-//! - obligatory (`FUN_00452e70`, comparator `0x54c760`): an obligatory candidate is the only choice;
-//! - appearance chance of the strategic missions (`FUN_00452810`, predicate `FUN_00452040`);
-//! - the strategic split (`FUN_00455f00`): the first strategic candidate (attack 1 / defence 5)
-//!   becomes the active one (`campaign+0x180`), the other strategic ones leave; tactical missions
-//!   (type 6) leave the map offer for the ambush list (`+0x164`) while a strategic mission is active
-//!   and are dropped otherwise;
-//! - recently played (`FUN_00452c90`), appearance chance of the others (`FUN_00452a50`, predicate
-//!   `FUN_00452090`: a candidate newly on offer is dropped when `rand() % 101 > chance`);
-//! - one per location (`FUN_00452d20`, comparator `FUN_0054c780`): sorted by location then priority,
-//!   only the lowest priority number of each location stays.
-//! The second pass filters the ambush list the same way (lifetime, obligatory, recent, chance,
-//! location). See [`Campaign::refresh`] and the coat-of-arms rules in `notes/campaign.md`.
-//!
-//! Campaign turn (round 8, `notes/campaign.md`): after a mission `FUN_004539f0` picks what to load:
-//! the mission chosen on the campaign map (`+0x17c`), else — when the offer holds a single mission
-//! whose byte +0x38 is 0 (H01, S01) — that mission directly, else the HQ (`Sherwood.rhm`, the table's
-//! first record, location 8). In the HQ the player opens the campaign map (`RHMenuCampaignMap.cpp`),
-//! picks an offered location (`FUN_004560d0`: the pick leaves the offer, every other offered mission
-//! ages by one turn) and then deploys the team (`sherwood.scb` deployment zone, natives #163–#170).
-//! The band (`+0x118`), the next mission team (`+0x1b4`), lost members (`+0x128`) and the strategic
-//! level (`+0x100`, Richard's banners on the map) live here; [`HqLink`] carries them to the script host.
+//! Campaign: the mission table (`profile.cpf` section 5) and the rules that decide which missions the campaign map
+//! offers (`RHCampaign.cpp`); turn and selection rules in `notes/game-flow.md` and `notes/campaign.md`.
+//! Record (serializer `FUN_00566570`, offsets in the 0xf4-byte object; strings are `u16 length + bytes`): `u32
+//! id`, `str location` (+4), `str file` (+0x14), `str name` (+0x24), `u32 type` (+0x34), `u32 location id`
+//! (+0x3c), `u8` (+0x38), `u16 lifetime` (+0x4c), `u8 obligatory` (+0x5f), `u16` (+0x52), `u32 min, max`
+//! (+0x40/+0x44), `u32 n + n × u32 required` (+0x98), `n + ids excluded` (+0xa8), `u16` ×3 (+0x48/+0x4a band
+//! window, +0x4e chance %), `u16 priority` (+0x50), `n + u32 PC index` (+0x78), `u8` (+0x54, level gated), `u8 ×
+//! 9` (+0x55), `u8 × 3` (+0x60), `u16 × 7` (+0x64; +0x68..+0x70 = [`Strategy`]), `str × 3` music
+//! (+0xc4/+0xd4/+0xe4).
 
 use crate::formats::reader::{Reader, latin1};
 use anyhow::{Context, Result, bail};
@@ -88,11 +56,9 @@ pub struct CampaignMission {
     /// Campaign turns the mission stays on offer (+0x4c).
     pub lifetime: u16,
     pub obligatory: bool,
-    /// Production effort weight (+0x52): multiplied by sector rate & workers in `RHSectorProduction`
-    /// (`0x581020`, `0x5810c0`, `0x581180`: 0 HQ/defence, 200 tactical, 300–800 ambush, 600–800 story/attack) **[bin]**.
+    /// Production effort (+0x52): 0 HQ/defence, 200 tactical, 300–800 ambush, 600–800 story/attack [bin].
     pub effort: u16,
-    /// Money window (+0x40, +0x44): the mission is a candidate only while campaign value 1 (the
-    /// purse, `Money: £%i`) is in `min..=max`; `max` 200000 = no upper bound (`FUN_0054c800`) **[c]**.
+    /// Money window (+0x40, +0x44) on campaign value 1; max 200000 = none (`0x54c800`) [c].
     pub window: (u32, u32),
     pub requires: Vec<String>,
     pub excludes: Vec<String>,
@@ -102,39 +68,33 @@ pub struct CampaignMission {
     pub priority: u16,
     /// Required player characters (indices into the PC table; +0x78, confirmed).
     pub pcs: Vec<u32>,
-    /// Required skill ids (+0x88, #170): one per SCOT start flag set in the mission level
-    /// (`FUN_0056b8d0`, [`scot_skills`]) **[c]**.
+    /// Skills (+0x88, #170): one per SCOT start flag in the level (`0x56b8d0`, [`scot_skills`]) [c].
     pub required_skills: Vec<u32>,
     /// Number of SCOT deployment starts in the mission level (+0x72; default 5 on invalid data).
     pub deployment_count: u16,
     /// Ambient, alarm and fight music (`DATA/Musics/<name>.wav`).
     pub music: [String; 3],
-    /// Byte +0x38: 0 = loaded directly when it is the only mission on offer (H01, S01, the HQ, the
-    /// outro), 1 = reached through the HQ and the campaign map (`FUN_004539f0`).
+    /// +0x38: false = loaded directly when it is the only offer, true = through the HQ and map (`0x4539f0`).
     pub via_hq: bool,
-    /// Bytes +0x60..+0x62: strategic level (`campaign+0x100`) set on victory / defeat / expiry,
-    /// 0xff = unchanged (`FUN_00456e40`; +0x62 on expiry in `FUN_004560d0`, the others **[inf]**).
+    /// +0x60..+0x62: strategic level set on victory / defeat / expiry, 0xff = unchanged (`0x456e40`, `0x4560d0`;
+    /// [inf] but expiry).
     pub level_change: [u8; 3],
-    /// u16 +0x64/+0x66: merry men recruited after a victory, `lo + (hi − lo) × survivors share`
-    /// (`FUN_004e3260`) **[c]**.
+    /// +0x64/+0x66: recruits after a victory, `lo + (hi − lo) × survivors share` (`0x4e3260`) [c].
     pub recruits: (u16, u16),
     /// Band size window +0x48/+0x4a (`FUN_0054c800`: `min <= band <= max`; 0..10000 in the table).
     pub band_window: (u16, u16),
-    /// Strategic level gate: byte +0x54 = 1 and the nine flags +0x55.. indexed by the strategic level
-    /// (`campaign+0x100`, `FUN_0054c800`). `None` = no gate.
+    /// +0x54 = 1: the nine flags at +0x55 indexed by the strategic level (`0x54c800`).
     pub level_gate: Option<[u8; 9]>,
     /// Coat-of-arms ("blazon") fields of the strategic missions (+0x68..+0x70).
     pub strategy: Strategy,
 }
 
-/// Coat-of-arms fields of a strategic (attack / defence) mission, all `u16` (`RHgame.cpp`
-/// `FUN_00514730`, `FUN_00525040`, `FUN_00455a70`) **[c]**.
+/// Coat-of-arms fields of an attack / defence mission (`0x514730`, `0x525040`, `0x455a70`) [c].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Strategy {
     /// +0x68: coats of arms (campaign value 3) that win the mission.
     pub goal: u16,
-    /// +0x6a: the last coats that only the mission itself can win: men, money and ambushes fill the
-    /// boxes up to `goal − reserve` (`FUN_00456190`, `FUN_00456230`, `FUN_004561d0`).
+    /// +0x6a: coats only the mission itself can win (`0x456190`, `0x456230`, `0x4561d0`).
     pub reserve: u16,
     /// +0x6c: price of the first coat of arms bought (offer entry +6) **[inf: start value]**.
     pub price: u16,
@@ -230,8 +190,7 @@ fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
     })
 }
 
-/// Parse the mission table out of `profile.cpf`. It is found by its first record, the headquarters
-/// (`HQ`), whose count precedes it; the table must end exactly where the civilian table starts.
+/// Parse the mission table of `profile.cpf`, found by its first record (`HQ`) and ending at the civilian table.
 pub fn parse_missions(d: &[u8]) -> Result<Vec<CampaignMission>> {
     let mut from = 0;
     while let Some(off) = d[from..].windows(4).position(|w| w == b"HQ\0\0").map(|p| p + from) {
@@ -254,12 +213,10 @@ pub fn parse_missions(d: &[u8]) -> Result<Vec<CampaignMission>> {
     bail!("mission table not found in profile.cpf")
 }
 
-/// Skill ids of the ten SCOT start flags, in file order (`FUN_0056b8d0`): each set flag of each
-/// deployment start pushes its id into the mission's required skills (+0x88) **[c]**.
+/// Skill ids of the ten SCOT start flags, in file order (`0x56b8d0`) [c].
 pub const SCOT_FLAG_SKILLS: [u32; 10] = [0x15, 0x16, 0x1c, 1, 0x19, 0x1b, 2, 9, 0xd, 0x17];
 
-/// Required skills of a mission level (`.rhm`): the union of its SCOT start flags
-/// ([`SCOT_FLAG_SKILLS`]), in first-seen order.
+/// Union of a level's SCOT start flags, in first-seen order.
 pub fn scot_skills(rhm: &[u8]) -> Result<Vec<u32>> {
     use crate::formats::chunk;
     let (_, chunks) = chunk::read_container(rhm, b"DUTY")?;
@@ -305,8 +262,7 @@ impl Rand {
     }
 }
 
-/// Player characters of `profile.cpf` section 3, by index (the mission table's required PCs and
-/// #241's profile index point into it). 0–6 are the heroes, 7–9 the merry men (profile byte +0x35 = 0).
+/// PC profiles of `profile.cpf` section 3 by index: 0–6 heroes, 7–9 merry men.
 pub const PC_PROFILES: [&str; 10] =
     ["RobinHood", "RobinTown", "LittleJohn", "Friar Tuck", "Stuteley", "WillScarlet", "LadyMarian", "MerryManA", "MerryManB", "MerryManC"];
 
@@ -317,21 +273,15 @@ pub const FIRST_MERRY_MAN: u32 = 7;
 pub const HQ_FILE: &str = "Sherwood";
 pub const HQ_LOCATION: u32 = 8;
 
-/// The epilogue level (table record `EY`, never offered: window (1, 0)). WinMain (`0x40b436`..
-/// `0x40b726`): a won mission whose +0x60 is 9 (H12) with the strategic level at 9 plays
-/// `Outro.vid` (when cinematics are on) and sets the level to 10; level 10 loads `Sherwood` +
-/// `SherwoodOutro` with the heroes as the team (`FUN_00455810`) and sets 11; a level above 9 after a
-/// mission ends the campaign (back to the main menu).
+/// The epilogue level (record `EY`, never offered). WinMain `0x40b436..0x40b726`: H12 won at level 9 plays
+/// `Outro.vid` and sets 10; 10 loads `SherwoodOutro` with the heroes and sets 11; above 9 the campaign ends.
 pub const OUTRO_FILE: &str = "SherwoodOutro";
 /// Missions remembered by the "recently played" filter (`campaign+0x188`, max 3).
 pub const HISTORY_LEN: usize = 3;
-/// Relics the band must hold for the epilogue (WinMain `0x40b5c3..0x40b5d9`: at level 10 the
-/// `SherwoodOutro` level loads only when `campaign+0x84` holds 7 or more entries; otherwise the
-/// campaign ends after `Outro.vid`) **[bin]**.
+/// Relics needed for the epilogue (`0x40b5c3`, `campaign+0x84`) [bin].
 pub const RELICS_FOR_EPILOGUE: usize = 7;
 
-/// Mission holding each relic `0..=6` (one `ZORG` record of kind `12..=18` each; `SherwoodOutro`
-/// shows all seven) **[data]**. Used where no level runs: auto-play and the v<6 save migration [eng].
+/// Mission holding each relic `0..=6` [data]; for auto-play and the v<6 save migration [eng].
 pub const RELIC_MISSIONS: [&str; 7] = ["S05_Yrk_EC", "S04_Der_EC", "H10_Yor_VL", "H09_Not_VL", "H03_Der_MK", "H04_Lei_VL", "H07_Not_MK"];
 
 /// Strategic level set after the final victory (`Outro.vid` due, the epilogue next).
@@ -339,8 +289,7 @@ pub const LEVEL_OUTRO: u8 = 10;
 /// Strategic level of a finished campaign (set when the epilogue loads; also EY's +0x60).
 pub const LEVEL_OVER: u8 = 11;
 
-/// #174's no-mission fallback (0x579300); also the engine team's conservative default capacity.
-/// A chosen mission returns its SCOT deployment-start count from mission +0x72.
+/// #174's fallback without a mission (`0x579300`); a chosen mission gives its SCOT start count.
 pub const MAX_TEAM: usize = 5;
 
 /// Location ids (+0x3c) = button slots of the campaign map (`RHMenuCampaignMap`, 10 slots; 0 unused).
@@ -358,8 +307,7 @@ pub fn pc_index(name: &str) -> Option<u32> {
     PC_PROFILES.iter().position(|p| p.eq_ignore_ascii_case(n)).map(|i| i as u32)
 }
 
-/// Display name of PC profile `i` (the HUD portrait names; [`crate::ui::stats`] has the
-/// `Level.res` ones for screens with a `TextSystem`).
+/// HUD portrait name of PC profile `i`.
 pub fn pc_display_name(i: u32) -> &'static str {
     match i {
         0 | 1 => "Robin Hood",
@@ -372,14 +320,8 @@ pub fn pc_display_name(i: u32) -> &'static str {
     }
 }
 
-/// Action / skill ids as `profile.cpf` names them: the parser's name table (`FUN_0056c700`:
-/// `none` 0, `bow` 1, `hit` 2, `hit hard` / `hit harder` 3, `purse` 4, `stone` / `slingshot` 5,
-/// `shield` 6, `big shield` / `bigger shield` 7, `strangle` 8, `lever` 9, `help to climb` 10,
-/// `apple` 11, `ale` 12, `eat` 13, `guzzle` 14, `listen` 15, `heal` 16, `net` 17, `beggar` 18,
-/// `wasp` 19, `whistle` 20, `climb` 21, `jump` / `megajump` 22, `search` 23, `resuscitate` 24,
-/// `little john carry` 25, `farmer carry` 26, `tie` 27, `lockpick` 28, `kill on ground` /
-/// `execute` 29, `test` 30) **[bin]**. Player-facing wording **[eng]**, following the HUD action
-/// tooltips `Level.res TEXT 0xf443b` [304]–[319] where one exists.
+/// Action / skill id names of the parser's table (`0x56c700`) [bin]; wording [eng], after `Level.res TEXT 0xf443b`
+/// [304]–[319].
 pub fn skill_name(id: u32) -> &'static str {
     match id {
         1 => "Use bow",
@@ -411,10 +353,7 @@ pub fn skill_name(id: u32) -> &'static str {
     }
 }
 
-/// Frame of the camp's requirement icons (`DEFAULT.RES PICC 0xf3`, 11 frames `40×50`) for a
-/// mission skill: `FUN_005dcb10` (1 bow → 1, 2/3 punch → 7, 9 lever → 5, 13/14 eat → 9,
-/// 21 climb → 3, 22 jump → 4, 23 search → 10, 25/26 carry → 2, 27 tie → 8, 28 lockpick → 6,
-/// else 0 "?") **[bin]**.
+/// Camp requirement icon frame (`DEFAULT.RES PICC 0xf3`) of a skill (`0x5dcb10`) [bin].
 pub fn skill_icon_frame(id: u32) -> usize {
     match id {
         1 => 1,
@@ -431,9 +370,7 @@ pub fn skill_icon_frame(id: u32) -> usize {
     }
 }
 
-/// Frame of the camp's required-character portraits (`DEFAULT.RES PICC 0xf2`, 7 frames):
-/// `FUN_005dcbb0` matches the profile name (Robin des bois / des villes → 1, Petit Jean → 4,
-/// Frère Tuck → 5, Stutely → 2, Will Écarlate → 3, Lady Marianne → 6, else 0 "?") **[bin]**.
+/// Camp required-character portrait frame (`PICC 0xf2`) by profile (`0x5dcbb0`) [bin].
 pub fn required_portrait_frame(profile: u32) -> usize {
     match profile {
         0 | 1 => 1,
@@ -459,9 +396,8 @@ pub enum MemberState {
     Wounded,
 }
 
-/// A member of Robin's band (`campaign+0x118`; the in-game object holds the profile at +0x40, health
-/// at +0x14 (≤ 100), two experiences `[combat, archery]` with sub-level progress `[0..100)` and
-/// level `[0..=100]` (`0x51d4e0`, #241/#242), and carried slot ammunition (`+0x600`, `0x49f520`) **[bin]**).
+/// A band member (`campaign+0x118`): profile +0x40, health +0x14 (≤ 100), experience `[combat, archery]` with
+/// progress and level (`0x51d4e0`, #241/#242), slot ammunition (+0x600) [bin].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
     /// PC profile index ([`PC_PROFILES`]).
@@ -498,9 +434,8 @@ impl Member {
     pub fn is_hero(&self) -> bool {
         self.profile < FIRST_MERRY_MAN
     }
-    /// Add `points` to skill `skill` (`0` = combat, `1` = archery), mirroring `FUN_0051d4e0` **[bin]**:
-    /// every 100 progress points raise `exp[skill]` by 1 up to 100, carrying the remainder forward.
-    /// Returns the number of experience levels gained.
+    /// `0x51d4e0` [bin]: every 100 points raise `exp[skill]` (0 combat, 1 archery) by 1 up to 100. Returns levels
+    /// gained.
     pub fn add_experience(&mut self, skill: usize, points: u32) -> i32 {
         if skill >= 2 || points == 0 {
             return 0;
@@ -516,8 +451,7 @@ impl Member {
         self.exp_progress[skill] = (prog % 100) as u8;
         self.exp[skill] - before
     }
-    /// Heal by `amount` HP up to 100 (`FUN_00484360`) **[bin]**, restoring [`MemberState::Ready`]
-    /// once full health is reached. Returns the actual HP gained.
+    /// Heal up to 100 (`0x484360`) [bin]; full health makes him [`MemberState::Ready`]. Returns the gain.
     pub fn heal(&mut self, amount: i32) -> u8 {
         if amount <= 0 {
             return 0;
@@ -532,8 +466,7 @@ impl Member {
     }
 }
 
-/// Per-slot maximum ammunition capacity by difficulty (`FUN_0049d5e0` `GetMaxItemAmmo`) **[bin]**:
-/// Easy (`0`) scales 12 → 15 and 6 → 8; Hard (`2`) scales 12 → 9 and 6 → 4; Normal (`1`) keeps base.
+/// `GetMaxItemAmmo` (`0x49d5e0`) [bin]: Easy 12 → 15 and 6 → 8, Hard 12 → 9 and 6 → 4.
 pub fn max_slot_ammo(base: u16, difficulty: u8) -> u16 {
     match difficulty {
         0 => match base {
@@ -550,11 +483,10 @@ pub fn max_slot_ammo(base: u16, difficulty: u8) -> u16 {
     }
 }
 
-/// Number of Sherwood production sectors (`campaign+0x78` vector of 13 `RHSectorProduction`, `0x45689a`) **[bin]**.
+/// Sherwood production sectors (`campaign+0x78`, `0x45689a`) [bin].
 pub const PRODUCTION_SECTOR_COUNT: usize = 13;
 
-/// The 13 Sherwood HQ production sector kinds (`RHSectorProduction.cpp`: `0x580350`, `0x5806c0`,
-/// `0x580d20`, `0x5a1370`, `0x5a1f80`, `sherwood.scb` `InitializeProductionZones`) **[bin + data]**.
+/// The 13 production sector kinds (`0x580350`, `0x5806c0`, `0x580d20`, `sherwood.scb`) [bin + data].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProductionKind {
     /// Sector 0: Arrows (item 1, leader Robin Hood, 10 points → cap 50, rate 5).
@@ -631,9 +563,7 @@ impl ProductionKind {
         Self::ALL.into_iter().find(|k| k.item_id() == Some(item_id))
     }
 
-    /// Hero profile index providing the leadership bonus in this sector (`FUN_005806c0`) **[bin]**:
-    /// Robin Hood (`0`, matches `1` via `same_pc`), Little John (`2`), Friar Tuck (`3`),
-    /// Stuteley (`4`), Will Scarlet (`5`), Maid Marian (`6`).
+    /// Hero whose presence gives the sector's leader bonus (`0x5806c0`) [bin].
     pub const fn leader_profile(self) -> Option<u32> {
         match self {
             ProductionKind::Arrows | ProductionKind::Purses | ProductionKind::Archery => Some(0),
@@ -656,8 +586,7 @@ impl ProductionKind {
         }
     }
 
-    /// Default spawn-point count from `sherwood.scb` `InitializeProductionZones` (`#200`) **[data]**.
-    /// Each spawn point holds up to 5 items (`0x580bf0`, `0x580cf4`).
+    /// Spawn points from `sherwood.scb` #200 [data]; each holds up to 5 items (`0x580bf0`).
     pub const fn default_spawn_points(self) -> u16 {
         match self {
             ProductionKind::Arrows => 10,
@@ -682,7 +611,7 @@ impl ProductionKind {
 
 }
 
-/// One Sherwood production sector (`RHSectorProduction`, 0x34 bytes, `0x580050` / `0x580970`) **[bin]**.
+/// `RHSectorProduction` (`0x580050` / `0x580970`) [bin].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductionSector {
     pub kind: ProductionKind,
@@ -694,8 +623,7 @@ pub struct ProductionSector {
     pub workers: Vec<usize>,
     /// Current reserve stock for item sectors `0..=8` (`+0x2c`).
     pub stock: u16,
-    /// Output on the last completed mission turn (`+0x2e`: items produced for `0..=8`, XP points for
-    /// `9..=10`, HP healed for `11`).
+    /// Output of the last turn (`+0x2e`): items, XP (sectors 9, 10) or HP (11).
     pub last_produced: u16,
     /// Reserve reached `capacity()` on the last production tick (`+0x30`, `0x580cfd`).
     pub reserve_full: bool,
@@ -763,8 +691,7 @@ pub struct ProductionReport {
     pub spared_pct: u32,
     /// Running campaign total mission duration in seconds (`TEXT[83]`, formatted `HH:MM`).
     pub total_duration_secs: u32,
-    /// Jobs given out automatically on the last departure, by workplace: member profiles
-    /// ([`Campaign::auto_assigned`]) **[eng]**.
+    /// Jobs given out on the last departure, by workplace [eng].
     pub auto_jobs: Vec<(ProductionKind, Vec<u32>)>,
 }
 
@@ -796,9 +723,7 @@ pub struct MapMark {
     pub last_turn: bool,
 }
 
-/// Campaign state the script host needs (HQ / team natives, `notes/campaign.md`). Filled by
-/// [`Campaign::hq_link`] when a mission loads; the requests the scripts make are read back by
-/// [`Campaign::absorb`].
+/// Campaign state for the script host: built by [`Campaign::hq_link`], read back by [`Campaign::absorb`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HqLink {
     /// The loaded mission is the HQ (location 8): #174 is allowed (0x579300).
@@ -809,8 +734,7 @@ pub struct HqLink {
     pub previous: i32,
     /// #174: chosen mission's SCOT start count (written to `campaign+0x72`) or 5 with none chosen.
     pub hq_method: i32,
-    /// Next mission team (`campaign+0x1b4`) as band member indices; #163/#164/#165/#166 track
-    /// individual members in the HQ (`0x579210` / `0x579280` → `0x455400` / `0x4555f0`) [bin].
+    /// Next mission team (`campaign+0x1b4`) as band indices (#163–#166, `0x579210`, `0x455400`) [bin].
     pub team: Vec<usize>,
     /// Profile index of each band member (`0..band.len()`), for #170 and HQ PC↔member pairing.
     pub band_profiles: Vec<u32>,
@@ -826,18 +750,16 @@ pub struct HqLink {
     pub recruits: Vec<(i32, i32, i32)>,
     /// #242 requests `(profile, combat, archery)`.
     pub experiences: Vec<(u32, i32, i32)>,
-    /// HQ: reserve stock of item sectors `0..=8` (`+0x2c`) to lay out as piles on the `#200`
-    /// points (`0x580b70`, `world::BonusSystem::spawn_reserve`).
+    /// HQ: reserve stock of sectors `0..=8` (`+0x2c`) for the piles (`0x580b70`).
     pub reserve: Vec<u16>,
-    /// HQ: per item sector, the piles still on the ground once they were laid out (`0x580430`
-    /// recount); [`Campaign::absorb`] makes it the new stock.
+    /// HQ: piles left on the ground (`0x580430`); [`Campaign::absorb`] makes it the stock.
     pub reserve_left: Option<Vec<u16>>,
     /// HQ: the collected relics (`campaign+0x84`) to lay out on sector 12's points (`0x580e80`).
     pub relics: Vec<u16>,
 }
 
 impl HqLink {
-    /// #170's required-PC and required-skill checks; the game treats Robin's forest/town profiles as aliases.
+    /// #170's checks; Robin's forest and town profiles are the same.
     pub fn team_valid(&self) -> bool {
         let profile = |b: usize| self.band_profiles.get(b).copied();
         self.required
@@ -852,8 +774,7 @@ impl HqLink {
     }
 }
 
-/// `FUN_004574b0`: a PC supplies skill `s` when its action slots (+0x48) or skills (+0x5c) hold it;
-/// slot 3 also counts for 2, 14 for 13, and skill 26 for 25 **[c]**.
+/// `0x4574b0` [c]: action slots (+0x48) or skills (+0x5c); 3 also counts for 2, 14 for 13, 26 for 25.
 pub fn has_skill(skills: &[u32], s: u32) -> bool {
     skills.iter().any(|&k| k == s || (s == 2 && k == 3) || (s == 13 && k == 14) || (s == 25 && k == 26))
 }
@@ -867,10 +788,8 @@ pub fn id_value(id: &str) -> i32 {
     i32::from_le_bytes(b)
 }
 
-/// Fill the SCOT start points: a non-zero `last` fixes that hero (taken from the team when it is
-/// there, `FUN_00453e60`), the free points take the remaining team members in order; points without
-/// a member stay empty (Game.exe warns "Beam-me with required PC could not be filled"). The per-point
-/// skill flags (`FUN_00454c00`) are not checked **[inf]**.
+/// Fill the SCOT starts: a non-zero `last` fixes that hero (`0x453e60`), free points take the rest in order. Point
+/// skill flags (`0x454c00`) are not checked [inf].
 pub fn assign_team(lasts: &[u8], team: &[String]) -> Vec<Option<String>> {
     let mut left: Vec<&String> = team.iter().collect();
     let mut out: Vec<Option<String>> = lasts
@@ -926,26 +845,19 @@ pub struct Campaign {
     pub team: Vec<usize>,
     /// Action slots and skill ids from PC records in `profile.cpf`, keyed by PC profile index.
     pc_skills: HashMap<u32, Vec<u32>>,
-    /// PC profile action slots (`+0x48`) and base slot ammo (`+0x54`) from `profile.cpf`, keyed by
-    /// PC profile index (used for bow eligibility in Archery training and restocking from reserve).
+    /// Action slots (+0x48) and base ammo (+0x54) by PC profile.
     pc_slots: HashMap<u32, ([u32; 3], [u16; 3])>,
-    /// Starting `[combat, archery]` experience levels of a new band member, keyed by PC profile
-    /// index: section 3 `[+0x38, +0x36]` (`0x55bc90` → `0x51d480`) **[bin]**.
+    /// Starting experience by PC profile: section 3 `[+0x38, +0x36]` (`0x55bc90`) [bin].
     pc_base_exp: HashMap<u32, [i32; 2]>,
     /// The 13 Sherwood HQ production sectors (`campaign+0x78`, `RHSectorProduction`) **[bin]**.
     pub production: [ProductionSector; PRODUCTION_SECTOR_COUNT],
-    /// Option "Auto-assign camp jobs" (team screen checkbox, saved; default on) **[eng]**: on leaving
-    /// Sherwood for a mission, band members left behind and not standing in a workplace get a job
-    /// ([`Campaign::auto_assign_camp_jobs`]).
+    /// Saved option, default on: give jobs to who stays behind ([`Campaign::auto_assign_camp_jobs`]) [eng].
     pub auto_jobs: bool,
-    /// Jobs handed out automatically on the last departure from Sherwood, `(band index, sector)`,
-    /// for the production report **[eng]**.
+    /// `(band index, sector)` given on the last departure, for the report [eng].
     pub auto_assigned: Vec<(usize, ProductionKind)>,
-    /// True after entering Sherwood from a won mission when production ran and its report has not
-    /// been shown yet. Screen state, not saved.
+    /// The production report has not been shown yet. Not saved.
     pub production_report_ready: bool,
-    /// The player chose "Select team" for the chosen mission (game flag +0x57, #173; 0x5358d0 sets 1,
-    /// 0x535910 sets 0).
+    /// "Select team" for the chosen mission (game flag +0x57, #173).
     pub prepare: bool,
     /// The last #241 brought back a lost member (`+0x1c0`, #261).
     pub flag_1c0: bool,
@@ -953,45 +865,34 @@ pub struct Campaign {
     pub values: BTreeMap<i32, i32>,
     /// Money taken by `ConfiscateMoney` (#229 → `FUN_00450b60(1, n)`).
     pub money: i32,
-    /// Last missions played, oldest first, at most [`HISTORY_LEN`] (`+0x188`): kept off the offer
-    /// while other candidates remain (`FUN_00452c90`).
+    /// Last missions played, oldest first (`+0x188`), kept off the offer (`0x452c90`).
     pub history: Vec<String>,
-    /// The current mission was won (side missions repeat, so `done` alone cannot say): "Continue"
-    /// moves on instead of replaying it **[eng]**.
+    /// The current mission was won: side missions repeat, so `done` cannot say [eng].
     pub current_over: bool,
-    /// Strategic missions lost (offer entry +8 = 2: defeat or expiry, `FUN_00456540(0)`). Like a
-    /// victory it satisfies `requires` (`FUN_0054c6f0`).
+    /// Strategic missions lost (`0x456540(0)`); like a victory it satisfies `requires`.
     pub defeated: HashSet<String>,
     /// Coats of arms (campaign value 3, `+0xa0`) towards the active strategic mission.
     pub blazons: i32,
-    /// Four-leaved clovers the band holds (campaign value 0, `+0x94`; `FUN_00450b60(0, n)` on pickup,
-    /// −1 per lethal blow saved by `0x49fa20`, at most 10) [bin].
+    /// Clovers held (campaign value 0, at most 10; `0x49fa20` uses one per lethal blow) [bin].
     pub clovers: i32,
-    /// Royal treasures collected (`campaign+0x84`, `std::vector` of object subtypes `0x1a..=0x20`,
-    /// here relic indices `0..=6`), in collection order and without a duplicate check: a relic
-    /// pickup pushes `+0xb0` (`0x497ade` → `FUN_00456af0`) **[bin]**. Sherwood lays them out on
-    /// sector 12's points (`0x580e80`) and the epilogue needs at least [`RELICS_FOR_EPILOGUE`]
-    /// (WinMain `0x40b5d6`).
+    /// Relic indices `0..=6` in collection order, unchecked for duplicates (`campaign+0x84`, `0x456af0`) [bin];
+    /// laid out on sector 12 (`0x580e80`).
     pub relics: Vec<u16>,
     /// The active strategic mission (`+0x180`, `FUN_00455f00`).
     pub strategic: Option<String>,
-    /// Ambush list (`+0x164`): tactical missions offered through the strategic mission's
-    /// "Set an ambush" (indices into `missions`).
+    /// Tactical missions offered through "Set an ambush" (`+0x164`), indices into `missions`.
     pub tactical: Vec<usize>,
     /// Price of the next coat of arms per strategic mission (offer entry +6; starts at +0x6c).
     pub price: HashMap<String, u16>,
     /// Last defence settled (`+0x1ac` id, `+0x1a8` won): the map shows [260] / [259] once.
     pub defence_result: Option<(String, bool)>,
-    /// The team screen converts merry men into coats of arms ("send men", flag 0x57 with the
-    /// strategic dialog's button 0x145) instead of preparing a mission.
+    /// The team screen is turning merry men into coats of arms.
     pub sending_men: bool,
-    /// Enemy soldiers alive / dead at the end of the current mission (`FUN_004e3260`
-    /// `0x4e32bf..0x4e3330`, campaign values 4 and 5): their share sets the recruits of a victory.
+    /// Enemy soldiers alive / dead at mission end (campaign values 4, 5): they set the recruits.
     pub survivors: (u32, u32),
     /// Difficulty (settings +0x1c): 0 easy, 1 normal, 2 hard — bends the survivors share.
     pub difficulty: u8,
-    /// The map shows the ambush list instead of the offer ("Play a mission which will earn you
-    /// blazons", `FUN_00528560` result 1). Screen state, not saved.
+    /// The map shows the ambush list (`0x528560` result 1). Not saved.
     pub ambush_view: bool,
     /// Last map action result (coats won, men lost). Screen state, not saved **[eng]**.
     pub map_message: Option<String>,
@@ -1143,8 +1044,7 @@ impl Campaign {
         self.missions.iter().find(|m| m.file.eq_ignore_ascii_case(stem))
     }
 
-    /// Offer entry state (+8): won or lost counts as resolved for `requires`, and keeps a mission
-    /// out of `excludes` (`FUN_0054c6f0`).
+    /// Entry state (+8) won or lost (`0x54c6f0`).
     pub fn resolved(&self, id: &str) -> bool {
         self.done.contains(id) || self.defeated.contains(id)
     }
@@ -1154,9 +1054,8 @@ impl Campaign {
         self.band.iter().filter(|m| !m.is_hero()).count()
     }
 
-    /// Candidate test `FUN_0054c800` **[c]**: money window (+0x40/+0x44, 200000 = open), band size
-    /// window (+0x48/+0x4a), the strategic level gate (+0x54/+0x55..; level 0xff indexes +0x54 itself
-    /// and passes) and the required / excluded mission states. The HQ is never a candidate.
+    /// `0x54c800` [c]: money, band size and level windows, required / excluded states; level 0xff passes. The HQ
+    /// is never a candidate.
     pub fn eligible(&self, m: &CampaignMission) -> bool {
         let money = i64::from(self.money);
         let band = self.band.len();
@@ -1173,8 +1072,7 @@ impl Campaign {
             && !m.excludes.iter().any(|x| self.resolved(x))
     }
 
-    /// `FUN_00456540(won)`: the end of an offer entry's mission. Won: level +0x60, state 1; lost:
-    /// level +0x61, state 2, and the active strategic mission's coats of arms are gone **[c]**.
+    /// `0x456540(won)`: won sets level +0x60, lost +0x61 and drops the strategic coats [c].
     fn settle(&mut self, i: usize, won: bool) {
         let m = &self.missions[i];
         let (id, l) = (m.id.clone(), m.level_change[if won { 0 } else { 1 }]);
@@ -1198,9 +1096,8 @@ impl Campaign {
         }
     }
 
-    /// Lifetime filter `FUN_004526f0` **[c]**: a story mission on its last turn is forced (every other
-    /// age resets); an entry whose age reached its lifetime leaves with its age reset, and an
-    /// unresolved strategic one is lost (`FUN_00456540(0)`).
+    /// `0x4526f0` [c]: a story mission on its last turn is forced; an entry whose age reaches its lifetime leaves,
+    /// and an unresolved strategic one is lost.
     fn filter_lifetime(&mut self, cand: &mut Vec<usize>) {
         if cand.len() < 2 {
             return;
@@ -1240,8 +1137,7 @@ impl Campaign {
         }
     }
 
-    /// `FUN_00452c90` (history +0x188, newest first): each recently played mission leaves the
-    /// candidates with its age reset while at least two remain, so side missions rotate.
+    /// `0x452c90`: recently played missions leave while at least two candidates remain.
     fn filter_recent(&mut self, cand: &mut Vec<usize>) {
         for id in self.history.clone().iter().rev() {
             if cand.len() < 2 {
@@ -1254,8 +1150,7 @@ impl Campaign {
         }
     }
 
-    /// Appearance chance (+0x4e) for the candidates newly on offer that `which` selects
-    /// (`FUN_00452810` strategic, `FUN_00452a50` the others).
+    /// Appearance chance (+0x4e) of new candidates `which` selects (`0x452810`, `0x452a50`).
     fn filter_appearance(&mut self, cand: &mut Vec<usize>, which: impl Fn(&CampaignMission) -> bool) {
         if !self.random_appearance || cand.len() < 2 {
             return;
@@ -1274,8 +1169,7 @@ impl Campaign {
         }
     }
 
-    /// `FUN_00452d20`: one mission per location, the lowest priority number; the others leave with
-    /// their age reset.
+    /// `0x452d20`: one mission per location, the lowest priority number.
     fn filter_location(&mut self, cand: &mut Vec<usize>) {
         if cand.len() < 2 {
             return;
@@ -1297,10 +1191,8 @@ impl Campaign {
         }
     }
 
-    /// Strategic split `FUN_00455f00` **[c]**: the first strategic candidate (attack or defence)
-    /// becomes the active strategic mission (`+0x180`) and the other strategic ones leave; tactical
-    /// missions move to the ambush list (`+0x164`), and with no active strategic mission they and
-    /// attacks leave. A lone strategic candidate is active; otherwise there is none.
+    /// `0x455f00` [c]: the first attack / defence candidate becomes the active one (`+0x180`), the others leave;
+    /// tactical ones go to the ambush list (`+0x164`), and without an active one they and attacks leave.
     fn split_strategic(&mut self, cand: &mut Vec<usize>) {
         let mut tactical = Vec::new();
         let active = if cand.len() >= 2 {
@@ -1327,13 +1219,10 @@ impl Campaign {
         }
     }
 
-    /// Rebuild [`Self::offer`] and [`Self::tactical`] for the current turn (`FUN_00451b70`, two
-    /// passes) **[c]**.
+    /// Rebuild offer and ambush list (`0x451b70`, two passes) [c].
     pub fn refresh(&mut self) {
         let mut cand: Vec<usize> = (0..self.missions.len()).filter(|&i| self.eligible(&self.missions[i])).collect();
-        // `FUN_00451a90` (0x451b26): a strategic mission newly entering the offer resets its state
-        // (+8) to 0 (unresolved), so a defence or attack re-triggered after a strategic level drop
-        // must be won again and can expire as lost (`FUN_004526f0`); its coat price (+6) stays.
+        // `0x451b26`: a strategic mission newly on offer is unresolved again; its coat price stays.
         for &i in &cand {
             if self.missions[i].kind.strategic() && !self.offer.contains(&i) {
                 let id = &self.missions[i].id;
@@ -1357,9 +1246,8 @@ impl Campaign {
         self.filter_location(&mut tac);
         tac.sort_by_key(|&i| (self.missions[i].priority, i));
         self.tactical = tac;
-        // Story first, then missions a pending story mission requires (EI before H09), then by
-        // priority, so `next()` follows the story (auto-play; the map shows them all).
-        // Transitively: H12 needs DD (defence), which needs AC (attack).
+        // Story first, then missions a pending story mission needs (transitively), then priority, so auto-play
+        // follows the story.
         let mut gating: HashSet<&str> = HashSet::new();
         let mut todo: Vec<&str> = self
             .missions
@@ -1400,9 +1288,8 @@ impl Campaign {
             .collect()
     }
 
-    /// Pick mission `idx` on the campaign map (`FUN_004560d0` + the dialog 0x5358d0 / 0x535910):
-    /// it leaves the offer with its age reset; every other offered mission ages by one turn (missions
-    /// with lifetime ≥ 1000 only on their first turn). `prepare` = "Select team" (game flag +0x57).
+    /// Pick on the map (`0x4560d0`, `0x5358d0` / `0x535910`): it leaves the offer and the others age by a turn
+    /// (lifetime ≥ 1000 only on their first).
     pub fn choose(&mut self, idx: usize, prepare: bool) -> bool {
         // A defence has no level: it is settled on the map (coats of arms), never played.
         if !(self.offer.contains(&idx) || self.tactical.contains(&idx)) || !self.missions[idx].playable() {
@@ -1448,9 +1335,8 @@ impl Campaign {
         let dest = if let Some(i) = self.chosen.take().and_then(|id| self.index_of(&id)) {
             Destination::Mission(i)
         } else if self.outro_due() || self.level.is_some_and(|l| l >= LEVEL_OUTRO) {
-            // After the final victory (WinMain 0x40b5a9): level 10 loads the epilogue with the heroes
-            // and sets 11 — only with all the royal treasures (`campaign+0x84` holds >= 7, 0x40b5d6);
-            // otherwise, and past that, the campaign is over **[bin]**.
+            // WinMain `0x40b5a9`: level 10 loads the epilogue and sets 11, only with all relics (`0x40b5d6`); else
+            // the campaign is over [bin].
             match self.missions.iter().position(|m| m.file.eq_ignore_ascii_case(OUTRO_FILE)) {
                 Some(i) if self.outro_due() && self.relics.len() >= RELICS_FOR_EPILOGUE => {
                     self.level = Some(LEVEL_OVER);
@@ -1491,9 +1377,8 @@ impl Campaign {
                     sec.workers.retain(|&w| w != b);
                 }
             }
-            // Leaving the camp: the members left behind get jobs unless the player placed them
-            // (option, on by default) **[eng]**. The worker lists are what production uses on
-            // the way back, as the `0x580520` snapshot is in Game.exe.
+            // Members left behind get jobs unless placed (option); production on the way back uses the worker
+            // lists.
             if self.previous.as_deref() == Some("HQ") {
                 self.auto_assigned =
                     if self.auto_jobs { self.auto_assign_camp_jobs(self.missions[i].effort) } else { Vec::new() };
@@ -1510,8 +1395,7 @@ impl Campaign {
         if dest == Destination::Hq {
             self.prepare = false;
             self.team.clear();
-            // `RHCampaign::ApplyProduction` (`0x50f8c9` -> `0x456a40` -> `0x580d20`) **[bin]**:
-            // apply item production, training, and infirmary healing for the won previous mission.
+            // `ApplyProduction` (`0x50f8c9` → `0x580d20`) [bin] for the won previous mission.
             self.production_report_ready = self
                 .previous
                 .clone()
@@ -1529,8 +1413,7 @@ impl Campaign {
                 team.push(b);
             }
         }
-        // Then one member per mission skill nobody brings yet (#170) **[eng]**: a ready one first,
-        // else a wounded one (a wounded member may go, `FUN_00453cd0` checks no health [bin]).
+        // Then one member per mission skill nobody brings yet (#170), ready before wounded [eng].
         for &s in &m.required_skills {
             let has = |b: usize| self.pc_skills.get(&self.band[b].profile).is_some_and(|k| has_skill(k, s));
             if team.len() < MAX_TEAM
@@ -1563,10 +1446,7 @@ impl Campaign {
         self.chosen.as_deref().and_then(|id| self.by_id(id)).map(|m| m.required_skills.clone()).unwrap_or_default()
     }
 
-    /// Required skills that no member of the selected team supplies. `IsTeamValid`
-    /// (`FUN_00453cd0` → `FUN_004574b0`) looks only at the team's PC action slots and skills,
-    /// never at health, so a wounded member counts **[bin]** (before the playtest fix the engine
-    /// skipped wounded members, and a wounded required Robin blocked his missions for good).
+    /// Skills the team lacks. `0x453cd0` never looks at health, so wounded members count [bin].
     pub fn missing_skills(&self) -> Vec<u32> {
         let Some(mission) = self.chosen.as_deref().and_then(|id| self.by_id(id)) else {
             return Vec::new();
@@ -1604,8 +1484,7 @@ impl Campaign {
         self.band.get(b).is_some_and(|m| self.required().iter().any(|&r| same_pc(r, m.profile)))
     }
 
-    /// Toggle band member `b` in the next mission team. Required PCs cannot leave ([301]); the team
-    /// is capped at [`MAX_TEAM`]. Returns false when refused.
+    /// Toggle member `b` in the team. Required PCs cannot leave ([301]); false when refused.
     pub fn toggle_member(&mut self, b: usize) -> bool {
         if b >= self.band.len() {
             return false;
@@ -1638,8 +1517,7 @@ impl Campaign {
         }
     }
 
-    /// `IsMissionTeamComplete` (#170, `FUN_00453cd0`): all required PCs and mission skills are
-    /// supplied by the team, which cannot be empty.
+    /// #170 (`0x453cd0`): a non-empty team with all required PCs and skills.
     pub fn team_complete(&self) -> bool {
         !self.team.is_empty() && self.missing_required().is_empty() && self.missing_skills().is_empty()
     }
@@ -1673,15 +1551,10 @@ impl Campaign {
         }
     }
 
-    /// Take back what a mission's scripts did: new gang members (#232), recruits (#241),
-    /// experiences (#242), the HQ team (#165/#166), campaign values (#196) and money (#229).
-    /// `heroes` = `(.rhs, down, tied)` of the heroes at the end **[inf: wounded / lost rules]**.
-    ///
-    /// `heroes` are the deployed SCOT heroes only, in `GameFlow::apply_campaign_to_scene` order, so
-    /// they pair with the same members (`member_for_hero`, review R36 M2). Returns the members that
-    /// `AddPCToGang` created, as `(profile, band index)`: a TOTO PC's own member object joins the
-    /// gang (`0x57afe0` → `0x4522e0`), a fresh one for a merry man (profile hero flag `+0x35` = 0,
-    /// `0x4a1010`) even when the band already has that profile **[bin]**.
+    /// Take back a mission's scripted gang changes (#232, #241, #242, #165/#166, #196, #229). `heroes` = `(.rhs,
+    /// down, tied)` of the deployed SCOT heroes in `apply_campaign_to_scene` order [inf: wounded/lost rules].
+    /// Returns `(profile, band index)` of members `AddPCToGang` created: a merry man always gets a fresh one
+    /// (`0x4a1010`) [bin].
     pub fn absorb(
         &mut self,
         link: &HqLink,
@@ -1696,9 +1569,7 @@ impl Campaign {
         if link.in_hq
             && let Some(left) = &link.reserve_left
         {
-            // Leaving Sherwood (`0x512ab5` → `0x456a70` → `0x5804e0`): each item sector's stock is
-            // recounted from its piles left on the ground (`0x580430`) [bin]; what the heroes
-            // picked up now rides in their inventories.
+            // Leaving Sherwood recounts each item stock from the piles left (`0x580430`) [bin].
             for (sec, &n) in self.production.iter_mut().filter(|s| s.kind.is_item()).zip(left) {
                 sec.stock = n;
             }
@@ -1752,9 +1623,7 @@ impl Campaign {
         created
     }
 
-    /// End state of a rescued TOTO PC onto the member `AddPCToGang` created for it in this mission
-    /// (the PC's own member object, `0x4a0f10` / `0x57afe0`) **[bin: same object; inf: the
-    /// wounded rule is the deployed heroes' one]**.
+    /// End state of a rescued TOTO PC onto its new member (`0x4a0f10`) [bin: same object; inf: wounded rule].
     pub fn absorb_joined_pc(&mut self, b: usize, health: u8, ammo: [u16; 3], exp: Option<crate::actions::stats::Experience>) {
         let Some(m) = self.band.get_mut(b) else { return };
         m.ammo = Some(ammo);
@@ -1766,9 +1635,7 @@ impl Campaign {
         }
     }
 
-    /// Rebuild the band from the story missions already won, for progress that predates the band
-    /// (campaign save v1) **[inf]**: the hero each rescue mission's script adds with #232
-    /// (`AddPCToGang`) — SA Stuteley, SB Will Scarlet, SC Little John, SD Friar Tuck, SE Marian.
+    /// Rebuild the band of a v1 save from the won rescue missions' #232 heroes [inf].
     pub fn band_from_history(&mut self) {
         for (id, p) in [("SA", 4), ("SB", 5), ("SC", 2), ("SD", 3), ("SE", 6)] {
             if self.done.contains(id) && !self.band.iter().any(|m| same_pc(m.profile, p)) {
@@ -1778,8 +1645,7 @@ impl Campaign {
         }
     }
 
-    /// A new band member of PC profile `p`, its experience seeded from the profile record
-    /// (`0x55bc90` → `0x51d480`: combat `+0x38`, archery `+0x36`) **[bin]**.
+    /// A new member, experience from the profile record (`0x55bc90`) [bin].
     pub fn new_member(&self, p: u32) -> Member {
         let mut m = Member::new(p);
         if let Some(&e) = self.pc_base_exp.get(&p) {
@@ -1793,11 +1659,8 @@ impl Campaign {
         self.pc_base_exp.get(&p).copied().unwrap_or([0, 0])
     }
 
-    /// `FUN_004524b0(i − 1)`: with lost members and an odd `rand()`, a random lost member returns
-    /// (`FUN_00455bf0`, flag +0x1c0) with his levels unchanged; else a new merry man with profile
-    /// `i − 1` of the non-hero pool (random when out of range) joins, his experience seeded from
-    /// the profile (`0x55bc90` → `0x51d480`). Writes no experience itself **[bin]**. Used by the
-    /// victory recruits and the `MERRYMAN` cheat; returns the band index.
+    /// `0x4524b0(i − 1)` [bin]: with lost members and an odd `rand()` one returns unchanged, else merry man `i −
+    /// 1` (random when out of range) joins. Returns the band index.
     pub fn recruit_member(&mut self, i: i32) -> usize {
         let m = if !self.lost.is_empty() && self.rng.next() & 1 != 0 {
             let k = self.rng.next() as usize % self.lost.len();
@@ -1815,15 +1678,13 @@ impl Campaign {
         self.band.len() - 1
     }
 
-    /// #241 `SetProfileExperiences(i, combat, archery)`: [`Self::recruit_member`], then the
-    /// script's explicit levels on whoever joined.
+    /// #241: [`Self::recruit_member`] with the script's levels.
     pub fn recruit(&mut self, i: i32, combat: i32, archery: i32) {
         let b = self.recruit_member(i);
         self.band[b].exp = [combat, archery];
     }
 
-    /// Record a victory in mission `id` (`FUN_004e3260`): `FUN_00456540(1)`, then the coats of
-    /// arms update of `FUN_00514730` when a strategic mission is active.
+    /// Victory (`0x4e3260`): settle, then the coats of arms update when a strategic mission is active.
     pub fn complete(&mut self, id: &str) {
         let Some(i) = self.index_of(id) else { return };
         if self.current.as_deref() == Some(id) {
@@ -1841,9 +1702,8 @@ impl Campaign {
         self.refresh();
     }
 
-    /// Recruits after winning mission `i` (`FUN_004e3260` `0x4e32bf..0x4e349f`) **[c]**: with `f`
-    /// the share of enemy soldiers spared (`alive / (alive + dead)`, 0 with none counted), easy uses
-    /// `1 − (1 − f) / 2`, hard `max(1 − 2(1 − f), 0)`, then `lo + (hi − lo) × f` truncated.
+    /// Recruits of a victory (`0x4e32bf..0x4e349f`) [c]: `lo + (hi − lo) × f`, `f` = share of soldiers spared,
+    /// bent by difficulty.
     pub fn victory_recruits(&self, i: usize) -> u32 {
         let (alive, dead) = self.survivors;
         let f = if alive + dead == 0 { 0.0 } else { alive as f32 / (alive + dead) as f32 };
@@ -1856,9 +1716,8 @@ impl Campaign {
         (f32::from(lo) + (f32::from(hi) - f32::from(lo)) * f) as u32
     }
 
-    /// Mission-end branch of `FUN_00514730` (after a victory) **[c]**: an ambush that filled the
-    /// coats of arms wins the active strategic mission (coats back to 0), else they are capped at
-    /// `goal − reserve`; a won attack with its coats filled empties them.
+    /// Mission-end branch of `0x514730` [c]: an ambush filling the coats wins the strategic mission, else they are
+    /// capped at `goal − reserve`; a won attack empties them.
     fn strategic_mission_end(&mut self, i: usize) {
         let Some(s) = self.strategic.as_deref().and_then(|id| self.index_of(id)) else { return };
         let goal = i32::from(self.missions[s].strategy.goal);
@@ -1886,8 +1745,7 @@ impl Campaign {
         self.active(None).and_then(|m| self.index_of(&m.id))
     }
 
-    /// The "renown" window: the story mission waiting only for money (campaign value 1 below its
-    /// +0x40), and that amount.
+    /// The story mission waiting only for money, and the amount.
     pub fn money_needed(&self) -> Option<(String, u32)> {
         self.missions
             .iter()
@@ -1920,8 +1778,8 @@ impl Campaign {
         self.active(Some(idx)).is_some() && self.money >= self.coat_price(idx) && self.open_coats(idx) > 0
     }
 
-    /// Button 0x147 "set an ambush" (`FUN_004561d0`) **[c]**: an ambush on offer, and the mission
-    /// still on offer next turn (a defence always), coats to win.
+    /// "Set an ambush" (`0x4561d0`) [c]: an ambush on offer, coats to win, and the mission still offered next
+    /// turn.
     pub fn can_ambush(&self, idx: usize) -> bool {
         self.active(Some(idx)).is_some_and(|m| {
             let age = self.age.get(&m.id).copied().unwrap_or(0);
@@ -1939,8 +1797,7 @@ impl Campaign {
             .collect()
     }
 
-    /// Buy a coat of arms (`FUN_00525040`) **[c]**: pay the price, which then rises by +0x6e, and
-    /// settle the mission (`FUN_00514730`). Returns false when the button is disabled.
+    /// Buy a coat of arms (`0x525040`) [c]; the price rises by +0x6e.
     pub fn buy_coat(&mut self, idx: usize) -> bool {
         if !self.can_buy(idx) {
             return false;
@@ -1955,8 +1812,7 @@ impl Campaign {
         true
     }
 
-    /// Start converting merry men for mission `idx`: the team screen picks them (all merry men
-    /// needed are preselected **[eng]**).
+    /// Open the team screen to convert merry men, needed ones preselected [eng].
     pub fn begin_send_men(&mut self, idx: usize) -> bool {
         if !self.can_send_men(idx) {
             return false;
@@ -1969,9 +1825,8 @@ impl Campaign {
         true
     }
 
-    /// Convert the selected merry men into coats of arms (`FUN_005145b0` + `FUN_00455a70`) **[c]**:
-    /// `min(team / men_per_coat, open coats) × men_per_coat` members go; each is captured (to the
-    /// lost list) when `rand() % 200 < health`, else killed. Heroes never go **[eng]**.
+    /// `0x5145b0` + `0x455a70` [c]: each member sent is captured when `rand() % 200 < health`, else killed. Heroes
+    /// never go [eng].
     pub fn send_men(&mut self) -> SendReport {
         let mut report = SendReport::default();
         self.sending_men = false;
@@ -2003,8 +1858,7 @@ impl Campaign {
         report
     }
 
-    /// Map branch of `FUN_00514730` **[c]**: a defence whose coats of arms reach its goal is won
-    /// (coats − goal, `FUN_00456540(1)`), leaves the offer, and the offer is rebuilt.
+    /// `0x514730` map branch [c]: a defence with its coats filled is won and leaves the offer.
     pub fn settle_strategic(&mut self) -> bool {
         let Some(s) = self.active_strategic().filter(|&s| self.missions[s].kind == MissionType::Defence) else { return false };
         let goal = i32::from(self.missions[s].strategy.goal);
@@ -2020,8 +1874,7 @@ impl Campaign {
         true
     }
 
-    /// Let a turn pass with nothing played: every offered mission ages (used by auto-play when the
-    /// offer holds only an unsettled defence) **[eng]**.
+    /// A turn with nothing played (auto-play, unsettled defence) [eng].
     pub fn pass_turn(&mut self) {
         for &i in &self.offer {
             let m = &self.missions[i];
@@ -2033,14 +1886,12 @@ impl Campaign {
         self.refresh();
     }
 
-    /// `Outro.vid` is due: the final mission was won and the epilogue not loaded yet.
-    /// (Also for progress saved before the outro rule: the story won at a lower level.)
+    /// `Outro.vid` is due; also for saves made before the outro rule.
     pub fn outro_due(&self) -> bool {
         self.level == Some(LEVEL_OUTRO) || (self.won() && self.level.is_none_or(|l| l < LEVEL_OUTRO))
     }
 
-    /// The campaign is over: past the epilogue (strategic level above 10, WinMain `0x40b560`), or
-    /// the story won in a table without the epilogue record.
+    /// Past the epilogue (`0x40b560`), or the story won without an epilogue record.
     pub fn over(&self) -> bool {
         let settled = self.current.as_deref().is_none_or(|id| self.done.contains(id) || id == "HQ");
         (self.level.is_some_and(|l| l >= LEVEL_OVER) && settled) || (self.won() && self.by_file(OUTRO_FILE).is_none())
@@ -2057,9 +1908,7 @@ impl Campaign {
         }
     }
 
-    /// Record a defeat by `.rhm` stem (missions outside the table are ignored):
-    /// `FUN_00456540(0)` — the defeat level (+0x61), state 2, and the active strategic mission's
-    /// coats of arms are lost **[c]**.
+    /// Defeat by `.rhm` stem (`0x456540(0)`) [c].
     pub fn fail_file(&mut self, stem: &str) -> bool {
         match self.missions.iter().position(|m| m.file.eq_ignore_ascii_case(stem)) {
             Some(i) => {
@@ -2079,11 +1928,8 @@ impl Campaign {
         self.missions.iter().filter(|m| m.kind == MissionType::Story && m.playable()).all(|m| self.done.contains(&m.id))
     }
 
-    /// Auto-play one campaign turn the way a player following the story would (tests, `--campaign`):
-    /// returns the mission played (already recorded as won) or `None` when finished. A defence on
-    /// offer is settled first (buy coats, then convert merry men); an ambush is played for it when
-    /// that is not enough; a won mission brings [`AUTOPLAY_LOOT`] and a won ambush one coat of arms
-    /// (standing in for the purses and `WinBlazon` of a played level) **[eng]**.
+    /// Play one turn like a player following the story (tests, `--campaign`); `None` when finished. A defence is
+    /// settled first; wins bring [`AUTOPLAY_LOOT`], ambushes a coat [eng].
     pub fn autoplay_turn(&mut self) -> Option<String> {
         let idx = match self.advance() {
             Destination::Mission(i) => i,
@@ -2127,8 +1973,7 @@ impl Campaign {
         }
     }
 
-    /// Credit the relics of the relic missions already won (campaign saves before version 6 did
-    /// not keep `campaign+0x84`) [eng].
+    /// Relics of the relic missions already won (saves before v6) [eng].
     pub fn relics_from_history(&mut self) {
         for (r, file) in RELIC_MISSIONS.iter().enumerate() {
             let won = self.missions.iter().any(|m| m.file.eq_ignore_ascii_case(file) && self.done.contains(&m.id));
@@ -2178,8 +2023,7 @@ impl Campaign {
         m
     }
 
-    /// True if band member `b` carries a bow (slot item 1: Robin, Marian, MerryManA) and may train
-    /// in the Archery sector (`0x580940` → `0x49d4f0(1)`, `0x58114e` → `0x55bb00(1)`) **[bin]**.
+    /// Carries a bow, so may train archery (`0x580940`, `0x58114e`) [bin].
     pub fn member_can_archery(&self, b: usize) -> bool {
         let Some(m) = self.band.get(b) else { return false };
         if let Some((slots, _)) = self.pc_slots.get(&m.profile) {
@@ -2191,8 +2035,7 @@ impl Campaign {
         }
     }
 
-    /// Assign band member `b` to Sherwood production sector `kind`, or unassign (`None`).
-    /// Enforces `0x580940` **[bin]**: `Trophies` accepts no workers, and `Archery` requires bow slot 1.
+    /// Assign to a sector or unassign (`0x580940`) [bin]: no workers on `Trophies`, `Archery` needs a bow.
     pub fn assign_production(&mut self, b: usize, kind: Option<ProductionKind>) -> bool {
         if b >= self.band.len() {
             return false;
@@ -2216,8 +2059,7 @@ impl Campaign {
         self.production.iter().find(|s| s.workers.contains(&b)).map(|s| s.kind)
     }
 
-    /// Sync sector rates and spawn-point counts recorded by `sherwood.scb` `#199 SetProductionZone` /
-    /// `#200 AddProductionZonePoint` (`EngineHost::production`) into `self.production` **[bin]**.
+    /// Sector rates and spawn points from `sherwood.scb` #199 / #200 [bin].
     pub fn sync_production_zones(&mut self, zones: &BTreeMap<i32, (u32, i32, Vec<u32>)>) {
         for (&idx, &(_, rate, ref pts)) in zones {
             let Ok(i) = usize::try_from(idx) else { continue };
@@ -2231,18 +2073,13 @@ impl Campaign {
         }
     }
 
-    /// Apply between-mission Sherwood production (`RHCampaign::ApplyProduction`, `0x456a40` → `0x580d20`) **[bin]**.
-    /// Runs only when `prev_mission_id` was won (`done.contains`) and has `effort > 0` (`mission +0x52`):
-    /// - Sectors `0..=8` (`0x581020`, `0x580b70`): `produced = trunc(effort * workers * leader_mult * (rate * 0.001))`,
-    ///   `leader_mult = 1.5` when the sector leader is assigned else `1.0`; added to `stock`, capped at
-    ///   `spawn_points * 5` with `reserve_full = raw_stock >= cap`.
-    /// - Sectors `9..=10` (`0x5810c0`, `0x51d4e0`): `xp = trunc(effort * leader_mult * (rate * 0.01))`,
-    ///   `leader_mult = 2.0` with leader else `1.0`; adds `xp` progress points (100 = 1 level, max 100) to
-    ///   archery (sector 9, bow-capable only) or combat (sector 10).
-    /// - Sector `11` (`0x581180`, `0x484360`): `heal = trunc(effort * leader_mult * (rate * 0.01))`,
-    ///   `leader_mult = 1.5` with Friar Tuck else `1.0`; heals each assigned worker up to 100 HP.
-    ///
-    /// Returns `true` if any sector produced items or trained/treated workers.
+    /// `ApplyProduction` (`0x580d20`) [bin], when `prev_mission_id` was won and has effort > 0:
+    /// - sectors 0..=8 (`0x581020`): `trunc(effort * workers * leader * rate * 0.001)`, leader 1.5, stock capped
+    /// at `spawn_points * 5`;
+    /// - 9, 10 (`0x5810c0`): `trunc(effort * leader * rate * 0.01)` XP, leader 2.0, to archery (bow only) /
+    /// combat;
+    /// - 11 (`0x581180`): the same with leader 1.5 (Tuck) heals each worker.
+    /// Returns whether any sector did something.
     pub fn apply_production(&mut self, prev_mission_id: &str) -> bool {
         let band_len = self.band.len();
         for sec in &mut self.production {
@@ -2327,10 +2164,8 @@ impl Campaign {
         any_activity
     }
 
-    /// Refill the departing `self.team`'s spent slot charges up to [`max_slot_ammo`] (`0x49d5e0`)
-    /// by drawing from Sherwood's produced reserve (`production[0..=8].stock`). Returns total items
-    /// drawn. Item 14 (Friar Tuck's meat) draws from [`ProductionKind::Meat`] (13), matching the
-    /// `14 → 13` equivalence (`FUN_004574b0`).
+    /// Refill the team's slot charges from the reserve (`0x49d5e0`); meat (14) draws from sector 13. Returns items
+    /// drawn.
     pub fn restock_team_from_production(&mut self) -> u32 {
         let mut drawn = 0u32;
         let team = self.team.clone();
@@ -2362,8 +2197,7 @@ impl Campaign {
         drawn
     }
 
-    /// Band member that deployed hero profile `p` stands for: the team first, then the rest of the
-    /// band, skipping members already `used` (pairing of `GameFlow::apply_campaign_to_scene`).
+    /// Member a deployed hero stands for: team first, then the band, skipping `used`.
     pub fn member_for_hero(&self, p: u32, used: &[usize]) -> Option<usize> {
         self.team
             .iter()
@@ -2372,15 +2206,12 @@ impl Campaign {
             .find(|&b| !used.contains(&b) && self.band.get(b).is_some_and(|m| same_pc(m.profile, p)))
     }
 
-    /// Band member that Sherwood hero profile `p` stands for: the camp is loaded with the whole
-    /// band in band order (`GameFlow::team_for_load`), so same-profile heroes pair in band order,
-    /// skipping members already `used` (the worker snapshot's pairing too).
+    /// Member a Sherwood hero stands for: the camp holds the band in order (`GameFlow::team_for_load`).
     pub fn hq_member_for_hero(&self, p: u32, used: &[usize]) -> Option<usize> {
         (0..self.band.len()).find(|&b| !used.contains(&b) && same_pc(self.band[b].profile, p))
     }
 
-    /// Record the Sherwood heroes' carried slot charges back onto `self.band` when leaving camp
-    /// (only ammo: health and experience do not change in camp).
+    /// Carried ammunition back to the band when leaving camp.
     pub fn absorb_hero_ammo(&mut self, inv: &[(String, [u16; 3])]) {
         let mut used = Vec::new();
         for (rhs, ammo) in inv {
@@ -2392,9 +2223,7 @@ impl Campaign {
         }
     }
 
-    /// Record live hero health and carried slot charges back onto `self.band` at mission end.
-    /// Before [`Self::absorb`]: it sets the downed members to 50 and removes the captured ones, after
-    /// which heroes and members no longer pair up.
+    /// Health and ammunition back to the band at mission end; before [`Self::absorb`], which changes the pairing.
     pub fn absorb_hero_inventory(&mut self, inv: &[(String, u8, [u16; 3])]) {
         let mut used = Vec::new();
         for (rhs, health, ammo) in inv {
@@ -2411,9 +2240,7 @@ impl Campaign {
         }
     }
 
-    /// Take back the deployed heroes' experience objects (`+0x1c4` is the band member itself, so
-    /// in-mission gains persist; `0x49fc80`) **[bin]**. Heroes pair with members as in
-    /// `GameFlow::apply_campaign_to_scene` (team first, then the rest of the band).
+    /// The heroes' experience is the member's own (`+0x1c4`, `0x49fc80`) [bin].
     pub fn absorb_hero_experience(&mut self, heroes: &[(String, crate::actions::stats::Experience)]) {
         let mut used = Vec::new();
         for (rhs, e) in heroes {
@@ -2425,9 +2252,7 @@ impl Campaign {
         }
     }
 
-    /// Build the Sherwood production report snapshot (`0x5a1c30` + `0x5a1900`) **[bin]**.
-    /// Items sector `k` would make on the way back with `workers` workers (`leader` present), as
-    /// [`Self::apply_production`] computes them for a won mission of `effort`.
+    /// Production report snapshot (`0x5a1c30`, `0x5a1900`) [bin].
     fn planned_items(&self, k: ProductionKind, workers: usize, leader: bool, effort: u16) -> u32 {
         let mult = if leader { 1.5f64 } else { 1.0 };
         (f64::from(effort) * workers as f64 * mult * f64::from(self.production[k.index()].rate) * 0.001).trunc().max(0.0) as u32
@@ -2439,20 +2264,10 @@ impl Campaign {
         if self.member_can_archery(b) { m.exp[0].max(m.exp[1]) } else { m.exp[0] }
     }
 
-    /// Give jobs to the band members who stay in Sherwood **[eng, playtest request]**: everyone not
-    /// in the departing team and not already in a workplace (the worker snapshot keeps the player's
-    /// own placements) gets one, in this order:
-    /// 1. wounded (health below 100) → infirmary (sector 11);
-    /// 2. members whose level (best skill; archery counts only for bow users) is above the band's
-    ///    median → training in the skill they are best at, archery only with a bow (sector 9 needs
-    ///    bow slot item 1), the other skill when that one is at 100, nobody past 100 in both;
-    /// 3. the rest → item workplaces, each to the one whose reserve would be emptiest relative to its
-    ///    cap after the trip (sector leaders to their own workplace while it has room, for the ×1.5),
-    ///    skipping full reserves; with every reserve full, combat training.
-    ///
-    /// Workplaces take any number of workers: Game.exe has no cap per zone, output grows with the
-    /// worker count and stops at the reserve cap (`0x580cf4`) **[bin]**. `effort` is the departing
-    /// mission's `+0x52`, the effort production uses once it is won. Returns the jobs given.
+    /// Jobs for the members who stay, not in the team and not already placed [eng]: wounded → infirmary; above the
+    /// band's median skill → training in their best (archery needs a bow, the other when maxed); the rest → the
+    /// emptiest item reserve relative to its cap (leaders to their own), else combat training. No cap per zone
+    /// (`0x580cf4`) [bin]. Returns the jobs.
     pub fn auto_assign_camp_jobs(&mut self, effort: u16) -> Vec<(usize, ProductionKind)> {
         let mut out = Vec::new();
         let mut free: Vec<usize> = (0..self.band.len())
@@ -2597,7 +2412,7 @@ mod tests {
 
     #[test]
     fn parses_mission_table_and_follows_the_story() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let d = gd.read(&["DATA", "Configuration", "profile.cpf"]).unwrap();
         let ms = parse_missions(&d).unwrap();
         assert_eq!(ms.len(), 63);
@@ -2643,7 +2458,7 @@ mod tests {
 
     #[test]
     fn campaign_map_turns_reach_h12() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 7).unwrap();
         let ha = c.by_id("HA").unwrap();
         let ha_level = gd.read(&["DATA", "Levels", &format!("{}.rhm", ha.file)]).unwrap();
@@ -2729,8 +2544,7 @@ mod tests {
         assert!(c.won(), "{played:?}");
         assert!(played.last().is_some_and(|f| f == "H12_Not_MP"), "{played:?}");
         assert!(hq_visits >= 10);
-        // H12 sets +0x60 = 9: the outro is due (level 10), then the epilogue level with the heroes
-        // (level 11), then the campaign is over.
+        // H12: outro (level 10), epilogue (11), over.
         assert_eq!(c.level, Some(LEVEL_OUTRO));
         assert!(c.outro_due() && !c.over());
         // Every relic mission is on the story path: the epilogue is open (0x40b5d6).
@@ -2777,7 +2591,7 @@ mod tests {
 
     #[test]
     fn mission_team_requires_decoded_profile_skills() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         let mut mission = c.missions[0].clone();
         mission.id = "ZZ".into();
@@ -2796,9 +2610,8 @@ mod tests {
 
     #[test]
     fn wounded_member_still_supplies_skills_and_joins_the_default_team() {
-        // Playtest: a wounded Robin was the only one able to search; `IsTeamValid`
-        // (`FUN_00453cd0`) checks no health, so he counts and the default team takes him.
-        let Some(gd) = test_game_data() else { return };
+        // A wounded member still counts (`0x453cd0`).
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         let mut mission = c.missions[0].clone();
         mission.id = "ZZ".into();
@@ -2820,10 +2633,7 @@ mod tests {
         assert_eq!((skill_icon_frame(23), skill_icon_frame(3), required_portrait_frame(4)), (10, 7, 2));
     }
 
-    /// Round 44 (user request): leaving Sherwood gives the members who stay a job. Wounded →
-    /// infirmary, above the band's median level → training in their best skill (archery for bow
-    /// users), the rest → the emptiest item reserves; team members and the player's own placements
-    /// are left alone, and the option turns it off.
+    /// Leaving Sherwood gives jobs to who stays; placements are kept; the option turns it off.
     #[test]
     fn leaving_sherwood_gives_the_members_who_stay_a_job() {
         let mut c = Campaign::new(Vec::new(), 1);
@@ -2923,7 +2733,7 @@ mod tests {
 
     #[test]
     fn scot_flags_give_the_mission_skills() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let c = Campaign::load(&gd, 1).unwrap();
         // Every skill comes from the SCOT flag table.
         for m in &c.missions {
@@ -3002,8 +2812,7 @@ mod tests {
 
     #[test]
     fn merryman_recruit_keeps_veteran_levels_and_seeds_new_men() {
-        // `FUN_004524b0` writes no experience (review R33 M3): a returning lost member keeps his
-        // levels, a new man starts from his profile base.
+        // `0x4524b0` writes no experience: a returning man keeps his levels.
         let mut c = Campaign::new(Vec::new(), 3);
         for p in FIRST_MERRY_MAN..PC_PROFILES.len() as u32 {
             c.pc_base_exp.insert(p, [7, 9]);
@@ -3115,7 +2924,7 @@ mod tests {
 
     #[test]
     fn sherwood_production_formulas_and_inventory_restock() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         // Verify mission effort (+0x52) decoded from profile.cpf.
         assert_eq!(c.by_id("HA").unwrap().effort, 600);
@@ -3128,22 +2937,21 @@ mod tests {
         c.band.push(Member::new(7));
         c.band.push(Member::new(8));
 
-        // Archery requires bow slot 1 (`0x580940` -> `0x49d4f0(1)`): MerryManB is rejected, MerryManA & Robin accepted.
+        // Archery needs bow slot 1 (`0x580940`).
         assert!(!c.assign_production(4, Some(ProductionKind::Archery)));
         assert!(!c.assign_production(1, Some(ProductionKind::Trophies)));
         assert!(c.assign_production(0, Some(ProductionKind::Arrows)));
         assert!(c.assign_production(3, Some(ProductionKind::Arrows)));
-        // 2 workers (Robin + MerryManA) in Arrows (rate 5, cap 50, leader Robin 1.5x):
-        // effort 600 (HA) -> trunc(600 * 2 * 1.5 * 0.005) = 9 arrows.
+        // 600 effort, rate 5, leader 1.5: 9 arrows.
         c.done.insert("HA".into());
         assert!(c.apply_production("HA"));
         let arrows = &c.production[ProductionKind::Arrows.index()];
         assert_eq!((arrows.last_produced, arrows.stock, arrows.reserve_full), (9, 9, false));
 
-        // Archery training with Robin (leader 2.0x, rate 170): effort 600 -> trunc(600 * 2.0 * 1.7) = 2040 XP -> +20 lvl, 40 prog.
+        // 600 effort, rate 170, leader 2.0: 2040 XP.
         assert!(c.assign_production(0, Some(ProductionKind::Archery)));
         assert!(c.assign_production(3, Some(ProductionKind::Archery)));
-        // Combat training with Little John (leader 2.0x, rate 340): effort 600 -> trunc(600 * 2.0 * 3.4) = 4080 XP -> +40 lvl, 80 prog.
+        // 600 effort, rate 340, leader 2.0: 4080 XP.
         assert!(c.assign_production(1, Some(ProductionKind::Combat)));
         assert!(c.assign_production(4, Some(ProductionKind::Combat)));
         assert!(c.apply_production("HA"));
@@ -3191,8 +2999,7 @@ mod tests {
         assert!(rep.activities.iter().any(|a| a.kind == ProductionKind::Healing && a.men == 1 && a.leader == Some(3)));
     }
 
-    /// Review R36 M2: a tied deployed merry man sends *his* member to `lost`, not the band's first
-    /// member of that profile (which stayed in Sherwood).
+    /// A tied merry man sends *his* member to `lost`.
     #[test]
     fn r36_absorb_loses_the_deployed_member_not_the_first_of_its_profile() {
         let mut c = Campaign::new(Vec::new(), 3);
@@ -3217,8 +3024,7 @@ mod tests {
         assert_eq!(c.band[1].state, MemberState::Ready);
     }
 
-    /// Review R36 H1: `AddPCToGang` on a TOTO merry man adds his own (fresh) member even when the
-    /// band already has one of that profile (`0x4a1010`, `0x57afe0`); a named hero joins once.
+    /// `AddPCToGang` on a TOTO merry man adds a fresh member; a named hero joins once (`0x4a1010`).
     #[test]
     fn r36_gang_join_adds_a_fresh_merry_man() {
         let mut c = Campaign::new(Vec::new(), 3);
