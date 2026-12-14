@@ -100,31 +100,13 @@ impl QuickCommand {
         }
     }
 
-    /// Simple-action type (`+0x52c[slot]`) of this command: 1 crouch, 2 get up, 3 click on a
-    /// character; `None` for an order sequence (`+0x514`) [bin].
-    pub fn simple_type(&self) -> Option<u8> {
-        match *self {
-            Self::Crouch { crouch: true, .. } => Some(1),
-            Self::Crouch { crouch: false, .. } => Some(2),
-            Self::Context { .. } => Some(3),
-            _ => None,
-        }
-    }
-
     /// Marker icon: frame of `DEFAULT.RES PICC 0x10` posted as the sub-type of the order's type-3
     /// titbit (see the module docs for the handlers). `is_hero(i)` tells a PC from an NPC.
     pub fn icon(&self, is_hero: impl Fn(usize) -> bool) -> u16 {
         use icon::*;
         match *self {
-            Self::Move { run, .. } | Self::MoveInto { run, .. } => {
-                if run {
-                    RUN
-                } else {
-                    WALK
-                }
-            }
-            // Doors are walk orders in Game.exe too; their marker point is not traced **[inf]**.
-            Self::Door { run, .. } => {
+            // Door marker positions are inferred [inf].
+            Self::Move { run, .. } | Self::MoveInto { run, .. } | Self::Door { run, .. } => {
                 if run {
                     RUN
                 } else {
@@ -948,11 +930,6 @@ mod tests {
         assert_eq!(c(QuickCommand::Action { hero: 1, order: Order::ThrowApple, target: 20 }), 0x25);
         assert_eq!(c(QuickCommand::Action { hero: 1, order: Order::Shoot, target: 20 }), 0xe);
         assert_eq!(c(QuickCommand::ActionAt { hero: 1, order: Order::Whistle, at: (0.0, 0.0) }), 0x2c);
-        // Simple-action types (`+0x52c`).
-        assert_eq!(QuickCommand::Crouch { hero: 1, crouch: true }.simple_type(), Some(1));
-        assert_eq!(QuickCommand::Crouch { hero: 1, crouch: false }.simple_type(), Some(2));
-        assert_eq!(QuickCommand::Context { hero: 1, target: 3, modifier: false }.simple_type(), Some(3));
-        assert_eq!(mv(1, 0.0).simple_type(), None);
 
         let mut q = QuickActions::default();
         q.plan_slot(1);

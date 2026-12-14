@@ -113,18 +113,6 @@ pub const SHIELD_ORIGIN_NPC: f32 = 20.0;
 /// PC shield widths (`0x49fcd0`): Will (item 7) and MerryManA (item 6) [bin].
 pub const SHIELD_WIDTH_WILL: f32 = 40.0;
 pub const SHIELD_WIDTH_A: f32 = 30.0;
-/// Order 319 walks to the bearer only when more than this far from him (case 0x40, `25.0 <`) [bin].
-pub const COVER_REACH: f32 = 25.0;
-/// Order 319's walk (case 0x40 → element 0x15 `FUN_00588530(1, 0x15, p, 0x10, bearer, 0, 0x400)`,
-/// run by `FUN_00467a50` → `FUN_0046bea0(bearer, 0x10)`) [bin]: the follow distance `+0x160` is
-/// raised to 4.0 and, with flag 0x400, the destination is the free spot nearest the **bearer's own
-/// feet** that fits the protégé's footprint (`FUN_004f5e50(box, bearer +0x24, layer)`). There is no
-/// "behind" offset: the protégé ends up against the bearer on the side he came from. The engine has
-/// no footprint search, so it stops this far from the bearer on the approach side **[eng]**.
-pub const COVER_GAP: f32 = 20.0;
-/// Arrival distance of the cover walk (`FUN_00467a50`: `+0x160 = max(+0x8c, 4.0)`) [bin].
-pub const COVER_ARRIVE: f32 = 4.0;
-
 /// One raised shield.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShieldState {
@@ -326,13 +314,7 @@ impl Scene {
 
     /// Whether hero `h` could raise (or lower) the shield.
     pub(super) fn can_shield(&self, h: usize) -> Result<(), &'static str> {
-        let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
-        if hero.down() {
-            return Err("hero is down");
-        }
-        if hero.netted.is_some() {
-            return Err("trapped in a net");
-        }
+        let hero = self.standing_hero(h)?;
         if !hero
             .stats
             .as_ref()
@@ -397,14 +379,7 @@ impl Scene {
             return Ok(());
         }
         let mut steps = VecDeque::new();
-        if self.crouched(h) {
-            steps.push_back(Step::Play {
-                anim: ids::STAND_UP,
-                face: None,
-                effect: Effect::None,
-            });
-            steps.push_back(Step::SetCrouched(false));
-        }
+        Self::stand_up(&mut steps, self.crouched(h));
         steps.push_back(Step::Play {
             anim: SHIELD_RAISE,
             face: None,
@@ -689,78 +664,6 @@ impl Scene {
             let dir = sprite_dir(&self.sprites[n]);
             self.play(n, SHIELD_LOWER, dir, true);
         }
-    }
-
-    /// Whether `p` may take cover behind bearer `b` (PC accept 0x6d, `0x4959d2`): `b` holds a raised
-    /// shield and covers nobody else [bin].
-    pub fn can_take_cover(&self, p: usize, b: usize) -> Result<(), &'static str> {
-        if p == b {
-            return Err("cannot cover oneself");
-        }
-        let s = self.actions.shields.raised.get(&b).ok_or("no shield raised")?;
-        if s.protege.is_some_and(|x| x != p) {
-            return Err("already covering someone");
-        }
-        if self.is_down(p) || self.is_down(b) {
-            return Err("down");
-        }
-        if let Some(x) = self.actions.heroes.get(&p) {
-            if x.netted.is_some() {
-                return Err("trapped in a net");
-            }
-            if x.carrying.is_some() {
-                return Err("carrying a body");
-            }
-        } else if !self.actions.npcs.contains_key(&p) {
-            return Err("not a character");
-        }
-        Ok(())
-    }
-
-    /// Order 319: `p` crouches **[inf]**, registers as bearer `b`'s protégé at once (first tick of
-    /// case 0x40, `FUN_004a0cc0`) and, when more than [`COVER_REACH`] away, walks up against him on
-    /// the side he approaches from ([`COVER_GAP`], [`COVER_ARRIVE`]) [bin]. The bearer keeps his
-    /// stance (no escort) [bin].
-    pub fn order_take_cover(&mut self, p: usize, b: usize) -> Result<(), &'static str> {
-        self.can_take_cover(p, b)?;
-        // Leave any other bearer `p` was sheltering behind.
-        for s in self.actions.shields.raised.values_mut() {
-            if s.protege == Some(p) {
-                s.protege = None;
-                s.cover = false;
-            }
-        }
-        let s = self.actions.shields.raised.get_mut(&b).unwrap();
-        s.protege = Some(p);
-        s.cover = true;
-        if !self.actions.heroes.contains_key(&p) {
-            return Ok(());
-        }
-        let bp = self.feet_of(b);
-        // Approach side (ground metric); a protégé standing on the bearer falls back to his back.
-        let pp = self.feet_of(p);
-        let away = (pp.0 - bp.0, (pp.1 - bp.1) * Y_STRETCH);
-        let face = self.shield_facing(b).map_or((0.0, 0.0), |(_, f)| f);
-        let back = (-face.0, -face.1);
-        let dir = [away, back].into_iter().find(|d| d.0.hypot(d.1) >= 1.0);
-        let spot = dir.map_or(bp, |d| {
-            let l = d.0.hypot(d.1);
-            (bp.0 + d.0 / l * COVER_GAP, bp.1 + d.1 / l * COVER_GAP / Y_STRETCH)
-        });
-        let mut steps = VecDeque::new();
-        if !self.crouched(p) && AnimTable::new(self.sprites[p].object()).has(ids::CROUCH_DOWN) {
-            steps.push_back(Step::Play { anim: ids::CROUCH_DOWN, face: None, effect: Effect::None });
-            steps.push_back(Step::SetCrouched(true));
-        }
-        if ground_dist(self.feet_of(p), bp) > COVER_REACH {
-            steps.push_back(Step::ApproachPoint { at: (spot.0.round() as i32, spot.1.round() as i32), reach: COVER_ARRIVE });
-        }
-        self.cancel_actions(&[p]);
-        self.order_stop(&[p]);
-        if !steps.is_empty() {
-            self.start_steps(p, steps);
-        }
-        Ok(())
     }
 
     /// Keep bearer `b` by protégé `p`: between him and the facing point, else within
@@ -1152,38 +1055,18 @@ mod tests {
         assert!(s.actions.npcs[&g].apple_until > s.actions.now, "hit without the shield");
     }
 
-    /// Order 319: Robin crouches and gets behind Will's raised shield; Will keeps his stance (no
-    /// escort) and the link is saved.
     #[test]
-    fn take_cover_behind_a_shield() {
-        let Some(mut s) = scene() else { return };
-        let w = hero(&s, "WillScarlet");
-        let r = hero(&s, "RobinHood");
-        let wp = s.feet_of(w);
-        s.order_shield(w, Some((wp.0 + 200.0, wp.1)), None).unwrap();
-        assert_eq!(s.order_take_cover(r, r), Err("cannot cover oneself"));
-        assert_eq!(s.order_take_cover(w, r), Err("no shield raised"));
-        let (mut t, mut seen) = (1, vec![vec![]]);
-        run(&mut s, &mut t, 30, &[r], &mut seen);
-        place_near(&mut s, r, w, -90.0);
-        s.order_take_cover(r, w).unwrap();
-        assert_eq!(s.shield_protege(w), Some(r), "linked at once (first tick of 319)");
-        run(&mut s, &mut t, 300, &[r], &mut seen);
-        assert!(seen[0].contains(&ids::CROUCH_DOWN), "{:?}", seen[0]);
-        assert!(s.crouched(r));
-        let rp = s.feet_of(r);
-        assert!(ground_dist(rp, s.feet_of(w)) <= COVER_REACH, "behind Will: {rp:?}");
-        assert!(rp.0 < s.feet_of(w).0, "on the back side");
-        assert_eq!(s.feet_of(w), wp, "the bearer did not move");
-        // Somebody else cannot shelter behind the same shield.
-        let j = hero(&s, "LittleJohn");
-        assert_eq!(s.can_take_cover(j, w), Err("already covering someone"));
+    fn restore_cover_without_escort() {
+        let mut shields = Shields::default();
+        shields.raised.insert(1, ShieldState {
+            dir: 0, point: None, protege: Some(2), block_until: 0, cover: true,
+        });
         let mut out = crate::save::codec::BinWriter::default();
-        s.actions.shields.serialize(&mut out);
+        shields.serialize(&mut out);
         let bytes = out.into_bytes();
         let mut back = Shields::default();
         back.restore(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
-        assert_eq!(back, s.actions.shields);
-        assert!(back.raised[&w].cover);
+        assert_eq!(back, shields);
+        assert!(back.raised[&1].cover);
     }
 }

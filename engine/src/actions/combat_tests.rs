@@ -196,7 +196,7 @@ fn sword_profiles_and_resolution() {
     assert_eq!(st.pc("RobinHood").unwrap().sword, 1);
     assert_eq!(st.pc("RobinTown").unwrap().sword, 2);
     assert_eq!(st.pc("WillScarlet").unwrap().sword, 4);
-    assert_eq!(st.soldier_sword(6), Some(15));
+    assert_eq!(st.soldiers[6].sword, 15);
     assert_eq!(sword_index(Some(1), st.swords.len()), Some(0));
     assert_eq!(sword_index(Some(0), st.swords.len()), None);
     let robin = &st.swords[1];
@@ -936,7 +936,7 @@ fn guard_sweep_floors_crouched_robin() {
         }
     }
     assert!(!s.hero_floored(h) && !s.crouched(h) && !s.hero_down(h), "anims {:?}", seen[0]);
-    assert!(seen[0].contains(&ids::GET_UP_FLAT) || seen[0].contains(&ids::GET_UP), "anims {:?}", seen[0]);
+    assert!(seen[0].contains(&ids::SWORD_DAZED) || seen[0].contains(&ids::GET_UP), "anims {:?}", seen[0]);
     // Standing again, he is hit normally.
     let strikes = s.usable_strikes(g);
     let mut hurt = false;

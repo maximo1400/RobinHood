@@ -36,22 +36,22 @@ pub struct RangedProfile {
 impl RangedProfile {
     /// Parse one 81-byte record (`FUN_00569f40` `0x56a056..0x56a150`) [bin].
     pub fn parse(r: &mut Reader) -> Result<RangedProfile> {
-        let direct_range = r.u16()?;
-        let mut direct_accuracy = [[0u16; 3]; 6];
-        for row in &mut direct_accuracy {
-            row[0] = r.u16()?;
-            row[1] = r.u16()?;
-            row[2] = r.u16()?;
+        fn accuracy(r: &mut Reader) -> Result<[[u16; 3]; 6]> {
+            let mut table = [[0; 3]; 6];
+            for row in &mut table {
+                for value in row {
+                    *value = r.u16()?;
+                }
+            }
+            Ok(table)
         }
+
+        let direct_range = r.u16()?;
+        let direct_accuracy = accuracy(r)?;
         let direct_damage = r.u16()?;
         let has_arc = r.u8()? != 0;
         let arc_range = r.u16()?;
-        let mut arc_accuracy = [[0u16; 3]; 6];
-        for row in &mut arc_accuracy {
-            row[0] = r.u16()?;
-            row[1] = r.u16()?;
-            row[2] = r.u16()?;
-        }
+        let arc_accuracy = accuracy(r)?;
         let arc_damage = r.u16()?;
         Ok(RangedProfile {
             direct_range,
@@ -207,34 +207,29 @@ impl PcStats {
     }
 }
 
-/// Numbers needed by the actions module.
+/// Section 4, indexed by BORG type_idx.
+#[derive(Debug, Clone)]
+pub struct SoldierStats {
+    pub health: u16,
+    pub intel: u16,
+    pub quick_skill: u16,
+    pub ranged_skill: u16,
+    pub melee_skill: u16,
+    pub endurance: u16,
+    pub tier: u32,
+    pub wasp_stings: u16,
+    pub flags: u8,
+    pub ale_drunk: u16,
+    pub curiosity: u16,
+    pub sword: u32,
+    pub ranged: u32,
+    pub ko_period: u16,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Stats {
     pub pcs: Vec<PcStats>,
-    /// Soldier health by section-4 profile record index (the BORG `type_idx`).
-    pub soldier_health: Vec<u16>,
-    /// Knock-out recovery period (`+0x7c`) by section-4 profile record index.
-    pub soldier_ko_period: Vec<u16>,
-    /// Soldier fighting profile by section-4 record index (the BORG `type_idx`).
-    pub soldier_sword: Vec<u32>,
-    /// Soldier ranged profile (`+0x4c`, 1-based section-2 index; 0 = none) [bin + data].
-    pub soldier_ranged: Vec<u32>,
-    /// Soldier melee skill (`+0x3e`, `vfunc +0x124 = 0x4a1cc0`) [bin + data].
-    pub soldier_melee_skill: Vec<u16>,
-    /// Soldier ranged skill (`+0x3c`, `vfunc +0x128 = 0x4a5ba0`) [bin + data].
-    pub soldier_ranged_skill: Vec<u16>,
-    /// Soldier endurance (`+0x40`, `vfunc +0x12c = 0x4a1cf0`) [bin + data].
-    pub soldier_endurance: Vec<u16>,
-    /// Soldier rank/tier (`+0x58`: 0 = regular guard/soldier, 1 = officer, 2 = knight/rider/boss/merryman).
-    /// `FUN_005c1dd0` scales melee strike damage by `1 + 0.01 * melee_skill` only when tier == 0 [bin].
-    pub soldier_tier: Vec<u32>,
-    /// Soldier wasp sting loop count (`+0x42`) by section-4 record index [bin].
-    pub soldier_wasp_stings: Vec<u16>,
-    /// Soldier drunkenness added per ale (`+0x50`) by section-4 record index [bin].
-    pub soldier_ale_drunk: Vec<u16>,
-    /// Soldier flags byte (`+0x5c`: bit 1 = rider `vfunc 0xf4`, bit 3 = armoured `vfunc 0xf8`) [bin].
-    pub soldier_flags: Vec<u8>,
-    /// Civilian kind (`+0x30` in section 6: 0 man, 1 woman, 3 child, 4 beggar, 5 VIP; `FUN_00470ce0`) [bin].
+    pub soldiers: Vec<SoldierStats>,
     pub civilian_kind: Vec<u32>,
     /// `profile.cpf` section 1.
     pub swords: Vec<super::sword::SwordProfile>,
@@ -296,66 +291,41 @@ impl Stats {
                 named,
             });
         }
-        let mut soldier_health = Vec::new();
-        let mut soldier_ko_period = Vec::new();
-        let mut soldier_sword = Vec::new();
-        let mut soldier_ranged = Vec::new();
-        let mut soldier_melee_skill = Vec::new();
-        let mut soldier_ranged_skill = Vec::new();
-        let mut soldier_endurance = Vec::new();
-        let mut soldier_tier = Vec::new();
-        let mut soldier_wasp_stings = Vec::new();
-        let mut soldier_ale_drunk = Vec::new();
-        let mut soldier_flags = Vec::new();
+        let mut soldiers = Vec::new();
         for _ in 0..r.u32()? {
             r.str16()?;
             r.str16()?;
             r.str16()?;
             let health = r.u16()?; // +0x30
-            r.skip(8 + 1)?; // +0x32..+0x38 (4 × u16), u8
-            let ranged_skill = r.u16()?; // +0x3c (vfunc +0x128)
-            let melee_skill = r.u16()?; // +0x3e (vfunc +0x124)
-            let endurance = r.u16()?; // +0x40 (vfunc +0x12c)
+            let skills = r.bytes(8 + 1)?; // Keep the record boundary for truncated-file diagnostics.
+            let intel = u16::from_le_bytes([skills[0], skills[1]]); // +0x32 (0x438600)
+            let quick_skill = u16::from_le_bytes([skills[4], skills[5]]); // +0x36 (FUN_00438cb0, 0x438eb6)
+            let ranged_skill = r.u16()?; // +0x3c (vfunc +0x128 = 0x4a5ba0)
+            let melee_skill = r.u16()?; // +0x3e (vfunc +0x124 = 0x4a1cc0)
+            let endurance = r.u16()?; // +0x40 (vfunc +0x12c = 0x4a1cf0)
             let tier = r.u32()?; // +0x58 (0 = regular, 1 = officer, 2 = knight/boss)
             r.skip(4)?; // class code +0x44
             let wasp_stings = r.u16()?; // +0x42 (FUN_0056a7d0)
             let flags = r.u8()?; // +0x5c (bit 1 = vfunc 0xf4 rider, bit 3 = vfunc 0xf8 armoured)
             r.skip(2 + 2)?; // +0x54, +0x52
             let ale_drunk = r.u16()?; // +0x50 (FUN_0056a7d0)
-            r.skip(2)?; // +0x56
+            let curiosity = r.u16()?; // +0x56 (FUN_00438cb0)
             let sword = r.u32()?; // +0x48 (byte 36)
             let ranged = r.u32()?; // +0x4c (1-based section-2 index)
             r.skip(1 + 17 + 8)?; // u8 +0x5d, bound (4 f32 + u8), point (2 f32)
             let ko_period = r.u16()?; // profile record +0x7c (FUN_0056a7d0)
             r.skip(4 + 4)?; // u32 +0x80, u32 +0x84
-            soldier_health.push(health);
-            soldier_ko_period.push(ko_period);
-            soldier_sword.push(sword);
-            soldier_ranged.push(ranged);
-            soldier_melee_skill.push(melee_skill);
-            soldier_ranged_skill.push(ranged_skill);
-            soldier_endurance.push(endurance);
-            soldier_tier.push(tier);
-            soldier_wasp_stings.push(wasp_stings);
-            soldier_ale_drunk.push(ale_drunk);
-            soldier_flags.push(flags);
+            soldiers.push(SoldierStats {
+                health, intel, quick_skill, ranged_skill, melee_skill, endurance, tier,
+                wasp_stings, flags, ale_drunk, curiosity, sword, ranged, ko_period,
+            });
         }
         let civilian_kind = crate::formats::profile::Profiles::parse(d)
             .map(|p| p.civilians.into_iter().map(|c| c.kind).collect())
             .unwrap_or_default();
         Ok(Stats {
             pcs,
-            soldier_health,
-            soldier_ko_period,
-            soldier_sword,
-            soldier_ranged,
-            soldier_melee_skill,
-            soldier_ranged_skill,
-            soldier_endurance,
-            soldier_tier,
-            soldier_wasp_stings,
-            soldier_ale_drunk,
-            soldier_flags,
+            soldiers,
             civilian_kind,
             swords,
             ranged_profiles,
@@ -370,63 +340,6 @@ impl Stats {
     pub fn ranged_profile(&self, one_based: u32) -> Option<&RangedProfile> {
         let idx = one_based.checked_sub(1)? as usize;
         self.ranged_profiles.get(idx)
-    }
-
-    /// Ranged profile of a soldier section-4 record (`BORG.type_idx`).
-    pub fn soldier_ranged(&self, profile_index: u32) -> Option<&RangedProfile> {
-        let n = *self.soldier_ranged.get(usize::try_from(profile_index).ok()?)?;
-        self.ranged_profile(n)
-    }
-
-    /// Rank/tier (`+0x58`) of a soldier section-4 record (`BORG.type_idx`): 0 = regular, 1 = officer,
-    /// 2 = knight/rider/boss/merryman [bin].
-    pub fn soldier_tier(&self, profile_index: u32) -> Option<u32> {
-        self.soldier_tier
-            .get(usize::try_from(profile_index).ok()?)
-            .copied()
-    }
-
-    /// Fighting profile of a soldier section-4 record (`BORG.type_idx`).
-    pub fn soldier_sword(&self, profile_index: u32) -> Option<u32> {
-        self.soldier_sword
-            .get(usize::try_from(profile_index).ok()?)
-            .copied()
-    }
-
-    /// Health of a soldier section-4 record (`BORG.type_idx`).
-    pub fn soldier(&self, profile_index: u32) -> Option<u16> {
-        self.soldier_health
-            .get(usize::try_from(profile_index).ok()?)
-            .copied()
-    }
-
-    /// KO recovery period of a soldier section-4 record (`BORG.type_idx`).
-    pub fn soldier_ko_period(&self, profile_index: u32) -> Option<u16> {
-        self.soldier_ko_period
-            .get(usize::try_from(profile_index).ok()?)
-            .copied()
-    }
-
-    /// Wasp sting flail count (`+0x42`) of a soldier section-4 record (`BORG.type_idx`).
-    pub fn soldier_wasp_stings(&self, profile_index: u32) -> Option<u16> {
-        self.soldier_wasp_stings
-            .get(usize::try_from(profile_index).ok()?)
-            .copied()
-    }
-
-    /// Drunkenness added per ale (`+0x50`) of a soldier section-4 record (`BORG.type_idx`).
-    pub fn soldier_ale_drunk(&self, profile_index: u32) -> Option<u16> {
-        self.soldier_ale_drunk
-            .get(usize::try_from(profile_index).ok()?)
-            .copied()
-    }
-
-    /// Flags byte (`+0x5c`) of a soldier section-4 record (`BORG.type_idx`):
-    /// bit 1 = rider (`vfunc 0xf4`), bit 3 = armoured (`vfunc 0xf8`).
-    pub fn soldier_flags(&self, profile_index: u32) -> Option<u8> {
-        self.soldier_flags
-            .get(usize::try_from(profile_index).ok()?)
-            .copied()
     }
 
     /// True if civilian section-6 record (`OILE.type_idx`) is a VIP (`kind == 5`, `FUN_00470ce0`:
@@ -578,11 +491,11 @@ mod tests {
         assert_eq!((lj.ranged, lj.melee_skill, lj.endurance), (0, 30, 70));
 
         // Soldier ranged & rank/tier (`+0x58`: 0 regular, 1 officer, 2 knight/merryman).
-        assert_eq!(st.soldier_tier(0), Some(0)); // Guard A00
-        assert_eq!(st.soldier_tier(18), Some(1)); // Officier B00
-        assert_eq!(st.soldier_tier(52), Some(2)); // Knight02
-        assert_eq!(st.soldier_ranged(12), Some(r2)); // Archer00
-        assert_eq!(st.soldier_ranged(36), Some(r3)); // Crossbowman00
-        assert_eq!(st.soldier_ranged(0), None);
+        assert_eq!(st.soldiers[0].tier, 0); // Guard A00
+        assert_eq!(st.soldiers[18].tier, 1); // Officier B00
+        assert_eq!(st.soldiers[52].tier, 2); // Knight02
+        assert_eq!(st.ranged_profile(st.soldiers[12].ranged), Some(r2)); // Archer00
+        assert_eq!(st.ranged_profile(st.soldiers[36].ranged), Some(r3)); // Crossbowman00
+        assert_eq!(st.ranged_profile(st.soldiers[0].ranged), None);
     }
 }

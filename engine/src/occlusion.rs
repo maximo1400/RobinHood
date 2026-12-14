@@ -142,27 +142,6 @@ pub fn masks_hiding(level: &Level, layer: u16, frame: (i32, i32, i32, i32), feet
         .collect()
 }
 
-/// Indices of the masks an elevated 3D sprite hides behind (`FUN_004ee120`, draw modes 1/2):
-/// masks on the level's special layer (`flags & 2 != 0`), intersecting `frame`, whose `back`
-/// polyline lies strictly below `ground_pos` (`FUN_00524530`: `y_back > ground_pos.1`).
-pub fn masks_hiding_3d(level: &Level, frame: (i32, i32, i32, i32), ground_pos: (f32, f32)) -> Vec<usize> {
-    let (fx, fy, fw, fh) = frame;
-    level
-        .masks
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| {
-            m.flags & 2 != 0
-                && (m.x as i32) < fx + fw
-                && fx < m.x as i32 + m.w as i32
-                && (m.y as i32) < fy + fh
-                && fy < m.y as i32 + m.h as i32
-                && m.is_behind_back(ground_pos.0, ground_pos.1)
-        })
-        .map(|(i, _)| i)
-        .collect()
-}
-
 /// `FUN_004e9570` with DARK zones: is the point inside a zone of this layer enabled in `mode`?
 pub fn in_lit_zone(level: &Level, mode: u32, layer: u16, p: (f32, f32)) -> bool {
     level.dark_zones.iter().any(|z| z.layer == layer && z.modes & mode != 0 && point_in_poly(&z.poly, p.0, p.1))
@@ -255,13 +234,8 @@ mod tests {
     }
 
     #[test]
-    fn draw_mode_0_ignores_back_polyline_while_3d_uses_back() {
-        // Mask has both `front` (y = 200) and `back` (y = 280), flags = 3 (front + back).
-        // Per Game.exe FUN_004ede00 (draw mode 0), normal characters only test `front`:
-        // - feet at y = 240 are below `front` (200) -> NOT hidden in mode 0,
-        //   even though y = 240 is above `back` (280).
-        // Per FUN_004ee120 (draw mode 1/2), 3D objects test `back` (`FUN_00524530`):
-        // - ground_pos at y = 240 IS above `back` (280) -> hidden in mode 1/2.
+    fn draw_mode_0_ignores_back_polyline() {
+        // FUN_004ede00 tests only the front edge.
         let mut level = Level::default();
         level.masks.push(FaceMask {
             layer: 0,
@@ -276,17 +250,8 @@ mod tests {
             obstacles: Vec::new(),
         });
         let frame = (20, 150, 40, 80);
-        // Above both front and back: hidden in both modes.
         assert_eq!(masks_hiding(&level, 0, frame, (50.0, 180.0)), vec![0]);
-        assert_eq!(masks_hiding_3d(&level, frame, (50.0, 180.0)), vec![0]);
-        // Between front (200) and back (280): visible in mode 0, hidden in mode 1/2.
         assert!(masks_hiding(&level, 0, frame, (50.0, 240.0)).is_empty());
-        assert_eq!(masks_hiding_3d(&level, frame, (50.0, 240.0)), vec![0]);
-        // Below both front and back: visible in both modes.
         assert!(masks_hiding(&level, 0, frame, (50.0, 300.0)).is_empty());
-        assert!(masks_hiding_3d(&level, frame, (50.0, 300.0)).is_empty());
-        // Mask without bit 1 is never returned by mode 1/2.
-        level.masks[0].flags = 1;
-        assert!(masks_hiding_3d(&level, frame, (50.0, 180.0)).is_empty());
     }
 }

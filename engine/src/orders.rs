@@ -40,49 +40,6 @@ pub fn step_turn(current: u8, wanted: u8) -> u8 {
     }
 }
 
-/// Fast turn: up to 2/16 steps per tick toward `wanted` (`0x55f140`, element `0x1c`) [bin].
-pub fn step_turn_fast(current: u8, wanted: u8) -> u8 {
-    let cur = current & 15;
-    let diff = wanted.wrapping_sub(cur) & 15;
-    if diff == 0 {
-        cur
-    } else if diff < 8 {
-        (cur + diff.min(2)) & 15
-    } else {
-        let ccw = 16 - diff;
-        cur.wrapping_sub(ccw.min(2)) & 15
-    }
-}
-
-/// Inertial turn (`0x55f210`, used by `0x55f0f0` when `[sprite+0x102] != 0`): ramps signed
-/// `momentum` (`[ecx+0xd9]`) toward ±2 before advancing facing 1/16 per tick [bin].
-pub fn step_turn_inertial(current: u8, wanted: u8, momentum: &mut i8) -> u8 {
-    let cur = current & 15;
-    let diff = wanted.wrapping_sub(cur) & 15;
-    if diff == 0 {
-        return cur;
-    }
-    if diff < 8 {
-        if *momentum >= 2 {
-            (cur + 1) & 15
-        } else if *momentum < 0 {
-            *momentum = 0;
-            cur
-        } else {
-            *momentum += 1;
-            cur
-        }
-    } else if *momentum <= -2 {
-        cur.wrapping_sub(1) & 15
-    } else if *momentum > 0 {
-        *momentum = 0;
-        cur
-    } else {
-        *momentum -= 1;
-        cur
-    }
-}
-
 /// A player character that can be ordered around.
 #[derive(Debug, Clone)]
 pub struct Mover {
@@ -493,34 +450,6 @@ mod tests {
         assert_eq!(step_turn(0, 9), 15);
         assert_eq!(step_turn(0, 15), 15);
         assert_eq!(step_turn(2, 15), 1);
-    }
-
-    #[test]
-    fn step_turn_fast_and_inertial_match_binary() {
-        // Fast turn (`0x55f140`): up to 2/16 per tick without overshooting.
-        assert_eq!(step_turn_fast(0, 0), 0);
-        assert_eq!(step_turn_fast(0, 1), 1);
-        assert_eq!(step_turn_fast(0, 5), 2);
-        assert_eq!(step_turn_fast(0, 8), 14);
-        assert_eq!(step_turn_fast(0, 15), 15);
-        assert_eq!(step_turn_fast(1, 14), 15);
-
-        // Inertial turn (`0x55f210`): ramps momentum 0 → 1 → 2 before turning CW.
-        let mut mom = 0i8;
-        assert_eq!(step_turn_inertial(0, 4, &mut mom), 0);
-        assert_eq!(mom, 1);
-        assert_eq!(step_turn_inertial(0, 4, &mut mom), 0);
-        assert_eq!(mom, 2);
-        assert_eq!(step_turn_inertial(0, 4, &mut mom), 1);
-        assert_eq!(mom, 2);
-        // Reversing direction zeroes momentum first.
-        assert_eq!(step_turn_inertial(1, 13, &mut mom), 1);
-        assert_eq!(mom, 0);
-        assert_eq!(step_turn_inertial(1, 13, &mut mom), 1);
-        assert_eq!(mom, -1);
-        assert_eq!(step_turn_inertial(1, 13, &mut mom), 1);
-        assert_eq!(mom, -2);
-        assert_eq!(step_turn_inertial(1, 13, &mut mom), 0);
     }
 
     /// On real `RobinHood.rhs` walk data: a 1/16 turn finishes inside `step_turn` before

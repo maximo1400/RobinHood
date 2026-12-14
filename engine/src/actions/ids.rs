@@ -33,10 +33,6 @@ pub const KO_LIE: u16 = 48;
 /// Get up after standing or crouched knock-down (`FUN_00483d90` / `FUN_00474d60` queue `0x31`;
 /// `FUN_00475bd0` case 0 ends `FUN_0046bcf0(1, 0)`) [bin].
 pub const GET_UP: u16 = 49;
-/// Legacy alias for [`SWORD_DAZED`] (`0x67 = 103`), previously mistaken for crouched get-up;
-/// `FUN_00474d60` pairs crouched `46` with [`GET_UP`] (`49`), while `103` is the sword-stance
-/// dazed stagger queued after [`GET_UP_SWORD`] (`110`) when `ko_meter > 40` [bin].
-pub const GET_UP_FLAT: u16 = 103;
 /// Heavy / sword-blow stagger in sword stance (`human+0x144` in `7..=11, 15`), alive without KO
 /// (`FUN_00474ad0` / `FUN_00474d60`, `FUN_00475bd0` case 29: ends `FUN_0046bcf0(1, 7)`) [bin].
 pub const HIT_SWORD_STAGGER: u16 = 102;

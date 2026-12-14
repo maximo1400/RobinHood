@@ -254,13 +254,7 @@ impl Scene {
     }
 
     fn can_self_item(&self, h: usize, item: u32, anim: u16) -> Result<(), &'static str> {
-        let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
-        if hero.down() {
-            return Err("hero is down");
-        }
-        if hero.netted.is_some() {
-            return Err("trapped in a net");
-        }
+        let hero = self.standing_hero(h)?;
         if !hero.stats.as_ref().is_some_and(|st| st.slots.contains(&item)) {
             return Err("no such item");
         }
@@ -332,7 +326,7 @@ impl Scene {
     }
 
     /// Stop what `h` is doing and stand up for an on-the-spot item.
-    fn begin_self_item(&mut self, h: usize) -> Result<(), &'static str> {
+    pub(super) fn begin_self_item(&mut self, h: usize) -> Result<(), &'static str> {
         self.cancel_actions(&[h]);
         self.order_stop(&[h]);
         if let Some(m) = self.sprites[h].motion.as_deref_mut() {

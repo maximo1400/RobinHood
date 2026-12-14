@@ -137,23 +137,22 @@ fn profile_stats() {
     assert!(john.has_item(ITEM_STRONG_PUNCH));
     assert!(!robin.has_item(ITEM_STRONG_PUNCH));
     assert!(!john.has_item(ITEM_BOW));
-    let hp = &st.soldier_health;
-    assert!(hp.iter().all(|&h| (20..=400).contains(&h)), "{hp:?}");
-    assert_eq!(st.soldier(45), Some(90));
-    assert_eq!(st.soldier_sword(45), Some(21));
-    assert_eq!(st.soldier(51), Some(90));
-    assert_eq!(st.soldier_sword(51), Some(27));
-    assert_eq!(st.soldier(54), Some(125));
+    assert!(st.soldiers.iter().all(|p| (20..=400).contains(&p.health)));
+    assert_eq!(st.soldiers[45].health, 90);
+    assert_eq!(st.soldiers[45].sword, 21);
+    assert_eq!(st.soldiers[51].health, 90);
+    assert_eq!(st.soldiers[51].sword, 27);
+    assert_eq!(st.soldiers[54].health, 125);
     // KO recovery period, record +0x7c (FUN_0056a7d0): 64 for ordinary soldiers.
-    assert_eq!(st.soldier_ko_period(0), Some(64));
-    assert_eq!(st.soldier_ko_period(6), Some(64));
-    assert_eq!(st.soldier_ko_period(12), Some(64));
-    assert_eq!(st.soldier_ko_period(52), Some(3));
-    assert_eq!(st.soldier_ko_period(59), Some(10));
-    assert_eq!(st.soldier(65), Some(150));
-    assert_eq!(st.soldier_sword(6), Some(15));
+    assert_eq!(st.soldiers[0].ko_period, 64);
+    assert_eq!(st.soldiers[6].ko_period, 64);
+    assert_eq!(st.soldiers[12].ko_period, 64);
+    assert_eq!(st.soldiers[52].ko_period, 3);
+    assert_eq!(st.soldiers[59].ko_period, 10);
+    assert_eq!(st.soldiers[65].health, 150);
+    assert_eq!(st.soldiers[6].sword, 15);
     // The "Mechant" crossbowman's 27 is the last record (1-based).
-    assert_eq!(sword_index(st.soldier_sword(51), st.swords.len()), Some(26));
+    assert_eq!(sword_index(Some(st.soldiers[51].sword), st.swords.len()), Some(26));
 }
 
 #[test]

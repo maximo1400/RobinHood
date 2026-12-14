@@ -1306,115 +1306,42 @@ fn sword_index(index: Option<u32>, sword_count: usize) -> Option<usize> {
         .filter(|&index| index < sword_count)
 }
 
-/// Extra combat fields from `profile.cpf` not kept in [`Stats`]:
-/// - section 2 (`0x569f40` / `0x56a0b4`, 81-byte ranged profiles): direct arrow damage (`+0x02`, `0x4502e0`),
-/// - section 3 (PCs): melee skill (`+0x38`, `vfunc +0x124` = `0x48f9b0`), endurance (`+0x3a`,
-///   `vfunc +0x12c` = `0x48f9d0`), and 1-based ranged profile index (`+0x44`),
-/// - section 4 (Soldiers): melee skill (`+0x3e`, `vfunc +0x124` = `0x4a1cc0`), endurance (`+0x40`,
-///   `vfunc +0x12c` = `0x4a1cf0`), and 1-based ranged profile index (`+0x4c`).
-#[derive(Default)]
-struct ProfileCombatExtras {
-    ranged_direct: Vec<u16>,
-    pc_ranged: Vec<(String, u32)>,
-    pc_skill: Vec<(String, u16)>,
-    pc_endurance: Vec<(String, u16)>,
-    soldier_intel: Vec<u16>,
-    soldier_quick_skill: Vec<u16>,
-    soldier_ranged_skill: Vec<u16>,
-    soldier_skill: Vec<u16>,
-    soldier_endurance: Vec<u16>,
-    soldier_ai_role: Vec<u32>,
-    soldier_flags: Vec<u8>,
-    soldier_curiosity: Vec<u16>,
-    soldier_ranged: Vec<u32>,
-}
+impl Actions {
+    fn attach_ranged(&mut self, i: usize, number: u32) {
+        let Some(index) = number.checked_sub(1).map(|n| n as usize) else { return };
+        let Some(profile) = self.ranged_profiles.get(index) else { return };
+        if profile.direct_damage > 0 {
+            self.ranged_damage.insert(i, profile.direct_damage);
+        }
+        self.actor_ranged.insert(i, index);
+    }
 
-fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> {
-    let mut r = crate::formats::reader::Reader::new(d);
-    let n1 = r.u32()? as usize;
-    r.skip(n1 * 348)?;
-    let n2 = r.u32()? as usize;
-    let mut ranged_direct = Vec::with_capacity(n2);
-    for _ in 0..n2 {
-        r.skip(0x26)?; // +0x00 range (u16) + 6×3 hit-chance u16s (`FUN_00569f40` `0x56a058..0x56a0b4`)
-        let direct = r.u16()?; // file +0x26 -> memory [rec+0x02] (`0x4502e0` when is_arc == 0)
-        r.skip(81 - 0x28)?; // remainder of 81-byte record
-        ranged_direct.push(direct);
+    fn attach_pc(&mut self, i: usize, pc: &PcStats, hero: bool) {
+        self.attach_ranged(i, pc.ranged);
+        self.pc_skills.insert(i, pc.melee_skill);
+        if hero {
+            self.endurance.insert(i, pc.endurance);
+        }
+        self.pc_ranged_skills.insert(i, pc.ranged_skill);
+        self.experience.insert(i, stats::Experience::new(pc.melee_skill.into(), pc.ranged_skill.into()));
+        if !hero {
+            self.endurance.insert(i, pc.endurance);
+        }
     }
-    let n3 = r.u32()? as usize;
-    let mut pc_ranged = Vec::with_capacity(n3);
-    let mut pc_skill = Vec::with_capacity(n3);
-    let mut pc_endurance = Vec::with_capacity(n3);
-    for _ in 0..n3 {
-        let rhs = r.str16()?;
-        r.str16()?;
-        r.str16()?;
-        r.skip(1 + 1 + 2)?; // +0x34, +0x35, +0x36 (ranged skill)
-        let skill = r.u16()?; // +0x38 (vfunc +0x124 = 0x48f9b0)
-        let endurance = r.u16()?; // +0x3a (vfunc +0x12c = 0x48f9d0)
-        r.skip(4 + 4)?; // class code, sword +0x40
-        let ranged = r.u32()?; // +0x44 (1-based index into section 2)
-        r.skip(3 * (4 + 2) + 4 * 4 + 1 + 17 + 8 + 2 + 4 + 4 + 2 + 2)?;
-        pc_skill.push((rhs.clone(), skill));
-        pc_endurance.push((rhs.clone(), endurance));
-        pc_ranged.push((rhs, ranged));
+
+    fn attach_soldier(&mut self, i: usize, p: &stats::SoldierStats) {
+        self.soldier_intel_skills.insert(i, p.intel);
+        self.soldier_quick_skills.insert(i, p.quick_skill);
+        self.soldier_ai_roles.insert(i, p.tier);
+        self.soldier_flags.insert(i, p.flags);
+        self.soldier_curiosity.insert(i, p.curiosity);
+        self.soldier_ranged_skills.insert(i, p.ranged_skill);
+        self.soldier_skills.insert(i, p.melee_skill);
+        self.experience.insert(i, stats::Experience::new(p.melee_skill.into(), p.ranged_skill.into()));
+        self.endurance.insert(i, p.endurance);
+        self.attach_ranged(i, p.ranged);
+        self.soldier_tier.insert(i, p.tier);
     }
-    let n4 = r.u32()? as usize;
-    let mut soldier_intel = Vec::with_capacity(n4);
-    let mut soldier_quick_skill = Vec::with_capacity(n4);
-    let mut soldier_ranged_skill = Vec::with_capacity(n4);
-    let mut soldier_skill = Vec::with_capacity(n4);
-    let mut soldier_endurance = Vec::with_capacity(n4);
-    let mut soldier_ai_role = Vec::with_capacity(n4);
-    let mut soldier_flags = Vec::with_capacity(n4);
-    let mut soldier_curiosity = Vec::with_capacity(n4);
-    let mut soldier_ranged = Vec::with_capacity(n4);
-    for _ in 0..n4 {
-        r.str16()?;
-        r.str16()?;
-        r.str16()?;
-        r.skip(2)?; // health +0x30
-        let intel = r.u16()?; // +0x32 (0x438600)
-        r.skip(2)?; // +0x34
-        let quick_skill = r.u16()?; // +0x36 (`FUN_00438cb0(10, 0)` `0x438eb6`)
-        r.skip(2 + 1)?; // +0x38, +0x3a
-        let ranged_skill = r.u16()?; // +0x3c (vfunc +0x128 = 0x4a5ba0)
-        let skill = r.u16()?; // +0x3e (vfunc +0x124 = 0x4a1cc0)
-        let endurance = r.u16()?; // +0x40 (vfunc +0x12c = 0x4a1cf0)
-        let ai_role = r.u32()?; // +0x58 (`0x43cd09`: 0 soldier, 1 officer, 2 knight)
-        r.skip(4)?; // class code +0x44
-        r.skip(2)?; // wasp_stings +0x42
-        let flags = r.u8()?; // +0x5c (bit 0x10 = 150 px seek radius `0x43cd21`)
-        r.skip(2 + 2 + 2)?; // +0x54, +0x52, +0x50
-        let curiosity = r.u16()?; // +0x56 (`FUN_00438cb0` cases 0xd / 0xe)
-        r.skip(4)?; // sword +0x48
-        let ranged = r.u32()?; // +0x4c (1-based index into section 2)
-        r.skip(1 + 17 + 8 + 2 + 4 + 4)?;
-        soldier_intel.push(intel);
-        soldier_quick_skill.push(quick_skill);
-        soldier_ranged_skill.push(ranged_skill);
-        soldier_skill.push(skill);
-        soldier_endurance.push(endurance);
-        soldier_ai_role.push(ai_role);
-        soldier_flags.push(flags);
-        soldier_curiosity.push(curiosity);
-        soldier_ranged.push(ranged);
-    }
-    Ok(ProfileCombatExtras {
-        ranged_direct,
-        pc_ranged,
-        pc_skill,
-        pc_endurance,
-        soldier_intel,
-        soldier_quick_skill,
-        soldier_ranged_skill,
-        soldier_skill,
-        soldier_endurance,
-        soldier_ai_role,
-        soldier_flags,
-        soldier_curiosity,
-        soldier_ranged,
-    })
 }
 
 /// Set up action state for a freshly loaded scene: NPC health from profile.cpf, hero slots and ammo,
@@ -1429,37 +1356,6 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
             scene.warnings.push(format!("action stats not read: {e:#}"));
             Stats::default()
         });
-    let extras = profile_bytes
-        .as_deref()
-        .ok()
-        .and_then(|d| parse_profile_combat_extras(d).ok())
-        .unwrap_or_default();
-    let ranged_dmg = |idx: Option<u32>| -> Option<u16> {
-        let k = usize::try_from(idx?).ok()?.checked_sub(1)?;
-        extras.ranged_direct.get(k).copied().filter(|&d| d > 0)
-    };
-    let pc_ranged_dmg = |rhs: &str| -> Option<u16> {
-        let idx = extras
-            .pc_ranged
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(rhs))
-            .map(|&(_, idx)| idx);
-        ranged_dmg(idx)
-    };
-    let pc_skill_of = |rhs: &str| -> Option<u16> {
-        extras
-            .pc_skill
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(rhs))
-            .map(|&(_, v)| v)
-    };
-    let pc_endurance_of = |rhs: &str| -> Option<u16> {
-        extras
-            .pc_endurance
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(rhs))
-            .map(|&(_, v)| v)
-    };
     let mut a = Actions {
         swords: stats.swords.clone(),
         ranged_profiles: stats.ranged_profiles.clone(),
@@ -1476,28 +1372,8 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                 let ammo = st.as_ref().map_or([0; 3], |p| p.ammo);
                 let sword = sword_idx(st.as_ref().map(|p| p.sword));
                 let ko_period = st.as_ref().map_or(PC_KO_PERIOD, |p| p.ko_period);
-                if let Some(dmg) = pc_ranged_dmg(stem) {
-                    a.ranged_damage.insert(i, dmg);
-                }
-                if let Some(ridx) = st
-                    .as_ref()
-                    .and_then(|p| p.ranged.checked_sub(1))
-                    .map(|k| k as usize)
-                    .filter(|&k| k < a.ranged_profiles.len())
-                {
-                    a.actor_ranged.insert(i, ridx);
-                }
-                if let Some(skill) = pc_skill_of(stem) {
-                    a.pc_skills.insert(i, skill);
-                }
-                if let Some(end) = pc_endurance_of(stem) {
-                    a.endurance.insert(i, end);
-                }
-                if let Some(p) = st.as_ref() {
-                    a.pc_ranged_skills.insert(i, p.ranged_skill);
-                    // `0x51d480`: combat = `+0x38`, archery = `+0x36` [bin].
-                    a.experience
-                        .insert(i, stats::Experience::new(i32::from(p.melee_skill), i32::from(p.ranged_skill)));
+                if let Some(pc) = &st {
+                    a.attach_pc(i, pc, true);
                 }
                 let hero = Hero {
                     stats: st,
@@ -1517,139 +1393,34 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                         && x.kind != ActorKind::Target
                         && (x.x as i32, x.y as i32) == s.pos
                 });
-                if let Some(x) = actor {
-                    if x.kind == ActorKind::Soldier
-                        && let Some(idx) = x.type_idx.and_then(|v| usize::try_from(v).ok())
-                    {
-                        if !x.ally {
+                let soldier = actor.filter(|x| x.kind == ActorKind::Soldier);
+                let profile = soldier.and_then(|x| x.type_idx).and_then(|idx| stats.soldiers.get(idx as usize));
+                let (health, sword, ko_period, ko_scale) = match actor {
+                    Some(x) if x.kind == ActorKind::Soldier => {
+                        if x.type_idx.is_some() && !x.ally {
                             a.enemy_soldiers.insert(i);
                         }
-                        if let Some(&intel) = extras.soldier_intel.get(idx) {
-                            a.soldier_intel_skills.insert(i, intel);
+                        if let Some(p) = profile {
+                            a.attach_soldier(i, p);
                         }
-                        if let Some(&qs) = extras.soldier_quick_skill.get(idx) {
-                            a.soldier_quick_skills.insert(i, qs);
-                        }
-                        if let Some(&role) = extras.soldier_ai_role.get(idx) {
-                            a.soldier_ai_roles.insert(i, role);
-                        }
-                        if let Some(&fl) = extras.soldier_flags.get(idx) {
-                            a.soldier_flags.insert(i, fl);
-                        }
-                        if let Some(&c) = extras.soldier_curiosity.get(idx) {
-                            a.soldier_curiosity.insert(i, c);
-                        }
-                        if let Some(&rskill) = extras.soldier_ranged_skill.get(idx) {
-                            a.soldier_ranged_skills.insert(i, rskill);
-                        }
-                        if let Some(&skill) = extras.soldier_skill.get(idx) {
-                            a.soldier_skills.insert(i, skill);
-                        }
-                        // `0x4a20d9` → `0x51d4b0`: combat = `+0x3e`, archery = `+0x3c` [bin].
-                        if let (Some(&c), Some(&r)) =
-                            (extras.soldier_skill.get(idx), extras.soldier_ranged_skill.get(idx))
-                        {
-                            a.experience.insert(i, stats::Experience::new(i32::from(c), i32::from(r)));
-                        }
-                        if let Some(&end) = extras.soldier_endurance.get(idx) {
-                            a.endurance.insert(i, end);
-                        }
-                        if let Some(dmg) = ranged_dmg(extras.soldier_ranged.get(idx).copied()) {
-                            a.ranged_damage.insert(i, dmg);
-                        }
-                        if let Some(ridx) = stats
-                            .soldier_ranged
-                            .get(idx)
-                            .and_then(|&r| r.checked_sub(1))
-                            .map(|k| k as usize)
-                            .filter(|&k| k < a.ranged_profiles.len())
-                        {
-                            a.actor_ranged.insert(i, ridx);
-                        }
-                        if let Some(&tier) = stats.soldier_tier.get(idx) {
-                            a.soldier_tier.insert(i, tier);
-                        }
-                    } else if x.kind == ActorKind::Pc {
-                        if let Some(dmg) = x.rhs.as_deref().and_then(&pc_ranged_dmg) {
-                            a.ranged_damage.insert(i, dmg);
-                        }
-                        if let Some(ridx) = x
-                            .rhs
-                            .as_deref()
-                            .and_then(|r| stats.pc(r))
-                            .and_then(|p| p.ranged.checked_sub(1))
-                            .map(|k| k as usize)
-                            .filter(|&k| k < a.ranged_profiles.len())
-                        {
-                            a.actor_ranged.insert(i, ridx);
-                        }
-                        if let Some(skill) = x.rhs.as_deref().and_then(&pc_skill_of) {
-                            a.pc_skills.insert(i, skill);
-                        }
-                        if let Some(p) = x.rhs.as_deref().and_then(|r| stats.pc(r)) {
-                            a.pc_ranged_skills.insert(i, p.ranged_skill);
-                            a.experience.insert(
-                                i,
-                                stats::Experience::new(i32::from(p.melee_skill), i32::from(p.ranged_skill)),
-                            );
-                        }
-                        if let Some(end) = x.rhs.as_deref().and_then(&pc_endurance_of) {
-                            a.endurance.insert(i, end);
-                        }
-                    }
-                }
-                let health = match actor {
-                    Some(x) if x.kind == ActorKind::Soldier => {
-                        let base = x
-                            .type_idx
-                            .and_then(|idx| stats.soldier(idx))
-                            .unwrap_or(DEFAULT_HEALTH);
+                        let base = profile.map_or(DEFAULT_HEALTH, |p| p.health);
                         a.soldier_base_health.insert(i, base);
-                        base
-                    }
-                    Some(x) if x.kind == ActorKind::Pc => HERO_HEALTH,
-                    _ => DEFAULT_HEALTH,
-                };
-                let sword = match actor {
-                    Some(x) if x.kind == ActorKind::Soldier => {
-                        sword_idx(x.type_idx.and_then(|idx| stats.soldier_sword(idx)))
+                        let period = profile.map_or(DEFAULT_KO_PERIOD, |p| p.ko_period);
+                        (base, sword_idx(profile.map(|p| p.sword)), period, base.max(1))
                     }
                     Some(x) if x.kind == ActorKind::Pc => {
-                        sword_idx(x.rhs.as_deref().and_then(|r| stats.pc(r)).map(|p| p.sword))
+                        let pc = x.rhs.as_deref().and_then(|r| stats.pc(r));
+                        if let Some(p) = pc {
+                            a.attach_pc(i, p, false);
+                        }
+                        let period = pc.map_or(PC_KO_PERIOD, |p| p.ko_period);
+                        (HERO_HEALTH, sword_idx(pc.map(|p| p.sword)), period, HERO_HEALTH)
                     }
-                    _ => None,
+                    _ => (DEFAULT_HEALTH, None, DEFAULT_KO_PERIOD, DEFAULT_KO_SCALE),
                 };
-                let ko_period = match actor {
-                    Some(x) if x.kind == ActorKind::Soldier => x
-                        .type_idx
-                        .and_then(|idx| stats.soldier_ko_period(idx))
-                        .unwrap_or(DEFAULT_KO_PERIOD),
-                    Some(x) if x.kind == ActorKind::Pc => x
-                        .rhs
-                        .as_deref()
-                        .and_then(|r| stats.pc(r))
-                        .map_or(PC_KO_PERIOD, |p| p.ko_period),
-                    _ => DEFAULT_KO_PERIOD,
-                };
-                let ko_scale = match actor {
-                    Some(x) if x.kind == ActorKind::Soldier => health.max(1),
-                    Some(x) if x.kind == ActorKind::Pc => HERO_HEALTH,
-                    _ => DEFAULT_KO_SCALE,
-                };
-                let (wasp_stings, ale_drunk, flags) = match actor {
-                    Some(x) if x.kind == ActorKind::Soldier => (
-                        x.type_idx
-                            .and_then(|idx| stats.soldier_wasp_stings(idx))
-                            .unwrap_or(items::STING_FLAILS as u16),
-                        x.type_idx
-                            .and_then(|idx| stats.soldier_ale_drunk(idx))
-                            .unwrap_or(items::ALE_DRUNK as u16),
-                        x.type_idx
-                            .and_then(|idx| stats.soldier_flags(idx))
-                            .unwrap_or(0),
-                    ),
-                    _ => (items::STING_FLAILS as u16, items::ALE_DRUNK as u16, 0),
-                };
+                let wasp_stings = profile.map_or(items::STING_FLAILS as u16, |p| p.wasp_stings);
+                let ale_drunk = profile.map_or(items::ALE_DRUNK as u16, |p| p.ale_drunk);
+                let flags = profile.map_or(0, |p| p.flags);
                 let vip_civilian = actor.is_some_and(|x| {
                     x.kind == ActorKind::Civilian
                         && x.type_idx.is_some_and(|idx| stats.civilian_is_vip(idx))
@@ -1734,7 +1505,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
     for n in &mut scene.ai.npcs {
         let Some(x) = scene.actors.get(n.actor) else { continue };
         if x.kind == ActorKind::Soldier
-            && x.type_idx.and_then(|t| stats.soldier_ranged.get(usize::try_from(t).ok()?)).is_some_and(|&r| r > 0)
+            && x.type_idx.and_then(|t| stats.soldiers.get(t as usize)).is_some_and(|p| p.ranged > 0)
         {
             n.ranged = true;
         }

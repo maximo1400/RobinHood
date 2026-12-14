@@ -412,13 +412,7 @@ impl Scene {
 
     /// Whether `h` may toggle the leg-up stance now (item 10 in a slot, anim 180, standing free).
     pub fn can_legup(&self, h: usize) -> Result<(), &'static str> {
-        let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
-        if hero.down() {
-            return Err("hero is down");
-        }
-        if hero.netted.is_some() {
-            return Err("trapped in a net");
-        }
+        let hero = self.standing_hero(h)?;
         if !hero.stats.as_ref().is_some_and(|st| st.slots.contains(&ITEM_LEGUP)) {
             return Err("no leg-up");
         }
@@ -442,16 +436,7 @@ impl Scene {
         let now = self.actions.now;
         match self.legup_of(h) {
             None => {
-                self.cancel_actions(&[h]);
-                self.order_stop(&[h]);
-                if let Some(m) = self.sprites[h].motion.as_deref_mut() {
-                    if m.is_moving() {
-                        return Err("crossing");
-                    }
-                    m.crouched = false;
-                }
-                // The stance anim replaces the shield pose **[inf]**.
-                self.drop_shield(h);
+                self.begin_self_item(h)?;
                 let dir = sprite_dir(&self.sprites[h]);
                 self.play(h, anims::STANCE_UP, dir, true);
                 self.set_legup(h, Some(LegUp::Base { phase: BasePhase::Raise, rider: None, since: now, quit: false, after: None }));
