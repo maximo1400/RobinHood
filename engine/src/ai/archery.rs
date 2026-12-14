@@ -32,8 +32,8 @@ use super::phalanx::{ground, offset};
 use super::main_state::FLEEING;
 use super::{Ai, Role, dist, perception, sub};
 use crate::actions::ids;
-use crate::anim::{AnimTable, dir_from_vector, group_ticks};
-use crate::formats::mission::{ArcheryPath, ArcheryPoint};
+use crate::anim::{AnimTable, dir_from_vector, dir_vector, group_ticks};
+use crate::formats::mission::{ArcheryPath, ArcheryPoint, ExitPoint};
 use crate::formats::reader::Reader;
 use crate::nav::Vec2;
 use crate::save::codec::{BinReader, BinWriter};
@@ -61,10 +61,14 @@ pub const BENT_HALF_ANGLE: f32 = 1.520_8;
 const OTHER_AREA_COST: f32 = 10_000.0;
 /// An enemy fighting the archer within this distance makes him draw the sword **[inf: distance]**.
 pub(super) const MELEE_MAX: f32 = 70.0;
-/// Arrows a soldier starts with and takes from a reserve (`0x48646a`, `0x42c06f`) [bin]. Merry men on
-/// foot in the forest get 3 (`0x435d6e`) and then run off the map (`(6, 0xe8)`, `FUN_0044d1d0`) [bin];
-/// the engine does not count theirs [eng].
+/// Arrows a soldier starts with and takes from a reserve (`0x48646a`, `0x42c06f`) [bin].
 pub const QUIVER: u16 = 20;
+/// Arrows a ranged merry man on foot starts with in a forest level (`0x435d2b..0x435d84`) [bin].
+pub const FOREST_MERRY_QUIVER: u16 = 3;
+/// Distance to a `HIRN/POW ` exit's on-map point at which `(6, 0xe8)` enters `(6, 0xe9)` (`0x42bf8b`, `[0x677438] = 10.0`) [bin].
+pub const LEAVE_MAP_ARRIVED: f32 = 10.0;
+/// Timer in `(6, 0xe8)` to re-issue the run if stopped (`0x44d3ae`, `0x42bf1c` = `0x1e`) [bin].
+const LEAVE_MAP_RETRY_TICKS: u64 = 30;
 /// An archer this close to a point stands on it [eng].
 const ARRIVED: f32 = 24.0;
 
@@ -195,6 +199,28 @@ pub fn join_point(path: &ArcheryPath, from: Vec2, layer: u16, free: impl Fn(usiz
     } else {
         (s + 1, -1)
     })
+}
+
+/// Run target off the map behind `exit` (`FUN_004fc8f0`): from the on-map point against its facing to
+/// the map border, then on in 10 px steps until the box of a standing man (-50, -70, 50, 20) no
+/// longer touches the map [C].
+fn exit_off_map(exit: ExitPoint, width: f32, height: f32) -> Vec2 {
+    let (fx, fy) = dir_vector((exit.dir % 16) as u8);
+    let (dx, dy) = (-fx, -fy);
+    let (x, y) = (f32::from(exit.x), f32::from(exit.y));
+    let border = |p: f32, d: f32, size: f32| {
+        if d.abs() < 1e-3 {
+            f32::INFINITY
+        } else {
+            ((if d > 0.0 { size } else { 0.0 }) - p) / d
+        }
+    };
+    let t = border(x, dx, width).min(border(y, dy, height)).max(0.0);
+    let mut p = (x + dx * t, y + dy * t);
+    while p.0 + 50.0 >= 0.0 && p.0 - 50.0 <= width && p.1 + 20.0 >= 0.0 && p.1 - 70.0 <= height {
+        p = (p.0 + dx * 10.0, p.1 + dy * 10.0);
+    }
+    p
 }
 
 impl Ai {
@@ -517,6 +543,11 @@ impl Ai {
         let cur = self.npcs[i].sub;
         let drawn = cur == sub::SWORDFIGHT;
         if (fought || drawn) && dist(self.pos(scene, i), hp) <= MELEE_MAX {
+            // `FUN_0043db20` `0x43e1fb..0x43e254`: a ranged merry man on foot in a forest level
+            // leaves the map (`FUN_0044d1d0`) when drawn into a swordfight [bin].
+            if self.is_forest_merry_archer(scene, i) && self.start_leave_map(scene, i, tick) {
+                return true;
+            }
             let armed = !scene.strikes_against(si, h).is_empty();
             if armed || drawn {
                 scene.npc_bend_broken(si);
@@ -587,6 +618,9 @@ impl Ai {
             if self.npcs[i].role == Role::Guard {
                 let left = self.archery.quiver.entry(si).or_insert(QUIVER);
                 *left = left.saturating_sub(1);
+            } else if self.is_forest_merry_archer(scene, i) {
+                let left = self.archery.quiver.entry(si).or_insert(FOREST_MERRY_QUIVER);
+                *left = left.saturating_sub(1);
             }
         } else {
             let n = &mut self.npcs[i];
@@ -611,7 +645,8 @@ impl Ai {
         self.arrow_reserve(scene, i)
     }
 
-    /// Decision 0x14: run for arrows, else flee [bin].
+    /// Decision 0x14: run for arrows, else decision 3 — forest merry men on foot leave the map
+    /// (`0x43210b` → `FUN_0044d1d0`), everyone else flees [bin].
     fn out_of_arrows(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let si = self.npcs[i].sprite;
         self.archery.posts.remove(&si);
@@ -626,7 +661,107 @@ impl Ai {
                 return;
             }
         }
+        if self.is_forest_merry_man(scene, i) && self.start_leave_map(scene, i, tick) {
+            return;
+        }
         self.flee(scene, i, tick);
+    }
+
+    /// Side-0 soldier on foot in a forest level (`vfunc+0x130 == 0 && [engine+0x4aa8] != 0 && !vfunc+0xf4`,
+    /// checked at `0x435d3e`, `0x432116`, `0x42cefb`, `0x43e207`) [bin].
+    pub(super) fn is_forest_merry_man(&self, scene: &Scene, i: usize) -> bool {
+        let si = self.npcs[i].sprite;
+        self.forest && self.npcs[i].role == Role::Friendly && !scene.actions.npcs.get(&si).is_some_and(|n| n.rider)
+    }
+
+    /// Ranged merry man on foot in a forest level (`soldier+0x258 != 0`, `0x435d2b`, `0x43e241`) [bin].
+    pub(super) fn is_forest_merry_archer(&self, scene: &Scene, i: usize) -> bool {
+        self.npcs[i].ranged && self.is_forest_merry_man(scene, i)
+    }
+
+    /// `FUN_0044d1d0`: pick the nearest `HIRN/POW ` exit by ground distance, set
+    /// `(6, 0xe8 MERRY_MAN_RUN_TO_LEAVE_MAP)` with a 30-tick retry timer, and run to its on-map
+    /// point. Returns false when the mission has no exits or the exit is unreachable (so the caller
+    /// falls back to normal flight) [bin].
+    pub(super) fn start_leave_map(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
+        let me = self.pos(scene, i);
+        let Some(&exit) = scene
+            .mission
+            .exits
+            .iter()
+            .min_by(|a, b| dist(me, (a.x as f32, a.y as f32)).total_cmp(&dist(me, (b.x as f32, b.y as f32))))
+        else {
+            return false;
+        };
+        let si = self.npcs[i].sprite;
+        let on_map = (exit.x as f32, exit.y as f32);
+        self.archery.posts.remove(&si);
+        self.release_seek_sprite(si);
+        let n = &mut self.npcs[i];
+        (n.target, n.tracking, n.body, n.head, n.last_seen) = (None, false, None, 0.0, on_map);
+        if dist(me, on_map) < LEAVE_MAP_ARRIVED {
+            self.begin_leave_map_offscreen(scene, i, exit);
+            return true;
+        }
+        if !self.go_to(scene, i, on_map, Some(exit.layer), true) {
+            return false;
+        }
+        self.set(i, FLEEING, sub::MERRY_MAN_RUN_TO_LEAVE_MAP, tick + LEAVE_MAP_RETRY_TICKS);
+        true
+    }
+
+    /// `(6, 0xe8) MERRY_MAN_RUN_TO_LEAVE_MAP` (`0x42bed2..0x42c048`): within 10 px of the exit's
+    /// on-map point, switch to `(6, 0xe9)` and run straight off the map; otherwise retry every 30
+    /// ticks if stopped [bin].
+    pub(super) fn run_to_leave_map(&mut self, scene: &mut Scene, i: usize, arrived: bool, timed_out: bool, tick: u64) {
+        let anchor = self.npcs[i].last_seen;
+        let Some(&exit) = scene
+            .mission
+            .exits
+            .iter()
+            .min_by(|a, b| dist(anchor, (a.x as f32, a.y as f32)).total_cmp(&dist(anchor, (b.x as f32, b.y as f32))))
+        else {
+            self.flee(scene, i, tick);
+            return;
+        };
+        let on_map = (exit.x as f32, exit.y as f32);
+        if arrived {
+            if dist(self.pos(scene, i), on_map) < LEAVE_MAP_ARRIVED {
+                self.begin_leave_map_offscreen(scene, i, exit);
+                return;
+            }
+            if !self.go_to(scene, i, on_map, Some(exit.layer), true) {
+                self.flee(scene, i, tick);
+                return;
+            }
+            self.npcs[i].until = tick + LEAVE_MAP_RETRY_TICKS;
+        } else if timed_out {
+            if !self.moving(scene, i) && !self.go_to(scene, i, on_map, Some(exit.layer), true) {
+                self.flee(scene, i, tick);
+                return;
+            }
+            self.npcs[i].until = tick + LEAVE_MAP_RETRY_TICKS;
+        }
+    }
+
+    fn begin_leave_map_offscreen(&mut self, scene: &mut Scene, i: usize, exit: ExitPoint) {
+        let off_map = exit_off_map(exit, scene.backdrop.width as f32, scene.backdrop.height as f32);
+        self.set(i, FLEEING, sub::MERRY_MAN_LEAVE_MAP, u64::MAX);
+        if !self.go_direct(scene, i, off_map, true) {
+            self.leave_map_offscreen(scene, i, true);
+        }
+    }
+
+    /// `(6, 0xe9) MERRY_MAN_LEAVE_MAP` (`0x42c049..0x42c065`): once off the map, disable AI
+    /// (`vfunc+0x3c(4)`) and hide the sprite (`human+0x12 = 0`) [bin].
+    pub(super) fn leave_map_offscreen(&mut self, scene: &mut Scene, i: usize, arrived: bool) {
+        if !arrived {
+            return;
+        }
+        let si = self.npcs[i].sprite;
+        self.halt(scene, i);
+        scene.sprites[si].hidden = true;
+        self.set(i, super::main_state::NONE, sub::MERRY_MAN_LEAVE_MAP, u64::MAX);
     }
 
     fn refill_quiver(&mut self, scene: &mut Scene, i: usize, tick: u64) {
@@ -712,5 +847,15 @@ mod tests {
         a.serialize(&mut w);
         let bytes = w.into_bytes();
         assert_eq!(Archery::restore(&mut BinReader::new(&bytes)).unwrap(), a);
+    }
+}
+
+#[cfg(test)]
+impl Scene {
+    pub(super) fn ai_start_leave_map(&mut self, i: usize, tick: u64) -> bool {
+        let mut ai = std::mem::take(&mut self.ai);
+        let ok = ai.start_leave_map(self, i, tick);
+        self.ai = ai;
+        ok
     }
 }

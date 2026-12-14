@@ -127,6 +127,9 @@ pub mod sub {
     pub const RUN_TO_DOOR: u8 = 0xdd;
     pub const HIDING: u8 = 0xde;
     pub const FLEEING_PANIC: u8 = 0xe0;
+    /// A forest merry man leaving the map through a `HIRN/POW ` exit (`FUN_0044d1d0`, `0x42bed2..0x42c065`) [bin].
+    pub const MERRY_MAN_RUN_TO_LEAVE_MAP: u8 = 0xe8;
+    pub const MERRY_MAN_LEAVE_MAP: u8 = 0xe9;
     /// A civilian of the sheriff's side on his way to a soldier, and his report ([`super::informer`]) [bin].
     pub const CIVILIAN_RUNNING_TO_SOLDIER: u8 = 0x8e;
     pub const CIVILIAN_RUNNING_TO_SOLDIER_SEEN: u8 = 0x8f;
@@ -185,6 +188,8 @@ pub mod sub {
 
 /// Main states (`vfunc+0x10(main, sub)`).
 pub mod main_state {
+    /// AI switched off: asleep, or gone from the map (`vfunc+0x3c(4)`) [C].
+    pub const NONE: u8 = 0;
     pub const DEFAULT: u8 = 1;
     pub const WONDERING: u8 = 2;
     pub const SEEKING: u8 = 3;
@@ -3112,6 +3117,8 @@ impl Ai {
             }
             sub::RUN_TO_ALERT_SOLDIERS => self.flee(scene, i, tick),
             sub::RUN_FOR_ARROWS => self.run_for_arrows(scene, i, arrived, tick),
+            sub::MERRY_MAN_RUN_TO_LEAVE_MAP => self.run_to_leave_map(scene, i, arrived, timed_out, tick),
+            sub::MERRY_MAN_LEAVE_MAP => self.leave_map_offscreen(scene, i, arrived),
             sub::RUN_TO_DOOR | sub::FLEEING_PANIC | sub::HIDING => {
                 self.behave_flee(scene, i, tick);
             }
@@ -3350,8 +3357,22 @@ impl Ai {
             return;
         }
         if !scene.actions.heroes.contains_key(&h) && scene.is_down(h) {
-            // An NPC foe (merry man / guard) is down: look for the next one, else back to the post.
+            // An NPC foe (merry man / guard) is down: `0x42cef4` (`EVENT-QUIT-SWORDFIGHT`) sends an
+            // on-foot merry man in a forest level off the map (`FUN_0044d1d0`) once his swordfight
+            // ends with no remaining melee opponent [bin]; otherwise return to duty.
+            let was_melee = self.npcs[i].sub == sub::SWORDFIGHT;
+            let si = self.npcs[i].sprite;
             self.npcs[i].target = None;
+            if was_melee
+                && self.is_forest_merry_man(scene, i)
+                && !self
+                    .npcs
+                    .iter()
+                    .any(|o| o.target == Some(si) && o.sub == sub::SWORDFIGHT && !scene.is_down(o.sprite))
+                && self.start_leave_map(scene, i, tick)
+            {
+                return;
+            }
             self.resume(scene, i);
             return;
         }
@@ -4605,6 +4626,32 @@ impl Ai {
         s.anim = m.anim;
         s.anim_hold = false;
         true
+    }
+
+    /// Direct straight-line move without pathfinding (element `0x14` with flag `0x2`, used by
+    /// `(6, 0xe9)` `MERRY_MAN_LEAVE_MAP` to run past the map edge off the walk mesh) [bin].
+    pub(super) fn go_direct(&mut self, scene: &mut Scene, i: usize, to: Vec2, run: bool) -> bool {
+        let si = self.npcs[i].sprite;
+        let s = &mut scene.sprites[si];
+        let rhs = s.rhs.clone();
+        let obj = &rhs.objects[s.object];
+        let table = AnimTable::new(obj);
+        let Some(m) = s.motion.as_deref_mut() else { return false };
+        let path = vec![crate::nav::PathPoint { pos: to, area: m.area.unwrap_or(0), layer: m.layer, link: None }];
+        self.npcs[i].goal = Some(to);
+        if !m.follow(path, run, obj, &table) {
+            return false;
+        }
+        s.anim = m.anim;
+        s.anim_hold = false;
+        true
+    }
+
+    /// True once a forest merry man has finished `(6, 0xe9) MERRY_MAN_LEAVE_MAP` and left the map
+    /// (`0x42c04e..0x42c065`: AI disabled, sprite hidden) [bin].
+    pub fn has_left_map(&self, sprite: usize) -> bool {
+        self.npc_of(sprite)
+            .is_some_and(|i| self.npcs[i].main == main_state::NONE && self.npcs[i].sub == sub::MERRY_MAN_LEAVE_MAP)
     }
 
     /// Fractal midpoint stagger on a drunk soldier's path (`0x4a44d0`, loop `0x4a4597..0x4a4911`) [C].

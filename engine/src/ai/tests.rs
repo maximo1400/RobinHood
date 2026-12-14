@@ -6209,3 +6209,117 @@ fn forest_friendly_civilian_uses_simpler_zero_one_sight() {
     place_at(&mut s, h, (cp.0 + range + 40.0, cp.1), layer);
     assert_eq!(s.ai.visibility(&s, c, h), 0.0, "beyond sight range is unseen");
 }
+
+fn saved_and_loaded(gd: &crate::gamedata::GameData, s: &Scene) -> Scene {
+    let header = crate::save::SaveHeader {
+        version: crate::save::SAVE_VERSION,
+        mission_name: s.mission_name.clone(),
+        mission_title: String::new(),
+        timestamp_secs: 0,
+        sim_tick: 0,
+        in_campaign: false,
+        difficulty: Default::default(),
+    };
+    let bytes = crate::save::encode_mission_save(&header, &Default::default(), s, None).unwrap();
+    let mut back = Scene::load(gd, &s.mission_name).unwrap();
+    crate::save::decode_mission_save(&bytes).unwrap().restore(&mut back, None).unwrap();
+    back
+}
+
+/// Merry men on foot in the forest have 3 arrows (`0x435d6e`) and then leave the map through the
+/// nearest exit (`FUN_0044d1d0`, `(6, 0xe8)` / `(6, 0xe9)`), with a save and load on the way, off the map and afterwards.
+#[test]
+fn forest_merry_archer_leaves_the_map_without_arrows() {
+    let Some(gd) = test_game_data() else { return };
+    let mut tried = 0;
+    for m in missions(&gd) {
+        let Ok(mut s) = Scene::load(&gd, &m) else { continue };
+        if !s.ai.forest || s.mission.exits.is_empty() {
+            continue;
+        }
+        let Some(i) = (0..s.ai.npcs.len()).find(|&i| s.ai.is_forest_merry_archer(&s, i) && !s.sprites[s.ai.npcs[i].sprite].hidden) else {
+            continue;
+        };
+        let si = s.ai.npcs[i].sprite;
+        lock_other_npcs(&mut s, &[i]);
+        (s.ai.npcs[i].locked, s.ai.npcs[i].locks) = (false, 0);
+        if !s.ai_start_leave_map(i, 0) {
+            continue;
+        }
+        tried += 1;
+        assert_eq!(s.ai.npcs[i].sub, sub::MERRY_MAN_RUN_TO_LEAVE_MAP, "{m}");
+        let mut seen_edge = false;
+        for t in 1..=6000u64 {
+            s.step(t);
+            let off = s.ai.npcs[i].sub == sub::MERRY_MAN_LEAVE_MAP && !s.ai.has_left_map(si);
+            if (off && !seen_edge) || t == 20 {
+                s = saved_and_loaded(&gd, &s);
+            }
+            seen_edge |= off;
+            if s.ai.has_left_map(si) {
+                break;
+            }
+        }
+        let at = s.feet_of(si);
+        assert!(seen_edge && s.ai.has_left_map(si), "{m}: still at {at:?} with sub {}", sub::name(s.ai.npcs[i].sub));
+        let (w, h) = (s.backdrop.width as f32, s.backdrop.height as f32);
+        assert!(at.0 < 0.0 || at.1 < 0.0 || at.0 > w || at.1 > h, "{m}: vanished on the map at {at:?}");
+        s = saved_and_loaded(&gd, &s);
+        for t in 6001..=6100u64 {
+            s.step(t);
+        }
+        assert!(s.sprites[si].hidden && s.ai.has_left_map(si), "{m}: he came back");
+        assert!(s.ai.npcs.iter().all(|n| n.target != Some(si)), "{m}: somebody still fights him");
+    }
+    assert!(tried >= 2, "only {tried} missions");
+}
+
+/// The same through a fight: three shots at a soldier who cannot die, then he goes.
+#[test]
+fn forest_merry_archer_shoots_three_arrows_and_goes() {
+    use crate::actions::ActionEvent;
+    let Some(gd) = test_game_data() else { return };
+    let mut done = 0;
+    for m in missions(&gd) {
+        let Ok(mut s) = Scene::load(&gd, &m) else { continue };
+        if !s.ai.forest || s.mission.exits.is_empty() {
+            continue;
+        }
+        let Some(i) = (0..s.ai.npcs.len()).find(|&i| s.ai.is_forest_merry_archer(&s, i) && !s.sprites[s.ai.npcs[i].sprite].hidden) else {
+            continue;
+        };
+        let Some(g) = (0..s.ai.npcs.len()).find(|&g| s.ai.npcs[g].role == Role::Guard && !s.ai.npcs[g].ranged && !s.sprites[s.ai.npcs[g].sprite].hidden) else {
+            continue;
+        };
+        let (si, gs) = (s.ai.npcs[i].sprite, s.ai.npcs[g].sprite);
+        s.ai.prisms.clear();
+        s.ai.area_prism.clear();
+        let Some(layer) = s.sprites[si].motion.as_deref().map(|m| m.layer) else { continue };
+        let (at, f) = (s.ai.pos(&s, i), s.ai.view(&s, i).forward());
+        let to = (at.0 + f.0 * 220.0, at.1 + f.1 * 220.0 / Y_STRETCH);
+        if !s.ai.walk_ok(&s, i, at, to) {
+            continue;
+        }
+        place_at(&mut s, gs, to, layer);
+        lock_other_npcs(&mut s, &[i]);
+        (s.ai.npcs[i].locked, s.ai.npcs[i].locks) = (false, 0);
+        attack(&mut s, i, gs);
+        let mut shots = 0;
+        for t in 1..=6000u64 {
+            s.step(t);
+            if let Some(n) = s.actions.npcs.get_mut(&gs) {
+                n.health = 10_000;
+            }
+            shots += s.drain_action_events().iter().filter(|e| matches!(e, ActionEvent::ArrowShot { by, .. } if *by == si)).count();
+            if s.ai.has_left_map(si) {
+                break;
+            }
+        }
+        eprintln!("{m}: {shots} shots, left {}, sub {}", s.ai.has_left_map(si), sub::name(s.ai.npcs[i].sub));
+        if shots == 3 && s.ai.has_left_map(si) {
+            done += 1;
+        }
+        assert!(shots <= 3, "{m}: {shots} shots");
+    }
+    assert!(done >= 1, "nobody shot three arrows and left");
+}

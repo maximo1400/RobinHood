@@ -1014,6 +1014,11 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   one who cannot walk his path shoots from where he is for the rest of the fight; the bow is raised and
   lowered around every shot, and that time is taken off the aim time.
 
+- **Forest archers leave the map (round 58) [bin]**: a ranged merry man on foot in a forest level starts with 3 arrows
+  (`0x435d2b..0x435d84`). Without any (`0x43210b`), drawn into a swordfight (`0x43e1fb`), or after his last sword opponent
+  falls (`0x42cef4`, any merry man on foot), he runs (`FUN_0044d1d0`, `(6, 0xe8)`) to the nearest `HIRN/POW ` point and from
+  there straight off the map (`(6, 0xe9)`, target from `FUN_004fc8f0`), where his AI is switched off and he is hidden. Without
+  a reachable exit he flees [eng]. `Ai::start_leave_map`, `Ai::has_left_map` in `ai/archery.rs`.
 - **Empty quiver (round 46, re-checked round 48) [bin]**: a soldier starts with 20 arrows (`0x48646a`, `+0x4ca`). Without any, decision code
   0x14 (`FUN_00433680`) sends him to the nearest open building with a reserve (`FUN_00417ed0(0, 1)`, skipping closed/soldier-locked doors via `door->vfunc0(1, human)` at `0x417fff`, the building he is already in at `0x417fdb`, and for enemy soldiers any building containing a hero at `0x4181b7..0x418324`; +300 for another
   layer, +500 for another area) in `(6, 0xdf)`; enemies in sight do not stop him. `FUN_00417ed0` does **not** check pathability and `FUN_00433680` / `0x42cd9e` → `FUN_0044d0b0` does **not** try a second stocked building when the nearest open reserve is unreachable (on `COULDNT-REACHPOINT`, Game.exe returns to duty via `vfunc 0(2)`; the engine flees cleanly instead of looping **[eng]**). At the door he has 20 again

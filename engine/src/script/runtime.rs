@@ -1642,7 +1642,7 @@ impl ScriptRuntime {
             // Game.exe gives it no visibility while its area is a building (bit 13, `FUN_00489680`).
             let inside = scene.sprites[si].motion.as_deref().is_some_and(|m| m.climb.inside);
             let absent = !e.present() || carried || picked;
-            scene.sprites[si].hidden = absent || inside;
+            scene.sprites[si].hidden = absent || inside || scene.ai.has_left_map(si);
             if absent {
                 scene.script_absent.insert(si);
             } else {

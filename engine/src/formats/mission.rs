@@ -143,6 +143,20 @@ pub struct ArcheryPath {
     pub points: Vec<ArcheryPoint>,
 }
 
+/// Reinforcement / map-exit point (`HIRN/POW `, `FUN_004faaa0` → `level+0x4104`) [bin].
+///
+/// `(x, y)` is the on-map point on `(area, layer)` (`+0x20/+0x24`, `+0x10`, `+0x16`), and `dir` is
+/// the 16-way facing pointing **into** the map (`FUN_004fc8f0` steps along `-dir` past the map
+/// border to compute the off-map run target `+0x18/+0x1c`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExitPoint {
+    pub x: i16,
+    pub y: i16,
+    pub dir: u32,
+    pub area: i16,
+    pub layer: u16,
+}
+
 fn read_nested_chunk<'a>(r: &mut Reader<'a>) -> Result<([u8; 4], Reader<'a>, usize)> {
     let tag: [u8; 4] = r.bytes(4)?.try_into().unwrap();
     let size = r.u32()? as usize;
@@ -201,10 +215,11 @@ fn read_hirn(
     data: &[u8],
     start: usize,
     end: usize,
-) -> Result<(Vec<BushRecord>, Vec<ArcheryPath>, Vec<SeekPointRecord>)> {
+) -> Result<(Vec<BushRecord>, Vec<ArcheryPath>, Vec<SeekPointRecord>, Vec<ExitPoint>)> {
     let mut bushes = Vec::new();
     let mut archery = Vec::new();
     let mut seek_points = Vec::new();
+    let mut exits = Vec::new();
     for sub in chunk::subchunks(data, start, end)? {
         let mut sr = Reader::range(data, sub.start, sub.end);
         let tag = sub.tag_str();
@@ -242,13 +257,21 @@ fn read_hirn(
                 })?;
             }
             b"POW " => {
-                sr.list(|r| r.skip(18))?;
+                exits = sr.list(|r| {
+                    let x = r.s16()?;
+                    let y = r.s16()?;
+                    let dir = r.u32()?;
+                    r.skip(4 + 2)?; // u32 + u16 (`0x4fab1f..0x4fab3a`)
+                    let area = r.s16()?;
+                    let layer = r.u16()?;
+                    Ok(ExitPoint { x, y, dir, area, layer })
+                })?;
             }
             _ => continue,
         }
         sr.expect_end(&format!("HIRN/{tag}"))?;
     }
-    Ok((bushes, archery, seek_points))
+    Ok((bushes, archery, seek_points, exits))
 }
 
 fn extract_cart_speed(prog: &[u8]) -> Option<f32> {
@@ -295,6 +318,8 @@ pub struct Mission {
     pub archery: Vec<ArcheryPath>,
     /// Guard search look-points (`HIRN/HOLE`, `FUN_004fb1d0` → `RHSeekPoint`).
     pub seek_points: Vec<SeekPointRecord>,
+    /// Reinforcement / map-exit points (`HIRN/POW `, `FUN_004faaa0` → `level+0x4104`).
+    pub exits: Vec<ExitPoint>,
     pub script_points: Vec<(Point, i16, u16)>,
     pub script_sectors: Vec<ScriptSector>,
     /// Root chunks kept raw (including SKRO/TING copies for script world binding, and CAVE).
@@ -371,10 +396,11 @@ impl Mission {
                         m.raw.push(RawChunk::from_chunk(c, data));
                     }
                     b"HIRN" => {
-                        let (bushes, archery, seek_points) = read_hirn(data, c.start, c.end)?;
+                        let (bushes, archery, seek_points, exits) = read_hirn(data, c.start, c.end)?;
                         m.bushes = bushes;
                         m.archery = archery;
                         m.seek_points = seek_points;
+                        m.exits = exits;
                         return Ok(true);
                     }
                     b"GULP" => {

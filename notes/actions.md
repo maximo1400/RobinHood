@@ -469,14 +469,12 @@ Keyset1 (Level.res TEXT [151..178]):
 ## 5. Open questions
 - Uses of 120/121/179 (body hanging upright).
 - The plain cursor (`0x48af40` case 3) offers the tie-up neither on riders nor on bosses in full armour, nor when
-  `FUN_0048efa0` (not decoded) holds, although the click function `0x48be40` would accept them; the engine still ties them.
+  `FUN_0048efa0` (not decoded) holds, although the click function `0x48be40` would accept them; since round 57 the engine refuses them too.
 - A pickup of a net broken off between its start and the end (`FUN_00479970`, `0x48d799`, `0x49d4b5`) is completed at once
   [bin]; in the engine the countdown simply runs out, and before the key frame the net stays.
 - `Ai::set_locked` is shared by scripts and actions: if a script locks an NPC that is then hit, the recovery unlocks it.
-- The short tumble of an arrow turned aside is not drawn. Merry men on foot in the forest have 3 arrows (`0x435d6e`)
-  and then leave the map (`(6, 0xe8)`, `FUN_0044d1d0`) [bin]; the engine does not count theirs [eng].
-- No leg-up timing is a constant any more: each phase lasts as long as its `.rhs` group. Still a choice: `LAUNCH_REACH` 40 and
-  what a rider does when the path has a door (`legup.rs`).
+- The short tumble of an arrow turned aside is not drawn.
+- No leg-up timing is a constant any more: each phase lasts as long as its `.rhs` group. Still a choice: what a rider does when the path has a door (`legup.rs`).
 
 Solved since round 5: ~~arrows at `BOOM` targets and throws against walls, water, areas without shooting, the wasps'
 probe~~ (round 46), ~~KO and health thresholds~~ (§2), ~~arrow speed, damage, hit chance~~ (§3, round 45),
@@ -877,7 +875,7 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
 - Within 10 px the wasp lands and waits `rand() % 60 + 1` ticks; then, if the target is conscious, it posts element 0x89 and dies.
 - Soldier accept `0x4a2590` case `0x89` (`0x4a29d1..0x4a2a8a`): posts AI message `0x1a` (`EVENT-WASP`); queues `N` copies of order `0xa6` (166, flailing), `N = profile u16 +0x42` (doubled if apple-marked `[+0xa3c] != 0`). No damage. When element `0x89` completes, `0x4a5774` → `FUN_0048d790` (`0x48d8bd..0x48d8db`) clears `[+0x4f4]` and posts AI message `0x1b` (`EVENT-WASP-AWAY`) [bin].
 - Soldier profile section 4 (`FUN_0056a7d0`, `0x56a975..0x56ab91`) [bin + data]: immediately after the 4-byte class code `+0x44`: `u16 +0x42` (`wasp_stings`: Guard A/B = 3, Soldier A/Archer/Crossbow/Trainer = 5, Officer = 7, Soldier B/VIPs = 10, Knights = 15, MerryMan = 1), `u8 +0x5c` (`flags`: bit 1 = rider `vfunc 0xf4`, bit 2 = `vfunc 0xf0`, bit 3 = armoured `vfunc 0xf8`), `u16 +0x54`, `u16 +0x52`, `u16 +0x50` (`ale_drunk`: Guard A = 75..55, Guard B = 100..80, Crossbow = 50..30, Officer = 25..5, Trainer = 100, others = 0).
-- Engine: `formats/profile.rs` parses `+0x42`, `+0x50`, `+0x5c`; wasps target enemy soldiers only (`Role::Guard`), skip `armoured` soldiers, play `N = wasp_stings` (×2 if apple-marked) loops of anim 166 under combat lock in `(WONDERING, sub::WASP_IN_ARMOUR 0x24)` (blind, ignoring other events), and call `Ai::on_wasp_away` (`EVENT-WASP-AWAY` → `(WONDERING, WONDERING_LOOKING_1, 30 ticks)`) when flailing ends. 
+- Engine: `formats/profile.rs` parses `+0x42`, `+0x50`, `+0x5c`; wasps target enemy soldiers only (`Role::Guard`), skip `armoured` soldiers, play `N = wasp_stings` (×2 if apple-marked) loops of anim 166 under combat lock in `(WONDERING, sub::WASP_IN_ARMOUR 0x24)` (blind, ignoring other events), and call `Ai::on_wasp_away` (`EVENT-WASP-AWAY` → `(WONDERING, WONDERING_LOOKING_1, 30 ticks)`) when flailing ends.
 - **Wasp flight (WP-8) [bin]:** update `0x4bcec0` (vtable `0x678a0c` slot 10) counts down `+0x164`; at 0 it runs the
   target keep/drop `FUN_004bcad0` and the steering `FUN_004bc660`, then reloads `rand() % 3 + 7` (the constructor
   `FUN_004bc540` leaves it 0, so a new wasp steers at once). Every tick the heading `+0x16c` is added to the position.
