@@ -205,10 +205,12 @@ fn second_click_drops_the_stance_and_the_rider() {
     assert!(seq[0].contains(&anims::RIDER_GET_OFF), "{:?}", seq[0]);
     assert!(seq[1].ends_with(&[anims::BASE_GET_OFF, anims::STANCE_DOWN, *seq[1].last().unwrap()]) || seq[1].contains(&anims::STANCE_DOWN), "{:?}", seq[1]);
     assert!(x.s.legup_of(john).is_none() && x.s.legup_of(robin).is_none());
-    // `FUN_004f5e50` from his footprint box on Little John's feet: with no wall near, the box stays
-    // there and he stands on Little John's feet position (no walk) [bin].
+    // `FUN_004f5e50` from his footprint box centred at Little John's anim-200 group `point`
+    // (~12..25 px ahead of his feet), pushed clear of walls toward Little John's feet [bin].
     let (rp, jp) = (x.s.feet_of(robin), x.s.feet_of(john));
-    assert!((rp.0 - jp.0).hypot(rp.1 - jp.1) < 1.5, "Robin {rp:?}, Little John {jp:?}");
+    let d = (rp.0 - jp.0).hypot(rp.1 - jp.1);
+    assert!(d <= 26.0, "Robin stepped off near Little John: {rp:?} vs {jp:?} (d={d})");
+    assert!(x.s.sprites[robin].motion.as_deref().is_some_and(|m| !m.is_moving()));
 }
 
 /// `FUN_004f5e50`: a wall through the box pushes it, corner by corner, to 1 px past the wall line on
@@ -535,4 +537,87 @@ fn removing_the_base_mid_mount_releases_both_heroes() {
     run(&mut x.s, &mut x.t, 40, &[r], |_| false);
     assert!(x.s.legup_of(r).is_none() && x.s.legup_of(b).is_none());
     assert!(!x.s.hero_transitioning(r));
+}
+
+/// `0x4d797e` / `0x49bf1e`: there is no fixed launch reach; when the rider on the hands is ordered
+/// across a jump more than 40 px away, Little John walks (order 201) carrying him to the take-off
+/// and the rider launches from there [bin].
+#[test]
+fn rider_ordered_across_far_jump_is_carried_to_takeoff_then_launches() {
+    let Some(mut x) = setup() else { return };
+    let (john, robin) = (x.john, x.robin);
+    let (lo, hi) = if x.side == 0 { (x.ledge.a, x.ledge.b) } else { (x.ledge.b, x.ledge.a) };
+    let nav = x.s.nav.as_ref().unwrap();
+    let far = nav.areas[lo.area].nearest_free((lo.pos.0, lo.pos.1 + 90.0), nav.half, 32).unwrap();
+    assert!((far.0 - lo.pos.0).hypot(far.1 - lo.pos.1) > 60.0, "well past old 40 px guess: {far:?} vs {:?}", lo.pos);
+    let robin_start = nav.areas[lo.area].nearest_free((far.0, far.1 + 20.0), nav.half, 24).unwrap();
+    put(&mut x.s, john, lo.area, far);
+    put(&mut x.s, robin, lo.area, robin_start);
+    mount(&mut x);
+    let nav = x.s.nav.as_ref().unwrap();
+    let goal = nav.areas[hi.area].nearest_free(hi.pos, nav.half, 24).unwrap();
+    assert_eq!(x.s.order_move_into(&[robin], hi.area, goal, false), 1);
+    let seq = run(&mut x.s, &mut x.t, 500, &[robin, john], |s| {
+        s.sprites[robin].motion.as_deref().is_some_and(|m| !m.is_moving()) && s.legup_of(john).is_none()
+    });
+    assert!(seq[1].contains(&ids::LEGUP_WALK), "Little John carried him with 201: {:?}", seq[1]);
+    assert!(seq[1].contains(&anims::BASE_RECOVER), "Little John recovered with 249: {:?}", seq[1]);
+    assert!(seq[0].contains(&anims::RIDER_LAUNCH), "Robin launched with 131: {:?}", seq[0]);
+    assert!(!seq[0].contains(&anims::RIDER_GET_OFF), "did not get off: {:?}", seq[0]);
+    assert_eq!(x.s.sprites[robin].motion.as_deref().unwrap().area, Some(hi.area));
+}
+
+/// `FUN_0049e8f0` + element `0x2d` (`0x49519b`) + order `301` (`0x498faa`): any blow on Little John
+/// or his rider knocks both flat (`FALL_KO` 44 → `GET_UP` 49); the rider drops 40 px over 4 ticks
+/// onto Little John's feet [bin].
+#[test]
+fn light_hit_on_either_partner_knocks_both_flat() {
+    for hit_rider in [false, true] {
+        let Some(mut x) = setup() else { return };
+        mount(&mut x);
+        let (john, robin) = (x.john, x.robin);
+        let victim = if hit_rider { robin } else { john };
+        x.s.on_hero_hit(victim, None, Hit { health: 5, ko: 0 });
+        assert!(x.s.legup_of(john).is_none() && x.s.legup_of(robin).is_none());
+        assert_eq!(x.s.sprites[john].anim, ids::FALL_KO, "hit_rider={hit_rider}");
+        assert_eq!(x.s.sprites[robin].anim, ids::FALL_KO, "hit_rider={hit_rider}");
+        let lift0 = x.s.sprites[robin].motion.as_deref().unwrap().climb.lift;
+        assert!((lift0 - HANDS_HEIGHT).abs() < 0.01, "rider starts 40 px up: {lift0}");
+        let seq = run(&mut x.s, &mut x.t, 120, &[robin, john], |s| {
+            !s.hero_floored(robin) && !s.hero_floored(john)
+        });
+        assert_eq!(x.s.sprites[robin].motion.as_deref().unwrap().climb.lift, 0.0);
+        assert!(seq[0].contains(&ids::GET_UP), "rider got up (hit_rider={hit_rider}): {:?}", seq[0]);
+        assert!(seq[1].contains(&ids::GET_UP), "Little John got up (hit_rider={hit_rider}): {:?}", seq[1]);
+    }
+}
+
+/// `0x496270`: ordering a non-move action on either hero leaves the leg-up cleanly first
+/// (rider plays 129 / 200 leaving Little John in 0xe; Little John plays 200 / 129 then 181) [bin].
+#[test]
+fn non_move_action_gets_off_or_lowers_stance_first() {
+    // Rider ordered to crouch: gets off first (129 / 200), Little John stays in posture 0xe.
+    let Some(mut x) = setup() else { return };
+    mount(&mut x);
+    let (john, robin) = (x.john, x.robin);
+    x.s.order_crouch(robin, true).unwrap();
+    let seq = run(&mut x.s, &mut x.t, 120, &[robin, john], |s| s.crouched(robin));
+    assert!(x.s.crouched(robin));
+    assert!(seq[0].contains(&anims::RIDER_GET_OFF), "rider played 129 first: {:?}", seq[0]);
+    assert!(seq[1].contains(&anims::BASE_GET_OFF), "base drove 200: {:?}", seq[1]);
+    assert!(matches!(x.s.legup_of(john), Some(LegUp::Base { phase: BasePhase::Ready, rider: None, .. })));
+
+    // Little John ordered to crouch while holding a rider: rider gets off, 181 lowers stance, then crouches.
+    let Some(mut x) = setup() else { return };
+    mount(&mut x);
+    let (john, robin) = (x.john, x.robin);
+    x.s.order_crouch(john, true).unwrap();
+    let seq = run(&mut x.s, &mut x.t, 150, &[robin, john], |s| s.crouched(john));
+    assert!(x.s.crouched(john));
+    assert!(x.s.legup_of(john).is_none() && x.s.legup_of(robin).is_none());
+    assert!(seq[0].contains(&anims::RIDER_GET_OFF), "rider played 129: {:?}", seq[0]);
+    let i200 = seq[1].iter().position(|&a| a == anims::BASE_GET_OFF);
+    let i181 = seq[1].iter().position(|&a| a == anims::STANCE_DOWN);
+    let icr = seq[1].iter().position(|&a| a == ids::CROUCH_DOWN);
+    assert!(i200.is_some() && i200 < i181 && i181 < icr, "Little John 200 -> 181 -> crouch: {:?}", seq[1]);
 }
