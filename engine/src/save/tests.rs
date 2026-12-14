@@ -1198,6 +1198,20 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
         "v36 save/load diverged across shoot_walk, crouched approach, EVENT-STOP, archer_lost_sight, and bent archer"
     );
 
+    // A valid checksum does not guarantee valid sprite indices.
+    let missing = scene_a.sprites.len();
+    for bad_pair in [true, false] {
+        let invalid = &mut scene_v35;
+        if bad_pair {
+            invalid.ai.fights.insert((robin, missing));
+        } else {
+            invalid.ai.fights.clear();
+            invalid.ai.npcs[stop_guard].sprite = missing;
+        }
+        let bytes = encode_mission_save(&hdr, &st, invalid, None).unwrap();
+        assert!(decode_mission_save(&bytes).unwrap().restore(&mut scene_b, None).is_err());
+    }
+
     // 2. Blipped shadow guard restored with ScriptRuntime before tick 1: stays blipped & deterministic.
     let mut sc_a = Scene::load(&gd, "H01_Lin_VL").unwrap();
     let mut rt_a = ScriptRuntime::load(&gd, &sc_a).unwrap().unwrap();

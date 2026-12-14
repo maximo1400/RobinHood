@@ -81,14 +81,21 @@ pub(super) struct HouseDoor {
     pub house: usize,
 }
 
+fn can_fight(scene: &Scene, i: usize) -> bool {
+    scene.sprites.get(i).is_some_and(|s| !s.hidden) && !scene.is_down(i) && scene.net_of(i).is_none()
+}
+
 impl Ai {
     /// Opponent list `+0x264` / `+0x268` of hero `h` not empty. `FUN_0047c600` puts both men on each other's
     /// list when one has come up to the other sword in hand, whoever began; fists and the way there do not
     /// count [bin]. Pairs stay in [`Ai::fights`] until the two are apart ([`Ai::update_fights`]).
     pub(super) fn has_opponents(&self, scene: &Scene, h: usize) -> bool {
-        scene.hero_sword_opponent(h).is_some()
-            || self.npcs.iter().any(|n| n.sub == sub::SWORDFIGHT && n.target == Some(h))
-            || self.fights.iter().any(|&(x, _)| x == h)
+        // Hidden and downed NPCs can keep their last AI state indefinitely.
+        let active = |g| can_fight(scene, g);
+        can_fight(scene, h)
+            && (scene.hero_sword_opponent(h).is_some_and(active)
+                || self.npcs.iter().any(|n| n.sub == sub::SWORDFIGHT && n.target == Some(h) && active(n.sprite))
+                || self.fights.iter().any(|&(x, g)| x == h && active(g)))
     }
 
     /// Keeps the opponent lists. A pair begins when a soldier is in the sword fight state against the hero, or
@@ -98,10 +105,9 @@ impl Ai {
         let heroes = (0..scene.sprites.len()).filter(|&i| scene.sprites[i].kind == SpriteKind::Hero);
         self.fights.extend(heroes.filter_map(|h| Some((h, scene.hero_sword_opponent(h)?))));
         self.fights.extend(self.npcs.iter().filter(|n| n.sub == sub::SWORDFIGHT).filter_map(|n| Some((n.target?, n.sprite))));
-        let gone = |i: usize| scene.sprites.get(i).is_none_or(|s| s.hidden) || scene.is_down(i);
         let reach = |i: usize| scene.sword_of(i).map_or(0.0, |p| f32::from(p.dist[3]));
         self.fights.retain(|&(h, g)| {
-            !gone(h) && !gone(g) && dist(scene.feet_of(h), scene.feet_of(g)) <= reach(h).max(reach(g))
+            can_fight(scene, h) && can_fight(scene, g) && dist(scene.feet_of(h), scene.feet_of(g)) <= reach(h).max(reach(g))
         });
     }
 

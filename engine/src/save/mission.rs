@@ -596,6 +596,11 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
         }
     }
     read_ai(r, &mut s.ai)?;
+    if s.ai.npcs.iter().any(|n| n.sprite >= n_sprites)
+        || s.ai.fights.iter().any(|&(h, g)| h >= n_sprites || g >= n_sprites)
+    {
+        bail!("AI references a missing sprite");
+    }
     s.actions.restore_state(r)?;
     read_world_objects(r, &mut s.world)?;
     // Door trigger activation (`SetDoorActivation` #191) lives in `PatchSystem::door_enabled`.

@@ -4636,6 +4636,33 @@ fn sword_opponents_last_up_to_the_reach() {
     assert!(!at(&mut s, 60.0, run), "only a new exchange begins it again");
 }
 
+#[test]
+fn incapacitated_or_absent_swordsman_stops_counting_even_with_his_last_ai_state() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    let h = s.sprites.iter().position(|s| s.kind == SpriteKind::Hero).unwrap();
+    s.sprites[h].hidden = false;
+    place_rel(&mut s, h, gs, 60.0, (1.0, 0.0));
+    (s.ai.npcs[g].sub, s.ai.npcs[g].target) = (sub::SWORDFIGHT, Some(h));
+    let fighting = |s: &mut Scene| with_ai(s, |ai, s| {
+        ai.update_fights(s);
+        ai.has_opponents(s, h)
+    });
+    assert!(fighting(&mut s));
+    s.sprites[gs].hidden = true;
+    assert!(!fighting(&mut s));
+    s.sprites[gs].hidden = false;
+    assert!(fighting(&mut s));
+    s.actions.npcs.get_mut(&gs).unwrap().netted = Some(0);
+    s.ai.set_item_state(gs, main_state::WONDERING, sub::UNDER_NET, u64::MAX);
+    assert!(!fighting(&mut s));
+    assert!(!s.ai.fights.contains(&(h, gs)));
+    s.actions.npcs.get_mut(&gs).unwrap().netted = None;
+    (s.ai.npcs[g].sub, s.ai.npcs[g].target) = (sub::SWORDFIGHT, Some(h));
+    assert!(fighting(&mut s));
+    s.on_npc_hit(gs, None, crate::actions::Hit { health: 500, ko: 0 });
+    assert!(!fighting(&mut s));
+}
+
 /// `FUN_0043d530` → `FUN_00412240(pos, !flags >> 2 & 1)`: a searcher runs from stop to stop, with flag
 /// 4 he walks.
 #[test]
