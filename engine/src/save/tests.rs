@@ -2,7 +2,7 @@ use super::*;
 use crate::save::mission::save_snapshot;
 use crate::actions::Order;
 use crate::campaign::Campaign;
-use crate::gamedata::test_game_data;
+use crate::gamedata::{GameData, test_game_data};
 use crate::scene::Scene;
 use crate::script::ScriptRuntime;
 use crate::ui::{Difficulty, KeySet, MenuSettings};
@@ -482,32 +482,62 @@ fn step_sim(scene: &mut Scene, rt: &mut Option<ScriptRuntime>, tick: u64) {
     }
 }
 
-fn canonical_bytes(scene: &Scene, rt: Option<&ScriptRuntime>, sim_tick: u64) -> Vec<u8> {
-    let hdr = SaveHeader {
+fn run(scene: &mut Scene, rt: &mut Option<ScriptRuntime>, ticks: std::ops::RangeInclusive<u64>) {
+    for t in ticks {
+        step_sim(scene, rt, t);
+    }
+}
+
+/// The mission's script after its start, popups closing after `popup` ticks.
+fn started(gd: &GameData, scene: &Scene, popup: u64) -> Option<ScriptRuntime> {
+    let mut rt = ScriptRuntime::load(gd, scene).unwrap();
+    if let Some(rt) = rt.as_mut() {
+        rt.popup_auto_close = Some(popup);
+        rt.start(scene);
+    }
+    rt
+}
+
+fn header(scene: &Scene, sim_tick: u64) -> SaveHeader {
+    SaveHeader {
         version: SAVE_VERSION,
         mission_name: scene.mission_name.clone(),
         mission_title: scene.mission_name.clone(),
-        timestamp_secs: 0,
+        timestamp_secs: 1_700_000_000,
         sim_tick,
-        in_campaign: true,
+        in_campaign: false,
         difficulty: Difficulty::Medium,
-    };
+    }
+}
+
+fn session(sim_tick: u64) -> SessionState {
+    let time_bits = (sim_tick as f64 * crate::scene::TICK_SECONDS).to_bits();
+    SessionState { time_bits, sim_tick, ..Default::default() }
+}
+
+/// Restore save `bytes` onto a fresh scene and script of its mission (script not started).
+fn reload(gd: &GameData, bytes: &[u8]) -> (Scene, Option<ScriptRuntime>, SessionState) {
+    let save = decode_mission_save(bytes).unwrap();
+    let mut scene = Scene::load_with_team(gd, &save.header.mission_name, save.team_for_load()).unwrap();
+    let mut rt = ScriptRuntime::load(gd, &scene).unwrap();
+    let st = save.restore(&mut scene, rt.as_mut()).unwrap();
+    (scene, rt, st)
+}
+
+fn canonical_bytes(scene: &Scene, rt: Option<&ScriptRuntime>, sim_tick: u64) -> Vec<u8> {
+    let hdr = SaveHeader { in_campaign: true, timestamp_secs: 0, ..header(scene, sim_tick) };
     let st = SessionState {
-        time_bits: (sim_tick as f64 * crate::scene::TICK_SECONDS).to_bits(),
-        sim_tick,
         cam_x: 120.5,
         cam_y: 80.25,
         cam_zoom: 1.5,
         selected_heroes: scene.heroes().into_iter().take(1).collect(),
         armed: Some(Order::Punch),
         script_focus: Some((200.0, 300.0)),
-        show_minimap: true,
         show_objectives: false,
         show_enemy_fov: true,
-        minimap_reveal: Default::default(),
         music_track: Some("Sherwood".to_string()),
         music_pos_secs: 12.5,
-        quick_actions: Default::default(),
+        ..session(sim_tick)
     };
     encode_mission_save(&hdr, &st, scene, rt).unwrap()
 }
@@ -555,11 +585,7 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
     let save_path = dir.0.join("slot_01.rhsav");
 
     let mut scene_a = Scene::load(&gd, mission).unwrap();
-    let mut rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
-    if let Some(rt) = rt_a.as_mut() {
-        rt.popup_auto_close = Some(10);
-        rt.start(&scene_a);
-    }
+    let mut rt_a = started(&gd, &scene_a, 10);
 
     // Exercise player input: move hero 0, toggle crouch, collect scroll or toggle patch if present.
     let heroes = scene_a.heroes();
@@ -573,38 +599,21 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
         scene_a.set_patch_active(0, !cur, 0);
     }
 
-    // Run N ticks on A.
-    step_sim(&mut scene_a, &mut rt_a, 0);
-    for t in 1..=n_ticks {
-        step_sim(&mut scene_a, &mut rt_a, t);
-    }
+    run(&mut scene_a, &mut rt_a, 0..=n_ticks);
 
     // Save at tick N.
-    let hdr_n = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: scene_a.mission_name.clone(),
-        mission_title: mission.to_string(),
-        timestamp_secs: 1_700_000_000,
-        sim_tick: n_ticks,
-        in_campaign: true,
-        difficulty: Difficulty::Hard,
-    };
+    let hdr_n = SaveHeader { in_campaign: true, difficulty: Difficulty::Hard, ..header(&scene_a, n_ticks) };
     let st_n = SessionState {
-        time_bits: (n_ticks as f64 * crate::scene::TICK_SECONDS).to_bits(),
-        sim_tick: n_ticks,
         cam_x: 250.0,
         cam_y: 175.0,
         cam_zoom: 1.25,
         selected_heroes: heroes.iter().copied().take(2).collect(),
         armed: Some(Order::Shoot),
-        script_focus: None,
         show_minimap: false,
-        show_objectives: true,
         show_enemy_fov: true,
-        minimap_reveal: Default::default(),
         music_track: Some("Lincoln_D".to_string()),
         music_pos_secs: 4.25,
-        quick_actions: Default::default(),
+        ..session(n_ticks)
     };
     save_snapshot(&save_path, &hdr_n, &st_n, &scene_a, rt_a.as_ref(), &[], None).unwrap();
 
@@ -625,10 +634,9 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
     assert_eq!(restored_st, st_n);
 
     // Advance both A and B by M more ticks.
-    for t in (n_ticks + 1)..=(n_ticks + m_ticks) {
-        step_sim(&mut scene_a, &mut rt_a, t);
-        step_sim(&mut scene_b, &mut rt_b, t);
-    }
+    let more = (n_ticks + 1)..=(n_ticks + m_ticks);
+    run(&mut scene_a, &mut rt_a, more.clone());
+    run(&mut scene_b, &mut rt_b, more);
 
     let bytes_a = canonical_bytes(&scene_a, rt_a.as_ref(), n_ticks + m_ticks);
     let bytes_b = canonical_bytes(&scene_b, rt_b.as_ref(), n_ticks + m_ticks);
@@ -672,47 +680,23 @@ fn custom_team_mission_save_round_trip() {
         scene_a.sprites.len(),
         "expected custom team to change sprite count on {mission}"
     );
-    let mut rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
-    if let Some(rt) = rt_a.as_mut() {
-        rt.popup_auto_close = Some(10);
-        rt.start(&scene_a);
-    }
-    for t in 0..=25 {
-        step_sim(&mut scene_a, &mut rt_a, t);
-    }
+    let mut rt_a = started(&gd, &scene_a, 10);
+    run(&mut scene_a, &mut rt_a, 0..=25);
 
-    let hdr = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: scene_a.mission_name.clone(),
-        mission_title: mission.to_string(),
-        timestamp_secs: 1_700_000_000,
-        sim_tick: 25,
-        in_campaign: true,
-        difficulty: Difficulty::Medium,
-    };
-    let st = SessionState {
-        time_bits: (25.0 * crate::scene::TICK_SECONDS).to_bits(),
-        sim_tick: 25,
-        selected_heroes: scene_a.heroes().into_iter().take(2).collect(),
-        ..Default::default()
-    };
+    let hdr = SaveHeader { in_campaign: true, ..header(&scene_a, 25) };
+    let st = SessionState { selected_heroes: scene_a.heroes().into_iter().take(2).collect(), ..session(25) };
     save_snapshot(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &team, None).unwrap();
 
     // Self-contained load (no sidecar): decoded.team restores the exact custom team.
     let decoded = load_mission_from(&save_path).unwrap();
     assert_eq!(decoded.team, team);
     assert_eq!(decoded.team_for_load(), Some(team.as_slice()));
-    let mut scene_b =
-        Scene::load_with_team(&gd, &decoded.header.mission_name, decoded.team_for_load()).unwrap();
+    let (mut scene_b, mut rt_b, restored_st) = reload(&gd, &std::fs::read(&save_path).unwrap());
     assert_eq!(scene_b.sprites.len(), scene_a.sprites.len());
-    let mut rt_b = ScriptRuntime::load(&gd, &scene_b).unwrap();
-    let restored_st = decoded.restore(&mut scene_b, rt_b.as_mut()).unwrap();
     assert_eq!(restored_st, st);
 
-    for t in 26..=50 {
-        step_sim(&mut scene_a, &mut rt_a, t);
-        step_sim(&mut scene_b, &mut rt_b, t);
-    }
+    run(&mut scene_a, &mut rt_a, 26..=50);
+    run(&mut scene_b, &mut rt_b, 26..=50);
     let bytes_a = encode_mission_save_with_team(&hdr, &st, &scene_a, rt_a.as_ref(), &team).unwrap();
     let bytes_b = encode_mission_save_with_team(&hdr, &st, &scene_b, rt_b.as_ref(), &team).unwrap();
     assert_eq!(bytes_a, bytes_b, "custom-team restored mission diverged");
@@ -742,11 +726,7 @@ fn beggar_payment_round_trip() {
     let dir = TempDir::new("beggar_payment");
     let save_path = dir.0.join("slot_beggar.rhsav");
     let mut scene_a = Scene::load(&gd, mission).unwrap();
-    let mut rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
-    if let Some(rt) = rt_a.as_mut() {
-        rt.popup_auto_close = Some(5);
-        rt.start(&scene_a);
-    }
+    let mut rt_a = started(&gd, &scene_a, 5);
     let bi = scene_a.world.beggars.beggars.iter().position(|b| !b.info[0].is_empty()).expect("H12 beggar with info");
     let b = scene_a.world.beggars.beggars[bi].clone();
     let list0: Vec<usize> = b.info[0].iter().map(|&s| s as usize).collect();
@@ -767,22 +747,11 @@ fn beggar_payment_round_trip() {
     }
     assert!(paid, "the hero never paid the beggar");
     // Let the script mirror the revealed statuses.
-    for _ in 0..3 {
-        t += 1;
-        step_sim(&mut scene_a, &mut rt_a, t);
-    }
+    run(&mut scene_a, &mut rt_a, t + 1..=t + 3);
+    t += 3;
     assert_eq!(scene_a.world.beggars.paid_counts()[bi], 1);
 
-    let hdr = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: scene_a.mission_name.clone(),
-        mission_title: mission.to_string(),
-        timestamp_secs: 1_700_000_000,
-        sim_tick: t,
-        in_campaign: false,
-        difficulty: Difficulty::Medium,
-    };
-    let st = SessionState { sim_tick: t, ..Default::default() };
+    let (hdr, st) = (header(&scene_a, t), SessionState { sim_tick: t, ..Default::default() });
     save_snapshot(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &[], None).unwrap();
 
     let decoded = load_mission_from(&save_path).unwrap();
@@ -800,10 +769,8 @@ fn beggar_payment_round_trip() {
         }
     }
     // Both runs stay identical afterwards.
-    for tt in (t + 1)..=(t + 20) {
-        step_sim(&mut scene_a, &mut rt_a, tt);
-        step_sim(&mut scene_b, &mut rt_b, tt);
-    }
+    run(&mut scene_a, &mut rt_a, t + 1..=t + 20);
+    run(&mut scene_b, &mut rt_b, t + 1..=t + 20);
     let bytes_a = canonical_bytes(&scene_a, rt_a.as_ref(), t + 20);
     let bytes_b = canonical_bytes(&scene_b, rt_b.as_ref(), t + 20);
     assert_eq!(bytes_a, bytes_b, "beggar save diverged");
@@ -838,15 +805,7 @@ fn minimap_reveal_queue_round_trip() {
 
     let dir = TempDir::new("minimap_reveal");
     let save_path = dir.0.join("reveal.rhsav");
-    let hdr = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: scene_a.mission_name.clone(),
-        mission_title: mission.to_string(),
-        timestamp_secs: 1_700_000_000,
-        sim_tick: 30,
-        in_campaign: false,
-        difficulty: Difficulty::Medium,
-    };
+    let hdr = header(&scene_a, 30);
     let st = SessionState {
         sim_tick: 30,
         show_minimap: hud_a.show_minimap,
@@ -857,9 +816,7 @@ fn minimap_reveal_queue_round_trip() {
 
     let decoded = load_mission_from(&save_path).unwrap();
     assert_eq!(decoded.header.version, SAVE_VERSION);
-    let mut scene_b = Scene::load(&gd, mission).unwrap();
-    let mut rt_b = ScriptRuntime::load(&gd, &scene_b).unwrap();
-    let restored = decoded.restore(&mut scene_b, rt_b.as_mut()).unwrap();
+    let (scene_b, _, restored) = reload(&gd, &std::fs::read(&save_path).unwrap());
     assert_eq!(restored.minimap_reveal, hud_a.reveal);
 
     let mut hud_b = crate::ui::Hud::new(&gd, &sys, &scene_b).unwrap();
@@ -1123,31 +1080,12 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
     let rf = scene_a.feet_of(robin);
     qa.append(QuickCommand::Move { hero: robin, target: (rf.0 + 40.0, rf.1), run: true });
     qa.append(QuickCommand::Move { hero: robin, target: (rf.0 + 80.0, rf.1), run: false });
-    let hdr = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: mission.to_string(),
-        mission_title: mission.to_string(),
-        timestamp_secs: 0,
-        sim_tick: 30,
-        in_campaign: true,
-        difficulty: Difficulty::Medium,
-    };
+    let hdr = SaveHeader { in_campaign: true, timestamp_secs: 0, ..header(&scene_a, 30) };
     let st = SessionState {
-        time_bits: (30.0 * crate::scene::TICK_SECONDS).to_bits(),
-        sim_tick: 30,
-        cam_x: 0.0,
-        cam_y: 0.0,
-        cam_zoom: 1.0,
         selected_heroes: vec![robin, will],
-        armed: None,
-        script_focus: None,
-        show_minimap: true,
         show_objectives: false,
-        show_enemy_fov: false,
-        minimap_reveal: Default::default(),
-        music_track: None,
-        music_pos_secs: 0.0,
         quick_actions: qa.clone(),
+        ..session(30)
     };
     scene_a.ai.fights.insert((robin, bent_sprite));
     scene_a.ai.examined.insert((stop_guard, bent_sprite));
@@ -1221,10 +1159,10 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
     dec_s.restore(&mut sc_b, Some(&mut rt_b)).unwrap();
     assert!(sc_b.is_blipped(blipped_guard), "blipped state must be restored before first step");
     for t in 16..=45 {
-        crate::script::runtime::step_scene(&mut sc_a, Some(&mut rt_a), t);
-        rt_a.tick(&mut sc_a);
-        crate::script::runtime::step_scene(&mut sc_b, Some(&mut rt_b), t);
-        rt_b.tick(&mut sc_b);
+        for (scene, rt) in [(&mut sc_a, &mut rt_a), (&mut sc_b, &mut rt_b)] {
+            crate::script::runtime::step_scene(scene, Some(rt), t);
+            rt.tick(scene);
+        }
     }
     assert_eq!(
         canonical_bytes(&sc_a, Some(&rt_a), 45),
@@ -1242,13 +1180,11 @@ fn interrupted_slot_upgrade_never_mixes_snapshots() {
     let path = dir.0.join("slot.rhsav");
     let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
     let mut hdr = SaveHeader {
-        version: SAVE_VERSION,
-        mission_name: scene.mission_name.clone(),
         mission_title: String::new(),
         timestamp_secs: 0,
-        sim_tick: 1,
         in_campaign: true,
         difficulty: Difficulty::Easy,
+        ..header(&scene, 1)
     };
     let mut st = SessionState { sim_tick: 1, ..Default::default() };
     let old = mission::encode_old_save(36, &hdr, &st, &scene, None).unwrap();
