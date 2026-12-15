@@ -3300,40 +3300,40 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, name: &str, out: &Path
     let mut flow = GameFlow::new(load_campaign(gd, Some(1)));
     let in_campaign = flow.campaign.as_ref().is_some_and(|c| c.next().is_some_and(|n| n.file.eq_ignore_ascii_case(mission)));
     flow.start_mission(mission, in_campaign);
+    let outcome = match name {
+        "victory" | "stats" => Some(Outcome::Victory),
+        "defeat" | "stats-defeat" => Some(Outcome::Defeat),
+        _ => None,
+    };
+    if let Some(o) = outcome {
+        flow.briefing_closed();
+        flow.finish_mission(&mut s.scene, s.script.as_mut(), o);
+        if name.starts_with("stats") {
+            flow.advance_outcome_page();
+        }
+    } else if name == "production-report" {
+        flow.open_production_report(State::CampaignMap);
+    } else if !matches!(name, "briefing" | "hud" | "hud-bow" | "hud-band" | "pause") {
+        bail!("unknown --ui screen {name:?}");
+    }
     let mut ui = screen!();
-    match name {
-        "briefing" => {
-            s.draw(&mut ui, &dbg, false, 0)?;
+    let hud = name.starts_with("hud");
+    s.draw(&mut ui, &dbg, hud, 0)?;
+    match (name, outcome) {
+        ("briefing", _) => {
             game::draw_briefing(&mut ui, mission, mouse)?;
-            draw_cursor(&mut ui, mouse, 0)?;
         }
-        "hud" | "hud-bow" | "hud-band" => s.draw(&mut ui, &dbg, true, 0)?,
-        "pause" => {
-            s.draw(&mut ui, &dbg, false, 0)?;
-            ui.scaled(ui_s, |ui| menu.draw(ui, 0))?;
-        }
-        "victory" | "defeat" | "stats" | "stats-defeat" => {
-            let o = if matches!(name, "victory" | "stats") {
-                Outcome::Victory
-            } else {
-                Outcome::Defeat
-            };
-            flow.briefing_closed();
-            flow.finish_mission(&mut s.scene, s.script.as_mut(), o);
-            if matches!(name, "stats" | "stats-defeat") {
-                flow.advance_outcome_page();
-            }
-            s.draw(&mut ui, &dbg, false, 0)?;
+        ("pause", _) => ui.scaled(ui_s, |ui| menu.draw(ui, 0))?,
+        (_, Some(o)) => {
             game::draw_outcome(&mut ui, &flow, o, mouse)?;
-            draw_cursor(&mut ui, mouse, 0)?;
         }
-        "production-report" => {
-            flow.open_production_report(State::CampaignMap);
-            s.draw(&mut ui, &dbg, false, 0)?;
+        ("production-report", _) => {
             game::draw_production_report(&mut ui, &flow, mouse)?;
-            draw_cursor(&mut ui, mouse, 0)?;
         }
-        other => bail!("unknown --ui screen {other:?}"),
+        _ => {}
+    }
+    if !hud && name != "pause" {
+        draw_cursor(&mut ui, mouse, 0)?;
     }
     save_png(&canvas, out)
 }
@@ -3386,10 +3386,7 @@ fn campaign_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, ui: &st
             r.state = rhviewer::campaign::MemberState::Wounded;
         }
     }
-    let mut flow = GameFlow::new(Some(c));
-    flow.mission = Some(rhviewer::campaign::HQ_FILE.to_string());
-    flow.in_campaign = true;
-    flow.state = State::Playing;
+    let mut flow = in_sherwood(c);
     flow.open_map();
     if ui != "map" {
         let skill_mission = flow.campaign.as_ref().and_then(|c| {
@@ -3429,10 +3426,7 @@ fn camp_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, out: &Path,
         c.band.push(m);
     }
     c.current = Some("HQ".into());
-    let mut flow = GameFlow::new(Some(c));
-    flow.mission = Some(rhviewer::campaign::HQ_FILE.to_string());
-    flow.in_campaign = true;
-    flow.state = State::Playing;
+    let flow = in_sherwood(c);
     let mut s = Session::load(args, gd, bank, creator, sys, rhviewer::campaign::HQ_FILE, args.size, settings, Some(&flow))?;
     if let Some(rt) = s.script.as_mut() {
         rt.popup_auto_close = Some(5);
@@ -3453,6 +3447,15 @@ fn camp_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, out: &Path,
     s.draw(&mut painter, &dbg, true, 0)?;
     draw_cursor(&mut painter, mouse, 0)?;
     save_png(canvas, out)
+}
+
+/// A campaign playing in Sherwood.
+fn in_sherwood(c: Campaign) -> GameFlow {
+    let mut flow = GameFlow::new(Some(c));
+    flow.mission = Some(rhviewer::campaign::HQ_FILE.to_string());
+    flow.in_campaign = true;
+    flow.state = State::Playing;
+    flow
 }
 
 fn save_png(canvas: &Canvas<Surface<'static>>, out: &Path) -> Result<()> {
@@ -3770,6 +3773,13 @@ mod tests {
         fn input(&mut self, ev: &Event, sys: &TextSystem, dbg: &mut Debug, bindings: &InputBindings) -> Option<UiAction> {
             self.handle_event(ev, sys, dbg, Mod::empty(), 0, (1280, 720), bindings)
         }
+
+        /// The events with the WASD keys and no debug keys.
+        fn send<'e>(&mut self, sys: &TextSystem, events: impl IntoIterator<Item = &'e Event>) {
+            for ev in events {
+                self.input(ev, sys, &mut Debug::default(), &InputBindings::wasd());
+            }
+        }
     }
 
     fn test_args() -> Args {
@@ -3851,13 +3861,9 @@ mod tests {
     fn bow_key_then_left_click_shoots() {
         let Some((game, mut sys)) = TestGame::new() else { return };
         let (mut s, robin, v, at) = shooting_session(&game, &mut sys);
-        let bindings = InputBindings::wasd();
-        let mut dbg = Debug::default();
-        s.input(&key(Scancode::G, Keycode::G), &sys, &mut dbg, &bindings);
+        s.send(&sys, [&key(Scancode::G, Keycode::G)]);
         assert_eq!(s.armed, Some(Order::Shoot));
-        for e in click(MouseButton::Left, at) {
-            s.input(&e, &sys, &mut dbg, &bindings);
-        }
+        s.send(&sys, &click(MouseButton::Left, at));
         assert_eq!(s.armed, None);
         assert_shot(&mut s, robin, v);
     }
@@ -3866,20 +3872,16 @@ mod tests {
     fn right_click_fires_an_armed_bow() {
         let Some((game, mut sys)) = TestGame::new() else { return };
         let (mut s, robin, v, at) = shooting_session(&game, &mut sys);
-        let bindings = InputBindings::wasd();
-        let mut dbg = Debug::default();
         let g = key(Scancode::G, Keycode::G);
-        s.input(&g, &sys, &mut dbg, &bindings);
-        s.input(&g, &sys, &mut dbg, &bindings);
+        s.send(&sys, [&g]);
+        s.send(&sys, [&g]);
         assert_eq!(s.armed, None);
-        s.input(&g, &sys, &mut dbg, &bindings);
+        s.send(&sys, [&g]);
         assert_eq!(s.armed, Some(Order::Shoot));
         let tick = s.tick();
         let p = s.to_map(at.0, at.1);
         assert_eq!(game::context_cursor(&s.scene, &s.hud, &s.sel.heroes, s.armed, p, tick), rhviewer::ui::CursorKind::Target);
-        for e in click(MouseButton::Right, at) {
-            s.input(&e, &sys, &mut dbg, &bindings);
-        }
+        s.send(&sys, &click(MouseButton::Right, at));
         assert_eq!(s.armed, None);
         assert_shot(&mut s, robin, v);
     }
@@ -3888,8 +3890,6 @@ mod tests {
     fn clicking_the_bow_slot_button_arms_the_bow() {
         let Some((game, mut sys)) = TestGame::new() else { return };
         let (mut s, robin, v, at) = shooting_session(&game, &mut sys);
-        let bindings = InputBindings::wasd();
-        let mut dbg = Debug::default();
         s.sync_hud(&sys);
         let k = (0..3).find(|&k| s.scene.slot_order(robin, k) == Some(Order::Shoot)).unwrap();
         let slot = s.hud.action_slots.iter().find(|x| x.slot == k).copied().expect("bow slot shown");
@@ -3897,20 +3897,14 @@ mod tests {
         let r = s.hud.action_slot_rect(k).unwrap();
         let button = (r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0);
         for _ in 0..2 {
-            for e in click(MouseButton::Left, button) {
-                s.input(&e, &sys, &mut dbg, &bindings);
-            }
+            s.send(&sys, &click(MouseButton::Left, button));
         }
         assert_eq!(s.armed, None);
-        for e in click(MouseButton::Left, button) {
-            s.input(&e, &sys, &mut dbg, &bindings);
-        }
+        s.send(&sys, &click(MouseButton::Left, button));
         assert_eq!(s.armed, Some(Order::Shoot));
         s.sync_hud(&sys);
         assert!(s.hud.action_slots.iter().any(|x| x.slot == k && x.armed));
-        for e in click(MouseButton::Left, at) {
-            s.input(&e, &sys, &mut dbg, &bindings);
-        }
+        s.send(&sys, &click(MouseButton::Left, at));
         assert_eq!(s.armed, None);
         assert_shot(&mut s, robin, v);
     }
@@ -3938,9 +3932,7 @@ mod tests {
         assert_eq!(host.call(250, &[NativeArg::Int(0)]).unwrap().as_u32(), handle(tag::ACTOR, pc1));
 
         s.sel.heroes = vec![sp0];
-        let bindings = InputBindings::wasd();
-        let mut dbg = Debug::default();
-        s.input(&key(Scancode::G, Keycode::G), &sys, &mut dbg, &bindings);
+        s.send(&sys, [&key(Scancode::G, Keycode::G)]);
         assert_eq!(s.armed, Some(Order::Shoot));
         s.advance(TICK_SECONDS, (1280, 720));
         let host = &mut s.script.as_mut().unwrap().host;
@@ -3981,8 +3973,6 @@ mod tests {
         let Some((game, mut sys)) = TestGame::new() else { return };
         let mut s = game.mission(&mut sys, "H01_Lin_VL");
         play(&mut s, 0.5);
-        let bindings = InputBindings::wasd();
-        let mut dbg = Debug::default();
         let motion = |x: f32, y: f32| Event::MouseMotion {
             timestamp: 0,
             window_id: 0,
@@ -3998,14 +3988,14 @@ mod tests {
             s.script.as_mut().unwrap().host.victory.prompt = true;
             assert!(s.popup_open());
             for (x, y) in [(100.0, 80.0), (900.0, 500.0)] {
-                s.input(&motion(x, y), &sys, &mut dbg, &bindings);
+                s.send(&sys, [&motion(x, y)]);
                 assert_eq!(s.hud.mouse_pos, (x / scale, y / scale), "victory prompt, scale {scale}");
                 s.sync_hud(&sys);
                 assert_eq!(s.hud.cursor, rhviewer::ui::CursorKind::Default);
             }
             s.script.as_mut().unwrap().host.victory.prompt = false;
             s.dialog_popups.push_back(Popup { text_override: Some("test".into()), ..Popup::default() });
-            s.input(&motion(640.0, 360.0), &sys, &mut dbg, &bindings);
+            s.send(&sys, [&motion(640.0, 360.0)]);
             assert_eq!(s.hud.mouse_pos, (640.0 / scale, 360.0 / scale), "dialogue, scale {scale}");
             s.dialog_popups.clear();
         }
@@ -4028,11 +4018,9 @@ mod tests {
         assert_eq!(s.dialog_popups[0].speaker.as_deref(), Some("Robin"));
         assert_eq!(s.dialog_popups[1].speaker.as_deref(), Some("Godwin"));
 
-        let bindings = InputBindings::wasd();
-        let mut dbg = Debug::default();
         for _ in 0..4 {
             assert!(s.popup_open());
-            s.input(&key(Scancode::Return, Keycode::Return), &sys, &mut dbg, &bindings);
+            s.send(&sys, [&key(Scancode::Return, Keycode::Return)]);
         }
         assert!(!s.popup_open());
 
@@ -4082,10 +4070,7 @@ mod tests {
     #[test]
     fn console_takes_hq_keys_and_blocks_the_mouse() {
         let Some((game, mut sys)) = TestGame::new() else { return };
-        let mut flow = GameFlow::new(Some(Campaign::load(&game.gd, 1).unwrap()));
-        flow.in_campaign = true;
-        flow.mission = Some(rhviewer::campaign::HQ_FILE.to_string());
-        flow.state = State::Playing;
+        let mut flow = in_sherwood(Campaign::load(&game.gd, 1).unwrap());
         let mut s = game.load(&mut sys, rhviewer::campaign::HQ_FILE, &MenuSettings::default(), Some(&flow));
         let mut dbg = Debug::default();
         let band0 = flow.campaign.as_ref().unwrap().band.len();
@@ -4136,8 +4121,6 @@ mod tests {
         let mut s = game.mission(&mut sys, "H05_Lin_EC");
         play(&mut s, 0.5);
         let mut audio = Audio::new_offline(&game.gd).unwrap();
-        let bindings = InputBindings::wasd();
-        let mut dbg = Debug::default();
 
         // Two ShowDialogBox calls: two dialogues of 4 lines each.
         let host = &mut s.script.as_mut().unwrap().host;
@@ -4148,7 +4131,7 @@ mod tests {
         assert!(s.dialogue_menu_open());
 
         s.flush_audio(&mut audio, &sys);
-        s.input(&key(Scancode::Escape, Keycode::Escape), &sys, &mut dbg, &bindings);
+        s.send(&sys, [&key(Scancode::Escape, Keycode::Escape)]);
         assert_eq!(s.dialog_popups.len(), 4);
         assert_eq!(s.dialog_wavs.len(), 4);
         assert_eq!(s.dialog_groups.len(), 4);
@@ -4156,13 +4139,9 @@ mod tests {
         let b = rhviewer::ui::assets::RectI::new(392, 18, 496, 250);
         s.dialog_box = Some(b);
         let [skip, _] = dialogue_menu::button_rects(b);
-        for ev in click(MouseButton::Left, (b.x as f32 + 3.0, b.y as f32 + 3.0)) {
-            s.input(&ev, &sys, &mut dbg, &bindings);
-        }
+        s.send(&sys, &click(MouseButton::Left, (b.x as f32 + 3.0, b.y as f32 + 3.0)));
         assert_eq!(s.dialog_popups.len(), 4);
-        for ev in click(MouseButton::Left, ((skip.x + 5) as f32, (skip.y + 5) as f32)) {
-            s.input(&ev, &sys, &mut dbg, &bindings);
-        }
+        s.send(&sys, &click(MouseButton::Left, ((skip.x + 5) as f32, (skip.y + 5) as f32)));
         assert_eq!(s.dialog_popups.len(), 3);
 
         // The spoken line ending advances the menu by itself (`FUN_0052b530`).
@@ -4208,9 +4187,7 @@ mod tests {
         let first_voice = s.dialog_voice.expect("line 0 spoken wav started");
         assert!(audio.is_voice_playing(first_voice));
 
-        let bindings = InputBindings::wasd();
-        let mut dbg = Debug::default();
-        s.input(&key(Scancode::Return, Keycode::Return), &sys, &mut dbg, &bindings);
+        s.send(&sys, [&key(Scancode::Return, Keycode::Return)]);
         s.flush_audio(&mut audio, &sys);
         assert!(!audio.is_voice_playing(first_voice));
         let second_voice = s.dialog_voice.expect("line 1 spoken wav started");
@@ -4402,7 +4379,7 @@ mod tests {
         assert!(!s.hud.purse_available);
         assert!(!s.hud.action_slots.iter().find(|x| x.slot == purse_slot).unwrap().usable);
 
-        s.input(&key(Scancode::J, Keycode::J), &sys, &mut dbg, &bindings);
+        s.send(&sys, [&key(Scancode::J, Keycode::J)]);
         assert_eq!(s.armed, None);
 
         let f = s.scene.feet_of(robin);
@@ -4415,7 +4392,7 @@ mod tests {
         assert!(s.hud.purse_available);
         assert!(s.hud.action_slots.iter().find(|x| x.slot == purse_slot).unwrap().usable);
 
-        s.input(&key(Scancode::J, Keycode::J), &sys, &mut dbg, &bindings);
+        s.send(&sys, [&key(Scancode::J, Keycode::J)]);
         assert_eq!(s.armed, Some(Order::ThrowPurse));
 
         let mut standalone = game.mission(&mut sys, "H01_Lin_VL");
@@ -4541,11 +4518,7 @@ mod tests {
         s.step_quick_action(0);
         assert!(s.quick_actions.is_playing());
         let back = s.cam.to_screen(rf.0 - 40.0, rf.1);
-        let bindings = InputBindings::wasd();
-        let mut dbg = Debug::default();
-        for ev in click(MouseButton::Right, (back.x, back.y)) {
-            s.input(&ev, &sys, &mut dbg, &bindings);
-        }
+        s.send(&sys, &click(MouseButton::Right, (back.x, back.y)));
         assert!(!s.quick_actions.is_playing(), "the sequence is dropped");
         s.quick_actions.plan_slot(1);
         s.quick_actions.plan(QuickCommand::Move { hero: robin, target: (rf.0 + 80.0, rf.1), run: false });
@@ -4581,15 +4554,11 @@ mod tests {
         let rf = s.scene.feet_of(robin);
         let dest = (rf.0 + 60.0, rf.1);
         let scr = s.cam.to_screen(dest.0, dest.1);
-        let bindings = InputBindings::wasd();
-        let mut dbg = Debug::default();
         s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
         assert_eq!(s.quick_actions.planning(), None);
         s.apply_hud(&UiAction::PlanQuickAction(None), (1280, 720), false);
         assert_eq!(s.quick_actions.planning(), Some(0));
-        for ev in click(MouseButton::Right, (scr.x, scr.y)) {
-            s.input(&ev, &sys, &mut dbg, &bindings);
-        }
+        s.send(&sys, &click(MouseButton::Right, (scr.x, scr.y)));
         s.sync_hud(&sys);
         assert!(s.quick_actions.has(robin, 0));
         assert!(!s.scene.sprites[robin].motion.as_deref().is_some_and(|m| m.is_moving()));
@@ -4826,14 +4795,9 @@ mod tests {
         use rhviewer::script::world::{handle, tag};
         use rhvm::{RecordedAction as A, Sequence, SequenceStep};
         let Some((game, mut sys)) = TestGame::new() else { return };
-        let mut flow = GameFlow::new(Some(Campaign::load(&game.gd, 1).unwrap()));
-        flow.in_campaign = true;
-        flow.mission = Some(rhviewer::campaign::HQ_FILE.to_string());
-        flow.state = State::Playing;
+        let flow = in_sherwood(Campaign::load(&game.gd, 1).unwrap());
         let mut s = game.load(&mut sys, rhviewer::campaign::HQ_FILE, &MenuSettings::default(), Some(&flow));
         play(&mut s, 1.0);
-        let bindings = InputBindings::wasd();
-        let mut dbg = Debug::default();
         let robin = *s.scene.heroes().iter().find(|&&h| !s.scene.sprites[h].hidden && s.scene.sprites[h].label.starts_with("RobinHood")).unwrap();
         let start = s.scene.feet_of(robin);
         let rt = s.script.as_mut().unwrap();
@@ -4861,9 +4825,7 @@ mod tests {
         s.cam = rhviewer::render::Camera::centered_on(target, (1280, 720), 1.0);
         let at = s.cam.to_screen(target.0, target.1);
         s.sel.heroes = vec![robin];
-        for ev in click(MouseButton::Right, (at.x, at.y)) {
-            s.input(&ev, &sys, &mut dbg, &bindings);
-        }
+        s.send(&sys, &click(MouseButton::Right, (at.x, at.y)));
         for _ in 0..(20 * 25) {
             play(&mut s, 0.04);
             if !s.scene.sprites[robin].motion.as_deref().is_some_and(|m| m.is_moving()) {
