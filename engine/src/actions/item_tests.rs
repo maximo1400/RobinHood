@@ -456,11 +456,9 @@ fn stuteley_takes_back_a_net_with_somebody_in_it() {
     assert_eq!(s.net_of(v), Some(net));
     assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 5);
     let mut w = crate::save::codec::BinWriter::new();
-    s.actions.items.serialize(&mut w);
+    w.put(&s.actions.items);
     let bytes = w.into_bytes();
-    let mut back = s.actions.items.clone();
-    back.nets.clear();
-    back.restore(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+    let back: items::Items = crate::save::codec::BinReader::new(&bytes).get().unwrap();
     assert_eq!(back.nets, s.actions.items.nets);
     assert_eq!(back.nets[0].taker, Some(st));
     run(&mut s, &mut t, items::NET_TAKEN_TICKS, &[st, v], &mut seen);

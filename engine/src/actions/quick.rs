@@ -7,7 +7,8 @@
 //! Simple actions — FUN_0046b9e0 FUN_0046bab0 0x490d50 0x4cd600 0x490da0 0x4904c0
 
 use super::Order;
-use crate::save::codec::{BinReader, BinWriter};
+use crate::save::codec::{Bin, BinReader, BinWriter, tagged};
+use anyhow::{Result, bail};
 use crate::scene::Scene;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -512,60 +513,45 @@ impl QuickActions {
 
     /// 0x493da0
     pub(crate) fn serialize_state(&self, w: &mut BinWriter) {
-        w.btree_map(&self.slots, |w, &h| w.usize(h), |w, s| {
-            for list in s.iter() {
-                w.vec(list, write_command);
-            }
-        });
-        w.optional_index(self.planning);
-        let fresh: Vec<usize> = self.fresh.iter().copied().collect();
-        w.vec(&fresh, |w, &h| w.usize(h));
-        w.btree_map(&self.playback, |w, &h| w.usize(h), |w, q| w.deque(q, write_command));
-        let issued: Vec<usize> = self.issued.iter().copied().collect();
-        w.vec(&issued, |w, &h| w.usize(h));
+        w.btree_map(&self.slots, |w, h| w.put(h), |w, s| s.iter().for_each(|list| w.put(list)));
+        w.put(&self.planning);
+        w.put(&self.fresh);
+        w.put(&self.playback);
+        w.put(&self.issued);
     }
 
     pub(crate) fn deserialize_state(r: &mut BinReader<'_>) -> anyhow::Result<Self> {
         let mut q = Self::default();
-        for (h, s) in r.vec(|r| {
-            let h = r.usize()?;
-            let mut s: [Vec<QuickCommand>; QUICK_SLOTS] = Default::default();
-            for list in s.iter_mut() {
-                *list = r.vec(read_command)?;
-            }
-            Ok((h, s))
-        })? {
-            q.slots.insert(h, s);
-        }
-        q.planning = r.optional_index()?;
+        r.vec(|r| {
+            let s = q.slots.entry(r.usize()?).or_default();
+            s.iter_mut().try_for_each(|list| Ok(*list = r.get()?))
+        })?;
+        q.planning = r.get()?;
         if q.planning.is_some_and(|s| s >= QUICK_SLOTS) {
             anyhow::bail!("bad QuickAction plan slot");
         }
-        q.fresh = r.vec(|r| r.usize())?.into_iter().collect();
-        for (h, list) in r.vec(|r| Ok((r.usize()?, r.vec(read_command)?)))? {
-            q.playback.insert(h, list.into());
-        }
-        q.issued = r.vec(|r| r.usize())?.into_iter().collect();
+        q.fresh = r.get()?;
+        q.playback = r.get()?;
+        q.issued = r.get()?;
         Ok(q)
     }
 }
 
-super::record_codec! {
-    QuickCommand, write_command, read_command, "bad QuickCommand tag {}",
-    0 => Move { hero: usize, target: f32_pair, run: bool },
-    1 => Action { hero: usize, order: order, target: usize },
-    2 => Context { hero: usize, target: usize, modifier: bool },
-    3 => Collect { hero: usize, scroll: usize },
-    4 => ActionAt { hero: usize, order: order, at: f32_pair },
-    5 => ShootTarget { hero: usize, order: order, target: usize },
-    6 => Bonus { hero: usize, bonus: usize },
-    7 => Drop { hero: usize },
-    8 => Crouch { hero: usize, crouch: bool },
-    9 => MoveInto { hero: usize, area: usize, target: f32_pair, run: bool },
-    10 => Door { hero: usize, link: usize, run: bool },
-    11 => Interact { hero: usize, target: usize },
-    12 => Mount { hero: usize, base: usize },
-}
+tagged!(QuickCommand, "QuickCommand" {
+    0 => Move { hero, target, run },
+    1 => Action { hero, order, target },
+    2 => Context { hero, target, modifier },
+    3 => Collect { hero, scroll },
+    4 => ActionAt { hero, order, at },
+    5 => ShootTarget { hero, order, target },
+    6 => Bonus { hero, bonus },
+    7 => Drop { hero },
+    8 => Crouch { hero, crouch },
+    9 => MoveInto { hero, area, target, run },
+    10 => Door { hero, link, run },
+    11 => Interact { hero, target },
+    12 => Mount { hero, base },
+});
 
 #[cfg(test)]
 mod tests {

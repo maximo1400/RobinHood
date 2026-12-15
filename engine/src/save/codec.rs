@@ -364,15 +364,15 @@ pub trait Part {
     fn load(&mut self, r: &mut BinReader<'_>) -> Result<()>;
 }
 
-/// [`Part`] from a field list, in file order.
+/// [`Part`] from a field list, in file order. `name since N = old` is a field added in save version N.
 macro_rules! part {
-    ($t:ty { $($($f:ident).+),* $(,)? }) => {
+    ($t:ty { $($($f:ident).+ $(since $v:literal = $old:expr)?),* $(,)? }) => {
         impl Part for $t {
             fn save(&self, w: &mut BinWriter) {
-                $(w.put(&self.$($f).+);)*
+                $($crate::save::codec::record!(@write w, &self.$($f).+ $(, $v)?);)*
             }
             fn load(&mut self, r: &mut BinReader<'_>) -> Result<()> {
-                $(self.$($f).+ = r.get()?;)*
+                $(self.$($f).+ = $crate::save::codec::record!(@read r $(, $v, $old)?);)*
                 Ok(())
             }
         }
@@ -394,8 +394,8 @@ macro_rules! record {
             }
         }
     };
-    (@write $w:ident, $f:ident) => { $w.put($f) };
-    (@write $w:ident, $f:ident, $v:literal) => { $w.since($v, |w| w.put($f)) };
+    (@write $w:ident, $f:expr) => { $w.put($f) };
+    (@write $w:ident, $f:expr, $v:literal) => { $w.since($v, |w| w.put($f)) };
     (@read $r:ident) => { $r.get()? };
     (@read $r:ident, $v:literal, $old:expr) => { $r.since($v, |r| r.get())?.unwrap_or($old) };
 }

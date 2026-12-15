@@ -6,8 +6,8 @@
 //! Listening — FUN_004e0bf0 [unk] FUN_004a05f0 FUN_004bc3d0
 
 use super::*;
-use crate::save::codec::{BinReader, BinWriter};
-use legup::{Goal, read_goal, write_goal};
+use crate::save::codec::{Bin, BinReader, BinWriter, record, tagged};
+use legup::Goal;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// [bin + data]
@@ -90,58 +90,11 @@ pub struct Disguises {
     pub alms_given: BTreeSet<usize>,
 }
 
-impl Disguises {
-    pub fn serialize(&self, w: &mut BinWriter) {
-        w.btree_map(&self.heroes, |w, &h| w.usize(h), |w, s| {
-            w.u8(s.phase as u8);
-            w.u64(s.since);
-            write_goal(w, &s.after);
-        });
-        let v: Vec<_> = self.witnesses.iter().collect();
-        w.vec(&v, |w, &&(o, h)| {
-            w.usize(o);
-            w.usize(h);
-        });
-        w.btree_map(&self.spies, |w, &h| w.usize(h), |w, s| {
-            w.u8(s.phase as u8);
-            w.u64(s.since);
-            write_goal(w, &s.after);
-        });
-        w.vec(&self.reveals, |w, &h| w.usize(h));
-        let v: Vec<_> = self.alms_given.iter().copied().collect();
-        w.vec(&v, |w, &n| w.usize(n));
-    }
-
-    pub fn restore(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
-        let heroes = r.vec(|r| {
-            let h = r.usize()?;
-            let phase = match r.u8()? {
-                0 => DisguisePhase::On,
-                1 => DisguisePhase::Held,
-                2 => DisguisePhase::Off,
-                t => anyhow::bail!("unknown disguise phase {t}"),
-            };
-            Ok((h, DisguiseState { phase, since: r.u64()?, after: read_goal(r)? }))
-        })?;
-        let witnesses = r.vec(|r| Ok((r.usize()?, r.usize()?)))?;
-        let spies = r.vec(|r| {
-            let h = r.usize()?;
-            let phase = match r.u8()? {
-                0 => SpyPhase::Down,
-                1 => SpyPhase::Listen,
-                2 => SpyPhase::Up,
-                t => anyhow::bail!("unknown spy phase {t}"),
-            };
-            Ok((h, SpyState { phase, since: r.u64()?, after: read_goal(r)? }))
-        })?;
-        self.heroes = heroes.into_iter().collect();
-        self.witnesses = witnesses.into_iter().collect();
-        self.spies = spies.into_iter().collect();
-        self.reveals = r.vec(|r| r.usize())?;
-        self.alms_given = r.vec(|r| r.usize())?.into_iter().collect();
-        Ok(())
-    }
-}
+record!(Disguises { heroes, witnesses, spies, reveals, alms_given });
+record!(DisguiseState { phase, since, after });
+record!(SpyState { phase, since, after });
+tagged!(DisguisePhase, "disguise phase" { 0 => On, 1 => Held, 2 => Off });
+tagged!(SpyPhase, "spy phase" { 0 => Down, 1 => Listen, 2 => Up });
 
 impl Scene {
     /// FUN_00485990

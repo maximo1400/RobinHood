@@ -3,7 +3,7 @@
 //! Game.exe FUN_004b4260 [bin + data]
 
 use super::*;
-use crate::save::codec::{BinReader, BinWriter};
+use crate::save::codec::{Bin, BinReader, BinWriter, record};
 
 /// Apple mark (`FUN_004a5810(1)`: a 1500-tick timer at soldier `+0xa3c`) [bin].
 pub const APPLE_MARK_TICKS: u64 = 1500;
@@ -123,6 +123,21 @@ impl Prop {
             .ok_or_else(|| anyhow::anyhow!("unknown Prop tag {t}"))
     }
 }
+
+impl Bin for Prop {
+    fn write(&self, w: &mut BinWriter) {
+        w.u8(self.tag());
+    }
+    fn read(r: &mut BinReader<'_>) -> anyhow::Result<Self> {
+        Prop::from_tag(r.u8()?)
+    }
+}
+
+record!(Items { pool, nets, wasps, nests, ales, coins });
+record!(NetItem { sprite, pos, victims, since, gone_at, taker, slide });
+record!(Wasp { sprite, pos, vel, nest, target, retarget_at, landed, born, shooter });
+record!(Nest { sprite, pos });
+record!(Placed { sprite, pos, beggar_ignored });
 
 pub fn missile_prop(kind: Missile) -> Prop {
     use Missile::*;
@@ -1441,93 +1456,4 @@ impl Scene {
 }
 
 impl Items {
-    pub fn serialize(&self, w: &mut BinWriter) {
-        w.vec(&self.pool, |w, &(p, s)| {
-            w.u8(p.tag());
-            w.usize(s);
-        });
-        w.vec(&self.nets, |w, n| {
-            w.usize(n.sprite);
-            w.f32_pair(n.pos);
-            w.vec(&n.victims, |w, &v| w.usize(v));
-            w.u64(n.since);
-            w.opt(n.gone_at.as_ref(), |w, &t| w.u64(t));
-            w.optional_index(n.taker);
-            w.f32_pair(n.slide);
-        });
-        w.vec(&self.wasps, |w, x| {
-            w.usize(x.sprite);
-            w.f32(x.pos.0);
-            w.f32(x.pos.1);
-            w.f32(x.pos.2);
-            w.f32(x.vel.0);
-            w.f32(x.vel.1);
-            w.f32(x.vel.2);
-            w.f32(x.nest.0);
-            w.f32(x.nest.1);
-            w.f32(x.nest.2);
-            w.optional_index(x.target);
-            w.u64(x.retarget_at);
-            w.opt(x.landed.as_ref(), |w, &t| w.u64(t));
-            w.u64(x.born);
-            w.usize(x.shooter);
-        });
-        w.vec(&self.nests, |w, n| {
-            w.usize(n.sprite);
-            w.f32(n.pos.0);
-            w.f32(n.pos.1);
-            w.f32(n.pos.2);
-        });
-        let placed = |w: &mut BinWriter, p: &Placed| {
-            w.usize(p.sprite);
-            w.f32_pair(p.pos);
-            w.bool(p.beggar_ignored);
-        };
-        w.vec(&self.ales, placed);
-        w.vec(&self.coins, placed);
-    }
-
-    pub fn restore(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
-        self.pool = r.vec(|r| Ok((Prop::from_tag(r.u8()?)?, r.usize()?)))?;
-        self.nets = r.vec(|r| {
-            Ok(NetItem {
-                sprite: r.usize()?,
-                pos: r.f32_pair()?,
-                victims: r.vec(|r| r.usize())?,
-                since: r.u64()?,
-                gone_at: r.opt(|r| r.u64())?,
-                taker: r.optional_index()?,
-                slide: r.f32_pair()?,
-            })
-        })?;
-        self.wasps = r.vec(|r| {
-            Ok(Wasp {
-                sprite: r.usize()?,
-                pos: (r.f32()?, r.f32()?, r.f32()?),
-                vel: (r.f32()?, r.f32()?, r.f32()?),
-                nest: (r.f32()?, r.f32()?, r.f32()?),
-                target: r.optional_index()?,
-                retarget_at: r.u64()?,
-                landed: r.opt(|r| r.u64())?,
-                born: r.u64()?,
-                shooter: r.usize()?,
-            })
-        })?;
-        self.nests = r.vec(|r| {
-            Ok(Nest {
-                sprite: r.usize()?,
-                pos: (r.f32()?, r.f32()?, r.f32()?),
-            })
-        })?;
-        let placed = |r: &mut BinReader<'_>| {
-            Ok(Placed {
-                sprite: r.usize()?,
-                pos: r.f32_pair()?,
-                beggar_ignored: r.bool()?,
-            })
-        };
-        self.ales = r.vec(placed)?;
-        self.coins = r.vec(placed)?;
-        Ok(())
-    }
 }

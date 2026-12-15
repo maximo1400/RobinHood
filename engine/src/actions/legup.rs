@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::nav::{Caps, LinkKind, PathPoint, Vec2};
-use crate::save::codec::{BinReader, BinWriter};
+use crate::save::codec::{Bin, BinReader, BinWriter, record, tagged};
 
 /// [data]
 pub const ITEM_LEGUP: u32 = 10;
@@ -204,68 +204,13 @@ pub enum LegUp {
     },
 }
 
-pub(super) fn write_goal(w: &mut BinWriter, g: &Option<Goal>) {
-    w.opt(g.as_ref(), |w, g| {
-        w.usize(g.area);
-        w.f32_pair(g.pos);
-        w.bool(g.run);
-    });
-}
-
-pub(super) fn read_goal(r: &mut BinReader<'_>) -> anyhow::Result<Option<Goal>> {
-    r.opt(|r| Ok(Goal { area: r.usize()?, pos: r.f32_pair()?, run: r.bool()? }))
-}
-
-impl LegUp {
-    pub fn serialize(&self, w: &mut BinWriter) {
-        match *self {
-            LegUp::Base { phase, rider, since, quit, after } => {
-                w.u8(0);
-                w.u8(phase as u8);
-                w.optional_index(rider);
-                w.u64(since);
-                w.bool(quit);
-                write_goal(w, &after);
-            }
-            LegUp::Rider { phase, base, since, after } => {
-                w.u8(1);
-                w.u8(phase as u8);
-                w.usize(base);
-                w.u64(since);
-                write_goal(w, &after);
-            }
-        }
-    }
-
-    pub fn restore(r: &mut BinReader<'_>) -> anyhow::Result<LegUp> {
-        Ok(match r.u8()? {
-            0 => {
-                let phase = match r.u8()? {
-                    0 => BasePhase::Raise,
-                    1 => BasePhase::Ready,
-                    2 => BasePhase::Mount,
-                    3 => BasePhase::Hold,
-                    4 => BasePhase::Release,
-                    5 => BasePhase::Lower,
-                    6 => BasePhase::Recover,
-                    t => anyhow::bail!("unknown leg-up base phase {t}"),
-                };
-                LegUp::Base { phase, rider: r.optional_index()?, since: r.u64()?, quit: r.bool()?, after: read_goal(r)? }
-            }
-            1 => {
-                let phase = match r.u8()? {
-                    0 => RiderPhase::Approach,
-                    1 => RiderPhase::Mount,
-                    2 => RiderPhase::OnHands,
-                    3 => RiderPhase::GetOff,
-                    t => anyhow::bail!("unknown leg-up rider phase {t}"),
-                };
-                LegUp::Rider { phase, base: r.usize()?, since: r.u64()?, after: read_goal(r)? }
-            }
-            t => anyhow::bail!("unknown leg-up tag {t}"),
-        })
-    }
-}
+record!(Goal { area, pos, run });
+tagged!(BasePhase, "leg-up base phase" { 0 => Raise, 1 => Ready, 2 => Mount, 3 => Hold, 4 => Release, 5 => Lower, 6 => Recover });
+tagged!(RiderPhase, "leg-up rider phase" { 0 => Approach, 1 => Mount, 2 => OnHands, 3 => GetOff });
+tagged!(LegUp, "leg-up" {
+    0 => Base { phase, rider, since, quit, after },
+    1 => Rider { phase, base, since, after },
+});
 
 fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)

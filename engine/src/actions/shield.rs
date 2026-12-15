@@ -65,31 +65,18 @@ pub struct Shields {
     pub raised: BTreeMap<usize, ShieldState>,
 }
 
+crate::save::codec::record!(ShieldState { dir, point, protege, block_until, cover });
+
 impl Shields {
     pub fn serialize(&self, w: &mut crate::save::codec::BinWriter) {
-        w.btree_map(&self.raised, |w, &k| w.usize(k), |w, s| {
-            w.u8(s.dir);
-            w.opt(s.point.as_ref(), |w, &p| w.f32_pair(p));
-            w.optional_index(s.protege);
-            w.u64(s.block_until);
-            w.bool(s.cover);
-        });
+        w.put(&self.raised);
     }
 
     pub fn restore(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
-        let v = r.vec(|r| {
-            Ok((
-                r.usize()?,
-                ShieldState {
-                    dir: r.u8()? & 15,
-                    point: r.opt(|r| r.f32_pair())?,
-                    protege: r.optional_index()?,
-                    block_until: r.u64()?,
-                    cover: r.bool()?,
-                },
-            ))
-        })?;
-        self.raised = v.into_iter().collect();
+        self.raised = r.get()?;
+        for s in self.raised.values_mut() {
+            s.dir &= 15;
+        }
         Ok(())
     }
 }

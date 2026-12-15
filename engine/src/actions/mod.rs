@@ -29,7 +29,8 @@ use crate::formats::actors::ActorKind;
 use crate::formats::rhs::{Rhs, RhsGroup};
 use crate::gamedata::GameData;
 use crate::scene::{Scene, Sprite, SpriteKind};
-use crate::save::codec::{BinReader, BinWriter};
+use crate::save::codec::{Bin, BinReader, BinWriter, Part, part, record, tagged};
+use anyhow::{Result, bail};
 use stats::{PcStats, Stats};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -199,8 +200,9 @@ fn ko_recovery_ticks(meter: u16, countdown: u16, period: u16) -> u64 {
     u64::from(countdown) + 1 + u64::from(meter - KO_UP_THRESHOLD) * (u64::from(period) + 1)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NpcState {
+    #[default]
     Active,
     /// Knocked out; `until` is the predicted recovery tick and can be postponed while tied/carried.
     KnockedOut {
@@ -483,27 +485,6 @@ struct Running<E> {
     fired: bool,
 }
 
-impl<E: Copy> Running<E> {
-    fn write(&self, w: &mut BinWriter, effect: fn(&mut BinWriter, E)) {
-        w.u16(self.anim);
-        w.u64(self.start);
-        w.opt(self.key.as_ref(), |w, &k| w.u64(k));
-        w.u64(self.len);
-        effect(w, self.effect);
-        w.bool(self.fired);
-    }
-
-    fn read(r: &mut BinReader<'_>, effect: fn(&mut BinReader<'_>) -> anyhow::Result<E>) -> anyhow::Result<Self> {
-        Ok(Self {
-            anim: r.u16()?,
-            start: r.u64()?,
-            key: r.opt(|r| r.u64())?,
-            len: r.u64()?,
-            effect: effect(r)?,
-            fired: r.bool()?,
-        })
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Order {
@@ -582,6 +563,17 @@ macro_rules! save_tags {
             }
         }
     };
+    ($ty:ident: Bin { $($body:tt)* }) => {
+        save_tags!($ty { $($body)* });
+        impl Bin for $ty {
+            fn write(&self, w: &mut BinWriter) {
+                w.u8(self.tag());
+            }
+            fn read(r: &mut BinReader<'_>) -> anyhow::Result<Self> {
+                Self::from_tag(r.u8()?)
+            }
+        }
+    };
 }
 
 save_tags!(Order {
@@ -590,8 +582,8 @@ save_tags!(Order {
     Whistle = 13, ThrowNet = 14, ThrowWasps = 15, SetAle = 16, Strangle = 17,
     Shield = 20, LegUp = 21, Disguise = 22, Spy = 23, Finish = 24,
 });
-save_tags!(NoiseKind { Punch = 0, Bowstring = 1, ArrowImpact = 2, BodyDrop = 3, Sword = 4, Cry = 5 });
-save_tags!(Missile { Arrow = 0, Apple = 1, Stone = 2, Purse = 3, Net = 4, Nest = 5, Coin = 6 });
+save_tags!(NoiseKind: Bin { Punch = 0, Bowstring = 1, ArrowImpact = 2, BodyDrop = 3, Sword = 4, Cry = 5 });
+save_tags!(Missile: Bin { Arrow = 0, Apple = 1, Stone = 2, Purse = 3, Net = 4, Nest = 5, Coin = 6 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Missile {
@@ -605,7 +597,7 @@ pub enum Missile {
     Coin,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Npc {
     pub health: i32,
     pub max_health: u16,
@@ -5614,458 +5606,69 @@ impl Scene {
 
 impl Actions {
     pub fn serialize_state(&self, w: &mut BinWriter) {
-        w.u64(self.now);
-        w.u32(self.rng);
-        w.vec(&self.arrow_sprites, |w, &s| w.usize(s));
-        w.btree_map(
-            &self.heroes,
-            |w, &k| w.usize(k),
-            |w, h| {
-                for a in h.ammo {
-                    w.u16(a);
-                }
-                w.optional_index(h.carrying);
-                w.i32(h.health);
-                w.u16(h.max_health);
-                w.u16(h.ko_meter);
-                w.u16(h.ko_countdown);
-                w.u16(h.ko_period);
-                w.opt(h.state.as_ref(), write_npc_state);
-                w.optional_index(h.sword);
-                w.opt(h.recover_at.as_ref(), |w, &t| w.u64(t));
-                w.usize(h.next_strike);
-                w.deque(&h.steps, |w, st| match *st {
-                    Step::Approach { target, reach } => {
-                        w.u8(0);
-                        w.usize(target);
-                        w.f32(reach);
-                    }
-                    Step::Play { anim, face, effect } => {
-                        w.u8(1);
-                        w.u16(anim);
-                        w.optional_index(face);
-                        write_effect(w, effect);
-                    }
-                    Step::SetCrouched(c) => {
-                        w.u8(2);
-                        w.bool(c);
-                    }
-                    Step::ApproachPoint { at, reach } => {
-                        w.u8(3);
-                        w.i32(at.0);
-                        w.i32(at.1);
-                        w.f32(reach);
-                    }
-                });
-                w.opt(h.running.as_ref(), |w, run| run.write(w, write_effect));
-                w.opt(h.approaching.as_ref(), |w, ap| {
-                    w.f32_pair(ap.goal);
-                    w.i32(ap.aimed_at.0);
-                    w.i32(ap.aimed_at.1);
-                    w.u8(ap.tries);
-                    w.since(36, |w| w.u64(ap.aimed_tick));
-                });
-                // Knock-down / hit-reaction state (save version 4).
-                w.opt(h.flat.as_ref(), |w, &a| w.u16(a));
-                w.bool(h.get_up);
-                w.opt(h.rising.as_ref(), |w, &a| w.u16(a));
-                w.opt(h.resume.as_ref(), |w, (path, running)| {
-                    w.vec(path, |w, pt| {
-                        w.f32_pair(pt.pos);
-                        w.usize(pt.area);
-                        w.u16(pt.layer);
-                        w.optional_index(pt.link);
-                    });
-                    w.bool(*running);
-                });
-                w.u64(h.knock_grace_until);
-                w.optional_index(h.auto_counter);
-                w.opt(h.melee_lock.as_ref(), |w, &(t, o, r)| {
-                    w.usize(t);
-                    w.order(o);
-                    w.u64(r);
-                });
-                w.optional_index(h.netted);
-            },
-        );
-        w.btree_map(
-            &self.npcs,
-            |w, &k| w.usize(k),
-            |w, n| {
-                w.i32(n.health);
-                w.u16(n.max_health);
-                w.u16(n.ko_meter);
-                w.u16(n.ko_countdown);
-                w.u16(n.ko_period);
-                w.u16(n.ko_scale);
-                write_npc_state(w, &n.state);
-                w.bool(n.tied);
-                w.optional_index(n.carried_by);
-                w.u8(n.dir);
-                w.i32(n.money);
-                w.bool(n.is_civilian);
-                // Save version 6: net, apple mark, drunkenness.
-                w.optional_index(n.netted);
-                w.u64(n.apple_until);
-                w.u8(n.drunk);
-                w.opt(n.last.as_ref(), |w, &p| w.f32_pair(p));
-                w.f32_pair(n.vel);
-                w.opt(n.recover_at.as_ref(), |w, &t| w.u64(t));
-                w.optional_index(n.sword);
-                w.since(36, |w| w.bool(n.bent));
-                w.deque(&n.acts, |w, act| {
-                    w.u16(act.anim);
-                    w.optional_index(act.face);
-                    write_npc_effect(w, act.effect);
-                });
-                w.opt(n.running.as_ref(), |w, run| run.write(w, write_npc_effect));
-            },
-        );
-        w.vec(&self.projectiles, |w, p| {
-            w.missile(p.kind);
-            w.usize(p.sprite);
-            w.usize(p.shooter);
-            w.usize(p.target);
-            w.f32(p.from.0);
-            w.f32(p.from.1);
-            w.f32(p.from.2);
-            w.f32(p.to.0);
-            w.f32(p.to.1);
-            w.f32(p.to.2);
-            w.u64(p.start);
-            w.u64(p.ticks);
-            w.f32(p.peak);
-            w.opt(p.landed.as_ref(), |w, &t| w.u64(t));
-            w.bool(p.beggar_ignored);
-            w.f32_pair(p.origin.0);
-            w.u16(p.origin.1);
-            w.opt(p.flight.as_ref(), |w, f| {
-                w.f32(f.vel.0);
-                w.f32(f.vel.1);
-                w.f32(f.vel.2);
-                w.f32(f.g);
-                w.bool(f.arc);
-                w.bool(f.free);
-                w.u64(f.steps);
-            });
-        });
-        w.vec(&self.stimuli.noises, |w, n| {
-            w.f32_pair(n.pos);
-            w.f32(n.z);
-            w.f32(n.radius);
-            w.usize(n.source);
-            w.u8(n.game_type);
-        });
-        w.vec(&self.stimuli.hits, |w, &(v, s)| {
-            w.usize(v);
-            w.optional_index(s);
-        });
-        // Item stimuli (save version 5; height z added in v30).
-        w.vec(&self.stimuli.heard, |w, h| {
-            w.f32_pair(h.pos);
-            w.f32(h.z);
-            w.f32(h.radius);
-            w.usize(h.source);
-            w.u8(match h.kind {
-                HeardKind::Whistle => 0,
-                HeardKind::Purse => 1,
-                HeardKind::Apple => 2,
-            });
-            w.optional_index(h.to);
-        });
-        w.vec(&self.stimuli.exhausted, |w, &s| w.usize(s));
-        w.vec(&self.stimuli.arrow_hits, |w, a| {
-            w.usize(a.victim);
-            w.usize(a.shooter);
-            w.f32_pair(a.from);
-            w.u16(a.layer);
-        });
-        w.vec(&self.events, write_action_event);
-        w.i32(self.purse);
-        w.vec(&self.stolen, |w, &(t, a)| {
-            w.usize(t);
-            w.i32(a);
-        });
-        w.vec(&self.npc_money_deltas, |w, &(t, d)| {
-            w.usize(t);
-            w.i32(d);
-        });
-        self.items.serialize(w);
+        w.put(&self.now);
+        w.put(&self.rng);
+        w.put(&self.arrow_sprites);
+        w.btree_map(&self.heroes, |w, k| w.put(k), |w, h| h.save(w));
+        w.btree_map(&self.npcs, |w, k| w.put(k), |w, n| n.save(w));
+        w.put(&self.projectiles);
+        w.put(&self.stimuli);
+        w.put(&self.events);
+        w.put(&self.purse);
+        w.put(&self.stolen);
+        w.put(&self.npc_money_deltas);
+        w.put(&self.items);
         self.shields.serialize(w);
-        w.bool(self.auto_continue_melee);
-        w.vec(&self.target_arrow_hits, |w, &(t, s)| {
-            w.usize(t);
-            w.usize(s);
-        });
-        w.u8(self.difficulty);
-        w.btree_map(&self.melee_fatigue, |w, &k| w.usize(k), |w, &v| w.u16(v));
-        w.btree_map(&self.exhausted, |w, &k| w.usize(k), |w, &v| w.u64(v));
-        w.btree_map(&self.npc_knock_grace, |w, &k| w.usize(k), |w, &v| w.u64(v));
-        self.disguise.serialize(w);
+        w.put(&self.auto_continue_melee);
+        w.put(&self.target_arrow_hits);
+        w.put(&self.difficulty);
+        w.put(&self.melee_fatigue);
+        w.put(&self.exhausted);
+        w.put(&self.npc_knock_grace);
+        w.put(&self.disguise);
         // Invulnerable characters (`+0x496`, cheat IMMUNITY).
-        w.vec(&self.invulnerable.iter().copied().collect::<Vec<_>>(), |w, &k| w.usize(k));
+        w.put(&self.invulnerable);
         // v16: experience objects (`+0x1c4`) and hero level-ups.
-        w.btree_map(&self.experience, |w, &k| w.usize(k), |w, e| {
-            for s in 0..2 {
-                w.i32(e.level[s]);
-                w.u32(e.progress[s]);
-            }
-        });
-        w.u32(self.level_ups);
+        w.put(&self.experience);
+        w.put(&self.level_ups);
     }
 
-    pub fn restore_state(
-        &mut self,
-        r: &mut BinReader<'_>,
-    ) -> anyhow::Result<()> {
-        self.now = r.u64()?;
-        self.rng = r.u32()?;
-        self.arrow_sprites = r.vec(|r| r.usize())?;
-        let hero_entries = r.vec(|r| {
-            let k = r.usize()?;
-            let ammo = [r.u16()?, r.u16()?, r.u16()?];
-            let carrying = r.optional_index()?;
-            let health = r.i32()?;
-            let max_health = r.u16()?;
-            let ko_meter = r.u16()?;
-            let ko_countdown = r.u16()?;
-            let ko_period = r.u16()?;
-            let state = r.opt(read_npc_state)?;
-            let sword = r.optional_index()?;
-            let recover_at = r.opt(|r| r.u64())?;
-            let next_strike = r.usize()?;
-            let steps = r.deque(|r| {
-                Ok(match r.u8()? {
-                    0 => Step::Approach {
-                        target: r.usize()?,
-                        reach: r.f32()?,
-                    },
-                    1 => Step::Play {
-                        anim: r.u16()?,
-                        face: r.optional_index()?,
-                        effect: read_effect(r)?,
-                    },
-                    2 => Step::SetCrouched(r.bool()?),
-                    3 => Step::ApproachPoint {
-                        at: (r.i32()?, r.i32()?),
-                        reach: r.f32()?,
-                    },
-                    t => anyhow::bail!("unknown Step tag {t}"),
-                })
-            })?;
-            let running = r.opt(|r| Running::read(r, read_effect))?;
-            let approaching = r.opt(|r| {
-                Ok(Approaching {
-                    goal: r.f32_pair()?,
-                    aimed_at: (r.i32()?, r.i32()?),
-                    tries: r.u8()?,
-                    aimed_tick: r.since(36, |r| r.u64())?.unwrap_or(0),
-                })
-            })?;
-            let flat = r.opt(|r| r.u16())?;
-            let get_up = r.bool()?;
-            let rising = r.opt(|r| r.u16())?;
-            let resume = r.opt(|r| {
-                let path = r.vec(|r| {
-                    Ok(crate::nav::PathPoint {
-                        pos: r.f32_pair()?,
-                        area: r.usize()?,
-                        layer: r.u16()?,
-                        link: r.optional_index()?,
-                    })
-                })?;
-                Ok((path, r.bool()?))
-            })?;
-            let knock_grace_until = r.u64()?;
-            let auto_counter = r.optional_index()?;
-            let melee_lock = r.opt(|r| Ok((r.usize()?, r.order()?, r.u64()?)))?;
-            let netted = r.optional_index()?;
-            Ok((
-                k,
-                (
-                    ammo,
-                    carrying,
-                    health,
-                    max_health,
-                    ko_meter,
-                    ko_countdown,
-                    ko_period,
-                    state,
-                    sword,
-                    recover_at,
-                    next_strike,
-                    steps,
-                    running,
-                    approaching,
-                    (flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock, netted),
-                ),
-            ))
-        })?;
-        for (
-            k,
-            (
-                ammo,
-                carrying,
-                health,
-                max_health,
-                ko_meter,
-                ko_countdown,
-                ko_period,
-                state,
-                sword,
-                recover_at,
-                next_strike,
-                steps,
-                running,
-                approaching,
-                (flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock, netted),
-            ),
-        ) in hero_entries
-        {
-            let entry = self.heroes.entry(k).or_default();
-            entry.ammo = ammo;
-            entry.carrying = carrying;
-            entry.health = health;
-            entry.max_health = max_health;
-            entry.ko_meter = ko_meter;
-            entry.ko_countdown = ko_countdown;
-            entry.ko_period = ko_period;
-            entry.state = state;
-            entry.sword = sword;
-            entry.recover_at = recover_at;
-            entry.next_strike = next_strike;
-            entry.steps = steps;
-            entry.running = running;
-            entry.approaching = approaching;
-            entry.flat = flat;
-            entry.get_up = get_up;
-            entry.rising = rising;
-            entry.resume = resume;
-            entry.knock_grace_until = knock_grace_until;
-            entry.auto_counter = auto_counter;
-            entry.melee_lock = melee_lock;
-            entry.netted = netted;
-        }
+    pub fn restore_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
+        self.now = r.get()?;
+        self.rng = r.get()?;
+        self.arrow_sprites = r.get()?;
+        // Fields the save does not carry keep their values.
+        r.vec(|r| self.heroes.entry(r.usize()?).or_default().load(r))?;
         let prev_npcs = std::mem::take(&mut self.npcs);
-        let npc_entries = r.vec(|r| {
+        let npcs = r.vec(|r| {
             let k = r.usize()?;
-            let prev = prev_npcs.get(&k);
-            let npc = Npc {
-                health: r.i32()?,
-                max_health: r.u16()?,
-                ko_meter: r.u16()?,
-                ko_countdown: r.u16()?,
-                ko_period: r.u16()?,
-                ko_scale: r.u16()?,
-                state: read_npc_state(r)?,
-                tied: r.bool()?,
-                carried_by: r.optional_index()?,
-                dir: r.u8()?,
-                money: r.i32()?,
-                is_civilian: r.bool()?,
-                netted: r.optional_index()?,
-                apple_until: r.u64()?,
-                drunk: r.u8()?,
-                wasp_stings: prev.map_or(items::STING_FLAILS as u16, |p| p.wasp_stings),
-                ale_drunk: prev.map_or(items::ALE_DRUNK as u16, |p| p.ale_drunk),
-                armoured: prev.is_some_and(|p| p.armoured),
-                rider: prev.is_some_and(|p| p.rider),
-                vip_civilian: prev.is_some_and(|p| p.vip_civilian),
-                last: r.opt(|r| r.f32_pair())?,
-                vel: r.f32_pair()?,
-                recover_at: r.opt(|r| r.u64())?,
-                sword: r.optional_index()?,
-                bent: r.since(36, |r| r.bool())?.unwrap_or(false),
-                acts: r.deque(|r| {
-                    Ok(NpcAct {
-                        anim: r.u16()?,
-                        face: r.optional_index()?,
-                        effect: read_npc_effect(r)?,
-                    })
-                })?,
-                running: r.opt(|r| Running::read(r, read_npc_effect))?,
-            };
+            let mut npc = prev_npcs.get(&k).cloned().unwrap_or_else(|| Npc {
+                wasp_stings: items::STING_FLAILS as u16,
+                ale_drunk: items::ALE_DRUNK as u16,
+                ..Npc::default()
+            });
+            npc.load(r)?;
             Ok((k, npc))
         })?;
-        self.npcs = npc_entries.into_iter().collect();
-        self.projectiles = r.vec(|r| {
-            Ok(Projectile {
-                kind: r.missile()?,
-                sprite: r.usize()?,
-                shooter: r.usize()?,
-                target: r.usize()?,
-                from: (r.f32()?, r.f32()?, r.f32()?),
-                to: (r.f32()?, r.f32()?, r.f32()?),
-                start: r.u64()?,
-                ticks: r.u64()?,
-                peak: r.f32()?,
-                landed: r.opt(|r| r.u64())?,
-                beggar_ignored: r.bool()?,
-                origin: (r.f32_pair()?, r.u16()?),
-                flight: r.opt(|r| {
-                    let vel = (r.f32()?, r.f32()?, r.f32()?);
-                    Ok(flight::Flight { vel, g: r.f32()?, arc: r.bool()?, free: r.bool()?, steps: r.u64()? })
-                })?,
-            })
-        })?;
-        self.stimuli = Stimuli {
-            noises: r.vec(|r| {
-                Ok(Noise {
-                    pos: r.f32_pair()?,
-                    z: r.f32()?,
-                    radius: r.f32()?,
-                    source: r.usize()?,
-                    game_type: r.u8()?,
-                })
-            })?,
-            hits: r.vec(|r| Ok((r.usize()?, r.optional_index()?)))?,
-            heard: r.vec(|r| {
-                Ok(Heard {
-                    pos: r.f32_pair()?,
-                    z: r.f32()?,
-                    radius: r.f32()?,
-                    source: r.usize()?,
-                    kind: match r.u8()? {
-                        0 => HeardKind::Whistle,
-                        1 => HeardKind::Purse,
-                        2 => HeardKind::Apple,
-                        t => anyhow::bail!("unknown HeardKind tag {t}"),
-                    },
-                    to: r.optional_index()?,
-                })
-            })?,
-            exhausted: r.vec(|r| r.usize())?,
-            arrow_hits: r.vec(|r| {
-                Ok(ArrowHit { victim: r.usize()?, shooter: r.usize()?, from: r.f32_pair()?, layer: r.u16()? })
-            })?,
-        };
-        self.events = r.vec(read_action_event)?;
-        self.purse = r.i32()?;
-        self.stolen = r.vec(|r| Ok((r.usize()?, r.i32()?)))?;
-        self.npc_money_deltas = r.vec(|r| Ok((r.usize()?, r.i32()?)))?;
-        self.items.restore(r)?;
+        self.npcs = npcs.into_iter().collect();
+        self.projectiles = r.get()?;
+        self.stimuli = r.get()?;
+        self.events = r.get()?;
+        self.purse = r.get()?;
+        self.stolen = r.get()?;
+        self.npc_money_deltas = r.get()?;
+        self.items = r.get()?;
         self.shields.restore(r)?;
-        self.auto_continue_melee = r.bool()?;
-        self.target_arrow_hits = r.vec(|r| Ok((r.usize()?, r.usize()?)))?;
-        self.difficulty = r.u8()?;
-        self.melee_fatigue = r.vec(|r| Ok((r.usize()?, r.u16()?)))?.into_iter().collect();
-        self.exhausted = r.vec(|r| Ok((r.usize()?, r.u64()?)))?.into_iter().collect();
-        self.npc_knock_grace = r.vec(|r| Ok((r.usize()?, r.u64()?)))?.into_iter().collect();
-        self.disguise.restore(r)?;
-        self.invulnerable = r.vec(|r| r.usize())?.into_iter().collect();
-        self.experience = r
-            .vec(|r| {
-                let k = r.usize()?;
-                let mut e = stats::Experience::default();
-                for s in 0..2 {
-                    e.level[s] = r.i32()?;
-                    e.progress[s] = r.u32()?;
-                }
-                Ok((k, e))
-            })?
-            .into_iter()
-            .collect();
-        self.level_ups = r.u32()?;
+        self.auto_continue_melee = r.get()?;
+        self.target_arrow_hits = r.get()?;
+        self.difficulty = r.get()?;
+        self.melee_fatigue = r.get()?;
+        self.exhausted = r.get()?;
+        self.npc_knock_grace = r.get()?;
+        self.disguise = r.get()?;
+        self.invulnerable = r.get()?;
+        self.experience = r.get()?;
+        self.level_ups = r.get()?;
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims
@@ -6081,255 +5684,82 @@ impl Actions {
     }
 }
 
-fn write_npc_state(w: &mut BinWriter, s: &NpcState) {
-    match *s {
-        NpcState::Active => w.u8(0),
-        NpcState::KnockedOut { until } => {
-            w.u8(1);
-            w.u64(until);
-        }
-        NpcState::Dead => w.u8(2),
-    }
-}
+part!(Hero {
+    ammo, carrying, health, max_health, ko_meter, ko_countdown, ko_period, state, sword, recover_at, next_strike, steps,
+    running, approaching,
+    // Knock-down / hit-reaction state (save version 4).
+    flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock, netted,
+});
+part!(Npc {
+    health, max_health, ko_meter, ko_countdown, ko_period, ko_scale, state, tied, carried_by, dir, money, is_civilian,
+    // Save version 6: net, apple mark, drunkenness.
+    netted, apple_until, drunk, last, vel, recover_at, sword, bent since 36 = false, acts, running,
+});
+record!(Approaching { goal, aimed_at, tries, aimed_tick since 36 = 0 });
+record!(Running<Effect> => Running { anim, start, key, len, effect, fired });
+record!(Running<NpcEffect> => Running { anim, start, key, len, effect, fired });
+record!(NpcAct { anim, face, effect });
+record!(Projectile { kind, sprite, shooter, target, from, to, start, ticks, peak, landed, beggar_ignored, origin, flight });
+record!(flight::Flight { vel, g, arc, free, steps });
+record!(Stimuli { noises, hits, heard, exhausted, arrow_hits });
+record!(Noise { pos, z, radius, source, game_type });
+// Item stimuli (save version 5; height z added in v30).
+record!(Heard { pos, z, radius, source, kind, to });
+record!(ArrowHit { victim, shooter, from, layer });
+record!(Hit { health, ko });
+tagged!(NpcState, "NpcState" { 0 => Active, 1 => KnockedOut { until }, 2 => Dead });
+tagged!(HeardKind, "HeardKind" { 0 => Whistle, 1 => Purse, 2 => Apple });
+tagged!(Step, "Step" {
+    0 => Approach { target, reach },
+    1 => Play { anim, face, effect },
+    2 => SetCrouched(crouched),
+    3 => ApproachPoint { at, reach },
+});
+tagged!(Effect, "Effect" {
+    0 => None, 1 => Punch(v), 2 => Shoot(v), 3 => Lift(v), 4 => Drop, 5 => Tie(v), 6 => Sword(t, s), 7 => Search(t),
+    8 => Pickpocket(t), 9 => Revive(t), 10 => Heal(t), 11 => Throw { kind, target, at }, 12 => Eat, 13 => Whistle,
+    14 => SetAle, 15 => Strangle(t), 16 => GiveMoney(t), 17 => Finish(v), 18 => PickUp(b),
+});
+tagged!(NpcEffect, "NpcEffect" {
+    0 => None, 1 => Strike { target, slot }, 2 => Arrow { target }, 3 => Wake { target }, 4 => Drink { ale },
+    5 => FreeNet { net },
+});
+tagged!(ActionEvent, "ActionEvent" {
+    0 => Hit { tick, target, source, hit },
+    1 => KnockedOut { tick, target, until },
+    2 => Died { tick, target },
+    3 => WokeUp { tick, target },
+    4 => Tied { tick, target, by },
+    5 => PickedUp { tick, target, by },
+    6 => Dropped { tick, target, by },
+    7 => Noise { tick, pos, kind, radius, source },
+    8 => ArrowShot { tick, by, target },
+    9 => ArrowLanded { tick, pos, hit },
+    10 => Crouched { tick, hero, crouched },
+    11 => Cancelled { tick, hero },
+    12 => Strike { tick, by, target, slot, health, ko, parried },
+    13 => Awakened { tick, target, by },
+    14 => Stole { tick, target, by, amount },
+    15 => Healed { tick, target, by, amount },
+    16 => MissileLanded { tick, kind, pos, hit },
+    17 => Whistled { tick, by },
+    18 => Exhausted { tick, sprite },
+    19 => Splash { tick, pos },
+});
 
-fn read_npc_state(r: &mut BinReader<'_>) -> anyhow::Result<NpcState> {
-    Ok(match r.u8()? {
-        0 => NpcState::Active,
-        1 => NpcState::KnockedOut { until: r.u64()? },
-        2 => NpcState::Dead,
-        t => anyhow::bail!("unknown NpcState tag {t}"),
-    })
-}
-
-fn write_effect(w: &mut BinWriter, e: Effect) {
-    match e {
-        Effect::None => w.u8(0),
-        Effect::Punch(v) => {
-            w.u8(1);
-            w.usize(v);
-        }
-        Effect::Shoot(v) => {
-            w.u8(2);
-            w.usize(v);
-        }
-        Effect::Lift(v) => {
-            w.u8(3);
-            w.usize(v);
-        }
-        Effect::Drop => w.u8(4),
-        Effect::Tie(v) => {
-            w.u8(5);
-            w.usize(v);
-        }
-        Effect::Finish(v) => {
-            w.u8(17);
-            w.usize(v);
-        }
-        Effect::PickUp(b) => {
-            w.u8(18);
-            w.usize(b);
-        }
-        Effect::Sword(t, s) => {
-            w.u8(6);
-            w.usize(t);
-            w.usize(s);
-        }
-        Effect::Search(t) => {
-            w.u8(7);
-            w.usize(t);
-        }
-        Effect::Pickpocket(t) => {
-            w.u8(8);
-            w.usize(t);
-        }
-        Effect::Revive(t) => {
-            w.u8(9);
-            w.usize(t);
-        }
-        Effect::Heal(t) => {
-            w.u8(10);
-            w.usize(t);
-        }
-        Effect::Throw { kind, target, at } => {
-            w.u8(11);
-            w.missile(kind);
-            w.usize(target);
-            w.i32(at.0);
-            w.i32(at.1);
-        }
-        Effect::Eat => w.u8(12),
-        Effect::Whistle => w.u8(13),
-        Effect::SetAle => w.u8(14),
-        Effect::Strangle(t) => {
-            w.u8(15);
-            w.usize(t);
-        }
-        Effect::GiveMoney(t) => {
-            w.u8(16);
-            w.usize(t);
+impl Bin for stats::Experience {
+    fn write(&self, w: &mut BinWriter) {
+        for s in 0..2 {
+            w.i32(self.level[s]);
+            w.u32(self.progress[s]);
         }
     }
-}
-
-fn read_effect(r: &mut BinReader<'_>) -> anyhow::Result<Effect> {
-    Ok(match r.u8()? {
-        0 => Effect::None,
-        1 => Effect::Punch(r.usize()?),
-        2 => Effect::Shoot(r.usize()?),
-        3 => Effect::Lift(r.usize()?),
-        4 => Effect::Drop,
-        5 => Effect::Tie(r.usize()?),
-        6 => Effect::Sword(r.usize()?, r.usize()?),
-        7 => Effect::Search(r.usize()?),
-        8 => Effect::Pickpocket(r.usize()?),
-        9 => Effect::Revive(r.usize()?),
-        10 => Effect::Heal(r.usize()?),
-        11 => Effect::Throw {
-            kind: r.missile()?,
-            target: r.usize()?,
-            at: (r.i32()?, r.i32()?),
-        },
-        12 => Effect::Eat,
-        13 => Effect::Whistle,
-        14 => Effect::SetAle,
-        15 => Effect::Strangle(r.usize()?),
-        16 => Effect::GiveMoney(r.usize()?),
-        17 => Effect::Finish(r.usize()?),
-        18 => Effect::PickUp(r.usize()?),
-        t => anyhow::bail!("unknown Effect tag {t}"),
-    })
-}
-
-fn write_npc_effect(w: &mut BinWriter, e: NpcEffect) {
-    match e {
-        NpcEffect::None => w.u8(0),
-        NpcEffect::Strike { target, slot } => {
-            w.u8(1);
-            w.usize(target);
-            w.usize(slot);
+    fn read(r: &mut BinReader<'_>) -> anyhow::Result<Self> {
+        let mut e = Self::default();
+        for s in 0..2 {
+            e.level[s] = r.i32()?;
+            e.progress[s] = r.u32()?;
         }
-        NpcEffect::Arrow { target } => {
-            w.u8(2);
-            w.usize(target);
-        }
-        NpcEffect::Wake { target } => {
-            w.u8(3);
-            w.usize(target);
-        }
-        NpcEffect::Drink { ale } => {
-            w.u8(4);
-            w.usize(ale);
-        }
-        NpcEffect::FreeNet { net } => {
-            w.u8(5);
-            w.usize(net);
-        }
+        Ok(e)
     }
-}
-
-fn read_npc_effect(r: &mut BinReader<'_>) -> anyhow::Result<NpcEffect> {
-    Ok(match r.u8()? {
-        0 => NpcEffect::None,
-        1 => NpcEffect::Strike {
-            target: r.usize()?,
-            slot: r.usize()?,
-        },
-        2 => NpcEffect::Arrow { target: r.usize()? },
-        3 => NpcEffect::Wake { target: r.usize()? },
-        4 => NpcEffect::Drink { ale: r.usize()? },
-        5 => NpcEffect::FreeNet { net: r.usize()? },
-        t => anyhow::bail!("unknown NpcEffect tag {t}"),
-    })
-}
-
-impl BinWriter {
-    fn order(&mut self, order: Order) {
-        self.u8(order.tag());
-    }
-
-    fn optional_index(&mut self, index: Option<usize>) {
-        self.opt(index.as_ref(), |w, &i| w.usize(i));
-    }
-
-    fn damage(&mut self, hit: Hit) {
-        self.u16(hit.health);
-        self.u16(hit.ko);
-    }
-
-    fn noise_kind(&mut self, kind: NoiseKind) {
-        self.u8(kind.tag());
-    }
-
-    fn missile(&mut self, kind: Missile) {
-        self.u8(kind.tag());
-    }
-}
-
-impl BinReader<'_> {
-    fn order(&mut self) -> anyhow::Result<Order> {
-        Order::from_tag(self.u8()?)
-    }
-
-    fn optional_index(&mut self) -> anyhow::Result<Option<usize>> {
-        self.opt(|r| r.usize())
-    }
-
-    fn damage(&mut self) -> anyhow::Result<Hit> {
-        Ok(Hit { health: self.u16()?, ko: self.u16()? })
-    }
-
-    fn noise_kind(&mut self) -> anyhow::Result<NoiseKind> {
-        NoiseKind::from_tag(self.u8()?)
-    }
-
-    fn missile(&mut self) -> anyhow::Result<Missile> {
-        Missile::from_tag(self.u8()?)
-    }
-}
-
-// Fields follow the tag in wire order. Each codec names a reader/writer pair.
-macro_rules! record_codec {
-    ($ty:ident, $write:ident, $read:ident, $error:literal,
-     $($tag:literal => $variant:ident { $($field:ident: $codec:ident),+ }),+ $(,)?) => {
-        fn $write(w: &mut BinWriter, record: &$ty) {
-            match *record {
-                $($ty::$variant { $($field),+ } => {
-                    w.u8($tag);
-                    $(w.$codec($field);)+
-                })+
-            }
-        }
-
-        fn $read(r: &mut BinReader<'_>) -> anyhow::Result<$ty> {
-            Ok(match r.u8()? {
-                $($tag => $ty::$variant { $($field: r.$codec()?),+ },)+
-                t => anyhow::bail!($error, t),
-            })
-        }
-    };
-}
-use record_codec;
-
-record_codec! {
-    ActionEvent, write_action_event, read_action_event, "unknown ActionEvent tag {}",
-    0 => Hit { tick: u64, target: usize, source: optional_index, hit: damage },
-    1 => KnockedOut { tick: u64, target: usize, until: u64 },
-    2 => Died { tick: u64, target: usize },
-    3 => WokeUp { tick: u64, target: usize },
-    4 => Tied { tick: u64, target: usize, by: usize },
-    5 => PickedUp { tick: u64, target: usize, by: usize },
-    6 => Dropped { tick: u64, target: usize, by: usize },
-    7 => Noise { tick: u64, pos: f32_pair, kind: noise_kind, radius: f32, source: usize },
-    8 => ArrowShot { tick: u64, by: usize, target: usize },
-    9 => ArrowLanded { tick: u64, pos: f32_pair, hit: optional_index },
-    10 => Crouched { tick: u64, hero: usize, crouched: bool },
-    11 => Cancelled { tick: u64, hero: usize },
-    12 => Strike { tick: u64, by: usize, target: usize, slot: usize, health: u16, ko: u16, parried: bool },
-    13 => Awakened { tick: u64, target: usize, by: usize },
-    14 => Stole { tick: u64, target: usize, by: usize, amount: i32 },
-    15 => Healed { tick: u64, target: usize, by: usize, amount: i32 },
-    16 => MissileLanded { tick: u64, kind: missile, pos: f32_pair, hit: optional_index },
-    17 => Whistled { tick: u64, by: usize },
-    18 => Exhausted { tick: u64, sprite: usize },
-    19 => Splash { tick: u64, pos: f32_pair },
 }
