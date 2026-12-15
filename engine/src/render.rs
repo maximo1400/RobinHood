@@ -1174,6 +1174,39 @@ fn draw_screen_ring<T: RenderTarget>(canvas: &mut Canvas<T>, pts: &[FPoint]) -> 
     Ok(())
 }
 
+/// Walkable areas in screen space, `(outline, holes, reachable)`: filled, then outlined.
+fn draw_walk_areas<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    areas: impl Iterator<Item = (Vec<FPoint>, Vec<Vec<FPoint>>, bool)>,
+    vw: i32,
+    vh: i32,
+) -> Result<()> {
+    // [reachable, unreachable]
+    let mut spans = [Vec::new(), Vec::new()];
+    let mut outlines = [Vec::new(), Vec::new()];
+    let mut hole_outlines = Vec::new();
+    for (outline, holes, reachable) in areas {
+        let k = usize::from(!reachable);
+        collect_polygon_spans(&outline, &holes, vw, vh, &mut spans[k]);
+        outlines[k].push(outline);
+        hole_outlines.extend(holes);
+    }
+    for (spans, fill) in spans.iter().zip([Color::RGBA(36, 214, 168, 56), Color::RGBA(230, 158, 42, 48)]) {
+        if !spans.is_empty() {
+            canvas.set_draw_color(fill);
+            canvas.fill_rects(spans)?;
+        }
+    }
+    let lines = [Color::RGBA(64, 245, 198, 185), Color::RGBA(240, 172, 60, 170), Color::RGBA(240, 62, 62, 210)];
+    for (rings, line) in outlines.iter().chain([&hole_outlines]).zip(lines) {
+        canvas.set_draw_color(line);
+        for r in rings {
+            draw_screen_ring(canvas, r)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn draw_accessible_overlay<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     scene: &Scene,
@@ -1190,33 +1223,11 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
 
     let Some(nav) = scene.nav.as_ref() else {
         // Fallback if a scene has no NavMesh: render raw STAT walkable polygons & holes.
-        let mut spans = Vec::new();
-        let mut rings = Vec::new();
-        let mut hole_rings = Vec::new();
-        for areas in &scene.level.walk.layers {
-            for a in areas {
-                let outline: Vec<FPoint> = a.poly.iter().map(|&(x, y)| cam.to_screen(x as f32, y as f32)).collect();
-                let holes: Vec<Vec<FPoint>> = a
-                    .holes
-                    .iter()
-                    .filter(|h| h.id == 0)
-                    .map(|h| h.poly.iter().map(|&(x, y)| cam.to_screen(x as f32, y as f32)).collect())
-                    .collect();
-                collect_polygon_spans(&outline, &holes, vw, vh, &mut spans);
-                rings.push(outline);
-                hole_rings.extend(holes);
-            }
-        }
-        canvas.set_draw_color(Color::RGBA(36, 214, 168, 56));
-        canvas.fill_rects(&spans)?;
-        canvas.set_draw_color(Color::RGBA(64, 245, 198, 185));
-        for r in &rings {
-            draw_screen_ring(canvas, r)?;
-        }
-        canvas.set_draw_color(Color::RGBA(240, 62, 62, 210));
-        for h in &hole_rings {
-            draw_screen_ring(canvas, h)?;
-        }
+        let ring = |poly: &[Point]| poly.iter().map(|&(x, y)| cam.to_screen(x as f32, y as f32)).collect();
+        let areas = scene.level.walk.layers.iter().flatten().map(|a| {
+            (ring(&a.poly), a.holes.iter().filter(|h| h.id == 0).map(|h| ring(&h.poly)).collect(), true)
+        });
+        draw_walk_areas(canvas, areas, vw, vh)?;
         canvas.set_blend_mode(BlendMode::None);
         return Ok(());
     };
@@ -1271,58 +1282,17 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         vec![true; nav.areas.len()]
     };
 
-    let mut reach_spans = Vec::new();
-    let mut unreach_spans = Vec::new();
-    let mut reach_outlines = Vec::new();
-    let mut unreach_outlines = Vec::new();
-    let mut hole_outlines = Vec::new();
-
-    for (ai, area) in nav.areas.iter().enumerate() {
+    let areas = nav.areas.iter().enumerate().filter_map(|(ai, area)| {
         // Building interiors are hidden route nodes, not walkable ground (`NavMesh::add_interior`).
-        if area.interior {
-            continue;
-        }
         let b0 = cam.to_screen(area.bbox.0, area.bbox.1);
         let b1 = cam.to_screen(area.bbox.2, area.bbox.3);
-        if b1.x < 0.0 || b0.x > vw as f32 || b1.y < 0.0 || b0.y > vh as f32 {
-            continue;
+        if area.interior || b1.x < 0.0 || b0.x > vw as f32 || b1.y < 0.0 || b0.y > vh as f32 {
+            return None;
         }
-        let outline: Vec<FPoint> = area.outline.iter().map(|&(x, y)| cam.to_screen(x, y)).collect();
-        let holes: Vec<Vec<FPoint>> = area
-            .holes
-            .iter()
-            .map(|h| h.iter().map(|&(x, y)| cam.to_screen(x, y)).collect())
-            .collect();
-        if reachable[ai] {
-            collect_polygon_spans(&outline, &holes, vw, vh, &mut reach_spans);
-            reach_outlines.push(outline);
-        } else {
-            collect_polygon_spans(&outline, &holes, vw, vh, &mut unreach_spans);
-            unreach_outlines.push(outline);
-        }
-        hole_outlines.extend(holes);
-    }
-
-    if !reach_spans.is_empty() {
-        canvas.set_draw_color(Color::RGBA(36, 214, 168, 56));
-        canvas.fill_rects(&reach_spans)?;
-    }
-    if !unreach_spans.is_empty() {
-        canvas.set_draw_color(Color::RGBA(230, 158, 42, 48));
-        canvas.fill_rects(&unreach_spans)?;
-    }
-    canvas.set_draw_color(Color::RGBA(64, 245, 198, 185));
-    for r in &reach_outlines {
-        draw_screen_ring(canvas, r)?;
-    }
-    canvas.set_draw_color(Color::RGBA(240, 172, 60, 170));
-    for r in &unreach_outlines {
-        draw_screen_ring(canvas, r)?;
-    }
-    canvas.set_draw_color(Color::RGBA(240, 62, 62, 210));
-    for h in &hole_outlines {
-        draw_screen_ring(canvas, h)?;
-    }
+        let ring = |poly: &[(f32, f32)]| poly.iter().map(|&(x, y)| cam.to_screen(x, y)).collect();
+        Some((ring(&area.outline), area.holes.iter().map(|h| ring(h)).collect(), reachable[ai]))
+    });
+    draw_walk_areas(canvas, areas, vw, vh)?;
 
     for link in &nav.links {
         let pa = cam.to_screen(link.a.pos.0, link.a.pos.1);

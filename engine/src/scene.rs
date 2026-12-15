@@ -355,8 +355,8 @@ impl Scene {
         team: Option<&[String]>,
     ) -> Result<Scene> {
         let stem = mission_name.strip_suffix(".rhm").unwrap_or(mission_name);
-        let mission = Mission::parse(&gd.read(&["DATA", "Levels", &format!("{stem}.rhm")])?)
-            .with_context(|| format!("parsing mission {stem}"))?;
+        let rhm = gd.read(&["DATA", "Levels", &format!("{stem}.rhm")])?;
+        let mission = Mission::parse(&rhm).with_context(|| format!("parsing mission {stem}"))?;
         let rhp = gd.read(&["DATA", "Levels", &format!("{}.rhp", mission.level)])?;
         let level =
             Level::parse(&rhp).with_context(|| format!("parsing level {}", mission.level))?;
@@ -456,10 +456,7 @@ impl Scene {
                 Vec::new()
             }
         };
-        let lasts = gd
-            .read(&["DATA", "Levels", &format!("{stem}.rhm")])
-            .and_then(|d| anim::scot_last_bytes(&d))
-            .unwrap_or_default();
+        let lasts = anim::scot_last_bytes(&rhm).unwrap_or_default();
         let lasts: Vec<u8> = (0..mission.heroes.len())
             .map(|i| lasts.get(i).copied().unwrap_or(0))
             .collect();
@@ -475,30 +472,9 @@ impl Scene {
             let name = name.as_str();
             let label = format!("{name} ({})", h.name.as_deref().unwrap_or("start"));
             let pos = (h.x as i32, h.y as i32);
-            let req = CharReq {
-                kind: SpriteKind::Hero,
-                stem: name,
-                label,
-                pos,
-                dir: h.dir as u8,
-                action: h.b,
-            };
-            if let Some(mut s) = character_sprite(&mut loader, &mut warnings, req) {
-                let p = (pos.0 as f32, pos.1 as f32);
-                let area = nav
-                    .as_ref()
-                    .and_then(|n| n.area_of(p, h.area as i16 as i32, h.layer));
-                let layer = area
-                    .and_then(|a| nav.as_ref().map(|n| n.areas[a].layer))
-                    .unwrap_or(h.layer);
-                s.motion = Some(Box::new(Mover::new(
-                    p,
-                    area,
-                    layer,
-                    h.dir as u8,
-                    s.anim,
-                    s.group,
-                )));
+            let req = CharReq { kind: SpriteKind::Hero, stem: name, label, pos, dir: h.dir as u8, action: h.b };
+            let at = (h.area as i16 as i32, h.layer);
+            if let Some(s) = hero_sprite(&mut loader, &mut warnings, nav.as_ref(), req, at) {
                 sprites.push(s);
                 blipped.push(false);
                 sprite_actor.push(None);
@@ -515,19 +491,8 @@ impl Scene {
             // 0x4a0f10 FUN_004d8460 [bin]
             if a.kind == ActorKind::Pc {
                 let label = format!("{stem} ({})", a.class_code.as_deref().unwrap_or("toto"));
-                let req = CharReq {
-                    kind: SpriteKind::Hero,
-                    stem,
-                    label,
-                    pos,
-                    dir: a.facing,
-                    action: a.action,
-                };
-                if let Some(mut s) = character_sprite(&mut loader, &mut warnings, req) {
-                    let p = (pos.0 as f32, pos.1 as f32);
-                    let area = nav.as_ref().and_then(|n| n.area_of(p, a.area as i32, a.layer));
-                    let layer = area.and_then(|ar| nav.as_ref().map(|n| n.areas[ar].layer)).unwrap_or(a.layer);
-                    s.motion = Some(Box::new(Mover::new(p, area, layer, a.facing, s.anim, s.group)));
+                let req = CharReq { kind: SpriteKind::Hero, stem, label, pos, dir: a.facing, action: a.action };
+                if let Some(s) = hero_sprite(&mut loader, &mut warnings, nav.as_ref(), req, (a.area as i32, a.layer)) {
                     sprites.push(s);
                     blipped.push(false);
                     sprite_actor.push(Some(ai));
@@ -615,13 +580,10 @@ impl Scene {
         blipped.resize(sprites.len(), false);
         sprite_actor.resize(sprites.len(), None);
         ambient_fx.resize(sprites.len(), None);
-        let mut order: Vec<usize> = (0..sprites.len()).collect();
-        order.sort_by_key(|&i| sprites[i].sort_y);
-        let mut opt_sprites: Vec<Option<Sprite>> = sprites.into_iter().map(Some).collect();
-        let sprites: Vec<Sprite> = order.iter().map(|&i| opt_sprites[i].take().unwrap()).collect();
-        let blipped: Vec<bool> = order.iter().map(|&i| blipped[i]).collect();
-        let sprite_actor: Vec<Option<usize>> = order.iter().map(|&i| sprite_actor[i]).collect();
-        let ambient_fx: Vec<Option<bool>> = order.iter().map(|&i| ambient_fx[i]).collect();
+        let mut rows: Vec<_> = sprites.into_iter().zip(blipped.into_iter().zip(sprite_actor).zip(ambient_fx)).collect();
+        rows.sort_by_key(|(s, _)| s.sort_y);
+        let (sprites, ((blipped, sprite_actor), ambient_fx)): (Vec<Sprite>, ((Vec<_>, Vec<_>), Vec<_>)) =
+            rows.into_iter().unzip();
         world.rebind_sprites(&sprites);
         let ai = crate::ai::Ai::default();
         let mut scene = Scene {
@@ -652,9 +614,6 @@ impl Scene {
             campaign_money: None,
             timeless: false,
         };
-        let rhm = gd
-            .read(&["DATA", "Levels", &format!("{stem}.rhm")])
-            .unwrap_or_default();
         scene.ai = crate::ai::Ai::attach(&mut scene, &rhm);
         scene.world.targets.approach = scene.target_approaches();
         scene.world.scrolls.approach = scene.scroll_approaches();
@@ -1840,6 +1799,22 @@ pub fn initial_anim(obj: &RhsObject, action: u32) -> Option<u16> {
         .filter_map(|a| u16::try_from(a).ok())
         .find(|&a| t.has(a))
         .or_else(|| obj.groups.iter().map(|g| g.anim_id).min())
+}
+
+/// A hero standing at its start: on the nav area found from the file's `(area, layer)`.
+fn hero_sprite(
+    loader: &mut RhsLoader,
+    warnings: &mut Vec<String>,
+    nav: Option<&NavMesh>,
+    req: CharReq,
+    (area, layer): (i32, u16),
+) -> Option<Sprite> {
+    let (p, dir) = ((req.pos.0 as f32, req.pos.1 as f32), req.dir);
+    let mut s = character_sprite(loader, warnings, req)?;
+    let area = nav.and_then(|n| n.area_of(p, area, layer));
+    let layer = area.and_then(|a| nav.map(|n| n.areas[a].layer)).unwrap_or(layer);
+    s.motion = Some(Box::new(Mover::new(p, area, layer, dir, s.anim, s.group)));
+    Some(s)
 }
 
 fn character_sprite(
