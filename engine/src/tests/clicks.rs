@@ -71,7 +71,11 @@ struct Mouse<'a> {
     ms: u64,
 }
 
-impl Mouse<'_> {
+impl<'a> Mouse<'a> {
+    fn new(sys: &'a TextSystem, view: (u32, u32)) -> Self {
+        Mouse { sys, view, bindings: InputBindings::wasd(), ms: 1000, dbg: Debug::default() }
+    }
+
     fn send<C>(&mut self, s: &mut Session<C>, ev: Event, mods: Mod) -> Option<UiAction> {
         self.ms += 10;
         let result = s.handle_event(&ev, self.sys, &mut self.dbg, mods, self.ms, self.view, &self.bindings);
@@ -84,20 +88,7 @@ impl Mouse<'_> {
     }
 
     fn hover<C>(&mut self, s: &mut Session<C>, (x, y): Point) -> Cursor {
-        self.send(
-            s,
-            Event::MouseMotion {
-                timestamp: 0,
-                window_id: 0,
-                which: 0,
-                mousestate: sdl3::mouse::MouseState::from_sdl_state(0),
-                x,
-                y,
-                xrel: 0.,
-                yrel: 0.,
-            },
-            Mod::empty(),
-        );
+        self.send(s, motion(x, y), Mod::empty());
         s.hud.cursor
     }
 
@@ -818,13 +809,7 @@ fn check(gd: &Gd, names: &[String], displays: &[Display]) -> Report {
             .unwrap();
             s.cam.zoom = zoom;
             s.ui_scale = scale;
-            let mut m = Mouse {
-                sys: &sys,
-                view,
-                bindings: InputBindings::wasd(),
-                ms: 1000,
-                dbg: Debug::default(),
-            };
+            let mut m = Mouse::new(&sys, view);
             m.send(
                 &mut s,
                 Event::Window {
@@ -884,33 +869,10 @@ fn check(gd: &Gd, names: &[String], displays: &[Display]) -> Report {
 
 #[test]
 fn paused_formation_ground_click_queue_and_shield() {
-    let Some(gd) = rhviewer::gamedata::test_game_data() else {
-        return;
-    };
-    let bank = SpriteBank::open_game(&gd).unwrap();
-    let mut sys = TextSystem::load(&gd).unwrap();
+    let Some((g, mut sys)) = TestGame::new() else { return };
     let view = (1280, 720);
-    let canvas = Canvas::from_surface(Surface::new(view.0, view.1, PixelFormat::RGBA32).unwrap()).unwrap();
-    let creator = canvas.texture_creator();
-    let mut s = Session::load(
-        &test_args(),
-        &gd,
-        &bank,
-        &creator,
-        &mut sys,
-        "H02_Not_EC",
-        view,
-        &MenuSettings::default(),
-        None,
-    )
-    .unwrap();
-    let mut m = Mouse {
-        sys: &sys,
-        view,
-        bindings: InputBindings::wasd(),
-        ms: 1000,
-        dbg: Debug::default(),
-    };
+    let mut s = g.mission(&mut sys, "H02_Not_EC");
+    let mut m = Mouse::new(&sys, view);
     play(&mut s, 1.);
     s.paused = true;
     let heroes = s.scene.heroes();
@@ -1001,16 +963,7 @@ fn paused_formation_ground_click_queue_and_shield() {
     assert_eq!(s.quick_actions.markers(&s.scene, &[h], None, 0).len(), 1);
     m.send(
         &mut s,
-        Event::KeyUp {
-            timestamp: 0,
-            window_id: 0,
-            keycode: Some(Keycode::V),
-            scancode: Some(Scancode::V),
-            keymod: Mod::empty(),
-            repeat: false,
-            which: 0,
-            raw: 0,
-        },
+        key_up(Scancode::V, Keycode::V),
         Mod::empty(),
     );
     m.click(&mut s, Right, a, Mod::empty());
@@ -1073,14 +1026,10 @@ fn paused_formation_ground_click_queue_and_shield() {
 /// raised in plan mode and when a move order fails, and drops when a move succeeds.
 #[test]
 fn round54_formation_v_queue_and_shield_fixes() {
-    let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
-    let bank = SpriteBank::open_game(&gd).unwrap();
-    let mut sys = TextSystem::load(&gd).unwrap();
+    let Some((g, mut sys)) = TestGame::new() else { return };
     let view = (1280, 720);
-    let canvas = Canvas::from_surface(Surface::new(view.0, view.1, PixelFormat::RGBA32).unwrap()).unwrap();
-    let creator = canvas.texture_creator();
-    let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H02_Not_EC", view, &MenuSettings::default(), None).unwrap();
-    let mut m = Mouse { sys: &sys, view, bindings: InputBindings::wasd(), ms: 1000, dbg: Debug::default() };
+    let mut s = g.mission(&mut sys, "H02_Not_EC");
+    let mut m = Mouse::new(&sys, view);
     play(&mut s, 0.5);
     let heroes = s.scene.heroes();
     let f = s.scene.feet_of(heroes[0]);
@@ -1150,16 +1099,7 @@ fn round54_formation_v_queue_and_shield_fixes() {
     m.click(&mut s, Right, (c_scr.x, c_scr.y), Mod::empty());
     m.send(
         &mut s,
-        Event::KeyUp {
-            timestamp: 0,
-            window_id: 0,
-            keycode: Some(Keycode::V),
-            scancode: Some(Scancode::V),
-            keymod: Mod::empty(),
-            repeat: false,
-            which: 0,
-            raw: 0,
-        },
+        key_up(Scancode::V, Keycode::V),
         Mod::empty(),
     );
     assert_eq!(s.quick_actions.markers(&s.scene, &[h], None, 0).len(), 2, "double click upgrades B in place");

@@ -3798,6 +3798,15 @@ mod tests {
         Event::KeyDown { timestamp: 0, window_id: 0, keycode: Some(k), scancode: Some(sc), keymod: Mod::empty(), repeat: false, which: 0, raw: 0 }
     }
 
+    fn key_up(sc: Scancode, k: Keycode) -> Event {
+        Event::KeyUp { timestamp: 0, window_id: 0, keycode: Some(k), scancode: Some(sc), keymod: Mod::empty(), repeat: false, which: 0, raw: 0 }
+    }
+
+    fn motion(x: f32, y: f32) -> Event {
+        let mousestate = sdl3::mouse::MouseState::from_sdl_state(0);
+        Event::MouseMotion { timestamp: 0, window_id: 0, which: 0, mousestate, x, y, xrel: 0.0, yrel: 0.0 }
+    }
+
     fn click(btn: MouseButton, (x, y): (f32, f32)) -> [Event; 2] {
         [
             Event::MouseButtonDown { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 1, x, y },
@@ -3973,16 +3982,6 @@ mod tests {
         let Some((game, mut sys)) = TestGame::new() else { return };
         let mut s = game.mission(&mut sys, "H01_Lin_VL");
         play(&mut s, 0.5);
-        let motion = |x: f32, y: f32| Event::MouseMotion {
-            timestamp: 0,
-            window_id: 0,
-            which: 0,
-            mousestate: sdl3::mouse::MouseState::from_sdl_state(0),
-            x,
-            y,
-            xrel: 0.0,
-            yrel: 0.0,
-        };
         for scale in [1.0f32, 1.25, 1.5, 2.0] {
             s.ui_scale = scale;
             s.script.as_mut().unwrap().host.victory.prompt = true;
@@ -4668,45 +4667,14 @@ mod tests {
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
         let cam0 = (s.cam.x, s.cam.y);
-        s.handle_event(
-            &Event::MouseButtonDown { timestamp: 0, window_id: 0, which: 0, mouse_btn: MouseButton::Right, clicks: 1, x: pts[0].0, y: pts[0].1 },
-            &sys,
-            &mut dbg,
-            Mod::empty(),
-            0,
-            (1280, 720),
-            &bindings,
-        );
+        let [down, _] = click(MouseButton::Right, pts[0]);
+        s.input(&down, &sys, &mut dbg, &bindings);
         assert!(s.sel.combat_drag.is_some());
         for &(mx, my) in &pts[1..] {
-            s.handle_event(
-                &Event::MouseMotion {
-                    timestamp: 0,
-                    window_id: 0,
-                    which: 0,
-                    mousestate: sdl3::mouse::MouseState::from_sdl_state(0),
-                    x: mx,
-                    y: my,
-                    xrel: 0.0,
-                    yrel: 0.0,
-                },
-                &sys,
-                &mut dbg,
-                Mod::empty(),
-                0,
-                (1280, 720),
-                &bindings,
-            );
+            s.input(&motion(mx, my), &sys, &mut dbg, &bindings);
         }
-        s.handle_event(
-            &Event::MouseButtonUp { timestamp: 1, window_id: 0, which: 0, mouse_btn: MouseButton::Right, clicks: 1, x: pts[3].0, y: pts[3].1 },
-            &sys,
-            &mut dbg,
-            Mod::empty(),
-            0,
-            (1280, 720),
-            &bindings,
-        );
+        let [_, up] = click(MouseButton::Right, pts[3]);
+        s.input(&up, &sys, &mut dbg, &bindings);
         assert!(s.sel.combat_drag.is_none());
         assert_eq!((s.cam.x, s.cam.y), cam0, "combat drag must not pan the camera");
         assert!(s.scene.actions.heroes[&robin].busy());
