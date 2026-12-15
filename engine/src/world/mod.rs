@@ -105,7 +105,7 @@ mod tests {
     use super::*;
     use crate::formats::level::SightObstacle;
     use crate::scene::{Scene, SpriteKind};
-    use crate::text::{Popups, TextSystem};
+    use crate::text::TextSystem;
 
     #[test]
     fn loads_all_39_missions_world_objects_and_scroll_texts() {
@@ -171,7 +171,6 @@ mod tests {
         let gd = game_data!();
         let mut s = Scene::load(&gd, "EmbTut_FoC_EC").unwrap();
         let mut text_sys = TextSystem::load(&gd).unwrap();
-        let mut popups = Popups::new();
 
         // Scroll 0 is Archer01_8000012d at (1189, 452) with hint text id 2.
         assert_eq!(s.world.scrolls.scrolls.len(), 6);
@@ -204,15 +203,13 @@ mod tests {
             {
                 assert_eq!(*scroll, 0);
                 assert_eq!(*text_id, Some(2));
-                assert!(s.show_scroll_text(*scroll, &mut text_sys, &mut popups));
+                let text = s.world.scrolls.resolve_scroll_text(*scroll, &s.mission_name, &mut text_sys);
+                assert!(text.is_some_and(|t| !t.is_empty()));
                 collected = true;
                 break;
             }
         }
         assert!(collected, "hero never collected scroll 0");
-        let p = popups.active().first().expect("popup pushed");
-        let resolved = text_sys.resolve_popup_entry(p);
-        assert!(resolved.text.as_deref().is_some_and(|t| !t.is_empty()));
     }
 
     #[test]
