@@ -3,16 +3,11 @@
 Loads the compiled mission scripts (`.scb`, `SBSCRIPT` v1.5) and runs them. No dependencies; the engine
 supplies the natives through the trait `NativeHost`. Format and opcodes: `../notes/scripts.md`.
 
-| File | Content |
-|---|---|
-| `src/scb.rs` | file parser, `Instruction` |
-| `src/vm.rs` | `MissionVm`: the 48 opcodes, one block of variables per class, instruction budget, call depth limit |
-| `src/natives_table.rs` | name, arguments and result of the 265 natives (from `../tools/rhscript.py`) |
-| `src/sequence.rs` | the 44 `Record*` natives as `RecordedAction`, collected into a `Sequence` |
-| `src/host.rs` | `NativeHost`; `TraceHost`, which logs the calls and remembers what the script sets |
-| `src/bin/rhvm-trace.rs` | `rhvm-trace [--budget N] [--sequences] MISSION.scb`: prints the native calls of the startup |
+`MissionVm` supports 48 opcodes, per-class variables, an instruction budget and a call-depth limit. The 265 natives include 44 Record operations collected into sequences. `TraceHost` remembers script assignments and logs calls.
 
-## What the shipped scripts showed
+Run `rhvm-trace [--budget N] [--sequences] MISSION.scb` to trace startup.
+
+## Shipped script conventions
 
 1. `GOTO 0xffffffff` (`EndZoneEst_80000224` and `EndZoneSud_80000225` in `H10_Yor_VL.scb`, after
    `DisplayPopupText(2)`) ends the handler, as `VMCore::Run` does at `pc == -1`.

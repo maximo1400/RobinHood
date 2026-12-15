@@ -1,4 +1,4 @@
-//! Running away: into a house, or in short panic runs, then hiding (`notes/ai.md`, "Round 55 A").
+//! Running away: into a house, or in short panic runs, then hiding (`notes/ai.md`).
 //!
 //! `FUN_004132d0` chooses a door (`RUN_TO_DOOR`) or `runs + 1` runs (`FLEEING_PANIC`), then `HIDING`. The counters
 //! live in [`Npc::lost`], unused outside a chase ([`Panic`]).
@@ -75,7 +75,7 @@ impl Ai {
         let active = |g| can_fight(scene, g);
         can_fight(scene, h)
             && (scene.hero_sword_opponent(h).is_some_and(active)
-                || self.npcs.iter().any(|n| n.sub == sub::SWORDFIGHT && n.target == Some(h) && active(n.sprite))
+                || self.npcs.iter().any(|n| n.sub == SWORDFIGHT && n.target == Some(h) && active(n.sprite))
                 || self.fights.iter().any(|&(x, g)| x == h && active(g)))
     }
 
@@ -84,7 +84,7 @@ impl Ai {
     pub(super) fn update_fights(&mut self, scene: &Scene) {
         let heroes = (0..scene.sprites.len()).filter(|&i| scene.sprites[i].kind == SpriteKind::Hero);
         self.fights.extend(heroes.filter_map(|h| Some((h, scene.hero_sword_opponent(h)?))));
-        let fighters = self.npcs.iter().filter(|n| n.sub == sub::SWORDFIGHT);
+        let fighters = self.npcs.iter().filter(|n| n.sub == SWORDFIGHT);
         self.fights.extend(fighters.filter_map(|n| Some((n.target?, n.sprite))));
         let reach = |i: usize| scene.sword_of(i).map_or(0.0, |p| f32::from(p.dist[3]));
         self.fights.retain(|&(h, g)| {
@@ -144,8 +144,8 @@ impl Ai {
     pub(super) fn flee_from(&mut self, scene: &mut Scene, i: usize, enemy: Option<Vec2>, runs: u32, tick: u64) {
         let si = self.npcs[i].sprite;
         let old = self.npcs[i].sub;
-        let running = matches!(old, sub::FLEEING_PANIC | sub::RUN_TO_DOOR);
-        let mut p = if self.npcs[i].main == FLEEING && (running || old == sub::HIDING) {
+        let running = matches!(old, FLEEING_PANIC | RUN_TO_DOOR);
+        let mut p = if self.npcs[i].main == FLEEING && (running || old == HIDING) {
             Panic::of(&self.npcs[i])
         } else {
             Panic::default()
@@ -188,12 +188,12 @@ impl Ai {
         if running && !ahead {
             p.runs = p.runs.max(runs);
             p.store(&mut self.npcs[i]);
-            if old == sub::FLEEING_PANIC {
+            if old == FLEEING_PANIC {
                 return; // he runs on
             }
         }
         p.runs = runs + 1;
-        self.set(i, FLEEING, sub::FLEEING_PANIC, u64::MAX);
+        self.set(i, FLEEING, FLEEING_PANIC, u64::MAX);
         p.store(&mut self.npcs[i]);
         self.panic_run(scene, i, tick);
     }
@@ -202,7 +202,7 @@ impl Ai {
         if !self.go_into(scene, i, d.inside, Some(d.layer), Some(d.house), true) {
             return false;
         }
-        self.set(i, FLEEING, sub::RUN_TO_DOOR, u64::MAX);
+        self.set(i, FLEEING, RUN_TO_DOOR, u64::MAX);
         if !self.moving(scene, i) {
             self.hide(scene, i, tick);
         }
@@ -287,29 +287,29 @@ impl Ai {
             self.face(scene, i, dir);
         }
         let wait = HIDE_TICKS + u64::from(self.next_rand()) % HIDE_TICKS;
-        self.set(i, FLEEING, sub::HIDING, tick + wait);
+        self.set(i, FLEEING, HIDING, tick + wait);
     }
 
     /// The flight substates in `behave`; true when handled.
     pub(super) fn behave_flee(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
         let arrived = !self.moving(scene, i);
         match self.npcs[i].sub {
-            sub::RUN_TO_DOOR if arrived => {
+            RUN_TO_DOOR if arrived => {
                 if inside(&scene.sprites[self.npcs[i].sprite]) {
                     self.hide(scene, i, tick);
                 } else {
                     // Pushed off his way, or the door was shut in front of him.
                     Panic { runs: RUNS + 1, ..Panic::of(&self.npcs[i]) }.store(&mut self.npcs[i]);
-                    self.set(i, FLEEING, sub::FLEEING_PANIC, u64::MAX);
+                    self.set(i, FLEEING, FLEEING_PANIC, u64::MAX);
                     self.panic_run(scene, i, tick);
                 }
             }
-            sub::FLEEING_PANIC if arrived => self.panic_run(scene, i, tick),
-            sub::HIDING if tick >= self.npcs[i].until => {
+            FLEEING_PANIC if arrived => self.panic_run(scene, i, tick),
+            HIDING if tick >= self.npcs[i].until => {
                 (self.npcs[i].lost, self.npcs[i].body) = (0, None);
                 self.resume(scene, i);
             }
-            sub::RUN_TO_DOOR | sub::FLEEING_PANIC | sub::HIDING => {}
+            RUN_TO_DOOR | FLEEING_PANIC | HIDING => {}
             _ => return false,
         }
         true
@@ -318,14 +318,14 @@ impl Ai {
     /// EVENT-VIEW of a fleeing man: the `enemy` in sight at this tick.
     pub(super) fn sight_in_flight(&mut self, scene: &mut Scene, i: usize, enemy: Option<Vec2>, tick: u64) {
         let s = self.npcs[i].sub;
-        if !matches!(s, sub::RUN_TO_DOOR | sub::FLEEING_PANIC | sub::HIDING) {
+        if !matches!(s, RUN_TO_DOOR | FLEEING_PANIC | HIDING) {
             return;
         }
         let mut p = Panic::of(&self.npcs[i]);
         let new = enemy.is_some() && !p.seen;
         p.seen = enemy.is_some();
         let most = if self.npcs[i].role == Role::Civilian { SCARES_CIVILIAN } else { SCARES_SOLDIER };
-        let again = new && (s == sub::HIDING || p.scares < most);
+        let again = new && (s == HIDING || p.scares < most);
         p.scares += u32::from(again && p.scares < 0xff);
         p.store(&mut self.npcs[i]);
         if again {

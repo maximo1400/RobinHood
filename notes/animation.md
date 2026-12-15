@@ -1,4 +1,4 @@
-# Animation timing and selection (workstream I, round 3)
+# Animation timing and selection
 
 Sources: Ghidra 12.2 decompilation of `game/Game.exe` (all functions 0x400000–0x640000 exported with REA),
 `.rhs`/`.rhm` data. Tools: `tools/rhanim.py` (anim tables, contact sheets, JSON), engine module
@@ -67,8 +67,8 @@ climbing (19, 21, 24). That posture reading is **[inf]**: the values match the v
 GetPosture codes (0, 2, 4..16, 666) are a different encoding.
 Ladder actions 0x12a and 0x12b play anims 0x14 and 0x15 in mode 2. Actions 0x128 and 0x129 play 0x23 and 0x26.
 
-The 108 names in `notes/anim-ids.md` carry a confidence: binary, data, visual or inferred (round 5 added 74,
-see `notes/actions.md`). The other 162 ids only have their per-character availability and timing. Which characters have which ids splits as follows:
+[Animation IDs](anim-ids.md) labels 108 names by confidence (binary, data, visual or inferred). The other 162 have availability and timing only.
+
 - 0–12, 34–41, 44, 45, 47–51, 127, 215, 268–270: nearly all humans.
 - 13–18, 42, 43, 46, 81–84, 126, 134–139, 248: the 10 PC heroes.
 - 19–24: climbers (RobinHood, RobinTown, Stuteley, WillScarlet, MerryManB).
@@ -152,17 +152,11 @@ The group `point` is read into a float pair (facing vector / hot spot, not used 
 - Viewer (`engine/src/anim.rs::assign_heroes`): fixed heroes from `last`. The rest come from a default team
   (Robin, Little John, Will, Tuck, Stuteley, Marian, MerryManA) without repeats. Flag requirements are ignored.
 
-## Engine changes (round 3)
-- `engine/src/anim.rs` (new): `TICK_MS = 40`, `frame_ticks = duration + 1`, `AnimTable` (283 entries,
-  `table[anim] + dir`), `dir_vector`/`dir_from_vector`, `Stride` (|extra| per frame start), `Route` (patrol
-  polyline), SCOT `last` reader and hero assignment. 5 unit and real-data tests.
-- `engine/src/scene.rs`: `TICK_SECONDS = 0.04`. Characters start in their mission action (falling back to 3, then 0).
-  Heroes are assigned per SCOT `last`. Soldiers and civilians in action 0/3 with a RAIL path walk it in anim 6 at the
-  data speed and face along it **[inf: the patrol route is walked back and forth, or round if closed]**.
-  `placements()` re-sorts walkers by their current feet.
-  Screenshots: `extracted/round3/anim_*.png` (`anim_S01_patrol_strip.png` = 4 moments, 0.6 s apart).
+## Playback
 
-## Round 5 (workstream Q): action and reaction anims
+Actors start in their mission action, falling back to 3 then 0. Sort by current feet. See [AI](ai.md) for RAIL patrols.
+
+## Action and reaction anims
 Full addresses in `notes/actions.md`.
 
 | ids | meaning | confidence |
@@ -184,7 +178,7 @@ Full addresses in `notes/actions.md`.
 | 126, 248 | pick up an item standing / crouched | binary |
 | 134–137 | hide in a bush (136 = in the bush) | inferred |
 | 138, 139 | fist blow / staff blow (post 149 / 148 to the target) | binary |
-| 67–75 | sword strikes: slots 0, 1, 4, 3, 8, 7, 6, 5, 2 of the fighting profile (`FUN_004820e0`); round 5 called them parries | binary |
+| 67–75 | sword strikes: slots 0, 1, 4, 3, 8, 7, 6, 5, 2 of the fighting profile (`FUN_004820e0`) | binary |
 | 59, 60, 63, 64 | low sword strikes (case 0xb): strike 0xd (59, 63) / 0xc (60, 64) at a target in posture 7..11, 1 damage; nothing on a crouched (posture 10) victim. 63 / 64 when the striker stands 20+ higher | binary |
 | 61, 62, 65, 66 | sword duck (case 0xc): no blow; the follow-up of a low strike (`FUN_0047d560`). 65 / 66 when 20+ higher | binary |
 | 46 | knocked flat (pseudo-order 318); also a crouched PC hit by a type 2/4/6 strike (`FUN_00483d90`) | binary |
@@ -197,7 +191,7 @@ Little John lacks 118/119/178, so he cannot be carried. The earlier guess that 1
 carrier's side was wrong: these are the victim's frames, drawn at the carrier's feet.
 
 ## Open questions
-- Names of the remaining 162 anim ids. `FUN_00475bd0`'s 0x11e-entry jump table (0x4787f4) and the AI state machine
+- Names of the unidentified anim ids. `FUN_00475bd0`'s 0x11e-entry jump table (0x4787f4) and the AI state machine
   (RHartificialintelligence) would give the rest. Use `rhanim.py sheet` to look at the frames.
 - Real patrol behaviour (pauses at waypoints, waypoint scripts, `path2`) and walk vs run choice per soldier.
 - Skill ids behind the SCOT flag bits (profile.cpf PC numeric fields).

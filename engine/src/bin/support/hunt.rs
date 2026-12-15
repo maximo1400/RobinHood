@@ -1,19 +1,6 @@
 //! Player-expectation bug-hunt harness (`rhsmoke --hunt [--mission M]... [-v]`).
 //!
-//! For every shipped mission:
-//! 1. Warms up past the intro cutscene (`!user_locked`), snapshots `(Scene, ScriptRuntime)` into an
-//!    in-memory `DecodedSave`, and runs isolated checks for every visible active enemy soldier:
-//!    - `sight`: visible hero placed 40–60 px in front is noticed within ~8 s (200 ticks);
-//!    - `punch_ko`: punch from behind knocks him out (unless profile forbids) and he stays lying
-//!      down until waking;
-//!    - `wake`: after waking he clears script `ko`, unlocks, moves / resumes route, and sees again;
-//!    - `tie_loot_carry`: knocked-out guard can be looted (if holding money), tied, carried and
-//!      dropped by the heroes allowed to;
-//!    - `swordfight`: a melee fight with a sword-capable hero ends within 600 ticks (24 s);
-//!    - `return_route`: after spotting a hero and losing sight of all heroes, he returns to
-//!      `DEFAULT` within 1800 ticks (72 s).
-//! 2. For every reachable door, building door, ladder, stairs, climbing wall, jump, scroll and
-//!    bonus pick-up: verifies a capable hero can use/collect it without getting stuck.
+//! Restore the post-intro snapshot before each guard, navigation, pickup or patrol check.
 
 use anyhow::Result;
 use rhviewer::actions::{Hit, NpcState, Order, ids};
@@ -281,6 +268,46 @@ fn reachable_areas(nav: &NavMesh, starts: &[usize], caps: Caps) -> HashSet<usize
     seen
 }
 
+fn hide(scene: &mut Scene, script: &mut Option<ScriptRuntime>, sprite: usize) {
+    scene.sprites[sprite].hidden = true;
+    if let Some(rt) = script
+        && let Some(e) = rt.host.world.entity_of_sprite(sprite)
+    {
+        rt.host.world.entities[e].active = false;
+    }
+}
+
+fn hide_npcs(scene: &mut Scene, script: &mut Option<ScriptRuntime>, select: impl Fn(usize, Role) -> bool) {
+    for j in 0..scene.ai.npcs.len() {
+        let n = &scene.ai.npcs[j];
+        if select(j, n.role) {
+            hide(scene, script, n.sprite);
+        }
+    }
+}
+
+fn hide_heroes_and_friendlies(scene: &mut Scene, script: &mut Option<ScriptRuntime>) {
+    for h in scene.heroes() {
+        scene.sprites[h].hidden = true;
+        scene.ai.set_invisible(h, true);
+        if let Some(rt) = script.as_mut()
+            && let Some(e) = rt.host.world.entity_of_sprite(h)
+        {
+            rt.host.world.entities[e].invisible = true;
+            rt.host.world.entities[e].active = false;
+        }
+    }
+    hide_npcs(scene, script, |_, role| role == Role::Friendly);
+}
+
+fn step_healthy(scene: &mut Scene, script: &mut Option<ScriptRuntime>, h: usize, tick: u64) {
+    if let Some(hero) = scene.actions.heroes.get_mut(&h) {
+        hero.health = 100;
+        hero.ko_meter = 0;
+    }
+    step_one(scene, script, tick);
+}
+
 fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
     let mut rep = MissionHunt { mission: mission.to_string(), ..Default::default() };
     let mut scene = match Scene::load(gd, mission) {
@@ -392,16 +419,15 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
         let orig_ko_period = scene.actions.npcs.get(&si).map_or(25, |a| a.ko_period);
         let orig_money = scene.actions.npcs.get(&si).map_or(0, |a| a.money);
         let orig_sub = scene.ai.npcs[i].sub;
+        let guard_pose = |s: &Scene| {
+            let m = s.sprites[si].motion.as_deref().unwrap();
+            (m.pos, m.dir, m.layer)
+        };
 
-        // ------------------------------------------------------------
         // 1) SIGHT + RETURN TO ROUTE
-        // ------------------------------------------------------------
         let mut saw_hero = false;
         if let Some(h) = pick_visible_hero(&scene) {
-            let (gp, gdir, glayer) = {
-                let m = scene.sprites[si].motion.as_deref().unwrap();
-                (m.pos, m.dir, m.layer)
-            };
+            let (gp, gdir, glayer) = guard_pose(&scene);
             // Try 45..60 px directly in front (and ±1..2 sectors / 35 px if wall right in front).
             let spot = find_spot(&scene, gp, glayer, gdir, &[45.0, 55.0, 40.0, 60.0, 32.0], &[0, 1, -1, 2, -2], true);
             if let Some((hp, harea)) = spot {
@@ -420,11 +446,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                     let (mut seen_for, mut shadow_for) = (0u32, 0u32);
                     for step in 0..200 {
                         t += 1;
-                        if let Some(hero) = scene.actions.heroes.get_mut(&h) {
-                            hero.health = 100;
-                            hero.ko_meter = 0;
-                        }
-                        step_one(&mut scene, &mut script, t);
+                        step_healthy(&mut scene, &mut script, h, t);
                         let vis_now = scene.ai.visibility(&scene, i, h);
                         if vis_now <= 0.0 {
                             ever_lost_sight = true;
@@ -488,42 +510,10 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                             }
                         }
                     } else if !orig_ai_locked {
-                        // ------------------------------------------------------------
                         // 6) RETURN TO ROUTE after losing all heroes (hide heroes & friendlies in BOTH scene and script!)
-                        // ------------------------------------------------------------
-                        for &hh in &scene.heroes() {
-                            scene.sprites[hh].hidden = true;
-                            scene.ai.set_invisible(hh, true);
-                            if let Some(rt) = script.as_mut()
-                                && let Some(e) = rt.host.world.entity_of_sprite(hh)
-                            {
-                                rt.host.world.entities[e].invisible = true;
-                                rt.host.world.entities[e].active = false;
-                            }
-                        }
-                        for other in &scene.ai.npcs {
-                            if other.role == Role::Friendly {
-                                let os = other.sprite;
-                                scene.sprites[os].hidden = true;
-                                if let Some(rt) = script.as_mut()
-                                    && let Some(e) = rt.host.world.entity_of_sprite(os)
-                                {
-                                    rt.host.world.entities[e].active = false;
-                                }
-                            }
-                        }
+                        hide_heroes_and_friendlies(&mut scene, &mut script);
                         // Also hide other enemy guards so multi-guard searches / radio don't drag out 3000t.
-                        for j in 0..scene.ai.npcs.len() {
-                            if j != i {
-                                let os = scene.ai.npcs[j].sprite;
-                                scene.sprites[os].hidden = true;
-                                if let Some(rt) = script.as_mut()
-                                    && let Some(e) = rt.host.world.entity_of_sprite(os)
-                                {
-                                    rt.host.world.entities[e].active = false;
-                                }
-                            }
-                        }
+                        hide_npcs(&mut scene, &mut script, |j, _| j != i);
                         let mut returned = false;
                         let mut stuck_at: Option<u64> = None;
                         let mut last_progress = (
@@ -588,33 +578,18 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
             rep.note("sight_all_heroes_invisible", gtag.clone());
         }
 
-        // ------------------------------------------------------------
         // 2) PUNCH FROM BEHIND + STAYS DOWN + 3) WAKE UP (MOVES & SEES AGAIN)
-        // ------------------------------------------------------------
         let _ = snap.restore(&mut scene, script.as_mut());
         let punch_hero = scene
             .heroes()
             .into_iter()
             .find(|&h| !scene.sprites[h].hidden && !scene.hero_down(h) && scene.can_order(h, Order::Punch, si).is_ok());
         if let Some(h) = punch_hero {
-            let (gp, gdir, glayer) = {
-                let m = scene.sprites[si].motion.as_deref().unwrap();
-                (m.pos, m.dir, m.layer)
-            };
+            let (gp, gdir, glayer) = guard_pose(&scene);
             let back_dir = (gdir + 8) & 15;
             if let Some((hp, harea)) = find_spot(&scene, gp, glayer, back_dir, &[26.0, 32.0, 20.0, 38.0], &[0, 1, -1, 2, -2, 4, -4, 8], false) {
                 // Keep other NPCs out of the way in BOTH scene and script so they don't interrupt punch/wake.
-                for j in 0..scene.ai.npcs.len() {
-                    if j != i {
-                        let os = scene.ai.npcs[j].sprite;
-                        scene.sprites[os].hidden = true;
-                        if let Some(rt) = script.as_mut()
-                            && let Some(e) = rt.host.world.entity_of_sprite(os)
-                        {
-                            rt.host.world.entities[e].active = false;
-                        }
-                    }
-                }
+                hide_npcs(&mut scene, &mut script, |j, _| j != i);
                 place_hero_ready(&mut scene, &mut script, h, hp, harea, glayer, gdir);
                 let mut t = tick;
                 let mut ko_achieved = false;
@@ -648,11 +623,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                     }
                     for step in 0..80 {
                         t += 1;
-                        if let Some(hero) = scene.actions.heroes.get_mut(&h) {
-                            hero.health = 100;
-                            hero.ko_meter = 0;
-                        }
-                        step_one(&mut scene, &mut script, t);
+                        step_healthy(&mut scene, &mut script, h, t);
                         taken |= script_moves(&script, h);
                         if trace && (step < 15 || step % 15 == 0) {
                             let d2 = dist(scene.feet_of(h), scene.feet_of(si));
@@ -696,12 +667,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                 } else if ko_achieved {
                     // Hide all heroes in both scene & script so guard stays undisturbed while we check he stays lying down.
                     for &hh in &scene.heroes() {
-                        scene.sprites[hh].hidden = true;
-                        if let Some(rt) = script.as_mut()
-                            && let Some(e) = rt.host.world.entity_of_sprite(hh)
-                        {
-                            rt.host.world.entities[e].active = false;
-                        }
+                        hide(&mut scene, &mut script, hh);
                     }
                     let mut stood_up: Option<(u64, u16)> = None;
                     for _ in 0..60 {
@@ -805,11 +771,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                                         let mut turned_away2 = false;
                                         for step in 0..200 {
                                             t += 1;
-                                            if let Some(hero) = scene.actions.heroes.get_mut(&h) {
-                                                hero.health = 100;
-                                                hero.ko_meter = 0;
-                                            }
-                                            step_one(&mut scene, &mut script, t);
+                                            step_healthy(&mut scene, &mut script, h, t);
                                             taken |= script_moves(&script, h);
                                             let vis_now = scene.ai.visibility(&scene, i, h);
                                             if vis_now <= 0.0 {
@@ -875,24 +837,12 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
             rep.note("punch_no_hero", format!("{gtag} ({reason})"));
         }
 
-        // ------------------------------------------------------------
         // 4) TIE / LOOT / CARRY (on knocked-out guard)
-        // ------------------------------------------------------------
         if !orig_rider && !orig_armoured && !orig_trainer {
             let _ = snap.restore(&mut scene, script.as_mut());
             // Hide other NPCs BEFORE knocking out `si` so no comrade sees the body and starts waking him!
             scene.ai.perception = false;
-            for j in 0..scene.ai.npcs.len() {
-                if j != i {
-                    let os = scene.ai.npcs[j].sprite;
-                    scene.sprites[os].hidden = true;
-                    if let Some(rt) = script.as_mut()
-                        && let Some(e) = rt.host.world.entity_of_sprite(os)
-                    {
-                        rt.host.world.entities[e].active = false;
-                    }
-                }
-            }
+            hide_npcs(&mut scene, &mut script, |j, _| j != i);
             // Knock guard out directly so we test tie/loot/carry even in missions without a puncher.
             scene.on_npc_hit(si, None, Hit { health: 0, ko: 300 });
             let mut t = tick;
@@ -1056,31 +1006,16 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
             }
         }
 
-        // ------------------------------------------------------------
         // 5) SWORD FIGHT ENDS
-        // ------------------------------------------------------------
         let _ = snap.restore(&mut scene, script.as_mut());
         let sword_hero = scene
             .heroes()
             .into_iter()
             .find(|&h| !scene.sprites[h].hidden && !scene.hero_down(h) && scene.can_order(h, Order::Sword, si).is_ok());
         if let Some(h) = sword_hero {
-            let (gp, gdir, glayer) = {
-                let m = scene.sprites[si].motion.as_deref().unwrap();
-                (m.pos, m.dir, m.layer)
-            };
+            let (gp, gdir, glayer) = guard_pose(&scene);
             if let Some((hp, ha)) = find_spot(&scene, gp, glayer, gdir, &[42.0, 35.0, 52.0], &[0, 2, -2, 4, -4, 8], false) {
-                for j in 0..scene.ai.npcs.len() {
-                    if j != i {
-                        let os = scene.ai.npcs[j].sprite;
-                        scene.sprites[os].hidden = true;
-                        if let Some(rt) = script.as_mut()
-                            && let Some(e) = rt.host.world.entity_of_sprite(os)
-                        {
-                            rt.host.world.entities[e].active = false;
-                        }
-                    }
-                }
+                hide_npcs(&mut scene, &mut script, |j, _| j != i);
                 place_hero_ready(&mut scene, &mut script, h, hp, ha, glayer, (gdir + 8) & 15);
                 if let Some(m) = scene.sprites[h].motion.as_deref_mut() {
                     m.running = true;
@@ -1147,9 +1082,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
         }
     }
 
-    // ----------------------------------------------------------------
     // 7) WORLD OBJECTS: REACHABLE DOORS, LADDERS, STAIRS, CLIMBING WALLS, JUMPS, PICK-UPS
-    // ----------------------------------------------------------------
     if only_npc.is_some() {
         return rep;
     }
@@ -1425,9 +1358,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
         }
     }
 
-    // ----------------------------------------------------------------
     // 8) PATROLS: alarm + reform, chief removed (calm), chief killed (alarmed)
-    // ----------------------------------------------------------------
     let _ = snap.restore(&mut scene, script.as_mut());
     let patrol_chiefs: Vec<usize> = (0..scene.ai.npcs.len())
         .filter(|&c| {
@@ -1440,30 +1371,6 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                 && scene.sprites[cs].motion.as_deref().is_some_and(|m| !m.climb.inside)
         })
         .collect();
-
-    let hide_heroes_and_friendlies = |scene: &mut Scene, script: &mut Option<ScriptRuntime>| {
-        for &hh in &scene.heroes() {
-            scene.sprites[hh].hidden = true;
-            scene.ai.set_invisible(hh, true);
-            if let Some(rt) = script.as_mut()
-                && let Some(e) = rt.host.world.entity_of_sprite(hh)
-            {
-                rt.host.world.entities[e].invisible = true;
-                rt.host.world.entities[e].active = false;
-            }
-        }
-        for other in &scene.ai.npcs {
-            if other.role == Role::Friendly {
-                let os = other.sprite;
-                scene.sprites[os].hidden = true;
-                if let Some(rt) = script.as_mut()
-                    && let Some(e) = rt.host.world.entity_of_sprite(os)
-                {
-                    rt.host.world.entities[e].active = false;
-                }
-            }
-        }
-    };
 
     let man_standing = |scene: &Scene, j: usize| -> bool {
         let n = &scene.ai.npcs[j];
@@ -1513,13 +1420,9 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
         rep.patrols_checked += 1;
         let ctag = guard_tag(&scene, script.as_ref(), c);
 
-        // 8a) Alarm patrol, hide heroes -> every standing man returns to formation, route or post.
-        {
-            let _ = snap.restore(&mut scene, script.as_mut());
-            hide_heroes_and_friendlies(&mut scene, &mut script);
-            let trigger = squad[0];
-            let ts = scene.ai.npcs[trigger].sprite;
-            let (at, z) = (scene.feet_of(ts), scene.ai.point3(&scene, ts)[2]);
+        let alarm = |scene: &mut Scene| {
+            let ts = scene.ai.npcs[squad[0]].sprite;
+            let (at, z) = (scene.feet_of(ts), scene.ai.point3(scene, ts)[2]);
             scene.actions.stimuli.noises.push(rhviewer::actions::Noise {
                 pos: at,
                 z,
@@ -1527,6 +1430,13 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                 source: usize::MAX,
                 game_type: rhviewer::actions::noise_type::FOOTSTEPS,
             });
+        };
+
+        // 8a) Alarm patrol, hide heroes -> every standing man returns to formation, route or post.
+        {
+            let _ = snap.restore(&mut scene, script.as_mut());
+            hide_heroes_and_friendlies(&mut scene, &mut script);
+            alarm(&mut scene);
             let mut t = tick;
             let mut settled = false;
             for _ in 0..4500 {
@@ -1570,117 +1480,39 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
             }
         }
 
-        // 8b) Remove chief while in formation -> every standing man returns to route or post.
-        {
+        // Remove the chief in formation, then test his death after an alarm.
+        for (outcome, limit) in [("removed", 4500), ("killed", 9000)] {
             let _ = snap.restore(&mut scene, script.as_mut());
             hide_heroes_and_friendlies(&mut scene, &mut script);
             let cs = scene.ai.npcs[c].sprite;
-            scene.sprites[cs].hidden = true;
-            if let Some(rt) = script.as_mut()
-                && let Some(e) = rt.host.world.entity_of_sprite(cs)
-            {
-                rt.host.world.entities[e].active = false;
-            }
             let mut t = tick;
-            let mut settled = false;
-            for _ in 0..4500 {
+            if outcome == "removed" {
+                hide(&mut scene, &mut script, cs);
+            } else {
+                // Hide unrelated guards to prevent a chain of alarms over the body.
+                hide_npcs(&mut scene, &mut script, |j, role| j != c && !squad.contains(&j) && role == Role::Guard);
+                alarm(&mut scene);
                 t += 1;
                 step_one(&mut scene, &mut script, t);
-                let men_ok = squad
-                    .iter()
-                    .all(|&j| !man_standing(&scene, j) || man_at_route_or_post(&scene, j));
-                if men_ok {
-                    settled = true;
-                    break;
-                }
+                scene.on_npc_hit(cs, None, Hit { health: 1000, ko: 0 });
             }
-            if !settled {
-                let bad: Vec<String> = squad
-                    .iter()
-                    .copied()
-                    .filter(|&j| man_standing(&scene, j) && !man_at_route_or_post(&scene, j))
-                    .map(|j| {
-                        let n = &scene.ai.npcs[j];
-                        format!(
-                            "npc[{j}](main={} sub={:#x} path={:?} posted={} d_home={:.0})",
-                            n.main,
-                            n.sub,
-                            n.path,
-                            n.posted,
-                            dist(scene.feet_of(n.sprite), n.home.0),
-                        )
-                    })
-                    .collect();
-                rep.issue(
-                    "patrol_chief_removed",
-                    format!("{ctag} men did not return to route/post in 4500t after chief removed: [{}]", bad.join(", ")),
-                );
-            }
-        }
-
-        // 8c) Alarm patrol, kill chief (body left on ground, unrelated guards hidden so city-wide
-        //     corpse chains don't re-alarm) -> every standing man returns to route or post.
-        {
-            let _ = snap.restore(&mut scene, script.as_mut());
-            hide_heroes_and_friendlies(&mut scene, &mut script);
-            for j in 0..scene.ai.npcs.len() {
-                if j != c && !squad.contains(&j) && scene.ai.npcs[j].role == Role::Guard {
-                    let os = scene.ai.npcs[j].sprite;
-                    scene.sprites[os].hidden = true;
-                    if let Some(rt) = script.as_mut()
-                        && let Some(e) = rt.host.world.entity_of_sprite(os)
-                    {
-                        rt.host.world.entities[e].active = false;
-                    }
-                }
-            }
-            let cs = scene.ai.npcs[c].sprite;
-            let trigger = squad[0];
-            let ts = scene.ai.npcs[trigger].sprite;
-            let (at, z) = (scene.feet_of(ts), scene.ai.point3(&scene, ts)[2]);
-            scene.actions.stimuli.noises.push(rhviewer::actions::Noise {
-                pos: at,
-                z,
-                radius: 30.0,
-                source: usize::MAX,
-                game_type: rhviewer::actions::noise_type::FOOTSTEPS,
+            let missing = |scene: &Scene, j| man_standing(scene, j) && !man_at_route_or_post(scene, j);
+            let settled = (0..limit).any(|_| {
+                t += 1;
+                step_one(&mut scene, &mut script, t);
+                !squad.iter().any(|&j| missing(&scene, j))
             });
-            let mut t = tick + 1;
-            step_one(&mut scene, &mut script, t);
-            scene.on_npc_hit(cs, None, Hit { health: 1000, ko: 0 });
-            let mut settled = false;
-            for _ in 0..9000 {
-                t += 1;
-                step_one(&mut scene, &mut script, t);
-                let men_ok = squad
-                    .iter()
-                    .all(|&j| !man_standing(&scene, j) || man_at_route_or_post(&scene, j));
-                if men_ok {
-                    settled = true;
-                    break;
-                }
-            }
             if !settled {
-                let bad: Vec<String> = squad
-                    .iter()
-                    .copied()
-                    .filter(|&j| man_standing(&scene, j) && !man_at_route_or_post(&scene, j))
-                    .map(|j| {
-                        let n = &scene.ai.npcs[j];
-                        format!(
-                            "npc[{j}](main={} sub={:#x} path={:?} posted={} d_home={:.0})",
-                            n.main,
-                            n.sub,
-                            n.path,
-                            n.posted,
-                            dist(scene.feet_of(n.sprite), n.home.0),
-                        )
-                    })
-                    .collect();
-                rep.issue(
-                    "patrol_chief_killed",
-                    format!("{ctag} men did not return to route/post in 9000t after chief killed: [{}]", bad.join(", ")),
-                );
+                let bad: Vec<_> = squad.iter().copied().filter(|&j| missing(&scene, j)).map(|j| {
+                    let n = &scene.ai.npcs[j];
+                    format!(
+                        "npc[{j}](main={} sub={:#x} path={:?} posted={} d_home={:.0})",
+                        n.main, n.sub, n.path, n.posted, dist(scene.feet_of(n.sprite), n.home.0),
+                    )
+                }).collect();
+                let key = if outcome == "removed" { "patrol_chief_removed" } else { "patrol_chief_killed" };
+                let bad = bad.join(", ");
+                rep.issue(key, format!("{ctag} men did not return to route/post in {limit}t after chief {outcome}: [{bad}]"));
             }
         }
     }

@@ -42,7 +42,6 @@ impl MissionType {
     }
 }
 
-/// One mission record of the campaign table.
 #[derive(Debug, Clone)]
 pub struct CampaignMission {
     /// Two-letter id (`HA`, `SA`, `EZ` …).
@@ -112,7 +111,6 @@ impl Strategy {
 }
 
 impl CampaignMission {
-    /// Has a level to load.
     pub fn playable(&self) -> bool {
         !self.file.eq_ignore_ascii_case("Impossible_mission") && self.kind != MissionType::Headquarters
     }
@@ -122,16 +120,11 @@ fn tag(v: u32) -> String {
     latin1(&v.to_le_bytes()).trim_end_matches('\0').to_string()
 }
 
-fn str16(r: &mut Reader) -> Result<String> {
-    let n = r.u16()? as usize;
-    Ok(latin1(r.bytes(n)?))
-}
-
 fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
     let id = tag(r.u32()?);
-    let location = str16(r)?;
-    let file = str16(r)?;
-    let name = str16(r)?;
+    let location = r.str16()?;
+    let file = r.str16()?;
+    let name = r.str16()?;
     let kind = MissionType::from_u32(r.u32()?);
     let location_id = r.u32()?;
     let via_hq = r.u8()? != 0;
@@ -160,7 +153,7 @@ fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
     let extras: Vec<u16> = (0..7).map(|_| r.u16()).collect::<Result<_>>()?;
     let recruits = (extras[0], extras[1]);
     let strategy = Strategy { goal: extras[2], reserve: extras[3], price: extras[4], price_step: extras[5], men_per_coat: extras[6] };
-    let music = [str16(r)?, str16(r)?, str16(r)?];
+    let music = [r.str16()?, r.str16()?, r.str16()?];
     Ok(CampaignMission {
         id,
         location,
@@ -190,7 +183,6 @@ fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
     })
 }
 
-/// Parse the mission table of `profile.cpf`, found by its first record (`HQ`) and ending at the civilian table.
 pub fn parse_missions(d: &[u8]) -> Result<Vec<CampaignMission>> {
     let mut from = 0;
     while let Some(off) = d[from..].windows(4).position(|w| w == b"HQ\0\0").map(|p| p + from) {
@@ -296,18 +288,15 @@ pub const MAX_TEAM: usize = 5;
 pub const LOCATION_NAMES: [&str; 10] =
     ["", "Forest crossroads (west)", "Forest crossroads (south)", "Forest crossroads (east)", "Derby", "Leicester", "Lincoln", "Nottingham", "Sherwood", "York"];
 
-/// `.rhs` stem of PC profile `i`.
 pub fn pc_profile(i: u32) -> Option<&'static str> {
     PC_PROFILES.get(i as usize).copied()
 }
 
-/// Profile index of a PC `.rhs` stem / sprite label (`"RobinHood (start)"`), case-insensitive.
 pub fn pc_index(name: &str) -> Option<u32> {
     let n = name.split(" (").next().unwrap_or(name).trim();
     PC_PROFILES.iter().position(|p| p.eq_ignore_ascii_case(n)).map(|i| i as u32)
 }
 
-/// HUD portrait name of PC profile `i`.
 pub fn pc_display_name(i: u32) -> &'static str {
     match i {
         0 | 1 => "Robin Hood",
@@ -426,7 +415,6 @@ impl Member {
             progress: self.exp_progress.map(u32::from),
         }
     }
-    /// Take back the deployed PC's experience after a mission.
     pub fn set_experience(&mut self, e: crate::actions::stats::Experience) {
         self.exp = e.level.map(|l| l.clamp(0, 100));
         self.exp_progress = e.progress.map(|p| p.min(99) as u8);
@@ -489,49 +477,14 @@ pub const PRODUCTION_SECTOR_COUNT: usize = 13;
 /// The 13 production sector kinds (`0x580350`, `0x5806c0`, `0x580d20`, `sherwood.scb`) [bin + data].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProductionKind {
-    /// Sector 0: Arrows (item 1, leader Robin Hood, 10 points → cap 50, rate 5).
-    Arrows = 0,
-    /// Sector 1: Purses (item 4, leader Robin Hood, 5 points → cap 25, rate 5).
-    Purses = 1,
-    /// Sector 2: Stones (item 5, leader Will Scarlet, 5 points → cap 25, rate 5).
-    Stones = 2,
-    /// Sector 3: Apples (item 11, leader Stuteley, 5 points → cap 25, rate 5).
-    Apples = 3,
-    /// Sector 4: Ale (item 12, leader Friar Tuck, 5 points → cap 25, rate 5).
-    Ale = 4,
-    /// Sector 5: Legs of Meat (item 13, leader Friar Tuck, 5 points → cap 25, rate 5).
-    Meat = 5,
-    /// Sector 6: Medicinal Herbs (item 16, leader Maid Marian, 7 points → cap 35, rate 5).
-    Herbs = 6,
-    /// Sector 7: Nets (item 17, leader Stuteley, 3 points → cap 15, rate 5).
-    Nets = 7,
-    /// Sector 8: Wasps' Nests (item 19, leader Friar Tuck, 3 points → cap 15, rate 5).
-    Wasps = 8,
-    /// Sector 9: Archery training (leader Robin Hood, rate 170, requires bow slot item 1).
-    Archery = 9,
-    /// Sector 10: Combat training (leader Little John, rate 340).
-    Combat = 10,
-    /// Sector 11: Healing / Infirmary (leader Friar Tuck, rate 20).
-    Healing = 11,
-    /// Sector 12: Royal treasure display (7 trophy spots, no workers or report line).
-    Trophies = 12,
+    Arrows, Purses, Stones, Apples, Ale, Meat, Herbs, Nets, Wasps,
+    Archery, Combat, Healing, Trophies,
 }
 
 impl ProductionKind {
-    pub const ALL: [ProductionKind; PRODUCTION_SECTOR_COUNT] = [
-        ProductionKind::Arrows,
-        ProductionKind::Purses,
-        ProductionKind::Stones,
-        ProductionKind::Apples,
-        ProductionKind::Ale,
-        ProductionKind::Meat,
-        ProductionKind::Herbs,
-        ProductionKind::Nets,
-        ProductionKind::Wasps,
-        ProductionKind::Archery,
-        ProductionKind::Combat,
-        ProductionKind::Healing,
-        ProductionKind::Trophies,
+    pub const ALL: [Self; PRODUCTION_SECTOR_COUNT] = [
+        Self::Arrows, Self::Purses, Self::Stones, Self::Apples, Self::Ale, Self::Meat, Self::Herbs,
+        Self::Nets, Self::Wasps, Self::Archery, Self::Combat, Self::Healing, Self::Trophies,
     ];
 
     pub fn from_index(i: usize) -> Option<Self> {
@@ -542,20 +495,29 @@ impl ProductionKind {
         self as usize
     }
 
-    /// Item id produced by sectors `0..=8` (`FUN_00580350`) **[bin]**.
-    pub const fn item_id(self) -> Option<u32> {
+    /// Item (FUN_00580350), leader profile (0x5806c0) [bin], rate and spawn points
+    /// (sherwood.scb #199/#200 [data], 5 items per point at 0x580bf0).
+    const fn defaults(self) -> (Option<u32>, Option<u32>, u16, u16) {
+        use ProductionKind::*;
         match self {
-            ProductionKind::Arrows => Some(1),
-            ProductionKind::Purses => Some(4),
-            ProductionKind::Stones => Some(5),
-            ProductionKind::Apples => Some(11),
-            ProductionKind::Ale => Some(12),
-            ProductionKind::Meat => Some(13),
-            ProductionKind::Herbs => Some(16),
-            ProductionKind::Nets => Some(17),
-            ProductionKind::Wasps => Some(19),
-            ProductionKind::Archery | ProductionKind::Combat | ProductionKind::Healing | ProductionKind::Trophies => None,
+            Arrows => (Some(1), Some(0), 5, 10),
+            Purses => (Some(4), Some(0), 5, 5),
+            Stones => (Some(5), Some(5), 5, 5),
+            Apples => (Some(11), Some(4), 5, 5),
+            Ale => (Some(12), Some(3), 5, 5),
+            Meat => (Some(13), Some(3), 5, 5),
+            Herbs => (Some(16), Some(6), 5, 7),
+            Nets => (Some(17), Some(4), 5, 3),
+            Wasps => (Some(19), Some(3), 5, 3),
+            Archery => (None, Some(0), 170, 0),
+            Combat => (None, Some(2), 340, 0),
+            Healing => (None, Some(3), 20, 0),
+            Trophies => (None, None, 5, 7),
         }
+    }
+
+    pub const fn item_id(self) -> Option<u32> {
+        self.defaults().0
     }
 
     /// Sector producing `item_id` (inverse of [`Self::item_id`]).
@@ -563,46 +525,12 @@ impl ProductionKind {
         Self::ALL.into_iter().find(|k| k.item_id() == Some(item_id))
     }
 
-    /// Hero whose presence gives the sector's leader bonus (`0x5806c0`) [bin].
     pub const fn leader_profile(self) -> Option<u32> {
-        match self {
-            ProductionKind::Arrows | ProductionKind::Purses | ProductionKind::Archery => Some(0),
-            ProductionKind::Stones => Some(5),
-            ProductionKind::Apples | ProductionKind::Nets => Some(4),
-            ProductionKind::Ale | ProductionKind::Meat | ProductionKind::Wasps | ProductionKind::Healing => Some(3),
-            ProductionKind::Herbs => Some(6),
-            ProductionKind::Combat => Some(2),
-            ProductionKind::Trophies => None,
-        }
-    }
-
-    /// Default production rate from `sherwood.scb` `InitializeProductionZones` (`#199`) **[data]**.
-    pub const fn default_rate(self) -> u16 {
-        match self {
-            ProductionKind::Archery => 170,
-            ProductionKind::Combat => 340,
-            ProductionKind::Healing => 20,
-            _ => 5,
-        }
-    }
-
-    /// Spawn points from `sherwood.scb` #200 [data]; each holds up to 5 items (`0x580bf0`).
-    pub const fn default_spawn_points(self) -> u16 {
-        match self {
-            ProductionKind::Arrows => 10,
-            ProductionKind::Purses
-            | ProductionKind::Stones
-            | ProductionKind::Apples
-            | ProductionKind::Ale
-            | ProductionKind::Meat => 5,
-            ProductionKind::Herbs | ProductionKind::Trophies => 7,
-            ProductionKind::Nets | ProductionKind::Wasps => 3,
-            ProductionKind::Archery | ProductionKind::Combat | ProductionKind::Healing => 0,
-        }
+        self.defaults().1
     }
 
     pub const fn is_item(self) -> bool {
-        (self as usize) <= 8
+        self.item_id().is_some()
     }
 
     pub const fn is_training(self) -> bool {
@@ -631,10 +559,11 @@ pub struct ProductionSector {
 
 impl ProductionSector {
     pub fn new(kind: ProductionKind) -> Self {
+        let (_, _, rate, spawn_points) = kind.defaults();
         Self {
             kind,
-            rate: kind.default_rate(),
-            spawn_points: kind.default_spawn_points(),
+            rate,
+            spawn_points,
             workers: Vec::new(),
             stock: 0,
             last_produced: 0,
@@ -704,11 +633,8 @@ impl ProductionReport {
 /// Where the campaign goes after a mission (`FUN_004539f0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Destination {
-    /// Load this mission (index into `missions`).
     Mission(usize),
-    /// Load the HQ (`Sherwood.rhm`) and let the player pick on the campaign map.
     Hq,
-    /// Nothing left to play.
     Finished,
 }
 
@@ -811,11 +737,9 @@ pub fn assign_team(lasts: &[u8], team: &[String]) -> Vec<Option<String>> {
     out
 }
 
-/// Campaign progress: missions won, how long each candidate has been on offer, and the current offer.
 #[derive(Debug, Clone)]
 pub struct Campaign {
     pub missions: Vec<CampaignMission>,
-    /// Ids of the missions won.
     pub done: HashSet<String>,
     /// Campaign turns each mission has been on offer.
     pub age: HashMap<String, u16>,
@@ -823,7 +747,6 @@ pub struct Campaign {
     pub offer: Vec<usize>,
     /// Missions that dropped out unplayed (expired).
     pub expired: HashSet<String>,
-    /// Number of failed attempts per mission id.
     pub failed: HashMap<String, u32>,
     /// Renown / completed mission count (incremented on campaign victories).
     pub renown: u32,
@@ -855,7 +778,6 @@ pub struct Campaign {
     pub auto_jobs: bool,
     /// `(band index, sector)` given on the last departure, for the report [eng].
     pub auto_assigned: Vec<(usize, ProductionKind)>,
-    /// The production report has not been shown yet. Not saved.
     pub production_report_ready: bool,
     /// "Select team" for the chosen mission (game flag +0x57, #173).
     pub prepare: bool,
@@ -901,7 +823,6 @@ pub struct Campaign {
 /// What [`Campaign::send_men`] did (`FUN_005145b0`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SendReport {
-    /// Coats of arms won.
     pub coats: i32,
     /// Members captured (to the lost list) and killed, by profile.
     pub captured: Vec<u32>,
@@ -968,7 +889,6 @@ impl Campaign {
         self.rng.0 = state;
     }
 
-    /// True if any mission has been won, failed, expired, or aged.
     pub fn has_progress(&self) -> bool {
         !self.done.is_empty()
             || !self.expired.is_empty()
@@ -979,7 +899,6 @@ impl Campaign {
             || self.band.len() > 1
     }
 
-    /// Reset all progress back to a fresh campaign with `seed`.
     pub fn reset(&mut self, seed: u32) {
         let missions = std::mem::take(&mut self.missions);
         let random = self.random_appearance;
@@ -1039,7 +958,6 @@ impl Campaign {
         self.missions.iter().position(|m| m.id == id)
     }
 
-    /// Mission whose `.rhm` stem is `stem` (case-insensitive).
     pub fn by_file(&self, stem: &str) -> Option<&CampaignMission> {
         self.missions.iter().find(|m| m.file.eq_ignore_ascii_case(stem))
     }
@@ -1271,7 +1189,6 @@ impl Campaign {
         self.offer = cand;
     }
 
-    /// The mission auto-play would pick: the first of the current offer.
     pub fn next(&self) -> Option<&CampaignMission> {
         self.offer.first().map(|&i| &self.missions[i])
     }
@@ -1316,7 +1233,6 @@ impl Campaign {
         true
     }
 
-    /// Undo a map pick ("Select another mission"): the mission goes back on offer; the ages stay.
     pub fn unchoose(&mut self) {
         if let Some(i) = self.chosen.take().and_then(|id| self.index_of(&id)) {
             if self.missions[i].kind == MissionType::Tactical && self.strategic.is_some() {
@@ -1436,12 +1352,10 @@ impl Campaign {
         team
     }
 
-    /// Required PC profiles of the chosen mission.
     pub fn required(&self) -> Vec<u32> {
         self.chosen.as_deref().and_then(|id| self.by_id(id)).map(|m| m.pcs.clone()).unwrap_or_default()
     }
 
-    /// Skills required by the mission selected on the campaign map.
     pub fn required_skills(&self) -> Vec<u32> {
         self.chosen.as_deref().and_then(|id| self.by_id(id)).map(|m| m.required_skills.clone()).unwrap_or_default()
     }
@@ -1734,7 +1648,6 @@ impl Campaign {
         }
     }
 
-    /// The active strategic mission, when it is mission `idx` (or any, for `None`).
     fn active(&self, idx: Option<usize>) -> Option<&CampaignMission> {
         let s = self.strategic.as_deref().and_then(|id| self.index_of(id))?;
         (idx.is_none_or(|i| i == s) && self.offer.contains(&s)).then(|| &self.missions[s])
@@ -1756,12 +1669,10 @@ impl Campaign {
             .map(|m| (m.id.clone(), m.window.0))
     }
 
-    /// Coats of arms still to win on the map for mission `idx` (`goal − reserve − blazons`).
     fn open_coats(&self, idx: usize) -> i32 {
         self.active(Some(idx)).map_or(0, |m| m.strategy.fillable() - self.blazons)
     }
 
-    /// Price of the next coat of arms of mission `idx`.
     pub fn coat_price(&self, idx: usize) -> i32 {
         let m = &self.missions[idx];
         i32::from(self.price.get(&m.id).copied().unwrap_or(m.strategy.price))
@@ -1897,7 +1808,6 @@ impl Campaign {
         (self.level.is_some_and(|l| l >= LEVEL_OVER) && settled) || (self.won() && self.by_file(OUTRO_FILE).is_none())
     }
 
-    /// Record a victory by `.rhm` stem (missions outside the table are ignored).
     pub fn complete_file(&mut self, stem: &str) -> bool {
         match self.by_file(stem).map(|m| m.id.clone()) {
             Some(id) => {
@@ -1983,7 +1893,6 @@ impl Campaign {
         }
     }
 
-    /// Auto-play: spend money and merry men on the active defence.
     fn autoplay_strategy(&mut self) {
         while let Some(s) = self.active_strategic().filter(|&s| self.missions[s].kind == MissionType::Defence) {
             if self.buy_coat(s) {
@@ -2000,26 +1909,18 @@ impl Campaign {
     /// Remove band member `b`, keeping `team`, `production[*].workers` and `auto_assigned` indices valid.
     fn remove_band_member(&mut self, b: usize) -> Member {
         let m = self.band.remove(b);
-        self.team.retain(|&x| x != b);
-        for x in &mut self.team {
+        let keep = |x: &mut usize| {
+            let removed = *x == b;
             if *x > b {
                 *x -= 1;
             }
-        }
+            !removed
+        };
+        self.team.retain_mut(keep);
         for sec in &mut self.production {
-            sec.workers.retain(|&w| w != b);
-            for w in &mut sec.workers {
-                if *w > b {
-                    *w -= 1;
-                }
-            }
+            sec.workers.retain_mut(keep);
         }
-        self.auto_assigned.retain(|&(x, _)| x != b);
-        for (x, _) in &mut self.auto_assigned {
-            if *x > b {
-                *x -= 1;
-            }
-        }
+        self.auto_assigned.retain_mut(|(x, _)| keep(x));
         m
     }
 
@@ -2054,7 +1955,6 @@ impl Campaign {
         true
     }
 
-    /// Which Sherwood production sector band member `b` is currently assigned to, if any.
     pub fn member_production_zone(&self, b: usize) -> Option<ProductionKind> {
         self.production.iter().find(|s| s.workers.contains(&b)).map(|s| s.kind)
     }
@@ -2106,15 +2006,7 @@ impl Campaign {
             let rate = self.production[idx].rate;
             let leader = self.production[idx].leader_in_sector(&self.band).is_some();
             match kind {
-                ProductionKind::Arrows
-                | ProductionKind::Purses
-                | ProductionKind::Stones
-                | ProductionKind::Apples
-                | ProductionKind::Ale
-                | ProductionKind::Meat
-                | ProductionKind::Herbs
-                | ProductionKind::Nets
-                | ProductionKind::Wasps => {
+                item if item.is_item() => {
                     let mult = if leader { 1.5f64 } else { 1.0f64 };
                     let produced = (f64::from(effort) * (workers.len() as f64) * mult * (f64::from(rate) * 0.001))
                         .trunc()
@@ -2129,23 +2021,15 @@ impl Campaign {
                         any_activity = true;
                     }
                 }
-                ProductionKind::Archery => {
-                    let mult = if leader { 2.0f64 } else { 1.0f64 };
+                ProductionKind::Archery | ProductionKind::Combat => {
+                    let archery = kind == ProductionKind::Archery;
+                    let mult = if leader { 2.0 } else { 1.0 };
                     let xp = (f64::from(effort) * mult * (f64::from(rate) * 0.01)).trunc().max(0.0) as u32;
                     self.production[idx].last_produced = xp.min(u32::from(u16::MAX)) as u16;
                     for &b in &workers {
-                        if self.member_can_archery(b) {
-                            self.band[b].add_experience(1, xp);
+                        if !archery || self.member_can_archery(b) {
+                            self.band[b].add_experience(usize::from(archery), xp);
                         }
-                    }
-                    any_activity = true;
-                }
-                ProductionKind::Combat => {
-                    let mult = if leader { 2.0f64 } else { 1.0f64 };
-                    let xp = (f64::from(effort) * mult * (f64::from(rate) * 0.01)).trunc().max(0.0) as u32;
-                    self.production[idx].last_produced = xp.min(u32::from(u16::MAX)) as u16;
-                    for &b in &workers {
-                        self.band[b].add_experience(0, xp);
                     }
                     any_activity = true;
                 }
@@ -2158,7 +2042,7 @@ impl Campaign {
                     }
                     any_activity = true;
                 }
-                ProductionKind::Trophies => {}
+                _ => {} // Trophies
             }
         }
         any_activity
@@ -2209,47 +2093,6 @@ impl Campaign {
     /// Member a Sherwood hero stands for: the camp holds the band in order (`GameFlow::team_for_load`).
     pub fn hq_member_for_hero(&self, p: u32, used: &[usize]) -> Option<usize> {
         (0..self.band.len()).find(|&b| !used.contains(&b) && same_pc(self.band[b].profile, p))
-    }
-
-    /// Carried ammunition back to the band when leaving camp.
-    pub fn absorb_hero_ammo(&mut self, inv: &[(String, [u16; 3])]) {
-        let mut used = Vec::new();
-        for (rhs, ammo) in inv {
-            let Some(p) = pc_index(rhs) else { continue };
-            if let Some(b) = self.hq_member_for_hero(p, &used) {
-                used.push(b);
-                self.band[b].ammo = Some(*ammo);
-            }
-        }
-    }
-
-    /// Health and ammunition back to the band at mission end; before [`Self::absorb`], which changes the pairing.
-    pub fn absorb_hero_inventory(&mut self, inv: &[(String, u8, [u16; 3])]) {
-        let mut used = Vec::new();
-        for (rhs, health, ammo) in inv {
-            let Some(p) = pc_index(rhs) else { continue };
-            let Some(b) = self.member_for_hero(p, &used) else { continue };
-            used.push(b);
-            {
-                let m = &mut self.band[b];
-                m.ammo = Some(*ammo);
-                // Also for a member who set out wounded: healed or hurt again on the mission.
-                m.health = (*health).min(100);
-                m.state = if m.health < 100 { MemberState::Wounded } else { MemberState::Ready };
-            }
-        }
-    }
-
-    /// The heroes' experience is the member's own (`+0x1c4`, `0x49fc80`) [bin].
-    pub fn absorb_hero_experience(&mut self, heroes: &[(String, crate::actions::stats::Experience)]) {
-        let mut used = Vec::new();
-        for (rhs, e) in heroes {
-            let Some(p) = pc_index(rhs) else { continue };
-            if let Some(b) = self.member_for_hero(p, &used) {
-                used.push(b);
-                self.band[b].set_experience(*e);
-            }
-        }
     }
 
     /// Production report snapshot (`0x5a1c30`, `0x5a1900`) [bin].
@@ -2408,6 +2251,7 @@ pub const AUTOPLAY_LOOT: i32 = 10_000;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ProductionKind::*;
     use crate::gamedata::test_game_data;
 
     #[test]
@@ -2425,7 +2269,6 @@ mod tests {
         assert_eq!(ms.iter().find(|m| m.id == "HI").unwrap().music[0], "Nottingham_D");
         // +0x88 is filled from the level's SCOT records ([`scot_skills`]), not the table.
         assert!(ms.iter().all(|m| m.required_skills.is_empty()));
-        // Every playable mission has its level.
         for m in ms.iter().filter(|m| m.playable()) {
             assert!(gd.find(&["DATA", "Levels", &format!("{}.rhm", m.file)]).is_some(), "{}", m.file);
         }
@@ -2442,7 +2285,6 @@ mod tests {
         c.complete("EZ");
         let offer: Vec<&str> = c.offer.iter().map(|&i| c.missions[i].file.as_str()).collect();
         assert!(offer.contains(&"H02_Not_EC") && offer.contains(&"S02_Lei_MP"), "{offer:?}");
-        // Play the story chain to the end through the map model (HQ visits, picks, direct missions).
         let mut played = vec!["H01_Lin_VL", "S01_Not_VL", "EmbTut_FoC_EC"].into_iter().map(String::from).collect::<Vec<_>>();
         c.random_appearance = true;
         for _ in 0..200 {
@@ -2475,7 +2317,6 @@ mod tests {
         let link = HqLink { gang_added: vec![4], ..Default::default() };
         c.absorb(&link, &HashMap::new(), 0, &[]);
         c.complete("SA");
-        // The tutorial ambush goes through the HQ and the map.
         assert_eq!(c.advance(), Destination::Hq);
         assert_eq!(c.current.as_deref(), Some("HQ"));
         let marks = c.map_marks();
@@ -2589,15 +2430,19 @@ mod tests {
         assert!(!missing_required_pc.team_valid());
     }
 
-    #[test]
-    fn mission_team_requires_decoded_profile_skills() {
-        let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+    fn skill_mission(gd: &crate::gamedata::GameData, skill: u32) -> Campaign {
+        let mut c = Campaign::load(gd, 1).unwrap();
         let mut mission = c.missions[0].clone();
         mission.id = "ZZ".into();
         mission.pcs.clear();
-        mission.required_skills = vec![26];
+        mission.required_skills = vec![skill];
         c.missions.push(mission);
+        c
+    }
+
+    #[test]
+    fn mission_team_requires_decoded_profile_skills() {
+        let mut c = skill_mission(&game_data!(), 26);
         c.chosen = Some("ZZ".into());
         c.band = vec![Member::new(0), Member::new(9)];
         c.team = vec![0];
@@ -2611,13 +2456,7 @@ mod tests {
     #[test]
     fn wounded_member_still_supplies_skills_and_joins_the_default_team() {
         // A wounded member still counts (`0x453cd0`).
-        let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
-        let mut mission = c.missions[0].clone();
-        mission.id = "ZZ".into();
-        mission.pcs.clear();
-        mission.required_skills = vec![23];
-        c.missions.push(mission);
+        let mut c = skill_mission(&game_data!(), 23);
         let zz = c.missions.len() - 1;
         c.band = vec![Member::new(0), Member::new(7), Member::new(9)];
         c.band[0].health = 50;
@@ -2633,7 +2472,6 @@ mod tests {
         assert_eq!((skill_icon_frame(23), skill_icon_frame(3), required_portrait_frame(4)), (10, 7, 2));
     }
 
-    /// Leaving Sherwood gives jobs to who stays; placements are kept; the option turns it off.
     #[test]
     fn leaving_sherwood_gives_the_members_who_stay_a_job() {
         let mut c = Campaign::new(Vec::new(), 1);
@@ -2654,20 +2492,20 @@ mod tests {
             m(4, [1, 1], 100),     // 7 Stuteley: leader of apples / nets
         ];
         c.team = vec![0];
-        c.production[ProductionKind::Arrows.index()].stock = 50; // full reserve
-        assert!(c.assign_production(6, Some(ProductionKind::Herbs)));
+        c.production[Arrows.index()].stock = 50; // full reserve
+        assert!(c.assign_production(6, Some(Herbs)));
         let jobs = c.auto_assign_camp_jobs(400);
         let job = |b: usize| jobs.iter().find(|j| j.0 == b).map(|j| j.1);
         assert_eq!(job(0), None, "the team leaves");
         assert_eq!(job(6), None, "the player's placement stays");
-        assert_eq!(c.member_production_zone(6), Some(ProductionKind::Herbs));
-        assert_eq!(job(2), Some(ProductionKind::Healing));
-        assert_eq!(job(1), Some(ProductionKind::Combat));
-        assert_eq!(job(5), Some(ProductionKind::Archery));
-        assert_eq!(job(7), Some(ProductionKind::Apples), "a leader goes to his own workplace");
+        assert_eq!(c.member_production_zone(6), Some(Herbs));
+        assert_eq!(job(2), Some(Healing));
+        assert_eq!(job(1), Some(Combat));
+        assert_eq!(job(5), Some(Archery));
+        assert_eq!(job(7), Some(Apples), "a leader goes to his own workplace");
         for b in [3, 4] {
             let k = job(b).expect("everyone else produces");
-            assert!(k.is_item() && k != ProductionKind::Arrows && k != ProductionKind::Herbs, "{b}: {k:?}");
+            assert!(k.is_item() && k != Arrows && k != Herbs, "{b}: {k:?}");
         }
         assert_ne!(job(3), job(4), "spread over the emptiest reserves");
         for &(b, k) in &jobs {
@@ -2677,7 +2515,7 @@ mod tests {
         assert!(r.auto_jobs.is_empty(), "the report shows the jobs of the recorded departure only");
         c.auto_assigned = jobs;
         let r = c.production_report(0, 0, 0);
-        assert_eq!(r.auto_jobs.first().map(|j| j.0), Some(ProductionKind::Healing));
+        assert_eq!(r.auto_jobs.first().map(|j| j.0), Some(Healing));
         let line = crate::ui::production_report::auto_jobs_line(&r, |p| pc_display_name(p).to_string()).unwrap();
         assert!(line.contains("Infirmary: 1 Merry Man") && line.contains("Combat training: Little John"), "{line}");
     }
@@ -2735,7 +2573,6 @@ mod tests {
     fn scot_flags_give_the_mission_skills() {
         let gd = game_data!();
         let c = Campaign::load(&gd, 1).unwrap();
-        // Every skill comes from the SCOT flag table.
         for m in &c.missions {
             assert!(m.required_skills.iter().all(|s| SCOT_FLAG_SKILLS.contains(s)), "{} {:?}", m.id, m.required_skills);
         }
@@ -2750,7 +2587,6 @@ mod tests {
         assert_eq!(c.strategic.as_deref(), Some("DB"));
         let tac: Vec<&str> = c.tactical.iter().map(|&i| c.missions[i].id.as_str()).collect();
         assert_eq!(tac, ["TA", "TB"]);
-        // A defence is never played.
         assert!(!c.choose(db, true));
         assert!(!c.can_buy(db));
         c.money = 10_000;
@@ -2888,7 +2724,6 @@ mod tests {
         let mut c = Campaign::new(ms, 1);
         c.random_appearance = false;
         assert_eq!(c.money, 0);
-        // Throwing a purse without enough gold must never drive campaign money below zero.
         c.absorb(&HqLink::default(), &HashMap::new(), -50, &[]);
         assert_eq!(c.money, 0);
         c.complete("HA");
@@ -2907,14 +2742,12 @@ mod tests {
         c.band.extend((7..11).map(Member::new));
         c.refresh();
         assert!(c.begin_send_men(db));
-        // Malformed / duplicate indices in team must neither panic nor award extra coats.
         c.team = vec![1, 1, 2, 2, 3, 4, 4, 99];
         let r = c.send_men();
         assert_eq!(r.coats, 1);
         assert_eq!(r.captured.len() + r.killed.len(), 3);
         assert_eq!(c.band.len(), 2); // Robin + 1 remaining merry man
 
-        // Repeated index of a single merry man cannot mint a coat.
         c.team = vec![1, 1, 1];
         let r2 = c.send_men();
         assert_eq!(r2.coats, 0);
@@ -2938,22 +2771,22 @@ mod tests {
         c.band.push(Member::new(8));
 
         // Archery needs bow slot 1 (`0x580940`).
-        assert!(!c.assign_production(4, Some(ProductionKind::Archery)));
-        assert!(!c.assign_production(1, Some(ProductionKind::Trophies)));
-        assert!(c.assign_production(0, Some(ProductionKind::Arrows)));
-        assert!(c.assign_production(3, Some(ProductionKind::Arrows)));
+        assert!(!c.assign_production(4, Some(Archery)));
+        assert!(!c.assign_production(1, Some(Trophies)));
+        assert!(c.assign_production(0, Some(Arrows)));
+        assert!(c.assign_production(3, Some(Arrows)));
         // 600 effort, rate 5, leader 1.5: 9 arrows.
         c.done.insert("HA".into());
         assert!(c.apply_production("HA"));
-        let arrows = &c.production[ProductionKind::Arrows.index()];
+        let arrows = &c.production[Arrows.index()];
         assert_eq!((arrows.last_produced, arrows.stock, arrows.reserve_full), (9, 9, false));
 
         // 600 effort, rate 170, leader 2.0: 2040 XP.
-        assert!(c.assign_production(0, Some(ProductionKind::Archery)));
-        assert!(c.assign_production(3, Some(ProductionKind::Archery)));
+        assert!(c.assign_production(0, Some(Archery)));
+        assert!(c.assign_production(3, Some(Archery)));
         // 600 effort, rate 340, leader 2.0: 4080 XP.
-        assert!(c.assign_production(1, Some(ProductionKind::Combat)));
-        assert!(c.assign_production(4, Some(ProductionKind::Combat)));
+        assert!(c.assign_production(1, Some(Combat)));
+        assert!(c.assign_production(4, Some(Combat)));
         assert!(c.apply_production("HA"));
         assert_eq!((c.band[3].exp[1], c.band[3].exp_progress[1]), (20, 40));
         assert_eq!((c.band[4].exp[0], c.band[4].exp_progress[0]), (40, 80));
@@ -2961,8 +2794,8 @@ mod tests {
         // Healing (sector 11, rate 20): tactical effort 200 with Friar Tuck (1.5x) -> trunc(200 * 1.5 * 0.2) = +60 HP.
         c.band[4].health = 30;
         c.band[4].state = MemberState::Wounded;
-        assert!(c.assign_production(2, Some(ProductionKind::Healing)));
-        assert!(c.assign_production(4, Some(ProductionKind::Healing)));
+        assert!(c.assign_production(2, Some(Healing)));
+        assert!(c.assign_production(4, Some(Healing)));
         c.done.insert("TA".into());
         assert!(c.apply_production("TA"));
         assert_eq!(c.band[4].health, 90);
@@ -2970,36 +2803,33 @@ mod tests {
         assert!(c.apply_production("TA"));
         assert_eq!((c.band[4].health, c.band[4].state), (100, MemberState::Ready));
 
-        // Unwon mission does not produce.
         assert!(!c.apply_production("HB"));
 
         // Difficulty ammo caps (`0x49d5e0`).
         assert_eq!((max_slot_ammo(12, 0), max_slot_ammo(12, 1), max_slot_ammo(12, 2)), (15, 12, 9));
         assert_eq!((max_slot_ammo(6, 0), max_slot_ammo(6, 1), max_slot_ammo(6, 2)), (8, 6, 4));
 
-        // Restock departing team from Sherwood stock.
         c.difficulty = 1;
         c.band[0].ammo = Some([5, 0, 6]); // Robin spent 7 arrows (cap 12)
         c.team = vec![0];
         let drawn = c.restock_team_from_production();
         assert_eq!(drawn, 7);
         assert_eq!(c.band[0].ammo, Some([12, 0, 6]));
-        assert_eq!(c.production[ProductionKind::Arrows.index()].stock, 2);
+        assert_eq!(c.production[Arrows.index()].stock, 2);
 
         // Reserve cap and reserve_full flag (`0x580cfd`).
-        c.production[ProductionKind::Nets.index()].stock = 14;
-        assert!(c.assign_production(3, Some(ProductionKind::Nets)));
+        c.production[Nets.index()].stock = 14;
+        assert!(c.assign_production(3, Some(Nets)));
         assert!(c.apply_production("HA")); // +3 nets -> raw 17 >= 15 cap
-        let nets = &c.production[ProductionKind::Nets.index()];
+        let nets = &c.production[Nets.index()];
         assert_eq!((nets.last_produced, nets.stock, nets.reserve_full), (3, 15, true));
 
         // Report matches `0x5a1c30`: leader excluded from training/healing count (`0x5a1fda`).
         let rep = c.production_report(1200, 90, 600);
-        assert!(rep.items.iter().any(|i| i.kind == ProductionKind::Nets && i.reserve_full));
-        assert!(rep.activities.iter().any(|a| a.kind == ProductionKind::Healing && a.men == 1 && a.leader == Some(3)));
+        assert!(rep.items.iter().any(|i| i.kind == Nets && i.reserve_full));
+        assert!(rep.activities.iter().any(|a| a.kind == Healing && a.men == 1 && a.leader == Some(3)));
     }
 
-    /// A tied merry man sends *his* member to `lost`.
     #[test]
     fn r36_absorb_loses_the_deployed_member_not_the_first_of_its_profile() {
         let mut c = Campaign::new(Vec::new(), 3);

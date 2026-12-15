@@ -251,35 +251,22 @@ impl BonusSystem {
         let base_count = bonuses.len();
         let mut reserve_pool = Vec::new();
         if mission.level.eq_ignore_ascii_case(crate::campaign::HQ_FILE) {
-            for (kind, &n) in RESERVE_POOL.iter().enumerate() {
-                let kind = kind as u16;
+            let piles = RESERVE_POOL.iter().enumerate().map(|(k, &n)| (k as u16, n, "Sherwood reserve piles"));
+            // Royal treasure display (sector 12, 0x580e80) [eng].
+            let trophies = (0..RELIC_COUNT as u16).map(|r| (RELIC_BASE_KIND + r, 1, "the Sherwood trophies"));
+            for (kind, n, purpose) in piles.chain(trophies) {
                 let Some(stem) = bonus_rhs_stem(kind) else { continue };
                 let rhs = cache.entry(stem).or_insert_with(|| {
                     gd.character_path(stem).and_then(|p| std::fs::read(&p).ok()).and_then(|d| Rhs::parse(&d).ok()).map(Rc::new)
                 });
                 let Some(rhs) = rhs.clone() else {
-                    warnings.push(format!("missing character {stem}.rhs for Sherwood reserve piles"));
+                    warnings.push(format!("missing character {stem}.rhs for {purpose}"));
                     continue;
                 };
                 for slot in 0..n {
                     if let Some(si) = spawn_pile_sprite(&rhs, kind, slot, sprites) {
                         reserve_pool.push((kind, si));
                     }
-                }
-            }
-            // Royal treasure display (sector 12, `0x580e80`): one hidden sprite per relic [eng].
-            for relic in 0..RELIC_COUNT as u16 {
-                let kind = RELIC_BASE_KIND + relic;
-                let Some(stem) = bonus_rhs_stem(kind) else { continue };
-                let rhs = cache.entry(stem).or_insert_with(|| {
-                    gd.character_path(stem).and_then(|p| std::fs::read(&p).ok()).and_then(|d| Rhs::parse(&d).ok()).map(Rc::new)
-                });
-                let Some(rhs) = rhs.clone() else {
-                    warnings.push(format!("missing character {stem}.rhs for the Sherwood trophies"));
-                    continue;
-                };
-                if let Some(si) = spawn_pile_sprite(&rhs, kind, 0, sprites) {
-                    reserve_pool.push((kind, si));
                 }
             }
         }
@@ -346,27 +333,7 @@ impl BonusSystem {
                 let si = self.reserve_pool[pi].1;
                 let n = left.min(RESERVE_STACK);
                 left -= n;
-                let (x, y) = (pos.0.round().clamp(0.0, u16::MAX as f32) as u16, pos.1.round().clamp(0.0, u16::MAX as f32) as u16);
-                if let Some(sp) = sprites.get_mut(si) {
-                    let anchor = sp.rhs.objects[sp.object].anchor;
-                    sp.pos = (i32::from(x), i32::from(y));
-                    sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
-                    sp.sort_y = sp.pos.1;
-                    sp.hidden = false;
-                }
-                let index = self.bonuses.len();
-                self.bonuses.push(BonusItem {
-                    index,
-                    kind: pile.kind,
-                    value: n,
-                    x,
-                    y,
-                    facing: 0,
-                    layer,
-                    area: RESERVE_AREA,
-                    collected: false,
-                    sprite: Some(si),
-                });
+                self.place_pile(sprites, si, pile.kind, n, pos, layer);
             }
         }
     }
@@ -383,28 +350,32 @@ impl BonusSystem {
             let Some(&(_, si)) = self.reserve_pool.iter().find(|(k, _)| *k == kind) else { continue };
             let Some(&(pos, layer)) = points.next() else { break };
             laid.push(relic);
-            let (x, y) = (pos.0.round().clamp(0.0, u16::MAX as f32) as u16, pos.1.round().clamp(0.0, u16::MAX as f32) as u16);
-            if let Some(sp) = sprites.get_mut(si) {
-                let anchor = sp.rhs.objects[sp.object].anchor;
-                sp.pos = (i32::from(x), i32::from(y));
-                sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
-                sp.sort_y = sp.pos.1;
-                sp.hidden = false;
-            }
-            let index = self.bonuses.len();
-            self.bonuses.push(BonusItem {
-                index,
-                kind,
-                value: 1,
-                x,
-                y,
-                facing: 0,
-                layer,
-                area: RESERVE_AREA,
-                collected: false,
-                sprite: Some(si),
-            });
+            self.place_pile(sprites, si, kind, 1, pos, layer);
         }
+    }
+
+    fn place_pile(&mut self, sprites: &mut [Sprite], si: usize, kind: u16, value: u16, pos: (f32, f32), layer: u16) {
+        let (x, y) = (pos.0.round().clamp(0.0, u16::MAX as f32) as u16, pos.1.round().clamp(0.0, u16::MAX as f32) as u16);
+        if let Some(sp) = sprites.get_mut(si) {
+            let anchor = sp.rhs.objects[sp.object].anchor;
+            sp.pos = (i32::from(x), i32::from(y));
+            sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
+            sp.sort_y = sp.pos.1;
+            sp.hidden = false;
+        }
+        let index = self.bonuses.len();
+        self.bonuses.push(BonusItem {
+            index,
+            kind,
+            value,
+            x,
+            y,
+            facing: 0,
+            layer,
+            area: RESERVE_AREA,
+            collected: false,
+            sprite: Some(si),
+        });
     }
 
     /// Trophies are display only [eng]: picking one up would append it to `campaign+0x84` again (`0x456af0`)

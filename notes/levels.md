@@ -2,13 +2,9 @@
 
 Tool: `tools/rhlevel.py` (`tags`, `dump FILE [--json OUT]`, `actors RHM [--json OUT]`, `check [FILE...]`,
 `overlay RHP MAP OUT.png [--rhm RHM] [--scale N]`).
-Samples: `extracted/levels/` (JSON dumps of Croisement01.rhp, lincoln.rhp, Emb01_FoA_EC.rhm, H01_Lin_VL.rhm;
-actor lists `*.actors.json`; overlay PNGs `Croisement01_Emb01_overlay.png`, `lincoln_H01_overlay.png`, and with actors
-`Croisement01_Emb01_actors.png`, `lincoln_H01_actors.png`).
 
-Status: **everything parses to the exact byte**: all 13 `.rhp` chunk types in 9 files, all 10 `.rhm` chunk types
-and all BOYZ/HIRN sub-chunks in 39 files (`rhlevel.py check` → `48/48 files … 507 chunks ok`). Sub-chunk handlers
-raise on any leftover byte, so "ok" covers every sub-chunk. Remaining unknowns are field *meanings*, not lengths.
+[obs] 9 levels (13 chunk types), 39 missions (10 types plus BOYZ/HIRN subchunks), 507 chunks. All lengths known.
+
 `.rhm` parsing needs `DATA/Configuration/profile.cpf` (character type tables, see below) because the OILE record
 length depends on the civilian's class.
 
@@ -204,18 +200,17 @@ Per class, after the header:
 
 SCOT hero [obs]: `s16 x, s16 y, u32 dir (0..15 = one of the 16 sprite facings), u32 action, u16 sight_area, u16 area (-1 = default),
 u16 layer, u32 light (<9, else level default SPOK+0x42a4), u8 flags[10] (bitfield), u8 hasName [str16 scriptName], u8 last`.
-Which hero a SCOT entry is: not stored; script names such as `hidden_pc01_800000c1` / `BeamMeRobin_…` link them
-to the .scb, and `last` is 0 except one entry per mission (2/4/5) **[unk]**.
+Script names link SCOT to .scb objects. Nonzero `last` fixes the hero. See [hero assignment](animation.md).
 
 ### Character profiles: `DATA/Configuration/profile.cpf` [obs]
 Loaded by RHProfileManager (`FUN_00564580`, singleton `DAT_006c0e84`) as six sections, each `u32 count` + records:
 | # | Reader | Vector | Record | Content |
 |---|---|---|---|---|
-| 1 | FUN_00568e00 | +0x34 | 348 bytes (13×u16, 2×u8, 2×u16, 10×{u32,4×u16,u32,u32,6×u16}) | 27 entries, **[unk]** |
-| 2 | FUN_00569f40 | +0x44 | 81 bytes | 4 entries, **[unk]** |
+| 1 | FUN_00568e00 | +0x34 | 348 bytes (13×u16, 2×u8, 2×u16, 10×{u32,4×u16,u32,u32,6×u16}) | 27 [sword profiles](actions.md) |
+| 2 | FUN_00569f40 | +0x44 | 81 bytes | 4 [ranged profiles](actions.md) |
 | 3 | FUN_00565490 | +0x14 | `str16 rhs, str16 name_fr, str16 label, u8, u8 hero, 3×u16, char code[4], …, bound(4×f32,u8), point(2×f32), u16,u32,u32,u16,u16` | 10 PCs (RobinHood, RobinTown, LittleJohn, Friar Tuck, Stuteley, WillScarlet, LadyMarian, MerryManA/B/C) |
 | 4 | FUN_0056a7d0 | +0x24 | `str16 rhs, name_fr, label, u16 health, 4×u16, u8, 3×u16, u32, char code[4], u16, u8, 4×u16, u32, u32, u8 light_class, bound, point, u16, u32, u32` | 68 soldier types |
-| 5 | FUN_00566570 | ? | not decoded (63 records starting with level names "Sherwood…") | skipped |
+| 5 | FUN_00566570 | ? | 63 mission records | [campaign](game-flow.md) |
 | 6 | FUN_00564ea0 | +0x64 | `str16 rhs, name_fr, label, u32 kind, u32, char code[4]` | 24 civilian types, runs to EOF |
 
 `rhs` is the file stem in `DATA/Characters/` (e.g. `Guard A00` → `Guard A00.rhs`). Soldier `code`: SDHL halberdier,
@@ -238,7 +233,7 @@ follows, FUN_00550f60), `u32 path_start` (+0x184, FUN_005505b0; **[inf]** waypoi
 10 entries (one `chariotNN` cart per Emb*/Tac* convoy mission).
 
 ### HIRN sub-chunks [obs]
-- `HOLE` (FUN_005223f0): `{s16 x, y, u16 area, u16 a, u16 b}` (round 1).
+- `HOLE` (FUN_005223f0): `{s16 x, y, u16 area, u16 a, u16 b}`.
 - `BUSH` (FUN_005215f0): `{s16 x, s16 y, s16 area, u16 layer}`, bush hiding spots (up to 609 per mission).
 - `POW ` (FUN_004faaa0): `{s16 x, y, u32 dir, u32, u16, s16 area, u16 layer}`; the area must have flags 1|2 or the
   engine warns (RHfastfindgrid.cpp); builds a 0xbc object (door-like, FUN_0051aa00) **[unk purpose]**.
@@ -266,16 +261,11 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 | `squad` | BORG indices commanded (soldiers only) |
 | `wealth` | money carried (civilians/soldiers) **[inf]** |
 
-### Verification (all 39 missions; point-in-polygon of each actor against its .rhp STAT area outlines minus holes)
+### Actor placement [obs]
 - On a walk area: heroes 218/218, PCs 27/27, civilians 425/427, soldiers 2431/2463 (98.7 %), scrolls 240/242,
   targets 353/478 (targets often stand on rocks/walls outside walk areas), carts 8/10.
-- The stored `area` index equals one of the containing areas for ~50–85 % depending on class, so the index space is
-  close to but not exactly "running index over STAT layers" **[unk]**.
 - Patrollers: 715 soldiers have `path`; median distance to their RAIL polyline 6.3 px, 447 within 16 px, 511 within
   64 px (the rest start elsewhere and walk to their route). `path2` routes start on average 100–400 px away.
-- Renders `extracted/levels/lincoln_H01_actors.png` and `Croisement01_Emb01_actors.png`: soldiers on walls and
-  courtyard sitting on their green RAIL lines; H01 archery targets in the Lincoln courtyard; Emb01 convoy soldiers
-  lined up on the forest road, merry-men allies on the ambush rocks, the cart on its path.
   Overlay colours: hero purple, pc cyan, civilian white, enemy soldier red, ally soldier yellow-green, target orange,
   scroll pale yellow, cart brown; a tick shows the facing; dark-green line = soldier → start of its RAIL path.
 
@@ -291,20 +281,20 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 - profile.cpf: FUN_00564580 (ctor/load), sections FUN_00568e00, FUN_00569f40, FUN_00565490, FUN_0056a7d0, FUN_00566570, FUN_00564ea0;
   SBGeoBound FUN_00607c70 (4×f32+u8), SBGeoPoint FUN_005fc2a0 (2×f32).
 
-## Open questions
-- FACE mask encoding; how it is composited (probably foreground occlusion of the backdrop).
-- STAT graph semantics (what the per-node byte list and the edge `extra` lists are; probably cell bitmaps or visibility).
-- Field names in door (`FUN_0051b2a0`), patch, and WOAW flags.
-- Actor field meanings still open: `action` id → behaviour names, BORG `b_a38`/`u_a20`, `path2` semantics, SCOT `flags`/`last`, BOOM `u168`/`u2`, TING second u32, the `sight_area` table (+0x4144).
-- profile.cpf sections 1, 2, 5 and most numeric fields of PCs/soldiers (stats, AI parameters).
-- Inventory/equipment is not stored per actor in the mission; it seems to come from the profile class and scripts **[inf]**.
-- FOOT trailing u32 and SPOK's last u32.
-- The RAIL waypoint `isScript` payload is RHD script text ("Structural error in RHD: a Waypoint…"); not decoded here.
-
-## Corrections from the round-2 review
+## Index spaces and record counts
 - Walk `area` index space (`level+0x4064`): STAT pushes each walk area followed by each of its holes (`0x4eb4d3`, `0x4eb743`); indexing that flat (area + holes) list matches 100% of on-walk-area actors in all 39 missions.
 - `sight_area` (`level+0x4144`) indexes WOAW obstacles (`0x4ef5ee`).
 - BORG `path2` is -1 on 2,152 of 2,463 soldiers (311 valid RAIL indices).
 - SCOT `last` is 0 for every entry in 26/39 missions; it selects a fixed hero when non-zero (see `notes/animation.md`).
 - CAVE: entry count = FARM entries with kind != 0 (39/39); `actorIdx` indexes `engine+0x48dc` (`0x4c2018`, `0x4d8460`).
 - TING's nested WOAW has no leading `areas[]` (unlike the `.rhp` WOAW).
+
+## Open questions
+
+- STAT graph semantics (what the per-node byte list and the edge `extra` lists are; probably cell bitmaps or visibility).
+- Field names in door (`FUN_0051b2a0`), patch, and WOAW flags.
+- Actor field meanings still open: `action` id → behaviour names, BORG `b_a38`/`u_a20`, `path2` semantics, BOOM `u2`, TING second u32.
+- Remaining unnamed PC and soldier profile fields.
+- Inventory/equipment is not stored per actor in the mission; it seems to come from the profile class and scripts **[inf]**.
+- FOOT trailing u32 and SPOK's last u32.
+- The RAIL waypoint `isScript` payload is RHD script text ("Structural error in RHD: a Waypoint…"); not decoded here.

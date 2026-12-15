@@ -45,7 +45,6 @@ struct Run {
     rt: ScriptRuntime,
 }
 
-/// `name` before its first tick; `None` without the game data.
 fn mission(name: &str) -> Option<Run> {
     Some(Run::load(&test_game_data()?, name))
 }
@@ -113,13 +112,11 @@ impl Run {
         self.scene.heroes().into_iter().find(|&h| self.scene.sprites[h].label.starts_with("RobinHood")).unwrap()
     }
 
-    /// Slot of the `BOOM` target whose script name starts with `prefix`.
     fn target(&self, prefix: &str) -> usize {
         let targets = &self.scene.world.targets.targets;
         targets.iter().position(|t| t.script.as_deref().is_some_and(|n| n.starts_with(prefix))).expect(prefix)
     }
 
-    /// An arrow of Robin hits target `slot`.
     fn arrow_hits(&mut self, slot: usize) {
         let targets = &mut self.scene.world.targets;
         assert!(targets.is_shootable(slot));
@@ -145,7 +142,6 @@ impl Run {
         (points.find(|&p| l.contains(p)).expect(prefix), l.layer)
     }
 
-    /// Stands sprite `s` at `pos` in walk area `area`.
     fn place_in(&mut self, s: usize, pos: Point, area: Option<usize>, layer: u16) {
         let sp = &mut self.scene.sprites[s];
         let anchor = sp.object().anchor;
@@ -156,14 +152,12 @@ impl Run {
         sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
     }
 
-    /// Stands sprite `s` at `pos` on the walk area there.
     fn place(&mut self, s: usize, pos: Point, layer: u16) {
         let nav = self.scene.nav.as_ref().unwrap();
         let area = nav.locate(pos, Some(layer));
         self.place_in(s, pos, area, area.map_or(layer, |a| nav.areas[a].layer));
     }
 
-    /// Stands sprite `s` at `(dx, dy)` from sprite `other`, in the same walk area.
     fn place_near(&mut self, s: usize, other: usize, (dx, dy): Point) {
         let m = self.scene.sprites[other].motion.as_deref().unwrap();
         let (pos, area, layer) = ((m.pos.0 + dx, m.pos.1 + dy), m.area, m.layer);
@@ -184,7 +178,6 @@ impl Run {
         self.scene.sprites[s].motion.as_deref().unwrap().climb.inside
     }
 
-    /// Doors of buildings open for PCs that `s` can walk to, nearest first.
     fn house_doors(&self, s: usize) -> Vec<usize> {
         let nav = self.scene.nav.as_ref().unwrap();
         let m = self.scene.sprites[s].motion.as_deref().unwrap();
@@ -200,7 +193,6 @@ impl Run {
         doors
     }
 
-    /// Centre of the frame polygon of flat `FARM` door `d`.
     fn door_frame(&self, d: usize) -> Point {
         let door = self.scene.level.buildings.iter().flat_map(|b| &b.doors).nth(d).unwrap();
         centroid(door.poly.iter().map(|p| (p.0 as f32, p.1 as f32)))
@@ -278,7 +270,7 @@ fn h01_intro_sequence() {
 /// kind; every script class is bound to an actor, a script sector or a RAIL waypoint.
 #[test]
 fn all_missions_full_systems() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     for name in missions(&gd) {
         let mut m = Run::load(&gd, &name);
         let world = &m.rt.host.world;
@@ -300,10 +292,9 @@ fn all_missions_full_systems() {
     }
 }
 
-/// A hero picking up each scroll runs its `IsTaken(hero)`, whose result decides whether it leaves the map.
 #[test]
 fn scrolls_run_is_taken() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let (mut taken, mut calls) = (0, 0);
     for name in missions(&gd) {
         let mut m = Run::load(&gd, &name);
@@ -469,7 +460,6 @@ fn recorded_actions_and_diagnostics() {
     m.run(5);
     assert!(!m.rt.host.anim_replacements.contains_key(&(pc, 3)));
 
-    // A stub native reports once.
     let before = m.rt.host.diagnostics.len();
     for _ in 0..2 {
         m.rt.host.call(238, &[]).unwrap();
@@ -477,7 +467,6 @@ fn recorded_actions_and_diagnostics() {
     assert_eq!(m.rt.host.stub_calls.get(&238), Some(&2));
     assert_eq!(m.rt.host.diagnostics.len(), before + 1);
 
-    // Every shipped order id is known. The NPCs' own sequences run on.
     let ours = |a: &RecordedAction| matches!(a, RecordedAction::Action { actor, .. } if *actor == h);
     m.sequence((0..=20).map(|a| action(a, 0)).collect());
     m.run(1);
@@ -534,7 +523,7 @@ fn gate_flag_8c_and_transform_take_target_sync_to_world() {
 /// A `ZORG` gold bag (kind 9) credits `host.purse` and, through the action effects, `scene.actions.purse`.
 #[test]
 fn bonus_gold_credits_purse_and_preserves_action_effect_queue() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mut found = missions(&gd).into_iter().filter_map(|name| {
         let m = Run::load(&gd, &name);
         let bag = m.scene.world.bonuses.bonuses.iter().find(|b| b.kind == 9).map(|b| (b.index, b.value))?;
@@ -776,7 +765,6 @@ fn embtut_soldiers_patrol_merry_men_join_and_gold_wins() {
     assert!((37..=39).all(|i| !m.entity(i).present() && m.entity(i).ai_locked), "merry men wait off the map");
     let target = m.target("cible_merry_men02_");
     m.arrow_hits(target);
-    // Checked as soon as all three are placed: they fight the guards at once.
     assert!(m.run_until(25 * 20, |m| (37..=39).all(|i| m.entity(i).present())));
     m.run(2);
     for i in 37..=39 {
@@ -994,7 +982,6 @@ fn s01_untied_merry_man_joins_as_controllable_hero() {
     assert!(m.entity(mm).present() && !m.entity(mm).scripted);
     assert!(m.scene.heroes().contains(&s) && m.scene.actions.heroes.contains_key(&s));
     assert!(m.rt.host.hq.gang_added.contains(&crate::campaign::pc_index("MerryManA").unwrap()));
-    // He walks inside his cell.
     let from = m.scene.feet_of(s);
     let nav = m.scene.nav.as_ref().unwrap();
     let area = nav.resolve(from, None, 32).unwrap().0;
@@ -1014,7 +1001,7 @@ fn s01_untied_merry_man_joins_as_controllable_hero() {
 #[test]
 fn embtut_forest_bow_targets_use_double_range() {
     use crate::ui::CursorKind;
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mut m = running("EmbTut_FoC_EC", 0).unwrap();
     assert!(m.scene.level.forest);
     let sys = crate::text::TextSystem::load(&gd).unwrap();
@@ -1028,7 +1015,6 @@ fn embtut_forest_bow_targets_use_double_range() {
 
     let d = |m: &Run| crate::actions::bow_dist(m.scene.feet_of(robin), m.scene.feet_of(target));
     let cursor = |m: &Run, p, tick| crate::game::context_cursor(&m.scene, &hud, &[robin], Some(Order::Shoot), p, tick);
-    // A drawn pixel of the board.
     let (x, y, w, h) = crate::scene::sprite_rect_at(&m.scene.sprites[target], &m.scene.frame_sizes, 0).unwrap();
     let on_board = (x + (w / 2.0).floor() + 0.5, y + (h / 3.0).floor() + 0.5);
     assert_eq!(m.scene.target_at_tick(on_board, 0), Some(slot));
@@ -1140,7 +1126,6 @@ fn tac03_officer_hit_calls_reinforcements() {
     assert!(missing.iter().all(|&e| !m.entity(e).present()));
     let (officer, hero) = (m.sprite(m.named("Officier")), m.scene.heroes()[0]);
     m.scene.on_npc_hit(officer, Some(hero), Hit { health: 1, ko: 0 });
-    // Counted as they enter: one may fall into a pit trap (`trou*`) later.
     m.run_until(25 * 40, |m| {
         missing.retain(|&e| !m.entity(e).present());
         missing.is_empty()
@@ -1247,7 +1232,7 @@ fn finalize_runs_once() {
 /// is given that path reports `ReachPoint` for it.
 #[test]
 fn reach_point_fires_on_first_waypoint() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mut checked = false;
     for name in missions(&gd) {
         let mut m = Run::load(&gd, &name);
@@ -1429,7 +1414,6 @@ fn a_door_locked_on_the_way_stops_the_hero() {
     m.scene.ai.enabled = false;
     let robin = m.robin();
     let nav = m.scene.nav.as_ref().unwrap();
-    // A house with a single door.
     let mut doors = m.house_doors(robin).into_iter();
     let door = doors.find(|&li| nav.areas[nav.links[li].b.area].links.len() == 1).unwrap();
     let (out, inside) = (nav.links[door].a, nav.links[door].b);
@@ -1453,7 +1437,7 @@ fn a_door_locked_on_the_way_stops_the_hero() {
 /// the trainer (actor 21) stands in sword stance; element 0x32 engages him (`FUN_00472070` → `0x472d6e`) [bin].
 #[test]
 fn sherwood_trainer_spars_with_an_idle_pc_in_the_training_zone() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let team = ["RobinHood".to_string(), "LittleJohn".to_string()];
     let scene = Scene::load_with_team(&gd, "Sherwood", Some(&team)).unwrap();
     let mut m = Run { rt: ScriptRuntime::load(&gd, &scene).unwrap().unwrap(), scene };
@@ -1587,7 +1571,6 @@ fn script_held_guards_react_to_noises_and_bodies() {
     assert!(m.run_until(215, |m| !m.entity(109).ai_locked && m.npc(g).main >= main_state::WONDERING));
 }
 
-/// `Entity::ko` and the AI lock end when a guard or hero wakes up.
 #[test]
 fn woken_npc_and_hero_clear_script_ko_and_resume_ai() {
     let Some(mut m) = running("H01_Lin_VL", 40) else { return };
@@ -1685,7 +1668,7 @@ fn s02_will_parchment_revealed_by_beggar_wielfried() {
 /// and a WAV.
 #[test]
 fn s02_scarlet_dialogue_has_all_eight_lines_portraits_and_wavs() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let sys = crate::text::TextSystem::load(&gd).unwrap();
     let mut audio = crate::audio::Audio::new_offline(&gd).unwrap();
     let mut m = running("S02_Lei_MP", 5).unwrap();
@@ -1759,11 +1742,9 @@ fn get_attitude_is_the_side() {
     assert_eq!(entities.iter().filter(|e| e.sheriff_civilian).count(), 1);
 }
 
-/// In every mission with civilians on the sheriff's side a hero shows himself to them; they notice him or run,
-/// unless the script holds them.
 #[test]
 fn sheriffs_civilians_act_in_their_missions() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let (mut with_civilians, mut idle) = (0, Vec::new());
     for name in missions(&gd) {
         let mut m = Run::load(&gd, &name);
@@ -1814,8 +1795,6 @@ fn show_hero(m: &mut Run, npc: usize) {
     m.place_in(h, pos, Some(area), layer);
 }
 
-/// The pits (`hole*` / `trou*` zones) take whoever `GetAttitude` puts on the sheriff's side; the script then has the
-/// tax collector's money and the mission is won.
 #[test]
 fn tax_collector_falls_into_the_pit() {
     for (name, pit) in [("Emb02_FoC_MK", "trou"), ("Emb07_FoB_JMS", "hole"), ("Emb08_FoA_JMS", "trou")] {

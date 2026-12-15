@@ -1,9 +1,6 @@
-# rhviewer — Robin Hood: The Legend of Sherwood engine (first piece)
+# rhviewer
 
-Rust + SDL3 mission viewer. It is the first part of the open-source reimplementation. It loads a mission
-(`.rhm`) and its level (`.rhp`), decodes the backdrop picked by the lighting mode, and draws the animated
-map sprites, the hero start points and every BOYZ actor: soldiers, civilians, extra PCs and targets/props. The data comes from the sprite bank, and the sprites are
-depth-sorted. A debug overlay shows walk areas, obstacles and paths.
+Rust + SDL3 engine for the original missions. The debug overlay shows paths, walk areas and obstacles.
 
 You need your own copy of the game data (GOG version). It is never copied into this repo.
 
@@ -98,35 +95,11 @@ This draws one frame into an offscreen SDL surface with the software renderer an
 `--at` is the map pixel at the centre of the image. The default is the first hero start.
 `--time` selects the animation time.
 
-## Layout
-
-```
-src/lib.rs              library crate `rhviewer` (reusable by the engine)
-src/formats/            pure-Rust parsers, no SDL
-  reader.rs             little-endian cursor
-  chunk.rs              MEUH/DUTY chunk container, sub-chunk lists
-  backdrop.rs           .map/.min/.pak RGB565 images (bzip2 or zlib)
-  bank.rs               robinhood.dic + memory-mapped robinhood.bks; paletted and raw row-span frames
-  rhs.rs                .rhs animation sets, frame timing
-  level.rs              .rhp: SPOK, STAT (walk areas + graph), WOAW, 007, FLIM, FARM, TUPO; other chunks kept raw
-  mission.rs            .rhm: FOOT, POUF, BOYZ/SCOT, ZORG, RAIL, GULP; other BOYZ sub-chunks kept raw
-  profile.rs            DATA/Configuration/profile.cpf character tables (PCs, soldiers, civilians)
-  actors.rs             BOYZ TOTO/OILE/BORG/BOOM -> unified Actor list (needs profile.cpf)
-src/gamedata.rs         case-insensitive file lookup, lighting-mode directories and fallbacks
-src/scene.rs            mission -> animated, depth-sorted sprites (TICK_SECONDS lives here)
-src/render.rs           SDL3 drawing (generic over window/surface), texture cache, debug overlay
-src/game.rs             game state machine, briefing/outcome screens, context cursor, defeat check
-src/campaign.rs         campaign mission table (profile.cpf) and offer rules
-src/ui/                 HUD and menus
-src/main.rs             CLI, window loop (menus, mission session), screenshot modes
-```
-
 ## Conventions and assumptions
 
 - One tick is 40 ms (25 ticks/s; main loop `FUN_0050f710`). A frame lasts `duration + 1` ticks (`FUN_005b7820`). See `notes/animation.md`.
-- Map elements and patches: the frame's top-left = element `(x, y)` + frame `(x, y)`. The `.rhs` anchor is
-  **not** applied. This was checked by comparing sprite pixels with the backdrop (for example,
-  `Tronc_masquage` matches 70 % of its pixels; every alternative matches fewer).
+- Elements and patches: top-left = element (x, y) + frame (x, y). Ignore the .rhs anchor.
+
 - Characters: the frame's top-left = start `(x, y)` − object anchor (usually 150,150, the feet) + frame `(x, y)`.
 - Depth sort by y. Elements use the largest y of their baseline polygon. Without a polygon they use y + anchor y,
   and without an anchor y + height. Characters use their feet.
@@ -134,7 +107,7 @@ src/main.rs             CLI, window loop (menus, mission session), screenshot mo
   with facing `dir & 15` (0 = up, clockwise) as the group index, anchored like heroes. A BOOM target uses its
   `anim`/`dir` group. If its .rhs is in `Characters/` it is anchored like a character, otherwise (`Animations/`)
   like an element, and it is depth-sorted by the min y of its outline.
-- Not drawn yet: SKRO scrolls (no sprite known) and TING carts (their nested FLIM elements are relative to the cart).
+- TING nested FLIM coordinates are cart-relative. See [world objects](../notes/world-objects.md) for carts and scrolls.
 - SCOT start points: the record's last byte fixes a hero (1 Tuck, 2 Marian, 3 Little John, 4 Robin, 5 Stuteley,
   6 Will); 0 means the team the player picked, filled here with a default team (`anim.rs`). Actors start in their
   mission action (anim_id), facing = SCOT/actor direction.

@@ -48,7 +48,7 @@ fn h10_unresolved_goto_minus_one_stops_cleanly() {
         host.call(0, &[NativeArg::Int(global), NativeArg::Int(value)]).unwrap();
     }
     let before = host.log.len();
-    let zone = vm.script.object_ids[&0x8000_0224];
+    let zone = vm.script.classes.iter().rposition(|c| c.object_id() == Some(0x8000_0224)).unwrap();
     let pc = host.call(211, &[]).unwrap();
     let res = vm.call_handler(zone, "EnterZone", &[pc], &mut host, 10_000).unwrap();
     assert_eq!(res.return_value, None);
@@ -77,9 +77,9 @@ fn tac17_records_outside_a_sequence() {
     let Some((mut vm, mut host, _)) = started("Tac17_FoC_EC.scb") else { return };
     let before = host.sequences.len();
     let pc = host.call(211, &[]).unwrap();
-    let class = vm.script.object_ids[&0x8000_00a2];
+    let class = vm.script.classes.iter().rposition(|c| c.object_id() == Some(0x8000_00a2)).unwrap();
     let res = vm.call_handler(class, "ActivatedByLever", &[pc], &mut host, 10_000).unwrap();
-    assert_eq!(res.return_value, Some(Value::ONE));
+    assert_eq!(res.return_value, Some(Value(1)));
     assert_eq!(host.sequences.len(), before + 3);
     assert!(matches!(
         host.unsequenced_records[..],

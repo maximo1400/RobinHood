@@ -1,15 +1,10 @@
 # Mission scripts (`.scb`) and the script VM
 
 Tool: `tools/rhscript.py` (`info`, `disasm [-o]`, `verify`, `stats`, `natives [--json [-o F]]`). Native table: `_SIG` in the tool.
-Sample listings: `extracted/scripts/{Emb01_FoA_EC,Tac05_FoC_MP,SherwoodOutro}.txt`.
 
 Confidence tags: **[O]** observed in code/bytes, **[I]** inferred, **[?]** unknown.
 
-Status: **39/39 `.scb` files parse to the exact last byte** (1,448 classes, 208,679 quads);
-every function starts with BEGINFUNC whose sizes equal the header fields; every CALL hits a
-function start; every jump target is in range (except two compiler-emitted `GOTO -1`, see
-below); **every NATIVECALL is preceded by exactly as many NATIVEPARAMs as the engine thunk pops**
-(42,734 calls), which independently confirms the native table's argument counts.
+[O] 39 files, 1,448 classes, 208,679 quads. BEGINFUNC sizes match the header. CALL targets function starts. Only two compiler-generated `GOTO -1` jumps fall out of range. All 42,734 NATIVECALL sites supply exactly the thunk’s NATIVEPARAM count.
 
 Source modules (from assert paths): `P:\Robin Hood\VirtualMachine\{SCSerialize,SCQuad,VMCore,
 SBSimpleVirtualMachine,VMArray}.cpp`, natives in `P:\Robin Hood\RHScript.cpp`. The game also
@@ -195,15 +190,11 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 +0x12 active, +8 blipped, +0x50 position node.
 
 ## Native functions
-265 entries, registered by `FUN_004075c0` (`*0x6c1948 = 0x109`, table `*0x6c1944`) [O]. There
-is **no name table** in the exe or data: indices are fixed at compile time. Arg counts and
-thunk return width are [O] (thunks, confirmed by all 42,734 call sites). Machine-readable:
-`rhscript.py natives --json` (source of
-truth is `_SIG` in `tools/rhscript.py`).
+[O] `FUN_004075c0` registers 265 fixed indices (`*0x6c1948 = 0x109`, table `*0x6c1944`). No names ship. Thunks give arity and return width. Export with `rhscript.py natives --json`.
 
-- **src**: E = name verbatim from an error string in the implementation; I = descriptive name
-  inferred from the body/usage (not the original identifier).
-- **conf** (purpose): O observed in code, I inferred, ? unknown (name is a placeholder).
+- src: E = error string, I = inferred name.
+- conf: O = observed purpose, I = inferred, ? = placeholder.
+
 - **args/ret kinds**: int, bool, float, actor, pc, npc, human, soldier, object, scroll, target,
   anim (background-animation actor), gate, patch, location, zone (sector location), sound,
   building, path, text, msg, anim_id, action, dir, posture, style, repulsor, any.
@@ -507,18 +498,19 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 0x005f8030 | RHScript error reporter (file, line, message) — source of E names |
 
 ## Open questions
-- [?] 17 natives remain stubbed in `engine/src/script/host.rs` (`is_stub`; all have 0 static uses in `game/DATA/Levels/*.scb`, and log a diagnostic once if ever invoked): #22 (`SetScreenFade`), #23 (`PostUIEvent24`), #25 (`ForceEmergencyBox`), #104 (`NPCSees`), #105 (`EnableViewCone`), #106 (`GetUIFlag17`), #107 (`SetUIFlag17`), #108 (`CallFilterAIEvent`), #136 (`ForceBattleDecision`), #141 (`GetRank`), #153 (`RemoveActorFromScriptZone`), #154 (`AddActorToScriptZone`), #157 (`SetZoneFlag`), #176 (`SetCompanyNumber`), #190 (`SetObjectFieldB4`), #225 (`SetEngineValue4cc0`), #238 (`GetScreenValue1c`). (#58, #127, #129, #155 are also no-ops/stubs in `Game.exe` itself.)
+- [?] [Runtime coverage](script-runtime.md#native-coverage) lists 17 unused stubs. Each logs once if called. #58, #127, #129 and #155 are also no-ops in Game.exe.
 - [?] Other natives implemented on the script host whose exact downstream engine/UI/campaign semantics remain unknown (all conf `?`): #29 (`SetMissionEndFlag`), #139, #171–#174 (campaign state), #254 (`SetPatchFlagC`), #261 (`GetCampaignFlag1c0`), #262 (`ScreenEffect262`).
-- [?] Implemented in Round 19 across subsystems:
+### Engine integration
   - `RecordAction` (#59): all shipped order ids `0..=20` are handled in `engine/src/script/player.rs`.
   - `#263 LinkTargetToPatch`: `ScriptRuntime::targets_activated` activates linked patches and elements when the linked `BOOM` target fires.
   - `#224`/`#227` Repulsive points: `ScriptRuntime::apply_world_ops` syncs `Scene::repulsive_points`, and `Ai::avoid_repulsive_points` steers non-attacking NPCs around active zones.
   - `#264 ForbidNPCRemark`: `GameplayAudio::sync_forbidden_remarks` blocks matching non-hero remarks.
-- [?] Meaning of the int parameter of StartUp Initialize/Hourglass/CheckVictoryCondition/Finalize,
-  ReachPoint, IsTaken, and the two params of ActionChange/FilterAIEvent.
-- [?] Animation ids: RecordPlayAnim* take engine animation ids (e.g. 3, 54, 158–160, 206, 210,
-  211, 216, 250, 269, 270); mapping them to action names (and to the 0–45 `.rhs` anim ids) was
-  not done.
+
+### VM questions
+
+- [?] Handler arguments: see [runtime events](script-runtime.md#events) for known cases.
+- RecordPlayAnim* takes animation IDs (3, 54, 158–160, 206, 210, 211, 216, 250, 269, 270). See [animation](animation.md).
+
 - [?] RETURN-value frame bookkeeping: RETURNV writes the top frame's +4 and `VMCore+0x2c`
   before popping; GETRETURN reads the (new) top frame's +4 — exact copy path not traced.
 - [I] Whether one VMCore exists per class or per object instance (class = one level object, so

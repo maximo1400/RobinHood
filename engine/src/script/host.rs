@@ -5,7 +5,8 @@
 
 use super::world::{Arrival, Entity, EntityKind, Movement, Objective, World, handle, tag, unhandle};
 use crate::campaign::{PRODUCTION_SECTOR_COUNT, same_pc};
-use crate::save::codec::{BinReader, BinWriter};
+use crate::save::codec::{BinReader, BinWriter, Part, part};
+use anyhow::Result;
 use rhvm::{ArgKind, HostError, NativeArg, NativeHost, RecordedAction, Sequence, Value, native_sig};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -141,23 +142,6 @@ impl VictoryGate {
             (self.prompt, self.leave_button) = (false, true);
             self.leave |= yes;
         }
-    }
-
-    pub fn serialize(&self, w: &mut BinWriter) {
-        for b in [self.reached, self.ask, self.prompt, self.leave_button, self.leave, self.end] {
-            w.bool(b);
-        }
-    }
-
-    pub fn restore(r: &mut BinReader<'_>) -> anyhow::Result<Self> {
-        Ok(Self {
-            reached: r.bool()?,
-            ask: r.bool()?,
-            prompt: r.bool()?,
-            leave_button: r.bool()?,
-            leave: r.bool()?,
-            end: r.bool()?,
-        })
     }
 }
 
@@ -1163,71 +1147,17 @@ impl EngineHost {
             self.diag(format!("RecordAction: unmodelled script action {action}"));
         }
     }
-
-    pub fn serialize_private_state(&self, w: &mut BinWriter) {
-        w.u64(self.popup_serial);
-        w.u32(self.rng);
-        w.usize(self.repulsors);
-        w.i32(self.selected_mask);
-        w.hash_map_sorted(&self.beam_me, |w, &k| w.i32(k), |w, &v| w.u32(v));
-        w.btree_map(&self.repulsive_points, |w, &k| w.usize(k), |w, rp| {
-            w.f32_pair(rp.pos);
-            w.f32(rp.radius);
-            w.f32(rp.strength);
-            w.i32(rp.kind);
-        });
-        w.btree_set(&self.picked_up_bonuses, |w, &e| w.usize(e));
-        w.btree_map(&self.pc_tables, |w, &k| w.usize(k), |w, &(slots, skills)| {
-            for s in slots { w.u32(s); }
-            for sk in skills { w.u32(sk); }
-        });
-        w.btree_map(&self.disabled_actions, |w, &k| w.usize(k), |w, set| {
-            w.btree_set(set, |w, &a| w.i32(a));
-        });
-        w.i32(self.armed_mask);
-        w.btree_map(&self.current_actions, |w, &k| w.usize(k), |w, &v| w.i32(v));
-        w.btree_map(&self.anim_replacements, |w, &(e, f)| { w.usize(e); w.u16(f); }, |w, &t| w.u16(t));
-        w.btree_map(&self.carried_corpses, |w, &c| w.usize(c), |w, &b| w.usize(b));
-        w.opt(self.map_displayed.as_ref(), |w, &m| w.i32(m));
-        w.vec(&self.gate_flag_ops, |w, &(g, s, v)| {
-            w.usize(g);
-            w.usize(s);
-            w.bool(v);
-        });
-        w.vec(&self.target_take_ops, |w, &t| w.usize(t));
-        w.btree_map(&self.linked_target_patches, |w, &k| w.usize(k), |w, v| w.vec(v, |w, &x| w.usize(x)));
-    }
-
-    pub fn restore_private_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
-        self.popup_serial = r.u64()?;
-        self.rng = r.u32()?;
-        self.repulsors = r.usize()?;
-        self.selected_mask = r.i32()?;
-        self.beam_me = r.hash_map(|r| r.i32(), |r| r.u32())?;
-        self.repulsive_points = r.btree_map(|r| r.usize(), |r| {
-            Ok(RepulsivePoint {
-                pos: r.f32_pair()?,
-                radius: r.f32()?,
-                strength: r.f32()?,
-                kind: r.i32()?,
-            })
-        })?;
-        self.picked_up_bonuses = r.btree_set(|r| r.usize())?;
-        self.pc_tables = r.btree_map(|r| r.usize(), |r| {
-            Ok(([r.u32()?, r.u32()?, r.u32()?], [r.u32()?, r.u32()?, r.u32()?, r.u32()?]))
-        })?;
-        self.disabled_actions = r.btree_map(|r| r.usize(), |r| r.btree_set(|r| r.i32()))?;
-        self.armed_mask = r.i32()?;
-        self.current_actions = r.btree_map(|r| r.usize(), |r| r.i32())?;
-        self.anim_replacements = r.btree_map(|r| Ok((r.usize()?, r.u16()?)), |r| r.u16())?;
-        self.carried_corpses = r.btree_map(|r| r.usize(), |r| r.usize())?;
-        self.map_displayed = r.opt(|r| r.i32())?;
-        self.gate_flag_ops = r.vec(|r| Ok((r.usize()?, r.usize()?, r.bool()?)))?;
-        self.target_take_ops = r.vec(|r| r.usize())?;
-        self.linked_target_patches = r.btree_map(|r| r.usize(), |r| r.vec(|r| r.usize()))?;
-        Ok(())
-    }
 }
+
+part!(EngineHost {
+    camera.pos, camera.moving, camera.lock, camera.zoom, camera.jumps, globals, campaign, objectives, messages,
+    new_sequences, ui_events, popups, mission_end_state, end_check_requested, outcome, victory, user_locked, frozen,
+    debrief_requested, ransom, blazons, world_ops, sound_events, purse, campaign_current, campaign_flag_1c0,
+    game_flag_57, engine_flag_4d84, context, self_object, current_handler, tick, production, screen_effect,
+    dialog_boxes, popup_serial, rng, repulsors, selected_mask, beam_me, repulsive_points, picked_up_bonuses,
+    pc_tables, disabled_actions, armed_mask, current_actions, anim_replacements, carried_corpses, map_displayed,
+    gate_flag_ops, target_take_ops, linked_target_patches,
+});
 
 /// Entity handle for a script; 0 = NULL.
 fn actor(entity: Option<usize>) -> i32 {

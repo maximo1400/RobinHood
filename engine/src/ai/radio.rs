@@ -1,5 +1,5 @@
 //! Reports to officers: a soldier runs to the nearest free officer and reports, the officer gathers the soldiers
-//! around him and sends them to search (`notes/ai.md`, "Round 26"; `FUN_00424d50`, case label = substate − 4)
+//! around him and sends them to search (`notes/ai.md`; `FUN_00424d50`, case label = substate − 4)
 //! [bin].
 //!
 //! Runner `0x79` → `0x7a` → report `0x60` → points `0x61` → `0x62`; officer `0x7b` → takes it `0x5a` → calls the
@@ -492,37 +492,13 @@ impl Ai {
 
     /// The report chain and the bush memory ([`ambush`]) for the save file.
     pub fn serialize_radio(&self, w: &mut BinWriter) {
-        w.btree_map(
-            &self.radio,
-            |w, &i| w.usize(i),
-            |w, r| {
-                w.opt(r.link.as_ref(), |w, &l| w.usize(l));
-                w.f32_pair(r.pos);
-                w.u8(r.kind);
-                w.opt(r.route.as_ref(), |w, &p| w.usize(p));
-                w.vec(&r.group, |w, &g| w.usize(g));
-                w.u64(r.since);
-            },
-        );
-        let bushes = |w: &mut BinWriter, m: &_| w.btree_map(m, |w, &b| w.usize(b), |w, &s| w.u8(s));
-        w.btree_map(&self.ambush, |w, &i| w.usize(i), bushes);
+        w.put(&self.radio);
+        w.put(&self.ambush);
     }
 
     pub fn deserialize_radio(&mut self, r: &mut BinReader<'_>) -> Result<()> {
-        self.radio = r.btree_map(
-            |r| r.usize(),
-            |r| {
-                Ok(Radio {
-                    link: r.opt(|r| r.usize())?,
-                    pos: r.f32_pair()?,
-                    kind: r.u8()?,
-                    route: r.opt(|r| r.usize())?,
-                    group: r.vec(|r| r.usize())?,
-                    since: r.u64()?,
-                })
-            },
-        )?;
-        self.ambush = r.btree_map(|r| r.usize(), |r| r.btree_map(|r| r.usize(), |r| r.u8()))?;
+        self.radio = r.get()?;
+        self.ambush = r.get()?;
         Ok(())
     }
 }

@@ -73,7 +73,6 @@ pub struct Patch {
     /// Second WOAW list: sight-obstacle indices enabled while this patch is **active** [bin].
     pub obs_off: Vec<u16>,
     pub polys: Vec<Vec<Point>>,
-    pub b4: [u8; 2],
     pub doors: Vec<u16>,
 }
 
@@ -102,10 +101,11 @@ pub fn read_patch(r: &mut Reader) -> Result<Patch> {
     for _ in 0..2 {
         polys.push(read_poly(r)?);
     }
-    let b4 = [r.u8()?, r.u8()?];
+    r.u8()?;
+    r.u8()?;
     let doors = r.list(|r| r.u16())?;
     r.u16()?;
-    Ok(Patch { element, frames, anim, pos, flags, cells_on, obs_on, cells_off, obs_off, polys, b4, doors })
+    Ok(Patch { element, frames, anim, pos, flags, cells_on, obs_on, cells_off, obs_off, polys, doors })
 }
 
 #[derive(Debug, Clone)]
@@ -138,7 +138,6 @@ pub struct WalkInfo {
     pub layers: Vec<Vec<Area>>,
     /// Pathfinder nodes, flattened (layer/area/B nesting dropped).
     pub nodes: Vec<GraphNode>,
-    pub edge_count: usize,
 }
 
 fn read_stat(r: &mut Reader) -> Result<WalkInfo> {
@@ -170,7 +169,7 @@ fn read_stat(r: &mut Reader) -> Result<WalkInfo> {
             }
         }
     }
-    let edges = r.list(|r| {
+    r.list(|r| {
         r.skip(16 + 8)?;
         r.list(|r| r.u16()).map(|_| ())
     })?;
@@ -184,7 +183,7 @@ fn read_stat(r: &mut Reader) -> Result<WalkInfo> {
         }
         Ok(())
     })?;
-    Ok(WalkInfo { layers, nodes, edge_count: edges.len() })
+    Ok(WalkInfo { layers, nodes })
 }
 
 /// Sight obstacle (WOAW): 3D box given by its ground points.
@@ -380,11 +379,6 @@ impl FaceMask {
     /// `p` is behind the `front` polyline: within its x range and the line is strictly below `py` (`0x5243a0`).
     pub fn is_behind(&self, px: f32, py: f32) -> bool {
         polyline_above(&self.front, px, py)
-    }
-
-    /// The same for `back` (`0x524530`), draw modes 1/2 on masks with `flags & 2`.
-    pub fn is_behind_back(&self, px: f32, py: f32) -> bool {
-        polyline_above(&self.back, px, py)
     }
 }
 

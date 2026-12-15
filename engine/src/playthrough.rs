@@ -1,17 +1,6 @@
-//! Headless campaign playthrough: drives [`GameFlow`] from "New game" to the end of the campaign
-//! without a window (no SDL, no rendering), the way a player would — intro, map pick, team, briefing,
-//! a forced mission victory, the outcome screen, the HQ again … the outro movie, the epilogue level
-//! and back to the main menu. Along the way it checks the campaign rules and exercises
-//! defeat → retry, quitting to the menu and "Continue", and the `campaign.toml` / `settings.toml`
-//! round trips. Used by `rhsmoke --campaign` (which also loads every mission) and `playthrough::tests`.
-//! See `notes/game-flow.md` ("Playthrough check").
-//!
-//! The strategic layer is played through the map buttons: a defence on offer is settled with coats
-//! of arms bought ([`MapHit::Buy`]) or merry men converted ([`MapHit::SendMen`] + the team screen),
-//! else an ambush is set ([`MapHit::Ambush`]) and played. A forced victory stands in for what the
-//! level would have given: [`AUTOPLAY_LOOT`] in the purse, all enemy soldiers spared (recruits), the
-//! mission's royal treasure (`Campaign::autoplay_relics`, needed for the epilogue) and, in an
-//! ambush, one coat of arms (`WinBlazon`) **[eng]**.
+//! Headless campaign check for `rhsmoke --campaign` (notes/game-flow.md). Exercise the map buttons,
+//! retries, Continue and save round trips. Forced victories award AUTOPLAY_LOOT, spare all guards,
+//! collect the mission relic and grant one coat of arms per ambush [eng].
 
 use crate::campaign::{
     AUTOPLAY_LOOT, Campaign, HQ_FILE, HQ_LOCATION, MemberState, MissionType, OUTRO_FILE, ProductionKind,
@@ -21,30 +10,10 @@ use crate::save::CampaignProgress;
 use crate::script::host::Outcome;
 use crate::ui::campaign_map::MapHit;
 use crate::ui::{MenuSettings, UiAction};
-use std::path::PathBuf;
+use std::path::Path;
 
-/// What the walk exercises besides the straight path.
-#[derive(Debug, Clone)]
-pub struct WalkOptions {
-    /// Directory for `campaign.toml` / `settings.toml` round trips (`None` = skip them).
-    pub save_dir: Option<PathBuf>,
-    /// Save and reload the campaign after every n-th victory (0 = never).
-    pub save_every: usize,
-    /// Lose every n-th mission once before winning it (0 = never): defeat → retry.
-    pub defeat_every: usize,
-    /// Quit to the main menu and "Continue" at every n-th HQ visit / mission (0 = never).
-    pub quit_every: usize,
-    /// Safety cap on state-machine steps.
-    pub max_steps: usize,
-}
+const MAX_STEPS: usize = 5000;
 
-impl Default for WalkOptions {
-    fn default() -> Self {
-        WalkOptions { save_dir: None, save_every: 3, defeat_every: 4, quit_every: 5, max_steps: 5000 }
-    }
-}
-
-/// Result of a walk.
 #[derive(Debug, Default)]
 pub struct WalkReport {
     /// One line per notable step.
@@ -61,12 +30,10 @@ pub struct WalkReport {
     pub saves_checked: usize,
     pub retries: usize,
     pub resumes: usize,
-    /// Strategic layer: coats of arms bought, merry men converted, ambushes set, defences won / lost.
+    /// Strategic layer: coats of arms bought, merry men converted and defences won.
     pub coats_bought: usize,
     pub men_sent: usize,
-    pub ambushes: usize,
     pub defences_won: Vec<String>,
-    pub strategic_lost: Vec<String>,
     /// Sherwood production reports shown and total items produced between missions.
     pub production_reports: usize,
     pub production_items_made: u32,
@@ -102,24 +69,19 @@ fn means(c: &Campaign) -> (i32, i32, usize) {
 fn quit_and_continue(
     flow: &mut GameFlow,
     template: &Campaign,
-    opts: &WalkOptions,
+    save_dir: Option<&Path>,
     r: &mut WalkReport,
     when: &str,
     (stem, state): (&str, State),
 ) -> Result<(), String> {
     let quit = flow.on_ui(&UiAction::QuitToMainMenu);
-    reload(flow, template, opts, r, when);
+    reload(flow, template, save_dir, r, when);
     let cont = flow.on_ui(&UiAction::PlayCampaign);
     r.resumes += 1;
     if quit == Command::Unload && load_stem(&cont) == Some(stem) && flow.state == state {
         return Ok(());
     }
     Err(format!("{quit:?} then {cont:?} in {:?}", flow.state))
-}
-
-/// Is the `n`-th time one of every `every` (0 = never)?
-fn due(n: usize, every: usize) -> bool {
-    every > 0 && n.is_multiple_of(every)
 }
 
 /// Fills the team until the mission's PCs and skills are there (the player's job).
@@ -163,7 +125,7 @@ fn load_stem(cmd: &Command) -> Option<&str> {
 
 /// Walk the campaign from the main menu to its end. `template` is a freshly loaded campaign (its
 /// mission table and PC skills are reused when a saved `campaign.toml` is read back).
-pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: &mut MissionHook<'_>) -> WalkReport {
+pub fn walk(flow: &mut GameFlow, template: &Campaign, save_dir: Option<&Path>, hook: &mut MissionHook<'_>) -> WalkReport {
     let mut r = WalkReport::default();
     macro_rules! issue {
         ($($t:tt)*) => {{
@@ -183,7 +145,7 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
         issue!("no campaign (profile.cpf mission table missing)");
         return r;
     }
-    if let Some(dir) = &opts.save_dir {
+    if let Some(dir) = save_dir {
         check_settings(dir, &mut r);
     }
 
@@ -223,7 +185,7 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
     let mut tested_restock = false;
     let mut restock_applied = false;
     let mut steps = 0usize;
-    while steps < opts.max_steps {
+    while steps < MAX_STEPS {
         steps += 1;
         match flow.state {
             State::Cinematic => {
@@ -303,11 +265,11 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 let offer: Vec<String> = marks.iter().map(|m| c.missions[m.mission].id.clone()).collect();
                 r.log.push(format!("HQ #{}: offer {offer:?}", r.hq_visits));
                 // Quit to the menu from the map and continue: same HQ, same offer, no new turn.
-                if due(r.hq_visits, opts.quit_every) {
+                if r.hq_visits.is_multiple_of(5) {
                     let before = progress(flow);
                     // Continue lands in the camp (as on arrival); the HUD button reopens the map.
                     let to = (HQ_FILE, State::Playing);
-                    if let Err(e) = quit_and_continue(flow, template, opts, &mut r, "quit at the map", to) {
+                    if let Err(e) = quit_and_continue(flow, template, save_dir, &mut r, "quit at the map", to) {
                         issue!("quit at the map / Continue: {e}");
                     }
                     flow.open_map();
@@ -373,7 +335,6 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                             issue!("{id}: ambush view did not show the ambush list");
                             break;
                         }
-                        r.ambushes += 1;
                         r.log.push(format!("{id}: ambush {}", c.missions[t[0].mission].id));
                         flow.map_confirm(true);
                         if flow.state != State::TeamSelect {
@@ -472,17 +433,17 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 }
                 let epilogue = stem.eq_ignore_ascii_case(OUTRO_FILE);
                 // Quit mid-mission, restart the game (campaign.toml) and Continue.
-                if due(missions_seen, opts.quit_every) && !epilogue {
+                if missions_seen.is_multiple_of(5) && !epilogue {
                     flow.on_ui(&UiAction::OpenPauseMenu);
                     let to = (stem.as_str(), State::Briefing);
-                    if let Err(e) = quit_and_continue(flow, template, opts, &mut r, "quit mid-mission", to) {
+                    if let Err(e) = quit_and_continue(flow, template, save_dir, &mut r, "quit mid-mission", to) {
                         issue!("quit in {stem} / Continue: {e}");
                         break;
                     }
                     continue;
                 }
                 // Defeat → retry restores the campaign (only the failure count moves).
-                if due(missions_seen, opts.defeat_every) && defeated.as_deref() != Some(&stem) && !epilogue {
+                if missions_seen.is_multiple_of(4) && defeated.as_deref() != Some(&stem) && !epilogue {
                     defeated = Some(stem.clone());
                     // Something the failed attempt did (a recruit) must not stick.
                     camp_mut(flow).recruit(1, 5, 5);
@@ -499,7 +460,6 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                         // `FUN_00456540(0)`: level +0x61, state 2, the coats of arms gone.
                         let lost = a.defeated.contains(&id) && a.blazons == 0;
                         check!(lost, "{id} defeat not recorded as a strategic loss");
-                        r.strategic_lost.push(id.clone());
                         (a.level, a.blazons) = (b.level, b.blazons);
                         a.defeated = b.defeated.clone();
                         a.done = b.done.clone();
@@ -530,7 +490,7 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 }
                 let band = c.band.len();
                 // The mission save carries its campaign (sidecar of the `.rhsav`).
-                if let Some(dir) = &opts.save_dir
+                if let Some(dir) = save_dir
                     && missions_seen.is_multiple_of(3)
                 {
                     check_mission_campaign(flow, dir, &stem, &mut r);
@@ -554,8 +514,8 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 wins += 1;
                 r.played.push(id.clone());
                 r.log.push(format!("{id} ({stem}) won; level {:?}, band {}", c.level, c.band.len()));
-                if due(wins, opts.save_every) {
-                    reload(flow, template, opts, &mut r, &format!("after {id}"));
+                if wins.is_multiple_of(3) {
+                    reload(flow, template, save_dir, &mut r, &format!("after {id}"));
                 }
                 let over = camp(flow).over();
                 let choices = flow.outcome_choices();
@@ -581,7 +541,7 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
             }
         }
     }
-    check!(steps < opts.max_steps, "step cap reached ({steps})");
+    check!(steps < MAX_STEPS, "step cap reached ({steps})");
     // The end: every story mission, the outro movie, the epilogue, "Continue" has nothing left.
     let c = camp(flow);
     let story = c.missions.iter().filter(|m| m.kind == MissionType::Story && m.playable());
@@ -616,8 +576,8 @@ fn sorted(s: &std::collections::HashSet<String>) -> Vec<&str> {
 }
 
 /// Save `campaign.toml`, read it back into a fresh campaign (as a restarted game would) and swap it in.
-fn reload(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, r: &mut WalkReport, when: &str) {
-    let Some(dir) = opts.save_dir.as_ref() else { return };
+fn reload(flow: &mut GameFlow, template: &Campaign, save_dir: Option<&Path>, r: &mut WalkReport, when: &str) {
+    let Some(dir) = save_dir else { return };
     let c = camp(flow);
     let path = dir.join("campaign.toml");
     let res = crate::save::save_campaign_to(&path, c).and_then(|()| crate::save::load_campaign_from(&path));
@@ -640,7 +600,7 @@ fn reload(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, r: &mut 
 }
 
 /// Mission save sidecar round trip: the live and mission-start campaign come back unchanged.
-fn check_mission_campaign(flow: &GameFlow, dir: &std::path::Path, stem: &str, r: &mut WalkReport) {
+fn check_mission_campaign(flow: &GameFlow, dir: &Path, stem: &str, r: &mut WalkReport) {
     use crate::save::campaign::{MissionCampaign, load_mission_campaign, save_mission_campaign};
     let slot = dir.join("walk.rhsav");
     let m = MissionCampaign { mission: stem.to_string(), start: Some(progress(flow)), live: progress(flow) };
@@ -651,7 +611,7 @@ fn check_mission_campaign(flow: &GameFlow, dir: &std::path::Path, stem: &str, r:
     }
 }
 
-fn check_settings(dir: &std::path::Path, r: &mut WalkReport) {
+fn check_settings(dir: &Path, r: &mut WalkReport) {
     let mut s = MenuSettings::default();
     s.display_outlines = !s.display_outlines;
     let path = dir.join("settings.toml");
@@ -679,8 +639,7 @@ mod tests {
             let mut c = template.clone();
             c.reset(seed);
             let mut flow = GameFlow::new(Some(c));
-            let opts = WalkOptions { save_dir: Some(dir.clone()), ..Default::default() };
-            let r = walk(&mut flow, &template, &opts, &mut |_, _| Ok(()));
+            let r = walk(&mut flow, &template, Some(&dir), &mut |_, _| Ok(()));
             let case = format!("seed {seed}: {r:#?}");
             assert!(r.issues.is_empty() && r.finished, "{case}");
             assert_eq!(r.cinematics, ["Intro", "Outro"], "{case}");
@@ -697,7 +656,7 @@ mod tests {
         c.reset(3);
         let mut flow = GameFlow::new(Some(c));
         flow.cinematics = false;
-        let r = walk(&mut flow, &template, &WalkOptions::default(), &mut |_, _| Ok(()));
+        let r = walk(&mut flow, &template, None, &mut |_, _| Ok(()));
         assert!(r.issues.is_empty() && r.finished && r.cinematics.is_empty(), "{:#?}", r.issues);
         let _ = std::fs::remove_dir_all(&dir);
     }

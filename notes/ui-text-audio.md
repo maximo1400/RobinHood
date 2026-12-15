@@ -1,4 +1,4 @@
-# UI, text and audio support formats (workstream D)
+# UI, text and audio support formats
 
 Tools: `tools/rhres.py` (SRES `.res`, `.red`, text) and `tools/rhmisc.py` (fonts, `.fxg`, `.sfk`,
 actor `.dat`, keyset `.cfg`). Samples in `extracted/ui/`.
@@ -6,18 +6,7 @@ actor `.dat`, keyset `.cfg`). Samples in `extracted/ui/`.
 Confidence tags: **[obs]** seen in Game.exe code, **[data]** every shipped file parses to the exact
 byte with this layout, **[inf]** meaning inferred from values, **[unk]** unknown.
 
-## Status
-
-| Format | Files | Status | Verification |
-|---|---|---|---|
-| SRES `.res` | DEFAULT.RES, Level.res, actors.res (x2, identical) | **decoded** | all 3 parse exactly (292/508/34 entries), all 1,294 images decode |
-| `.red` | 57 | **decoded** | all 57 parse exactly; every count matches the referenced TEXT/WAVE string count |
-| `.bfn` / `dialog.fnt` | 10 + 1 | **decoded** (2 header fields unknown) | all parse exactly; sheet renders correctly |
-| `.tfn` | 16 | **decoded** | all 90 bytes |
-| `.fxg` | 2 | **decoded** (group semantics partial) | exact parse; node count matches header |
-| `.sfk` | 8 | **decoded** (Sound Forge peak file, not used by game) | exact size formula on all 8 |
-| actor `.dat` | 34 | **decoded** | exact parse; all indices in range |
-| keyset `.cfg` | 2 | **decoded** (action names unknown) | MD5 header matches |
+[data] Four SRES archives (two identical actors.res), 57 .red, 10 .bfn plus dialog.fnt, 16 .tfn (90 bytes each), two .fxg, eight .sfk, 34 actor .dat and two keysets. Two font header fields and some sound group semantics remain unknown.
 
 ## SRES resource archive (`.res`)
 Loader `FUN_005fd5c0` (magic `0x53455253`, version `0x100`, errors from `P:\Robin Hood\SBLibNG\SBResource...`),
@@ -169,7 +158,7 @@ RHkeyconfig.cpp, FUN_0051ece0 (open) / FUN_0051ec40 (serialize) [obs]:
 `u8 hash[16] = MD5("RHKeyConfig")` (class tag written/checked by FUN_005e1b70 — probably the same scheme
 for other serialized classes) [obs+data]; `u16 keyset_id` (stored as index+2) [obs]; `u16 keys[29]`
 (0x3a bytes) [obs] as DirectInput DIK scan codes [inf]. keyset1 = arrows/QWERTY-oriented, keyset2 = numpad.
-Order of the 29 actions [unk]; slots 0/1 = NUM+/NUM- (zoom?), 2-5 = arrow keys (scroll), 26 F1, 27/28 F5.
+See [key bindings](keys.md) for slot order and controls.
 
 ## Open questions
 - RDO/TOGL slot limits; BTTN slot meanings; CUR field a/d.
