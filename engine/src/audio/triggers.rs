@@ -5,7 +5,7 @@
 //! Pure-Rust observer layer over [`Scene`], [`ActionEvent`], and [`UiEvent`]: does not
 //! require modifying `ai/` or `actions/`.
 
-use super::barks::BarkCategory;
+use super::barks::BarkCategory::{self, Civilian, Pc, Soldier, Vip};
 use super::mixer::VoiceId;
 use super::{ArmorKind, Audio, WeaponKind};
 use crate::actions::{self, ActionEvent, Missile, NoiseKind, Order};
@@ -473,6 +473,15 @@ impl GameplayAudio {
         self.meta.get(sprite_idx)?.code.as_deref()
     }
 
+    /// Bark category from the sprite's actor code.
+    fn category(&self, sprite_idx: usize) -> Option<BarkCategory> {
+        BarkCategory::from_code(self.actor_code(sprite_idx)?)
+    }
+
+    fn is_officer(&self, sprite_idx: usize) -> bool {
+        self.actor_code(sprite_idx).is_some_and(|c| c.eq_ignore_ascii_case("SDOF"))
+    }
+
     pub fn weapon_of(&self, sprite_idx: usize) -> WeaponKind {
         self.meta.get(sprite_idx).map_or(WeaponKind::Sword, |m| m.weapon)
     }
@@ -649,68 +658,40 @@ impl GameplayAudio {
         for ev in &scene.ai.events {
             match *ev {
                 AiEvent::Alert { npc: si, pos } => {
-                    if let Some(code) = self.actor_code(si)
-                        && let Some(cat) = BarkCategory::from_code(code)
-                    {
-                        let sit = match cat {
-                            BarkCategory::Soldier => {
-                                if code.eq_ignore_ascii_case("SDOF") {
-                                    npc_sit::SD_OFFICER_ALARM
-                                } else {
-                                    npc_sit::SD_ALARM
-                                }
-                            }
-                            BarkCategory::Civilian => npc_sit::CV_CALL_GUARD,
-                            BarkCategory::Vip => npc_sit::VP_ATTACK,
-                            BarkCategory::Pc => continue,
-                        };
-                        self.npc_bark(si, sit, pos, BARK_FLAG_INTERRUPT, tick);
-                    }
+                    let sit = match self.category(si) {
+                        Some(Soldier) if self.is_officer(si) => npc_sit::SD_OFFICER_ALARM,
+                        Some(Soldier) => npc_sit::SD_ALARM,
+                        Some(Civilian) => npc_sit::CV_CALL_GUARD,
+                        Some(Vip) => npc_sit::VP_ATTACK,
+                        Some(Pc) | None => continue,
+                    };
+                    self.npc_bark(si, sit, pos, BARK_FLAG_INTERRUPT, tick);
                 }
                 AiEvent::Detected { npc: si, .. } => {
-                    if let Some(code) = self.actor_code(si).map(str::to_string)
-                        && let Some(cat) = BarkCategory::from_code(&code)
-                    {
-                        let pos = sprite_pos(scene, si).unwrap_or((0.0, 0.0));
-                        let sit = match cat {
-                            BarkCategory::Soldier => {
-                                if code.eq_ignore_ascii_case("SDOF") {
-                                    npc_sit::SD_OFFICER_SPOT
-                                } else {
-                                    self.pick_sd_spot()
-                                }
-                            }
-                            BarkCategory::Civilian => npc_sit::CV_ADMIRE,
-                            BarkCategory::Vip => npc_sit::VP_ATTACK,
-                            BarkCategory::Pc => continue,
-                        };
-                        self.npc_bark(si, sit, pos, 0, tick);
-                    }
+                    let sit = match self.category(si) {
+                        Some(Soldier) if self.is_officer(si) => npc_sit::SD_OFFICER_SPOT,
+                        Some(Soldier) => self.pick_sd_spot(),
+                        Some(Civilian) => npc_sit::CV_ADMIRE,
+                        Some(Vip) => npc_sit::VP_ATTACK,
+                        Some(Pc) | None => continue,
+                    };
+                    self.npc_bark(si, sit, sprite_pos(scene, si).unwrap_or((0.0, 0.0)), 0, tick);
                 }
                 AiEvent::AdversaryWeak { npc: si, .. } => {
                     // `FUN_0043db20(1)` (`0x43e946..0x43e972`): soldier presses weak/exhausted foe
                     // with bark `0x09` ("A l'assaut!") or armoured VIP bark `0x70` (112) [obs].
-                    if let Some(code) = self.actor_code(si)
-                        && let Some(cat) = BarkCategory::from_code(code)
-                    {
-                        let pos = sprite_pos(scene, si).unwrap_or((0.0, 0.0));
-                        let sit = match cat {
-                            BarkCategory::Soldier => npc_sit::SD_ATTACK,
-                            BarkCategory::Vip => npc_sit::VP_SPECIAL_STRIKE,
-                            BarkCategory::Civilian | BarkCategory::Pc => continue,
-                        };
-                        self.npc_bark(si, sit, pos, 0, tick);
-                    }
+                    let sit = match self.category(si) {
+                        Some(Soldier) => npc_sit::SD_ATTACK,
+                        Some(Vip) => npc_sit::VP_SPECIAL_STRIKE,
+                        _ => continue,
+                    };
+                    self.npc_bark(si, sit, sprite_pos(scene, si).unwrap_or((0.0, 0.0)), 0, tick);
                 }
-                AiEvent::SearchNothingFound { npc: si } => {
-                    // `FUN_0043d530` (`0x43d6ca..0x43d6ee`): seek queue exhausted without quick or
-                    // quiet flags (`(flags & 0x18) == 0`) → `FUN_00418c40(0x2d, 0)` [obs].
-                    if let Some(code) = self.actor_code(si)
-                        && matches!(BarkCategory::from_code(code), Some(BarkCategory::Soldier))
-                    {
-                        let pos = sprite_pos(scene, si).unwrap_or((0.0, 0.0));
-                        self.npc_bark(si, npc_sit::SD_RETURN_POST, pos, 0, tick);
-                    }
+                // `FUN_0043d530` (`0x43d6ca..0x43d6ee`): seek queue exhausted without quick or
+                // quiet flags (`(flags & 0x18) == 0`) → `FUN_00418c40(0x2d, 0)` [obs].
+                AiEvent::SearchNothingFound { npc: si } if self.category(si) == Some(Soldier) => {
+                    let pos = sprite_pos(scene, si).unwrap_or((0.0, 0.0));
+                    self.npc_bark(si, npc_sit::SD_RETURN_POST, pos, 0, tick);
                 }
                 _ => {}
             }
@@ -719,9 +700,7 @@ impl GameplayAudio {
         // 2c. Radio / officer report barks (`0x0d..=0x11`, `0x43..=0x45`, `ai/radio.rs`) [obs] and those of
         // civilians reporting to a soldier (`0x50`, `0x51`, `0x53`, `ai/informer.rs`) [bin].
         for rb in &scene.ai.radio_barks {
-            if let Some(code) = self.actor_code(rb.sprite)
-                && matches!(BarkCategory::from_code(code), Some(BarkCategory::Soldier | BarkCategory::Civilian))
-            {
+            if matches!(self.category(rb.sprite), Some(Soldier | Civilian)) {
                 let pos = sprite_pos(scene, rb.sprite).unwrap_or((0.0, 0.0));
                 self.npc_bark(rb.sprite, rb.bark as usize, pos, rb.flags, tick);
             } else if rb.flags & BARK_FLAG_END_EVENT != 0 {
@@ -769,10 +748,10 @@ impl GameplayAudio {
         // Stung by wasps (anim 166): `0x4a3ed9` SD 25, CV 93, `0x4bcd0e` VP 118 [obs].
         if cur.stung && !prev.stung {
             let sit = match cat {
-                BarkCategory::Soldier => npc_sit::SD_WASPS,
-                BarkCategory::Civilian => npc_sit::CV_WASPS,
-                BarkCategory::Vip => npc_sit::VP_WASPS,
-                BarkCategory::Pc => return None,
+                Soldier => npc_sit::SD_WASPS,
+                Civilian => npc_sit::CV_WASPS,
+                Vip => npc_sit::VP_WASPS,
+                Pc => return None,
             };
             return Some((sit, BARK_FLAG_INTERRUPT));
         }
@@ -780,10 +759,10 @@ impl GameplayAudio {
         // Caught under a net (order 133): `0x4781fe` SD 26, `0x478212` CV 91 [obs].
         if cur.netted && !prev.netted {
             let sit = match cat {
-                BarkCategory::Soldier => npc_sit::SD_NETTED,
-                BarkCategory::Civilian => npc_sit::CV_NETTED,
-                BarkCategory::Vip => npc_sit::VP_HIT,
-                BarkCategory::Pc => return None,
+                Soldier => npc_sit::SD_NETTED,
+                Civilian => npc_sit::CV_NETTED,
+                Vip => npc_sit::VP_HIT,
+                Pc => return None,
             };
             return Some((sit, BARK_FLAG_INTERRUPT));
         }
@@ -793,7 +772,7 @@ impl GameplayAudio {
         }
 
         match cat {
-            BarkCategory::Soldier => match cur.sub {
+            Soldier => match cur.sub {
                 sub::RUN_TO_ALERT_SOLDIERS | sub::SEEKING_COMBAT_ALERT_REACTIONTIME => {
                     let sit = if code.eq_ignore_ascii_case("SDOF") {
                         npc_sit::SD_OFFICER_ALARM
@@ -858,7 +837,7 @@ impl GameplayAudio {
                 sub::GOT_HIT => Some((npc_sit::SD_OUCH, BARK_FLAG_INTERRUPT)),
                 _ => None,
             },
-            BarkCategory::Civilian => match cur.sub {
+            Civilian => match cur.sub {
                 sub::CIVILIAN_ADMIRING_HERO => Some((npc_sit::CV_ADMIRE, 0)),
                 // After a sighting or a report the barks come from `ai::informer`, through `radio_barks`.
                 sub::RUN_TO_DOOR | sub::FLEEING_PANIC
@@ -873,7 +852,7 @@ impl GameplayAudio {
                 // `CV_ALE` / `CV_GOLD` have no caller in Game.exe [bin]: civilians stay silent.
                 _ => None,
             },
-            BarkCategory::Vip => match cur.sub {
+            Vip => match cur.sub {
                 sub::ATTACKING_REACTIONTIME
                 | sub::ATTACKING_REACTIONTIME_TURNING
                 | sub::RUNNING_TO_ENEMY
@@ -894,7 +873,7 @@ impl GameplayAudio {
                 sub::MONEY_REACTIONTIME => Some((npc_sit::VP_GOLD, 0)),
                 _ => None,
             },
-            BarkCategory::Pc => None,
+            Pc => None,
         }
     }
 
@@ -1029,22 +1008,14 @@ impl GameplayAudio {
                             pc_sit::HIT_TAKEN
                         };
                         self.hero_bark(target, sit, pos, tick);
-                    } else if let Some(code) = self.actor_code(target)
-                        && let Some(cat) = BarkCategory::from_code(code)
-                    {
+                    } else {
                         // `0x48ed08..0x48ed57`: alive hit bark with `flags = 0x02` (interrupt) [obs].
                         let dead = scene.actions.npcs.get(&target).is_some_and(|n| n.health <= 0);
-                        let sit = match cat {
-                            BarkCategory::Soldier => {
-                                Some(if dead { npc_sit::SD_DIE } else { npc_sit::SD_OUCH })
-                            }
-                            BarkCategory::Civilian => {
-                                Some(if dead { npc_sit::CV_DIE } else { npc_sit::CV_MERCY })
-                            }
-                            BarkCategory::Vip => {
-                                Some(if dead { npc_sit::VP_DIE } else { npc_sit::VP_HIT })
-                            }
-                            BarkCategory::Pc => None,
+                        let sit = match self.category(target) {
+                            Some(Soldier) => Some(if dead { npc_sit::SD_DIE } else { npc_sit::SD_OUCH }),
+                            Some(Civilian) => Some(if dead { npc_sit::CV_DIE } else { npc_sit::CV_MERCY }),
+                            Some(Vip) => Some(if dead { npc_sit::VP_DIE } else { npc_sit::VP_HIT }),
+                            Some(Pc) | None => None,
                         };
                         if let Some(global_sit) = sit {
                             self.npc_bark(target, global_sit, pos, BARK_FLAG_INTERRUPT, tick);
@@ -1066,23 +1037,12 @@ impl GameplayAudio {
                             pc_sit::BLOW_LIGHT
                         };
                         self.hero_bark(by, sit, apos, tick);
-                    } else if target_is_hero
-                        && let Some(code) = self.actor_code(by)
-                        && let Some(cat) = BarkCategory::from_code(code)
-                    {
+                    } else if target_is_hero {
                         let hero_down = scene.actions.heroes.get(&target).is_some_and(|h| h.health <= 0);
-                        let sit = match cat {
-                            BarkCategory::Soldier => Some(if hero_down {
-                                npc_sit::SD_HERO_DOWN
-                            } else {
-                                npc_sit::SD_HIT_HERO
-                            }),
-                            BarkCategory::Vip => Some(if hero_down {
-                                npc_sit::VP_HERO_DOWN
-                            } else {
-                                npc_sit::VP_HIT_HERO
-                            }),
-                            BarkCategory::Civilian | BarkCategory::Pc => None,
+                        let sit = match self.category(by) {
+                            Some(Soldier) => Some(if hero_down { npc_sit::SD_HERO_DOWN } else { npc_sit::SD_HIT_HERO }),
+                            Some(Vip) => Some(if hero_down { npc_sit::VP_HERO_DOWN } else { npc_sit::VP_HIT_HERO }),
+                            _ => None,
                         };
                         if let Some(global_sit) = sit {
                             self.npc_bark(by, global_sit, apos, 0, tick);
@@ -1103,15 +1063,13 @@ impl GameplayAudio {
                             is_hero: true,
                             tick,
                         });
-                    } else if let Some(code) = self.actor_code(target)
-                        && let Some(cat) = BarkCategory::from_code(code)
-                    {
+                    } else {
                         // `0x48ed08..0x48ed57`: NPC killed (`flags = 0x02`) [obs].
-                        let sit = match cat {
-                            BarkCategory::Soldier => Some(npc_sit::SD_DIE),
-                            BarkCategory::Civilian => Some(npc_sit::CV_DIE),
-                            BarkCategory::Vip => Some(npc_sit::VP_DIE),
-                            BarkCategory::Pc => None,
+                        let sit = match self.category(target) {
+                            Some(Soldier) => Some(npc_sit::SD_DIE),
+                            Some(Civilian) => Some(npc_sit::CV_DIE),
+                            Some(Vip) => Some(npc_sit::VP_DIE),
+                            Some(Pc) | None => None,
                         };
                         if let Some(global_sit) = sit {
                             self.npc_bark(target, global_sit, pos, BARK_FLAG_INTERRUPT, tick);
@@ -1311,7 +1269,7 @@ impl GameplayAudio {
             if !audio.is_bark_audible(pos) {
                 return false;
             }
-            let is_soldier = matches!(BarkCategory::from_code(&code), Some(BarkCategory::Soldier));
+            let is_soldier = matches!(BarkCategory::from_code(&code), Some(Soldier));
             // `0x418d51..0x418d60`: check NPC cooldown (`0x419b20`) unless `BARK_FLAG_BYPASS_COOLDOWN` (0x08).
             if !bypass_cooldown
                 && self.is_npc_on_cooldown(sprite, &code, is_soldier, global_sit, tick)
@@ -1345,7 +1303,7 @@ impl GameplayAudio {
                 } else {
                     // `0x4194eb..0x419534`: add scoped cooldown entries to `0x6c07b8` [obs].
                     let is_soldier =
-                        matches!(BarkCategory::from_code(&code), Some(BarkCategory::Soldier));
+                        matches!(BarkCategory::from_code(&code), Some(Soldier));
                     for &(dur, scope) in npc_bark_cooldown_entries(global_sit) {
                         self.npc_cooldowns.push(NpcBarkCooldown {
                             global_sit,
