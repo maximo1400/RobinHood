@@ -1621,7 +1621,7 @@ mod tests {
     fn portrait_carousel_fits_every_ui_size() {
         let Some((sys, _, mut hud)) = load("Sherwood", (800, 600)) else { return };
         let base = hud.heroes.clone();
-        for (i, h) in base.iter().cycle().enumerate().skip(base.len()).take(18 - base.len()) {
+        for (i, h) in base.iter().cycle().enumerate().skip(base.len()).take(18usize.saturating_sub(base.len())) {
             hud.heroes.push(HudHero { sprite_idx: 10_000 + i, ..h.clone() });
         }
         let n = hud.heroes.len();
