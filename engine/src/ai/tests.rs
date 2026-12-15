@@ -1797,9 +1797,11 @@ fn soldier_reports_to_officer_who_sends_the_group_searching() {
     assert_eq!(flags & radio::GROUP_SEARCH_FLAGS, radio::GROUP_SEARCH_FLAGS);
     assert_eq!(flags & SEEK_FLAG_LOOK_DIRECTED != 0, dist(s.pos(o), at) > radio::GROUP_LOOK_DIST);
     let free = |s: &mut Play| s.sub(o) != radio::OFFICER_WAIT_FOR_INSTRUCTED_GROUP && !radio_busy(s, o);
-    // Jump over the long looks: the officer does not wait for ever.
-    s.t = 1500;
-    man.extend(s.subs(g, 7500, |s| s.sub(g) == dispatch::GIVE_REPORT));
+    // The officer waits through the whole search, also while the man looks inside a house.
+    man.extend(s.subs(g, 7500, |s| {
+        assert!(s.sub(o) == radio::OFFICER_WAIT_FOR_INSTRUCTED_GROUP || s.sub(g) == dispatch::GIVE_REPORT, "officer left");
+        s.sub(g) == dispatch::GIVE_REPORT
+    }));
     s.until(1500, free);
     assert!(free(&mut s), "officer still waits: {man:x?}");
     use radio::*;

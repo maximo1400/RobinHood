@@ -1074,7 +1074,8 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   (`0x43ce02`). When he finds a body (`0x43c995`), he runs to an officer in `0x58` to report it like any reporter,
   or goes back (`0x5e`) to one in `0x69`. Members of a group search also come back when their search is over; the
   officer stays in `0x69`, checking every 30 ticks, while one of them is in the substates of table `0x42c610`
-  (searching, at a body, reporting). He turns to each who comes; only a worse report during the search for a
+  (searching, at a body, reporting), also one searching inside a house, where the engine does not draw him
+  [eng: drawing only]. He turns to each who comes; only a worse report during the search for a
   missing comrade makes him call again (`FUN_004436e0(…, 1)`).
 - **Reports weighed** [bin]: `+0x718` of the officer is his AI `+0x27c` (0x49c + 0x27c), the kind he deals with
   himself: 0 on duty, 2 a body noticed, 3 missing comrade, 4 body examined, 5 enemy. He takes a report above his own

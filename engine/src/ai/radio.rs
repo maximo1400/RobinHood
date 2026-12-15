@@ -155,6 +155,16 @@ impl Ai {
         o.role == Role::Guard && !o.locked && !scene.npc_disabled(o.sprite) && !scene.sprites[o.sprite].hidden
     }
 
+    /// [`Ai::able`], also while inside a house, where he is not drawn: a man searching a house is still at work.
+    fn able_indoors(&self, scene: &Scene, j: usize) -> bool {
+        let si = self.npcs[j].sprite;
+        let indoors = scene.sprites[si].motion.as_deref().is_some_and(|m| m.climb.inside)
+            && !scene.script_absent.contains(&si)
+            && !self.has_left_map(si);
+        let o = &self.npcs[j];
+        o.role == Role::Guard && !o.locked && !scene.npc_disabled(si) && (!scene.sprites[si].hidden || indoors)
+    }
+
     pub(super) fn rank(&self, scene: &Scene, j: usize) -> u32 {
         scene.soldier_ai_role(self.npcs[j].sprite)
     }
@@ -454,7 +464,7 @@ impl Ai {
             OFFICER_WAIT_FOR_INSTRUCTED_GROUP if timed_out => {
                 let mut group = r.group;
                 group.retain(|&j| {
-                    self.able(scene, j) && self.npcs[j].main == SEEKING && group_member_busy(self.npcs[j].sub)
+                    self.able_indoors(scene, j) && self.npcs[j].main == SEEKING && group_member_busy(self.npcs[j].sub)
                 });
                 if group.is_empty() {
                     self.drop_radio(scene, i);
