@@ -85,24 +85,17 @@ impl BindAction {
         TEXT_KEY_ACTION_BASE + self.slot()
     }
 
+    /// Place in a run of consecutive actions starting at `first`, `len` long.
+    fn offset(self, first: Self, len: usize) -> Option<usize> {
+        self.slot().checked_sub(first.slot()).filter(|&i| i < len)
+    }
+
     pub fn hero_index(self) -> Option<usize> {
-        match self {
-            Self::SelectHero1 => Some(0),
-            Self::SelectHero2 => Some(1),
-            Self::SelectHero3 => Some(2),
-            Self::SelectHero4 => Some(3),
-            Self::SelectHero5 => Some(4),
-            _ => None,
-        }
+        self.offset(Self::SelectHero1, 5)
     }
 
     pub fn action_slot(self) -> Option<usize> {
-        match self {
-            Self::Action1 => Some(0),
-            Self::Action2 => Some(1),
-            Self::Action3 => Some(2),
-            _ => None,
-        }
+        self.offset(Self::Action1, 3)
     }
 
     pub fn from_config_key(key: &str) -> Option<Self> {
@@ -504,122 +497,32 @@ pub fn is_reserved_dik(dik: u16) -> bool {
     matches!(dik, 0x01 | 0x44 | 0x46 | 0x57 | 0x9c | 0xb7 | 0xc7 | 0xdb | 0xdc | 0xdd)
 }
 
-/// Format a DirectInput scan code for the Shortcuts UI using `Level.res TEXT 0xF443B[179..=233]`
-/// (`FUN_005cd010`) **[obs]**.
+/// DirectInput codes named by `Level.res TEXT 0xF443B` entries 179.. (in this order), with English fallbacks.
+const NAMED_KEYS: [(u16, &str); 55] = [
+    (0xc8, "Up Arrow"), (0xd0, "Down Arrow"), (0xcb, "Left Arrow"), (0xcd, "Right Arrow"), (0x2a, "Left Shift"),
+    (0x36, "Right Shift"), (0x3a, "Caps Lock"), (0x1d, "Left Ctrl"), (0x9d, "Right Ctrl"), (0x39, "Space"),
+    (0x0e, "Backspace"), (0x01, "Escape"), (0x3b, "F1"), (0x3c, "F2"), (0x3d, "F3"), (0x3e, "F4"), (0x3f, "F5"),
+    (0x40, "F6"), (0x41, "F7"), (0x42, "F8"), (0x43, "F9"), (0x44, "F10"), (0x57, "F11"), (0x58, "F12"),
+    (0x1c, "Return"), (0x45, "Num Lock"), (0xb5, "Num /"), (0x37, "Num *"), (0x4a, "Num -"), (0x4e, "Num +"),
+    (0x9c, "Num Return"), (0x47, "Num 7"), (0x48, "Num 8"), (0x49, "Num 9"), (0x4b, "Num 4"), (0x4c, "Num 5"),
+    (0x4d, "Num 6"), (0x4f, "Num 1"), (0x50, "Num 2"), (0x51, "Num 3"), (0x52, "Num 0"), (0x53, "Num Delete"),
+    (0xd2, "Insert"), (0xd3, "Delete"), (0x38, "Alt"), (0xb8, "Alt Gr"), (0x0f, "Tab"), (0xc9, "Prev. Page"),
+    (0xd1, "Next Page"), (0xc7, "Home"), (0xcf, "End"), (0xb7, "Screen Print"), (0x46, "Scroll Lock"),
+    (0xc5, "Pause"), (0, "Empty!"),
+];
+/// Character keys from DIK 0x02 on (a space: no character key).
+const CHAR_KEYS: &str = "1234567890-=  QWERTYUIOP[]  ASDFGHJKL;'` \\ZXCVBNM,./";
+
+/// Format a DirectInput scan code for the Shortcuts UI (`FUN_005cd010`) **[obs]**.
 pub fn key_display_name(dik: u16, sys: &TextSystem) -> String {
-    let text_idx: Option<(usize, &str)> = match dik {
-        0 => Some((233, "Empty!")),
-        0xc8 => Some((179, "Up Arrow")),
-        0xd0 => Some((180, "Down Arrow")),
-        0xcb => Some((181, "Left Arrow")),
-        0xcd => Some((182, "Right Arrow")),
-        0x2a => Some((183, "Left Shift")),
-        0x36 => Some((184, "Right Shift")),
-        0x3a => Some((185, "Caps Lock")),
-        0x1d => Some((186, "Left Ctrl")),
-        0x9d => Some((187, "Right Ctrl")),
-        0x39 => Some((188, "Space")),
-        0x0e => Some((189, "Backspace")),
-        0x01 => Some((190, "Escape")),
-        0x3b => Some((191, "F1")),
-        0x3c => Some((192, "F2")),
-        0x3d => Some((193, "F3")),
-        0x3e => Some((194, "F4")),
-        0x3f => Some((195, "F5")),
-        0x40 => Some((196, "F6")),
-        0x41 => Some((197, "F7")),
-        0x42 => Some((198, "F8")),
-        0x43 => Some((199, "F9")),
-        0x44 => Some((200, "F10")),
-        0x57 => Some((201, "F11")),
-        0x58 => Some((202, "F12")),
-        0x1c => Some((203, "Return")),
-        0x45 => Some((204, "Num Lock")),
-        0xb5 => Some((205, "Num /")),
-        0x37 => Some((206, "Num *")),
-        0x4a => Some((207, "Num -")),
-        0x4e => Some((208, "Num +")),
-        0x9c => Some((209, "Num Return")),
-        0x47 => Some((210, "Num 7")),
-        0x48 => Some((211, "Num 8")),
-        0x49 => Some((212, "Num 9")),
-        0x4b => Some((213, "Num 4")),
-        0x4c => Some((214, "Num 5")),
-        0x4d => Some((215, "Num 6")),
-        0x4f => Some((216, "Num 1")),
-        0x50 => Some((217, "Num 2")),
-        0x51 => Some((218, "Num 3")),
-        0x52 => Some((219, "Num 0")),
-        0x53 => Some((220, "Num Delete")),
-        0xd2 => Some((221, "Insert")),
-        0xd3 => Some((222, "Delete")),
-        0x38 => Some((223, "Alt")),
-        0xb8 => Some((224, "Alt Gr")),
-        0x0f => Some((225, "Tab")),
-        0xc9 => Some((226, "Prev. Page")),
-        0xd1 => Some((227, "Next Page")),
-        0xc7 => Some((228, "Home")),
-        0xcf => Some((229, "End")),
-        0xb7 => Some((230, "Screen Print")),
-        0x46 => Some((231, "Scroll Lock")),
-        0xc5 => Some((232, "Pause")),
-        _ => None,
-    };
-    if let Some((idx, fb)) = text_idx {
-        let s = sys.text(0xf_443b, idx).unwrap_or("").trim();
-        return if s.is_empty() { fb.to_string() } else { s.to_string() };
+    if let Some(i) = NAMED_KEYS.iter().position(|&(d, _)| d == dik) {
+        let s = sys.text(0xf_443b, 179 + i).unwrap_or("").trim();
+        return if s.is_empty() { NAMED_KEYS[i].1 } else { s }.to_string();
     }
-    let ch = match dik {
-        0x02 => "1",
-        0x03 => "2",
-        0x04 => "3",
-        0x05 => "4",
-        0x06 => "5",
-        0x07 => "6",
-        0x08 => "7",
-        0x09 => "8",
-        0x0a => "9",
-        0x0b => "0",
-        0x0c => "-",
-        0x0d => "=",
-        0x10 => "Q",
-        0x11 => "W",
-        0x12 => "E",
-        0x13 => "R",
-        0x14 => "T",
-        0x15 => "Y",
-        0x16 => "U",
-        0x17 => "I",
-        0x18 => "O",
-        0x19 => "P",
-        0x1a => "[",
-        0x1b => "]",
-        0x1e => "A",
-        0x1f => "S",
-        0x20 => "D",
-        0x21 => "F",
-        0x22 => "G",
-        0x23 => "H",
-        0x24 => "J",
-        0x25 => "K",
-        0x26 => "L",
-        0x27 => ";",
-        0x28 => "'",
-        0x29 => "`",
-        0x2b => "\\",
-        0x2c => "Z",
-        0x2d => "X",
-        0x2e => "C",
-        0x2f => "V",
-        0x30 => "B",
-        0x31 => "N",
-        0x32 => "M",
-        0x33 => ",",
-        0x34 => ".",
-        0x35 => "/",
-        other => return format!("0x{other:02x}"),
-    };
-    ch.to_string()
+    match CHAR_KEYS.chars().nth(usize::from(dik).wrapping_sub(2)) {
+        Some(c) if c != ' ' => c.to_string(),
+        _ => format!("0x{dik:02x}"),
+    }
 }
 
 pub fn dik_to_toml(dik: u16) -> String {
