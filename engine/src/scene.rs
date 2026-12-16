@@ -2,7 +2,7 @@
 
 use crate::anim::{self, AnimTable, Route, Stride};
 use crate::formats::actors::{Actor, ActorKind, parse_actors};
-use crate::formats::backdrop::{Image565, read_backdrop};
+use crate::formats::backdrop::{Image565, load_shared_backdrop};
 use crate::formats::level::{Element, Level};
 use crate::formats::mission::Mission;
 use crate::formats::profile::Profiles;
@@ -311,7 +311,7 @@ pub struct Scene {
     pub mission_name: String,
     pub mission: Mission,
     pub level: Level,
-    pub backdrop: Image565,
+    pub backdrop: Rc<Image565>,
     pub backdrop_path: PathBuf,
     pub frame_sizes: Vec<(u16, u16)>,
     /// FUN_005b9e30
@@ -382,7 +382,7 @@ impl Scene {
                     mission.level, mission.mode
                 )
             })?;
-        let backdrop = read_backdrop(&std::fs::read(&backdrop_path)?)
+        let backdrop = load_shared_backdrop(&backdrop_path)
             .with_context(|| format!("decoding {}", backdrop_path.display()))?;
         let (bank, frame_sizes) = open_sprite_frames(gd, &mut warnings);
 
@@ -929,11 +929,11 @@ impl Scene {
             }
             let s = &mut self.sprites[i];
             let obj = &s.rhs.objects[s.object];
-            let table = AnimTable::new(obj);
+            let table = obj.anim_table();
             if let Some(m) = s.motion.as_deref_mut()
                 && m.is_moving()
             {
-                m.stop(obj, &table);
+                m.stop(obj, table);
                 sync_motion(s);
             }
         }
@@ -985,22 +985,22 @@ impl Scene {
                 continue;
             }
             let obj = &s.rhs.objects[s.object];
-            let table = AnimTable::new(obj);
+            let table = obj.anim_table();
             m.ticks = tick.saturating_sub(1);
             if let Some(nav) = self.nav.as_ref() {
                 let user = door_user(&self.actions, &self.ai, i);
-                if !crate::climb::prepare(m, nav, &table, user) {
-                    m.stop(obj, &table);
+                if !crate::climb::prepare(m, nav, table, user) {
+                    m.stop(obj, table);
                     sync_motion(s);
                     continue;
                 }
             }
             match shield_walkers.get(&i) {
                 // 0x496510
-                Some(&w) => crate::actions::shield::step_mover(m, obj, &table, w),
+                Some(&w) => crate::actions::shield::step_mover(m, obj, table, w),
                 None => match gaits.get(&i).filter(|_| m.climb.pick.is_none()) {
-                    Some(&a) => crate::actions::legup::step_gait(m, obj, &table, a),
-                    None => m.step(obj, &table),
+                    Some(&a) => crate::actions::legup::step_gait(m, obj, table, a),
+                    None => m.step(obj, table),
                 },
             }
             unlocked.extend(m.climb.unlocked.take());

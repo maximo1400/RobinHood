@@ -328,8 +328,8 @@ fn hull(mut pts: Vec<Vec2>) -> Vec<Vec2> {
     let mut h: Vec<Vec2> = Vec::with_capacity(pts.len() * 2);
     for pass in 0..2 {
         let start = h.len();
-        let it: Box<dyn Iterator<Item = &Vec2>> = if pass == 0 { Box::new(pts.iter()) } else { Box::new(pts.iter().rev()) };
-        for &p in it {
+        for i in 0..pts.len() {
+            let p = pts[if pass == 0 { i } else { pts.len() - 1 - i }];
             while h.len() >= start + 2 && cross(h[h.len() - 2], h[h.len() - 1], p) <= 0.0 {
                 h.pop();
             }
@@ -341,14 +341,9 @@ fn hull(mut pts: Vec<Vec2>) -> Vec<Vec2> {
 }
 
 fn seg_hits_convex(a: Vec2, b: Vec2, poly: &[Vec2]) -> bool {
-    let n = poly.len();
-    let mut axes: Vec<Vec2> = (0..n)
-        .map(|i| {
-            let (p, q) = (poly[i], poly[(i + 1) % n]);
-            (q.1 - p.1, p.0 - q.0)
-        })
-        .collect();
-    axes.push((b.1 - a.1, a.0 - b.0));
+    let axes = poly.iter().zip(poly.iter().cycle().skip(1))
+        .map(|(p, q)| (q.1 - p.1, p.0 - q.0))
+        .chain(std::iter::once((b.1 - a.1, a.0 - b.0)));
     for (ax, ay) in axes {
         if ax == 0.0 && ay == 0.0 {
             continue;
@@ -407,14 +402,11 @@ impl NavArea {
         let corners = |p: Vec2| {
             [(p.0 - half.0, p.1 - half.1), (p.0 + half.0, p.1 - half.1), (p.0 + half.0, p.1 + half.1), (p.0 - half.0, p.1 + half.1)]
         };
-        let mut pts = corners(a).to_vec();
-        if a != b {
-            pts.extend(corners(b));
-        }
-        let h = hull(pts);
-        let (x0, y0, x1, y1) = h.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |m, p| {
-            (m.0.min(p.0), m.1.min(p.1), m.2.max(p.0), m.3.max(p.1))
-        });
+        let (hx, hy) = (half.0.abs(), half.1.abs());
+        let (x0, y0) = (a.0.min(b.0) - hx, a.1.min(b.1) - hy);
+        let (x1, y1) = (a.0.max(b.0) + hx, a.1.max(b.1) + hy);
+        // Build the exact swept hull only if an edge overlaps its bounding box.
+        let mut swept = None;
         let g = &self.grid;
         let (cx0, cy0, cx1, cy1) = g.range(x0, y0, x1, y1);
         for cy in cy0..=cy1 {
@@ -424,7 +416,14 @@ impl NavArea {
                     if p.0.max(q.0) < x0 || p.0.min(q.0) > x1 || p.1.max(q.1) < y0 || p.1.min(q.1) > y1 {
                         continue;
                     }
-                    if seg_hits_convex(p, q, &h) {
+                    let swept = swept.get_or_insert_with(|| {
+                        let mut pts = corners(a).to_vec();
+                        if a != b {
+                            pts.extend(corners(b));
+                        }
+                        hull(pts)
+                    });
+                    if seg_hits_convex(p, q, swept) {
                         return false;
                     }
                 }

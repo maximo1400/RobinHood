@@ -3073,17 +3073,19 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 a.set_dialogue_ducking(duck);
             }
         }
-        canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
-        canvas.clear();
         let mouse_ui = ui_point(mouse, ui_s);
         let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys };
         match (flow.state, session.as_mut()) {
             (State::Cinematic, _) => {
+                ui.canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
+                ui.canvas.clear();
                 if let Some(c) = cinematic.as_ref() {
                     c.draw_cached(ui.canvas, &mut video_cache)?;
                 }
             }
             (State::Menu, _) | (_, None) => {
+                ui.canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
+                ui.canvas.clear();
                 menu.mouse_pos = mouse_ui;
                 ui.scaled(ui_s, |ui| menu.draw(ui, ui_tick))?;
             }

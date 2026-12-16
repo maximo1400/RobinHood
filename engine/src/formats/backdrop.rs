@@ -2,7 +2,10 @@
 //! size, stream`.
 
 use anyhow::{Context, Result, bail};
+use std::cell::RefCell;
 use std::io::Read;
+use std::path::Path;
+use std::rc::Rc;
 
 #[derive(Debug, Clone)]
 pub struct Image565 {
@@ -57,6 +60,29 @@ pub fn read_images(data: &[u8]) -> Result<Vec<Image565>> {
 /// First image of a `.map` file.
 pub fn read_backdrop(data: &[u8]) -> Result<Image565> {
     read_images(data)?.into_iter().next().context("empty image file")
+}
+
+/// Keep the last decoded mission backdrop for restarts and save loads. Compare the
+/// compressed bytes so a replaced asset is decoded even if its path is unchanged.
+pub(crate) fn load_shared_backdrop(path: &Path) -> Result<Rc<Image565>> {
+    struct CachedBackdrop {
+        compressed: Vec<u8>,
+        image: Rc<Image565>,
+    }
+    thread_local! {
+        static LAST_BACKDROP: RefCell<Option<CachedBackdrop>> = const { RefCell::new(None) };
+    }
+    let compressed = std::fs::read(path)?;
+    if let Some(image) = LAST_BACKDROP.with_borrow(|cache| {
+        cache.as_ref().filter(|c| c.compressed == compressed).map(|c| Rc::clone(&c.image))
+    }) {
+        return Ok(image);
+    }
+    let image = Rc::new(read_backdrop(&compressed)?);
+    LAST_BACKDROP.with_borrow_mut(|cache| {
+        *cache = Some(CachedBackdrop { compressed, image: Rc::clone(&image) });
+    });
+    Ok(image)
 }
 
 #[cfg(test)]

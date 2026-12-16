@@ -117,6 +117,7 @@ pub struct Prism {
     pub flags: u32,
     /// Screen outline of the top face.
     pub screen: Vec<P2>,
+    pub(crate) screen_bbox: (f32, f32, f32, f32),
 }
 
 impl Prism {
@@ -126,9 +127,11 @@ impl Prism {
         let bottoms = heights(|p| if p[2] < 0.1 { 0.0 } else { p[2] });
         let top = plane(&heights(|p| p[3]));
         let ground: Vec<P2> = o.points.iter().map(|p| (p[0], p[1])).collect();
-        let bbox = ground.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| {
+        let bounds = |points: &[P2]| points.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| {
             (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
         });
+        let bbox = bounds(&ground);
+        let screen: Vec<_> = ground.iter().map(|&(x, y)| (x, y - top.at(x, y))).collect();
         Prism {
             bottom: plane(&bottoms),
             top,
@@ -136,9 +139,15 @@ impl Prism {
             zmax: o.points.iter().map(|p| p[3]).fold(0.0, f32::max),
             flat: bottoms.iter().all(|p| p.2 == 0.0),
             flags: o.flags,
-            screen: ground.iter().map(|&(x, y)| (x, y - top.at(x, y))).collect(),
+            screen_bbox: bounds(&screen),
+            screen,
             ground,
         }
+    }
+
+    pub(super) fn covers_screen(&self, p: P2) -> bool {
+        let (x0, y0, x1, y1) = self.screen_bbox;
+        p.0 >= x0 && p.0 <= x1 && p.1 >= y0 && p.1 <= y1 && point_in_poly(p, &self.screen)
     }
 
     pub fn blocks_sight(&self) -> bool {

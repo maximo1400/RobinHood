@@ -973,13 +973,19 @@ impl Ai {
         let a = area?;
         let list = self.area_prism.get(&a)?;
         let z = |k: usize| self.prisms[k].zmax;
-        let covers = |k: &usize| self.prisms.get(*k).is_some_and(|o| perception::point_in_poly(p, &o.screen));
+        let covers = |k: &usize| self.prisms.get(*k).is_some_and(|o| o.covers_screen(p));
         let on_top = list.iter().copied().filter(covers).max_by(|&x, &y| z(x).total_cmp(&z(y)));
         on_top.or_else(|| {
-            let d = |k: usize| perception::dist_sq_to_poly(p, &self.prisms[k].screen);
-            let mut known = list.iter().copied().filter(|&k| self.prisms.get(k).is_some_and(|o| !o.screen.is_empty()));
-            let near = |x: usize, y: usize| d(x).total_cmp(&d(y)).then_with(|| z(y).total_cmp(&z(x)));
-            known.by_ref().filter(|_| self.area_elevated.contains(&a)).min_by(|&x, &y| near(x, y))
+            if !self.area_elevated.contains(&a) {
+                return None;
+            }
+            list.iter().copied()
+                .filter_map(|k| {
+                    let o = self.prisms.get(k)?;
+                    (!o.screen.is_empty()).then(|| (k, perception::dist_sq_to_poly(p, &o.screen)))
+                })
+                .min_by(|&(x, dx), &(y, dy)| dx.total_cmp(&dy).then_with(|| z(y).total_cmp(&z(x))))
+                .map(|(k, _)| k)
         })
     }
 
@@ -1057,9 +1063,21 @@ impl Ai {
             return 0.0;
         }
         let v = self.view(scene, i);
-        let t = self.point3(scene, h);
-        let crouched = scene.crouched(h);
         let h_pos = sp.motion.as_deref().map_or((sp.pos.0 as f32, sp.pos.1 as f32), |m| m.pos);
+        // Projection leaves x unchanged, and lamps can extend reach only as far as day range.
+        let lit_mode = matches!(scene.mission.mode, 2 | 4);
+        let max_range = if lit_mode { v.range.max(RANGE_DAY + 1.0) } else { v.range };
+        let dx = h_pos.0 - v.eye[0];
+        if dx * dx > max_range * max_range {
+            return 0.0;
+        }
+        let plane = sp.motion.as_deref().and_then(|m| self.mover_prism(scene, m)).map(|p| &self.prisms[p]);
+        let t = plane.map_or([h_pos.0, h_pos.1, 0.0], |p| p.lift(h_pos));
+        let dy = (t[1] - v.eye[1]) * Y_STRETCH;
+        if dx * dx + dy * dy > max_range * max_range {
+            return 0.0;
+        }
+        let crouched = scene.crouched(h);
         let d_ground = dist(self.pos(scene, i), h_pos);
         let fighting = n.main == ATTACKING && n.target == Some(h) && d_ground <= 60.0;
         if let Some(b) = scene.bush_hidden(h) {
@@ -1093,10 +1111,9 @@ impl Ai {
         let target = [t[0], t[1], t[2] + tz];
         // `FUN_0048db80`: the reach on the target's plane, longer at night when the cone covers a visible lamp.
         // The score below still divides by the plain range `+0x6cc` [bin].
-        let plane = sp.motion.as_deref().and_then(|m| self.mover_prism(scene, m)).map(|p| &self.prisms[p]);
         let eye_height = plane.map_or(v.eye[2], |p| p.height_above_top(v.eye));
         let mut reach = perception::plane_reach(v.range, eye_height);
-        if matches!(scene.mission.mode, 2 | 4) && reach > 0.0 && reach < RANGE_DAY {
+        if lit_mode && reach > 0.0 && reach < RANGE_DAY {
             let layer = plane.and(layer_of(sp)).unwrap_or(0);
             let probes = perception::light_probes(&v, reach, |x, y| plane.map_or(0.0, |p| p.top.at(x, y)));
             let lit = |c: Vec2| {
@@ -1107,8 +1124,6 @@ impl Ai {
             let lamps = perception::lamps(&scene.level, scene.mission.mode, layer);
             reach = perception::lit_effective_range(&probes, lamps, lit, reach, RANGE_DAY);
         }
-        let dx = t[0] - v.eye[0];
-        let dy = (t[1] - v.eye[1]) * Y_STRETCH;
         // `0x4897aa..0x489809` → `FUN_0048a350`: in forest levels the heroes' side sees everything before it and,
         // within 50 px, also behind, with a plain line of sight [bin].
         if forest_friendly {

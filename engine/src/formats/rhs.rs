@@ -57,9 +57,14 @@ pub struct RhsObject {
     pub max_size: (u16, u16),
     pub anchor: (u32, u32),
     pub groups: Vec<RhsGroup>,
+    anim_table: std::sync::OnceLock<crate::anim::AnimTable>,
 }
 
 impl RhsObject {
+    pub fn anim_table(&self) -> &crate::anim::AnimTable {
+        self.anim_table.get_or_init(|| crate::anim::AnimTable::new(self))
+    }
+
     /// Group for animation `anim_id` facing `dir` (0..15): the `dir`-th group with that anim_id.
     pub fn group_for(&self, anim_id: u16, dir: usize) -> Option<&RhsGroup> {
         let gs: Vec<&RhsGroup> = self.groups.iter().filter(|g| g.anim_id == anim_id).collect();
@@ -107,7 +112,7 @@ impl Rhs {
                 }
                 groups.push(RhsGroup { unk, point, anim_id, frames });
             }
-            Ok(RhsObject { name, max_size, anchor, groups })
+            Ok(RhsObject { name, max_size, anchor, groups, anim_table: Default::default() })
         })?;
         r.expect_end(".rhs")?;
         Ok(Rhs { objects })

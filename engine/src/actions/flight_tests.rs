@@ -20,6 +20,7 @@ fn wall(s: &mut Scene, x0: f32, x1: f32, y: f32, top: f32) {
     let plane = |r| crate::ai::perception::Plane { p: 0.0, q: 0.0, r };
     s.ai.prisms.push(Prism {
         screen: ground.iter().map(|&(x, y)| (x, y - top)).collect(),
+        screen_bbox: (x0, y - 100.0 - top, x1, y + 100.0 - top),
         bbox: (x0, y - 100.0, x1, y + 100.0),
         ground,
         bottom: plane(0.0),

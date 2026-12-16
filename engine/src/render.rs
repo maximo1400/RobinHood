@@ -595,8 +595,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let soft = lighting && key.transparent_shadows && key.style != Style::ElementHard;
         let hard_shadow = (lighting && !soft).then(|| occlusion::shadow_color(self.mode));
         let mut rgba = Vec::with_capacity(px.len() * 4);
-        let mut shadow = Vec::new();
-        let mut any_shadow = false;
+        let any_shadow = soft && px.contains(&KEY_SHADOW);
+        let mut shadow = Vec::with_capacity(if any_shadow { px.len() * 4 } else { 0 });
         for &c in &px {
             let out = match (c, hard_shadow) {
                 (KEY_SHADOW, Some(sc)) => {
@@ -607,9 +607,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 _ => sprite_pixel_rgba(c),
             };
             rgba.extend_from_slice(&out);
-            if soft {
+            if any_shadow {
                 let s = if c == KEY_SHADOW { SHADOW_MOD } else { 255 };
-                any_shadow |= c == KEY_SHADOW;
                 shadow.extend_from_slice(&[s, s, s, 255]);
             }
         }
@@ -673,36 +672,38 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if self.masked.len() > MASKED_CACHE_LIMIT {
             self.masked.clear();
         }
-        let base = scene.sprites.as_ptr() as usize;
         let tints = occlusion::tint_for_mode(self.mode).is_some();
         // Open patches whose end frame Game.exe paints into the backdrop (`FUN_0054fc40(1)`, e.g.
         // a lowered drawbridge) are drawn first, under every sorted sprite.
         let baked = scene.world.patches.baked_sprites();
-        let under = baked
-            .iter()
-            .filter(|&&i| !scene.sprites[i].hidden)
-            .filter_map(|&i| scene.sprite_placement_at(i, tick).map(|p| (&scene.sprites[i], p)))
-            .collect::<Vec<_>>();
-        let sorted = scene.placements(tick).filter(|(s, _)| {
-            !baked.contains(&((std::ptr::from_ref(*s) as usize - base) / std::mem::size_of::<crate::scene::Sprite>()))
-        });
+        let bank = self.bank;
+        let visible_sprite = |i| {
+            let s: &crate::scene::Sprite = &scene.sprites[i];
+            if s.hidden {
+                return None;
+            }
+            let p = scene.sprite_placement_at(i, tick)?;
+            let info = bank.frame(p.bank_frame)?;
+            let (fw, fh) = (i32::from(info.width), i32::from(info.height));
+            let dst = cam.rect(p.x as f32, p.y as f32, fw as f32, fh as f32);
+            visible(&dst).then_some((i, p, fw, fh, dst))
+        };
+        let under = baked.iter().copied().filter_map(visible_sprite);
+        // Sort only visible sprites. Keep the original sprite order for equal depths.
+        let mut sorted: Vec<_> = (0..self.info.len().min(scene.sprites.len()))
+            .filter(|i| !baked.contains(i))
+            .filter_map(visible_sprite)
+            .map(|item| (scene.sprites[item.0].sort_y_at(tick), item))
+            .collect();
+        sorted.sort_unstable_by_key(|(depth, item)| (*depth, item.0));
         // Occluded-enemy outlines [eng]: enemies drawn (with their FACE masks and outline colour)
         // and the scenery drawn after them, in draw order.
         let mut enemies: Vec<(usize, Placement, Vec<usize>, u16)> = Vec::new();
         let mut scenery: Vec<(usize, Placement)> = Vec::new();
-        let mut order = 0usize;
-        for (s, p) in under.into_iter().chain(sorted) {
-            order += 1;
-            let Some(info) = self.bank.frame(p.bank_frame) else { continue };
-            let (fw, fh) = (info.width as i32, info.height as i32);
-            let dst = cam.rect(p.x as f32, p.y as f32, fw as f32, fh as f32);
-            if !visible(&dst) {
-                continue;
-            }
-            // `placements` yields references into `scene.sprites`; recover the index for `self.info`.
-            let idx = (std::ptr::from_ref(s) as usize - base) / std::mem::size_of::<crate::scene::Sprite>();
+        for (order, (idx, p, fw, fh, dst)) in under.chain(sorted.into_iter().map(|(_, item)| item)).enumerate() {
             // Sprites added after the renderer was built have no info: skip them.
             let Some(mut si) = self.info.get(idx).copied() else { continue };
+            let s = &scene.sprites[idx];
             // Ordered heroes change layer on stairs/doors (workstream M): occlude with the current one.
             if let Some(m) = s.motion.as_deref() {
                 si.layer = m.layer;
