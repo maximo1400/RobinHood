@@ -14,6 +14,7 @@ use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Te
 use sdl3::sys::{blendmode::SDL_BLENDMODE_BLEND_PREMULTIPLIED, render::SDL_SetTextureBlendMode};
 use std::collections::HashMap;
 use std::time::Instant;
+use std::rc::Rc;
 
 /// CPU submission time per scaled pass, including target switches but excluding presentation.
 struct Profile {
@@ -64,9 +65,20 @@ struct Tex<'tc> {
     runs: Option<Box<super::glyphs::Runs>>,
 }
 
+/// UI strings are often built afresh each frame. Match by contents, including layout constraints.
+struct Wrapped {
+    font: String,
+    metrics: (u32, u32, i32),
+    text: String,
+    width: i32,
+    panel: Option<(i32, i32)>,
+    lines: Rc<[String]>,
+}
+
 pub struct UiTextures<'tc, C> {
     creator: &'tc TextureCreator<C>,
     profile: Option<Profile>,
+    wrapped: std::collections::VecDeque<Wrapped>,
     cache: HashMap<Key, Tex<'tc>>,
     /// Off-screen layer of the scaled UI ([`Ui::scaled`]).
     layer: Option<((u32, u32), Texture<'tc>)>,
@@ -77,7 +89,7 @@ impl<'tc, C> UiTextures<'tc, C> {
         let profile = (std::env::var("RH_UI_PROFILE").as_deref() == Ok("1")).then(|| Profile {
             since: Instant::now(), samples: Vec::new(), copies: 0, created: 0,
         });
-        Self { creator, profile, cache: HashMap::new(), layer: None }
+        Self { creator, profile, wrapped: Default::default(), cache: HashMap::new(), layer: None }
     }
 
     fn count_draws(&mut self, n: usize) {
@@ -232,20 +244,41 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         self.text(font, text, r.x + (r.w - font.measure_line(text)) / 2, y).map(drop)
     }
 
+    pub(super) fn wrap(&mut self, font: &BitmapFont, text: &str, width: i32, panel: Option<(i32, i32)>) -> Rc<[String]> {
+        let metrics = (font.strip_width, font.height, font.spacing);
+        let cache = &mut self.tex.wrapped;
+        if let Some(hit) = cache.iter().rev().find(|e| {
+            e.width == width && e.panel == panel && e.metrics == metrics && e.font == font.name && e.text == text
+        }) {
+            return Rc::clone(&hit.lines);
+        }
+        let lines: Rc<[String]> = match panel {
+            Some((height, gap)) => crate::text::layout::wrap_panel_lines(font, text, width, height, gap),
+            None => wrap_text(font, text, width),
+        }.into();
+        if cache.len() == 64 {
+            cache.pop_front();
+        }
+        cache.push_back(Wrapped {
+            font: font.name.clone(), metrics, text: text.into(), width, panel, lines: Rc::clone(&lines),
+        });
+        lines
+    }
+
     /// Wrapped text; lines that do not fit into `r` are left out. Returns the height of all lines.
     pub fn wrapped(&mut self, font: &BitmapFont, text: &str, r: RectI, gap: i32) -> Result<i32> {
-        self.wrapped_with(font, text, r, gap, Self::text)
+        let lines = self.wrap(font, text, r.w, None);
+        self.wrapped_with(font, &lines, r, gap, Self::text)
     }
 
     fn wrapped_with(
         &mut self,
         font: &BitmapFont,
-        text: &str,
+        lines: &[String],
         r: RectI,
         gap: i32,
         draw: fn(&mut Self, &BitmapFont, &str, i32, i32) -> Result<i32>,
     ) -> Result<i32> {
-        let lines = wrap_text(font, text, r.w);
         let h = font.height as i32;
         for (line, y) in lines.iter().zip((r.y..).step_by((h + gap) as usize)).take_while(|(_, y)| y + h <= r.y + r.h) {
             draw(self, font, line, r.x, y)?;
@@ -446,7 +479,8 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         let w = sys.pic(PIC_WIDE_SCROLL).map_or(496, |im| im.width as i32);
         let text_w = (w - PAD * 2 - text_dx).max(120);
         let head_h = if p.speaker.is_some() { head.height as i32 + 6 } else { 0 };
-        let body_h = block_height(font, wrap_text(font, &text, text_w).len(), GAP);
+        let lines = self.wrap(font, &text, text_w, None);
+        let body_h = block_height(font, lines.len(), GAP);
         let h = (head_h + body_h).max(ph) + PAD * 2 + extra_bottom.max(0);
         let r = RectI::new(((self.view().0 - w) / 2).max(8), 18, w, h);
 
@@ -458,7 +492,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         if let Some(speaker) = &p.speaker {
             self.shadowed(head, &format!("{speaker}:"), x, y)?;
         }
-        self.wrapped_with(font, &text, RectI::new(x, y + head_h, text_w, r.h - PAD), GAP, Self::shadowed)?;
+        self.wrapped_with(font, &lines, RectI::new(x, y + head_h, text_w, r.h - PAD), GAP, Self::shadowed)?;
         Ok(Some(r))
     }
 

@@ -48,6 +48,29 @@ pub fn wrap_text(font: &BitmapFont, text: &str, max_width: i32) -> Vec<String> {
     lines
 }
 
+/// `text` wrapped into `max_width` x `max_height` pixels without its blank lines; what does not fit
+/// is cut, the last line then ending in `"..."`.
+pub(crate) fn wrap_panel_lines(font: &BitmapFont, text: &str, max_width: i32, max_height: i32, line_gap: i32) -> Vec<String> {
+    let line_h = font.height as i32;
+    let paragraphs: Vec<&str> = text.split('\n').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if max_width <= 0 || max_height < line_h || paragraphs.is_empty() {
+        return Vec::new();
+    }
+    let max_lines = ((max_height - line_h) / (line_h + line_gap) + 1) as usize;
+    let mut lines = wrap_text(font, &paragraphs.join("\n"), max_width);
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        if let Some(last) = lines.last_mut().filter(|_| font.measure_line("...") <= max_width) {
+            let mut kept = last.trim_end();
+            while !kept.is_empty() && font.measure_line(&format!("{kept}...")) > max_width {
+                kept = kept[..kept.len() - kept.chars().last().map_or(0, char::len_utf8)].trim_end();
+            }
+            *last = format!("{kept}...");
+        }
+    }
+    lines
+}
+
 /// Height of `lines` lines with `gap` pixels between them.
 pub fn block_height(font: &BitmapFont, lines: usize, gap: i32) -> i32 {
     (lines as i32 * (font.height as i32 + gap) - gap).max(0)

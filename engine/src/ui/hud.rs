@@ -14,7 +14,7 @@ use crate::gamedata::{GameData, mode_dir};
 use crate::render::Camera;
 use crate::scene::{Scene, SpriteKind};
 use crate::script::world::Objective;
-use crate::text::{TextSystem, mission_to_red_code, wrap_text};
+use crate::text::{TextSystem, mission_to_red_code};
 use anyhow::Result;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::Keycode;
@@ -1320,7 +1320,7 @@ impl Hud {
         // Clear of the centred popups (264 px from the left at 1024).
         let w = if self.last_view.0 <= 1120 { 232 } else { 276 };
         let shown = self.objectives.iter().take(5);
-        let wrapped: Vec<_> = shown.map(|o| (o.done, wrap_text(body, &o.text, w - 38))).collect();
+        let wrapped: Vec<_> = shown.map(|o| (o.done, ui.wrap(body, &o.text, w - 38, None))).collect();
         let lines: usize = wrapped.iter().map(|(_, lines)| lines.len().max(1)).sum();
         let head_h = head.height as i32 + 8;
         let row_h = body.height as i32 + 3;
@@ -1330,8 +1330,8 @@ impl Hud {
         let mut y = panel.y + 8 + head_h;
         for (done, lines) in wrapped {
             ui.fill(RectI::new(panel.x + 12, y + 3, 6, 6), if done { (88, 212, 92, 240) } else { (224, 186, 86, 230) })?;
-            for line in lines {
-                ui.text(body, &line, panel.x + 24, y)?;
+            for line in lines.iter() {
+                ui.text(body, line, panel.x + 24, y)?;
                 y += row_h;
             }
             y += 4;

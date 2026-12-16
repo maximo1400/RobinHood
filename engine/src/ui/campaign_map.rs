@@ -17,7 +17,7 @@ use crate::campaign::{
 };
 use crate::formats::bfn::BitmapFont as Font;
 use crate::game::{NOTICE_EMPTY, PanelButton, briefing_text};
-use crate::text::{TextSystem, wrap_text};
+use crate::text::TextSystem;
 use anyhow::Result;
 use sdl3::render::{FPoint, FRect, RenderTarget};
 
@@ -179,29 +179,6 @@ fn mission_title(sys: &TextSystem, c: &Campaign, i: usize) -> (String, String) {
     (title, if sub.is_empty() { body } else { format!("{sub}\n{body}") })
 }
 
-/// `text` wrapped into `max_width` x `max_height` pixels without its blank lines; what does not fit
-/// is cut, the last line then ending in `"..."`.
-fn wrap_panel_lines(font: &Font, text: &str, max_width: i32, max_height: i32, line_gap: i32) -> Vec<String> {
-    let line_h = font.height as i32;
-    let paragraphs: Vec<&str> = text.split('\n').map(str::trim).filter(|s| !s.is_empty()).collect();
-    if max_width <= 0 || max_height < line_h || paragraphs.is_empty() {
-        return Vec::new();
-    }
-    let max_lines = ((max_height - line_h) / (line_h + line_gap) + 1) as usize;
-    let mut lines = wrap_text(font, &paragraphs.join("\n"), max_width);
-    if lines.len() > max_lines {
-        lines.truncate(max_lines);
-        if let Some(last) = lines.last_mut().filter(|_| font.measure_line("...") <= max_width) {
-            let mut kept = last.trim_end();
-            while !kept.is_empty() && font.measure_line(&format!("{kept}...")) > max_width {
-                kept = kept[..kept.len() - kept.chars().last().map_or(0, char::len_utf8)].trim_end();
-            }
-            *last = format!("{kept}...");
-        }
-    }
-    lines
-}
-
 /// Where running text goes: its left edge, width and lower limit; `y` moves down with each paragraph.
 struct Column {
     x: i32,
@@ -212,8 +189,8 @@ struct Column {
 
 impl Column {
     fn draw<T: RenderTarget>(&mut self, ui: &mut Ui<T>, font: &Font, text: &str, line_gap: i32, after: i32) -> Result<()> {
-        for line in wrap_panel_lines(font, text, self.w, (self.bottom - self.y).max(0), line_gap) {
-            ui.text(font, &line, self.x, self.y)?;
+        for line in ui.wrap(font, text, self.w, Some(((self.bottom - self.y).max(0), line_gap))).iter() {
+            ui.text(font, line, self.x, self.y)?;
             self.y += font.height as i32 + line_gap;
         }
         self.y += after;
@@ -817,7 +794,7 @@ mod tests {
         let font = sys.font("ActiveShortBriefing");
         let max_w = info_panel((1280, 720)).w - 28;
         let wrap = |text: &str, max_h| {
-            let lines = wrap_panel_lines(font, text, max_w, max_h, 1);
+            let lines = crate::text::layout::wrap_panel_lines(font, text, max_w, max_h, 1);
             assert!(lines.iter().all(|l| font.measure_line(l) <= max_w), "{lines:?}");
             assert!(block_height(font, lines.len(), 1) <= max_h, "{lines:?}");
             lines

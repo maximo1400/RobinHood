@@ -14,7 +14,7 @@ use crate::save::{
     DEFAULT_PROFILE_NAME, MAX_PROFILE_NAME_LEN, MAX_PROFILES, PlayerProfile, SaveSlot, SaveSlotInfo, delete_slot,
     format_timestamp, list_slots, sanitize_profile_name,
 };
-use crate::text::{TextSystem, mission_to_red_code, wrap_text};
+use crate::text::{TextSystem, mission_to_red_code};
 use anyhow::Result;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::{Keycode, Mod, Scancode};
@@ -1375,7 +1375,7 @@ impl Menu {
             Modal::Overwrite(_) => (label(sys, 33, "Are you sure you want to overwrite this saved game ?"), 26),
             _ => (label(sys, 254, "Do you want to erase this Player Profile?"), 28),
         };
-        for (line, y) in wrap_text(strong, question, m.w - 40).iter().take(3).zip((m.y + dy..).step_by(strong.height as usize + 4)) {
+        for (line, y) in ui.wrap(strong, question, m.w - 40, None).iter().take(3).zip((m.y + dy..).step_by(strong.height as usize + 4)) {
             ui.centered_at(strong, line, m, y)?;
         }
         Ok(())
@@ -1513,7 +1513,7 @@ fn toggle_row(r: RectI) -> RectI {
 /// Two lines at the foot of the Options scroll, `margin` narrower than it.
 fn draw_foot<T: RenderTarget>(ui: &mut Ui<T>, text: &str, p: RectI, margin: i32) -> Result<()> {
     let font = ui.sys.font("PopupScroll");
-    for (i, line) in wrap_text(font, text, p.w - margin).iter().take(2).enumerate() {
+    for (i, line) in ui.wrap(font, text, p.w - margin, None).iter().take(2).enumerate() {
         ui.centered_at(font, line, p, p.y + OPT_HELP_Y + i as i32 * (font.height as i32 + 1))?;
     }
     Ok(())
@@ -1573,8 +1573,10 @@ fn fit_line(font: &BitmapFont, s: &str, max_w: i32) -> String {
         return s.to_string();
     }
     let mut out = String::new();
+    let mut width = font.measure_line("..");
     for ch in s.chars() {
-        if font.measure_line(&format!("{out}{ch}..")) > max_w {
+        width += font.advance(ch);
+        if width > max_w {
             out.push_str("..");
             break;
         }
