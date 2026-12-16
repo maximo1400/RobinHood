@@ -109,6 +109,18 @@ pub fn gpu_sync() -> bool {
     SYNC.load(Ordering::Relaxed)
 }
 
+/// `RH_PROFILE_SCENE_REPEAT=N` (profiling only): draw the scene `N` times per frame, so its CPU
+/// and GPU cost stand out from the fixed per-frame overhead. 1 otherwise.
+pub fn scene_repeat() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("RH_PROFILE_SCENE_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1))
+}
+
+/// `RH_BENCH_ZOOM=Z` (profiling only): hold the benchmark camera at zoom `Z` instead of sweeping it.
+fn bench_zoom() -> Option<f32> {
+    std::env::var("RH_BENCH_ZOOM").ok().and_then(|v| v.parse().ok())
+}
+
 /// Start timing a stage (`None` while disabled).
 #[inline]
 pub fn start() -> Option<Instant> {
@@ -317,7 +329,8 @@ pub fn bench_camera(t: f32, map: (u32, u32), view: (u32, u32), zoom: (f32, f32))
     let centre = (w * (0.5 + 0.42 * (TAU * t).sin()), h * (0.5 + 0.42 * (2.0 * TAU * t).sin()));
     let k = 0.5 + 0.5 * (3.0 * TAU * t).cos();
     let (lo, hi) = (zoom.0.max(0.05).ln(), zoom.1.max(zoom.0).max(0.05).ln());
-    super::Camera::centered_on(centre, view, (lo + (hi - lo) * k).exp())
+    let z = bench_zoom().unwrap_or((lo + (hi - lo) * k).exp());
+    super::Camera::centered_on(centre, view, z)
 }
 
 #[cfg(test)]

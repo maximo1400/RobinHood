@@ -2329,7 +2329,12 @@ impl<'tc, C> Session<'tc, C> {
         let tick = self.tick();
         let view = ui.canvas.output_size()?;
         self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
-        profile::time(Stage::Scene, || self.renderer.draw(ui.canvas, &self.scene, &self.cam, tick, dbg.opts))?;
+        profile::time(Stage::Scene, || -> Result<()> {
+            for _ in 0..profile::scene_repeat() {
+                self.renderer.draw(ui.canvas, &self.scene, &self.cam, tick, dbg.opts)?;
+            }
+            Ok(())
+        })?;
         rhviewer::render::draw_ko_stars(ui, &self.scene, &self.cam, tick)?;
         if hud {
             rhviewer::render::draw_informer_marks(ui.canvas, &self.scene, &self.cam, tick)?;
