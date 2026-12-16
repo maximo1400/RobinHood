@@ -55,3 +55,32 @@ impl Runs {
         run
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gamedata::test_game_data;
+    use crate::text::TextSystem;
+
+    #[test]
+    fn repositions_cached_lines_and_bounds_changing_labels() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let font = sys.font("PopupScroll");
+        let mut runs = Runs::default();
+        let text = "Robin Hood";
+        let line = runs.line(font, text, 4, 7);
+        assert_eq!(line.advance, font.measure_line(text));
+        assert_eq!(line.vertices.len(), 9 * 6);
+        let original = line.vertices.clone();
+        let moved = runs.line(font, text, -3, 20);
+        for (a, b) in original.iter().zip(&moved.vertices) {
+            assert_eq!(b.position, FPoint::new(a.position.x - 7.0, a.position.y + 13.0));
+            assert_eq!(a.tex_coord, b.tex_coord);
+        }
+        for i in 0..300 {
+            runs.line(font, &format!("Money: {i}"), 0, 0);
+        }
+        assert!(runs.lines.len() <= 128);
+    }
+}
