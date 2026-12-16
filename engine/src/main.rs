@@ -16,6 +16,7 @@ use rhviewer::gamedata::GameData;
 use rhviewer::gamedata::GameData as Gd;
 use rhviewer::input::{BindAction, InputBindings, KeyBindingSet};
 use rhviewer::orders::ClickTracker;
+use rhviewer::render::profile::{self, Stage};
 use rhviewer::render::{stroke, Camera, DrawOptions, SceneRenderer};
 use rhviewer::save::{
     ProfileStore, SaveHeader, SaveSlot, SessionState, load_campaign_progress, load_from_slot,
@@ -75,6 +76,17 @@ usage: rhviewer [MISSION] [options]
   --run                   with --order: run instead of walk
   --hero N                with --order: which hero (index among the heroes, default 0)
   --graph                 draw the pathfinder corner graph (debug key Shift+G)
+  --profile               print per-second frame timings and a summary on exit (also RH_PROFILE=1;
+                          RH_PROFILE=sync adds a GPU sync point per frame to estimate GPU time)
+  --bench MISSION         benchmark: play MISSION with vsync off and a fixed 60 Hz step while the
+                          camera sweeps the map (pan + zoom), then print the profile and exit
+  --bench-seconds N       length of the --bench sweep in simulated seconds (default 20)
+  --bench-shot OUT.png    with --bench: save the last benchmark frame (GPU read-back) to OUT.png
+  --bench-overlays        with --bench: all heroes selected, enemy view cones and the accessible-areas
+                          overlay on
+  --render-driver NAME    SDL render driver (vulkan, opengl, opengles2, gpu, software; also
+                          SDL_RENDER_DRIVER=NAME)
+  --vsync on|off          present with or without vsync (default on; off with --bench)
 
 Game keys (WASD): left click selects heroes (Shift adds), double left click empty ground deselects.
 Drag empty ground with a group to form a line, Shift+drag to box-select. V + right click appends an order.
@@ -134,6 +146,13 @@ struct Args {
     run: bool,
     hero: usize,
     graph: bool,
+    profile: bool,
+    bench: bool,
+    bench_seconds: f64,
+    bench_shot: Option<PathBuf>,
+    bench_overlays: bool,
+    render_driver: Option<String>,
+    vsync: Option<bool>,
 }
 
 fn parse_pair<T: std::str::FromStr>(s: &str, sep: char) -> Result<(T, T)> {
@@ -149,6 +168,7 @@ fn parse_args() -> Result<Args> {
         data: "../game".into(),
         zoom: DEFAULT_ZOOM,
         size: (1280, 720),
+        bench_seconds: 20.0,
         ..Default::default()
     };
     let mut it = std::env::args().skip(1);
@@ -180,6 +200,16 @@ fn parse_args() -> Result<Args> {
             "--run" => a.run = true,
             "--hero" => a.hero = val()?.parse().context("--hero")?,
             "--graph" => a.graph = true,
+            "--profile" => a.profile = true,
+            "--bench" => {
+                a.mission = Some(val()?);
+                (a.bench, a.skip_briefing, a.no_cinematics) = (true, true, true);
+            }
+            "--bench-seconds" => a.bench_seconds = val()?.parse().context("--bench-seconds")?,
+            "--bench-shot" => a.bench_shot = Some(val()?.into()),
+            "--bench-overlays" => a.bench_overlays = true,
+            "--render-driver" => a.render_driver = Some(val()?),
+            "--vsync" => a.vsync = Some(matches!(val()?.as_str(), "on" | "1" | "true")),
             s if s.starts_with('-') => bail!("unknown option {s}\n\n{USAGE}"),
             s if a.mission.is_none() => a.mission = Some(s.to_string()),
             s => bail!("unexpected argument {s}"),
@@ -2299,7 +2329,7 @@ impl<'tc, C> Session<'tc, C> {
         let tick = self.tick();
         let view = ui.canvas.output_size()?;
         self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
-        self.renderer.draw(ui.canvas, &self.scene, &self.cam, tick, dbg.opts)?;
+        profile::time(Stage::Scene, || self.renderer.draw(ui.canvas, &self.scene, &self.cam, tick, dbg.opts))?;
         rhviewer::render::draw_ko_stars(ui, &self.scene, &self.cam, tick)?;
         if hud {
             rhviewer::render::draw_informer_marks(ui.canvas, &self.scene, &self.cam, tick)?;
@@ -2359,7 +2389,7 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
             draw_offscreen_hero_arrows(ui.canvas, &self.scene, &self.cam, &self.sel.heroes, view, HUD_TRAY_H * self.ui_scale)?;
-            ui.scaled(self.ui_scale, |ui| self.draw_ui(ui, ui_tick))?;
+            profile::time(Stage::Ui, || ui.scaled(self.ui_scale, |ui| self.draw_ui(ui, ui_tick)))?;
         }
         // #262 ScreenEffect: fade to black and back over `n` frames (Game.exe 0x57bff0).
         if let Some((t0, n)) = self.script.as_ref().and_then(|rt| rt.host.screen_effect)
@@ -2522,23 +2552,40 @@ fn stop_level_audio(a: &mut Audio) {
 
 fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let sdl = sdl3::init()?;
+    if let Some(d) = args.render_driver.as_deref() {
+        sdl3::hint::set("SDL_RENDER_DRIVER", d);
+    }
     let video = sdl.video()?;
-    let mut window = video.window("Robin Hood: The Legend of Sherwood", args.size.0, args.size.1).resizable().position_centered().build()?;
+    let mut wb = video.window("Robin Hood: The Legend of Sherwood", args.size.0, args.size.1);
+    // A fixed-size benchmark window (tiling compositors float it, keeping its size).
+    if !args.bench {
+        wb.resizable();
+    }
+    let mut window = wb.position_centered().build()?;
     // The HUD is laid out for the original's 800x600 minimum; narrower windows would let the
     // top-left and top-right controls collide.
     if let Err(e) = window.set_minimum_size(800, 600) {
         eprintln!("warning: window minimum size: {e}");
     }
     let mut canvas = window.into_canvas();
+    let vsync = args.vsync.unwrap_or(!args.bench);
     // SAFETY: plain FFI call on a live renderer.
-    unsafe { sdl3::sys::render::SDL_SetRenderVSync(canvas.raw(), 1) };
+    unsafe { sdl3::sys::render::SDL_SetRenderVSync(canvas.raw(), vsync as i32) };
+    if args.profile || args.bench || profile::requested_by_env() {
+        let (w, h) = canvas.output_size()?;
+        let mission = args.mission.as_deref().map(|m| format!(" mission={m}")).unwrap_or_default();
+        profile::enable(format!("driver={} vsync={} size={w}x{h}{mission}", canvas.renderer_name, vsync as u8), true);
+    }
+    // `--bench`: frames drawn since the mission started playing.
+    let mut bench_frame: Option<u32> = None;
     sdl.mouse().show_cursor(false);
     let creator = canvas.texture_creator();
     let mut sys = TextSystem::load(gd).context("text system (fonts, DEFAULT.RES, Level.res)")?;
     let mut tex = UiTextures::new(&creator);
     let mut profile_store = ProfileStore::load_or_init();
     let mut menu = Menu::new(gd, &sys)?;
-    menu.set_settings(load_settings());
+    // The benchmark ignores the player's saved options (same frames on every machine).
+    menu.set_settings(if args.bench { MenuSettings::default() } else { load_settings() });
     let bindings_set = KeyBindingSet::load(gd);
     let mut audio = warn("audio disabled", Audio::with_sdl(&sdl, gd));
     let mut dbg = Debug { keys: args.debug, opts: DrawOptions { overlay: args.overlay, ..Default::default() }, graph: args.graph, frozen: false };
@@ -2574,6 +2621,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let mut map_hits: Vec<campaign_map::Hit<MapHit>> = Vec::new();
     let mut team_hits: Vec<campaign_map::Hit<TeamHit>> = Vec::new();
     'main: loop {
+        let t_events = profile::start();
         let view = canvas.output_size()?;
         // UI size [eng]: menus and screens are laid out in `view / ui_s` logical pixels.
         let ui_s = menu.settings.ui_scale.factor(view);
@@ -2586,6 +2634,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         let ui_tick = (start.elapsed().as_secs_f64() / TICK_SECONDS) as u64;
         let active_bindings = bindings_set.resolve(&menu.settings);
         for ev in events.poll_iter() {
+            // The benchmark plays itself (only closing the window stops it).
+            if args.bench && !matches!(ev, Event::Quit { .. }) {
+                continue;
+            }
             if let Event::MouseMotion { x, y, .. } = ev {
                 mouse = (x, y);
             }
@@ -2953,8 +3005,11 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 Command::Quit => break 'main,
             }
         }
+        profile::end(Stage::Events, t_events);
+        let t_update = profile::start();
         let now = Instant::now();
-        let dt = now.duration_since(last).as_secs_f64().min(0.25);
+        // The benchmark steps a fixed 60 Hz so every run simulates and draws the same frames.
+        let dt = if args.bench { 1.0 / 60.0 } else { now.duration_since(last).as_secs_f64().min(0.25) };
         last = now;
         if flow.state == State::Menu {
             menu.update(dt);
@@ -2998,6 +3053,27 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 if !dbg.frozen && !s.paused {
                     s.advance(dt, view);
                     s.step_quick_action(start.elapsed().as_millis() as u64);
+                }
+            }
+            if args.bench {
+                let k = *bench_frame.get_or_insert_with(|| {
+                    profile::reset();
+                    0
+                });
+                if let Some(rt) = s.script.as_mut() {
+                    rt.popup_auto_close.get_or_insert(50);
+                }
+                // Measure play, not a dialogue held open.
+                while s.dialogue_menu_open() {
+                    s.dialogue_skip_line();
+                }
+                let frames = (args.bench_seconds * 60.0).round().max(1.0);
+                let map = (s.scene.backdrop.width, s.scene.backdrop.height);
+                s.cam = profile::bench_camera(k as f32 / frames as f32, map, view, s.zoom_range(view));
+                s.zoom_goal = None;
+                if args.bench_overlays {
+                    (s.hud.show_enemy_fov, s.hud.show_walk_overlay) = (true, true);
+                    s.sel.heroes = s.scene.heroes();
                 }
             }
             s.set_campaign_money(&flow);
@@ -3073,6 +3149,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 a.set_dialogue_ducking(duck);
             }
         }
+        profile::end(Stage::Update, t_update);
+        let t_draw = profile::start();
         let mouse_ui = ui_point(mouse, ui_s);
         let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys };
         match (flow.state, session.as_mut()) {
@@ -3138,7 +3216,26 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 ui.scaled(ui_s, |ui| draw_toast(ui, msg))?;
             }
         }
-        canvas.present();
+        profile::end(Stage::Draw, t_draw);
+        let bench_done = bench_frame.is_some_and(|k| f64::from(k + 1) >= (args.bench_seconds * 60.0).round().max(1.0));
+        if bench_done && let Some(out) = args.bench_shot.as_deref() {
+            warn("bench shot", save_canvas_png(&canvas, out));
+        }
+        if profile::enabled() {
+            // SAFETY: plain FFI call on a live renderer.
+            profile::time(Stage::Flush, || unsafe { sdl3::sys::render::SDL_FlushRenderer(canvas.raw()) });
+            if profile::gpu_sync() {
+                profile::time(Stage::GpuSync, || canvas.read_pixels(Some(sdl3::rect::Rect::new(0, 0, 1, 1))).map(drop))?;
+            }
+        }
+        profile::time(Stage::Present, || canvas.present());
+        profile::frame_end();
+        if let Some(k) = bench_frame.as_mut() {
+            *k += 1;
+        }
+        if bench_done {
+            break 'main;
+        }
         let title = match (&flow.mission, flow.state) {
             (Some(m), State::Playing) if dbg.keys => {
                 let c = session.as_ref().map_or((0.0, 0.0), |s| s.cam.center(view));
@@ -3150,6 +3247,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         if canvas.window().title() != title {
             let _ = canvas.window_mut().set_title(&title);
         }
+    }
+    if let Some(summary) = profile::finish() {
+        eprintln!("{summary}");
     }
     Ok(())
 }

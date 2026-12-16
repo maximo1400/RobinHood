@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::path::{Path, PathBuf};
 
 mod hd;
+pub mod profile;
 mod informer;
 pub use informer::{draw_informer_marks, informer_targets};
 mod stroke;
@@ -209,6 +210,7 @@ fn build_backdrop_tiles<'tc, C>(
             let src = FRect::new(1.0, 1.0, w as f32, h as f32);
             let mut tex = creator.create_texture_static(PixelFormat::RGB565, bw, bh)?;
             tex.update(None, &bytes, (bw * 2) as usize)?;
+            profile::texture(bytes.len());
             tex.set_scale_mode(filter);
             tiles.push(BackdropTile { world, src, tex });
         }
@@ -562,6 +564,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 let (w, h, rgba) = ring_rgba(&body, r as i32, rgb565_to_rgb888(*colour));
                 let tex = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok().and_then(|mut t| {
                     t.update(None, &rgba, (w * 4) as usize).ok()?;
+                    profile::texture(rgba.len());
                     t.set_blend_mode(BlendMode::Blend);
                     t.set_scale_mode(self.filter);
                     Some(t)
@@ -571,6 +574,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             if let Some(Some(ring)) = self.rings.get(&key) {
                 let dst = cam.rect((p.x - ring.pad) as f32, (p.y - ring.pad) as f32, ring.w as f32, ring.h as f32);
                 canvas.copy(&ring.tex, None, dst).map_err(|e| anyhow!("{e}"))?;
+                profile::copies(1);
             }
         }
         Ok(())
@@ -619,6 +623,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let upload = |bytes: &[u8], mode: BlendMode| -> Option<Texture<'tc>> {
             let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok()?;
             t.update(None, bytes, (w * 4) as usize).ok()?;
+            profile::texture(bytes.len());
             t.set_blend_mode(mode);
             t.set_scale_mode(self.filter);
             Some(t)
@@ -667,6 +672,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                     None => (&tile.tex, tile.src),
                 };
                 canvas.copy(tex, Some(src), dst).map_err(|e| anyhow!("{e}"))?;
+                profile::copies(1);
             }
         }
         if self.masked.len() > MASKED_CACHE_LIMIT {
@@ -748,6 +754,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             // Shadow and colour pixels are disjoint, so the two passes equal the original single blit.
             for t in [&tex.shadow, &tex.color].into_iter().flatten() {
                 canvas.copy(t, Some(tex.src), dst).map_err(|e| anyhow!("{e}"))?;
+                profile::copies(1);
             }
             if self.occluded_outlines {
                 if character
