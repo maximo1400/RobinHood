@@ -6,7 +6,7 @@ use crate::formats::backdrop::Image565;
 use crate::formats::bank::SpriteBank;
 use crate::formats::{KEY_SHADOW, rgb565_to_rgb888, sprite_pixel_rgba};
 use crate::nav::{Caps, LinkKind};
-use crate::occlusion::{self, DecodedMask};
+use crate::occlusion::{self, DecodedMask, MaskIndex};
 use crate::formats::level::Point;
 use crate::scene::{Placement, Scene, SpriteKind};
 use crate::ui::Ui;
@@ -14,6 +14,7 @@ use anyhow::{Result, anyhow};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureCreator};
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::path::{Path, PathBuf};
 
@@ -171,8 +172,80 @@ struct BackdropTile<'tc> {
     tex: Texture<'tc>,
 }
 
-/// Masked frames are cached by position; drop them all past this many entries.
+/// Masked frames are cached by position; past this many entries the ones not drawn for
+/// [`MASKED_KEEP_FRAMES`] frames are dropped (all of them only if that is not enough).
 const MASKED_CACHE_LIMIT: usize = 2048;
+const MASKED_KEEP_FRAMES: u64 = 120;
+
+/// FxHash-style multiplicative hasher for the renderer's small integer keys **[eng]**: the frame
+/// caches are probed once or twice per drawn sprite per frame, where SipHash showed up in profiles.
+#[derive(Default, Clone, Copy)]
+struct FastHasher(u64);
+
+impl FastHasher {
+    #[inline]
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            let mut b = [0u8; 8];
+            b[..c.len()].copy_from_slice(c);
+            self.add(u64::from_le_bytes(b));
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u16(&mut self, v: u16) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.add(v);
+    }
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_i32(&mut self, v: i32) {
+        self.add(v as u32 as u64);
+    }
+    #[inline]
+    fn write_isize(&mut self, v: isize) {
+        self.add(v as u64);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+
+/// A sprite to draw this frame: (sprite index, placement, frame width, height, screen rect).
+type DrawItem = (usize, Placement, i32, i32, FRect);
+
+/// Per-frame buffers kept between frames so drawing does not allocate.
+#[derive(Default)]
+struct Scratch {
+    baked: Vec<usize>,
+    sorted: Vec<(i32, DrawItem)>,
+    masks: Vec<usize>,
+    enemies: Vec<(usize, Placement, Vec<usize>, u16)>,
+    scenery: Vec<(usize, Placement)>,
+}
 
 /// `SHADOW_FACTOR / 256` as an 8-bit modulate value (closest to the original 153/256).
 const SHADOW_MOD: u8 = ((occlusion::SHADOW_FACTOR * 255 + 128) / 256) as u8;
@@ -281,10 +354,16 @@ pub struct SceneRenderer<'tc, C> {
     hd: Option<hd::HdBackdrop<'tc>>,
     /// The option's last requested state (a missing pack is not looked up again until it changes).
     hd_requested: bool,
-    frames: HashMap<FrameKey, FrameTex<'tc>>,
-    masked: HashMap<FrameKey, FrameTex<'tc>>,
+    frames: FastMap<FrameKey, FrameTex<'tc>>,
+    /// Masked frames with the draw count they were last drawn at.
+    masked: FastMap<FrameKey, (FrameTex<'tc>, u64)>,
     info: Vec<SpriteInfo>,
     masks: Vec<Option<DecodedMask>>,
+    /// Grid over the level's FACE masks (`masks_hiding` per character without scanning them all).
+    mask_index: MaskIndex,
+    /// Frames drawn so far (masked-cache ageing).
+    draws: u64,
+    scratch: Scratch,
     mode: u32,
     /// Draw hidden parts of characters as a silhouette outline (`FUN_005bc3c0`) instead of
     /// clearing them. In the game this is an option (`FUN_00546050()+0x17`, default 0).
@@ -447,10 +526,13 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             backdrop_path: scene.backdrop_path.clone(),
             hd: None,
             hd_requested: false,
-            frames: HashMap::new(),
-            masked: HashMap::new(),
+            frames: FastMap::default(),
+            masked: FastMap::default(),
             info: sprite_infos(scene),
             masks,
+            mask_index: MaskIndex::new(&scene.level),
+            draws: 0,
+            scratch: Scratch::default(),
             mode: scene.mission.mode,
             outlines: false,
             occlusion: true,
@@ -635,6 +717,133 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         })
     }
 
+    /// The sprites in draw order (baked patches, then by depth), then the occluded-enemy outlines.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sprites<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        scene: &Scene,
+        cam: &Camera,
+        tick: u64,
+        opts: DrawOptions,
+        (vw, vh): (u32, u32),
+        sc: &mut Scratch,
+    ) -> Result<()> {
+        let visible = |r: &FRect| r.x < vw as f32 && r.y < vh as f32 && r.x + r.w > 0.0 && r.y + r.h > 0.0;
+        let tints = occlusion::tint_for_mode(self.mode).is_some();
+        // Open patches whose end frame Game.exe paints into the backdrop (`FUN_0054fc40(1)`, e.g.
+        // a lowered drawbridge) are drawn first, under every sorted sprite.
+        sc.baked.clear();
+        sc.baked.extend(scene.world.patches.baked_sprites());
+        let bank = self.bank;
+        let visible_sprite = |i| -> Option<DrawItem> {
+            let s: &crate::scene::Sprite = &scene.sprites[i];
+            if s.hidden {
+                return None;
+            }
+            let p = scene.sprite_placement_at(i, tick)?;
+            let info = bank.frame(p.bank_frame)?;
+            let (fw, fh) = (i32::from(info.width), i32::from(info.height));
+            let dst = cam.rect(p.x as f32, p.y as f32, fw as f32, fh as f32);
+            visible(&dst).then_some((i, p, fw, fh, dst))
+        };
+        // Baked sprites first, in their own order (not sorted), then only the visible sprites by
+        // depth, the original order breaking ties.
+        sc.sorted.clear();
+        for &i in &sc.baked {
+            if let Some(item) = visible_sprite(i) {
+                sc.sorted.push((i32::MIN, item));
+            }
+        }
+        let n_baked = sc.sorted.len();
+        for i in 0..self.info.len().min(scene.sprites.len()) {
+            if sc.baked.contains(&i) {
+                continue;
+            }
+            if let Some(item) = visible_sprite(i) {
+                sc.sorted.push((scene.sprites[i].sort_y_at(tick), item));
+            }
+        }
+        sc.sorted[n_baked..].sort_unstable_by_key(|(depth, item)| (*depth, item.0));
+        let transparent_shadows = self.transparent_shadows && opts.transparent_shadows;
+        // Occluded-enemy outlines [eng]: enemies drawn (with their FACE masks and outline colour)
+        // and the scenery drawn after them, in draw order.
+        sc.enemies.clear();
+        sc.scenery.clear();
+        for (order, &(_, (idx, p, fw, fh, dst))) in sc.sorted.iter().enumerate() {
+            // Sprites added after the renderer was built have no info: skip them.
+            let Some(mut si) = self.info.get(idx).copied() else { continue };
+            let s = &scene.sprites[idx];
+            // Ordered heroes change layer on stairs/doors (workstream M): occlude with the current one.
+            if let Some(m) = s.motion.as_deref() {
+                si.layer = m.layer;
+            }
+            // Blipped NPCs draw as neutral grey `Blip 00` silhouettes; keep their occluded outline
+            // grey too so it does not leak soldier vs. civilian before UnBlip [inf].
+            if scene.is_blipped(idx) {
+                si.outline = OUTLINE_BLIP;
+            }
+            let character = si.style == Style::Character;
+            sc.masks.clear();
+            let mut tinted = false;
+            if character {
+                // Walkers: current feet; others: their placed position.
+                let feet = s.walk_state(tick).map_or(s.pos, |w| w.pos);
+                let feet = (feet.0 as f32, feet.1 as f32);
+                // A key-frame step onto / off a ledge is tested from the hang point (`ClimbState::occlusion_feet`).
+                let feet = s.motion.as_deref().and_then(|m| m.climb.occlusion_feet()).unwrap_or(feet);
+                if self.occlusion {
+                    self.mask_index.hiding(&scene.level, si.layer, (p.x, p.y, fw, fh), feet, &mut sc.masks);
+                    sc.masks.retain(|&i| scene.world.patches.is_mask_enabled(i));
+                }
+                tinted = tints && self.lighting && !occlusion::in_lit_zone(&scene.level, self.mode, si.layer, feet);
+            }
+            let key = FrameKey {
+                frame: p.bank_frame,
+                style: si.style,
+                tinted,
+                transparent_shadows,
+                lighting: self.lighting,
+                masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, si.outline, self.outlines)),
+            };
+            let tex = if key.masked.is_some() {
+                if !self.masked.contains_key(&key) {
+                    let Some(tex) = self.build(key, &sc.masks) else { continue };
+                    self.masked.insert(key, (tex, 0));
+                }
+                let e = self.masked.get_mut(&key).expect("inserted");
+                e.1 = self.draws;
+                &e.0
+            } else {
+                if !self.frames.contains_key(&key) {
+                    let Some(tex) = self.build(key, &[]) else { continue };
+                    self.frames.insert(key, tex);
+                }
+                &self.frames[&key]
+            };
+            // Shadow and colour pixels are disjoint, so the two passes equal the original single blit.
+            for t in [&tex.shadow, &tex.color].into_iter().flatten() {
+                canvas.copy(t, Some(tex.src), dst).map_err(|e| anyhow!("{e}"))?;
+                profile::copies(1);
+            }
+            if self.occluded_outlines {
+                if character
+                    && si.enemy
+                    && !scene.is_blipped(idx)
+                    && scene.npc_state(idx) != Some(crate::actions::NpcState::Dead)
+                {
+                    sc.enemies.push((order, p, sc.masks.clone(), si.outline));
+                } else if matches!(si.style, Style::ElementSoft | Style::ElementHard) && !sc.enemies.is_empty() {
+                    sc.scenery.push((order, p));
+                }
+            }
+        }
+        if !sc.enemies.is_empty() {
+            self.draw_occluded_outlines(canvas, cam, &sc.enemies, &sc.scenery)?;
+        }
+        Ok(())
+    }
+
     pub fn draw<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -675,102 +884,19 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 profile::copies(1);
             }
         }
+        self.draws += 1;
         if self.masked.len() > MASKED_CACHE_LIMIT {
-            self.masked.clear();
-        }
-        let tints = occlusion::tint_for_mode(self.mode).is_some();
-        // Open patches whose end frame Game.exe paints into the backdrop (`FUN_0054fc40(1)`, e.g.
-        // a lowered drawbridge) are drawn first, under every sorted sprite.
-        let baked = scene.world.patches.baked_sprites();
-        let bank = self.bank;
-        let visible_sprite = |i| {
-            let s: &crate::scene::Sprite = &scene.sprites[i];
-            if s.hidden {
-                return None;
-            }
-            let p = scene.sprite_placement_at(i, tick)?;
-            let info = bank.frame(p.bank_frame)?;
-            let (fw, fh) = (i32::from(info.width), i32::from(info.height));
-            let dst = cam.rect(p.x as f32, p.y as f32, fw as f32, fh as f32);
-            visible(&dst).then_some((i, p, fw, fh, dst))
-        };
-        let under = baked.iter().copied().filter_map(visible_sprite);
-        // Sort only visible sprites. Keep the original sprite order for equal depths.
-        let mut sorted: Vec<_> = (0..self.info.len().min(scene.sprites.len()))
-            .filter(|i| !baked.contains(i))
-            .filter_map(visible_sprite)
-            .map(|item| (scene.sprites[item.0].sort_y_at(tick), item))
-            .collect();
-        sorted.sort_unstable_by_key(|(depth, item)| (*depth, item.0));
-        // Occluded-enemy outlines [eng]: enemies drawn (with their FACE masks and outline colour)
-        // and the scenery drawn after them, in draw order.
-        let mut enemies: Vec<(usize, Placement, Vec<usize>, u16)> = Vec::new();
-        let mut scenery: Vec<(usize, Placement)> = Vec::new();
-        for (order, (idx, p, fw, fh, dst)) in under.chain(sorted.into_iter().map(|(_, item)| item)).enumerate() {
-            // Sprites added after the renderer was built have no info: skip them.
-            let Some(mut si) = self.info.get(idx).copied() else { continue };
-            let s = &scene.sprites[idx];
-            // Ordered heroes change layer on stairs/doors (workstream M): occlude with the current one.
-            if let Some(m) = s.motion.as_deref() {
-                si.layer = m.layer;
-            }
-            // Blipped NPCs draw as neutral grey `Blip 00` silhouettes; keep their occluded outline
-            // grey too so it does not leak soldier vs. civilian before UnBlip [inf].
-            if scene.is_blipped(idx) {
-                si.outline = OUTLINE_BLIP;
-            }
-            let character = si.style == Style::Character;
-            // Walkers: current feet; others: their placed position.
-            let feet = s.walk_state(tick).map_or(s.pos, |w| w.pos);
-            let feet = (feet.0 as f32, feet.1 as f32);
-            // A key-frame step onto / off a ledge is tested from the hang point (`ClimbState::occlusion_feet`).
-            let feet = s.motion.as_deref().and_then(|m| m.climb.occlusion_feet()).unwrap_or(feet);
-            let masks = if character && self.occlusion {
-                let mut m = occlusion::masks_hiding(&scene.level, si.layer, (p.x, p.y, fw, fh), feet);
-                m.retain(|&i| scene.world.patches.is_mask_enabled(i));
-                m
-            } else {
-                Vec::new()
-            };
-            let tinted = character
-                && tints
-                && self.lighting
-                && !occlusion::in_lit_zone(&scene.level, self.mode, si.layer, feet);
-            let transparent_shadows = self.transparent_shadows && opts.transparent_shadows;
-            let key = FrameKey {
-                frame: p.bank_frame,
-                style: si.style,
-                tinted,
-                transparent_shadows,
-                lighting: self.lighting,
-                masked: (!masks.is_empty()).then_some((p.x, p.y, si.layer, si.outline, self.outlines)),
-            };
-            let cache = if key.masked.is_some() { &self.masked } else { &self.frames };
-            if !cache.contains_key(&key) {
-                let Some(tex) = self.build(key, &masks) else { continue };
-                if key.masked.is_some() { &mut self.masked } else { &mut self.frames }.insert(key, tex);
-            }
-            let tex = if key.masked.is_some() { &self.masked[&key] } else { &self.frames[&key] };
-            // Shadow and colour pixels are disjoint, so the two passes equal the original single blit.
-            for t in [&tex.shadow, &tex.color].into_iter().flatten() {
-                canvas.copy(t, Some(tex.src), dst).map_err(|e| anyhow!("{e}"))?;
-                profile::copies(1);
-            }
-            if self.occluded_outlines {
-                if character
-                    && si.enemy
-                    && !scene.is_blipped(idx)
-                    && scene.npc_state(idx) != Some(crate::actions::NpcState::Dead)
-                {
-                    enemies.push((order, p, masks, si.outline));
-                } else if matches!(si.style, Style::ElementSoft | Style::ElementHard) && !enemies.is_empty() {
-                    scenery.push((order, p));
-                }
+            let keep = self.draws.saturating_sub(MASKED_KEEP_FRAMES);
+            self.masked.retain(|_, (_, used)| *used >= keep);
+            if self.masked.len() > MASKED_CACHE_LIMIT / 2 {
+                self.masked.clear();
             }
         }
-        if !enemies.is_empty() {
-            self.draw_occluded_outlines(canvas, cam, &enemies, &scenery)?;
-        }
+        let mut sc = std::mem::take(&mut self.scratch);
+        let r = self.draw_sprites(canvas, scene, cam, tick, opts, (vw, vh), &mut sc);
+        sc.enemies.clear();
+        self.scratch = sc;
+        r?;
         if opts.overlay {
             draw_overlay_with_alpha(canvas, scene, cam, opts.alpha_fov)?;
         }
