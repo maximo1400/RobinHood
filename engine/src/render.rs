@@ -1230,6 +1230,11 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
     Ok(())
 }
 
+/// Even-odd scanline fill of `outline` minus `holes` at pixel-centre rows, clipped to the view,
+/// appended to `out` as rects. Rows whose spans equal the previous row's extend those rects
+/// downwards instead of adding new ones (same pixels, fewer rects to submit). Edges enter and
+/// leave an active list as the scan passes their ends, so each row only intersects the edges
+/// that cross it.
 fn collect_polygon_spans(
     outline: &[FPoint],
     holes: &[Vec<FPoint>],
@@ -1253,48 +1258,87 @@ fn collect_polygon_spans(
     if max_x <= 0.0 || min_x >= vw as f32 || max_y <= 0.0 || min_y >= vh as f32 {
         return;
     }
-    let mut edges: Vec<(FPoint, FPoint)> = Vec::with_capacity(
-        outline.len() + holes.iter().map(Vec::len).sum::<usize>(),
-    );
-    for ring in std::iter::once(outline).chain(holes.iter().map(Vec::as_slice)) {
-        if ring.len() < 2 {
-            continue;
-        }
-        for i in 0..ring.len() {
-            let a = ring[i];
-            let b = ring[(i + 1) % ring.len()];
-            if (a.y - b.y).abs() > 1e-6 {
-                edges.push((a, b));
+    SPAN_SCRATCH.with_borrow_mut(|sc| {
+        let SpanScratch { edges, active, xs, prev } = sc;
+        edges.clear();
+        for ring in std::iter::once(outline).chain(holes.iter().map(Vec::as_slice)) {
+            if ring.len() < 2 {
+                continue;
+            }
+            for i in 0..ring.len() {
+                let a = ring[i];
+                let b = ring[(i + 1) % ring.len()];
+                if (a.y - b.y).abs() > 1e-6 {
+                    edges.push((a, b));
+                }
             }
         }
-    }
-    if edges.is_empty() {
-        return;
-    }
-    let y0 = (min_y.floor() as i32).max(0);
-    let y1 = (max_y.ceil() as i32).min(vh);
-    let mut xs: Vec<f32> = Vec::with_capacity(16);
-    for iy in y0..y1 {
-        let y = iy as f32 + 0.5;
-        xs.clear();
-        for &(a, b) in &edges {
-            if (a.y <= y && b.y > y) || (b.y <= y && a.y > y) {
-                let x = a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
-                xs.push(x);
+        if edges.is_empty() {
+            return;
+        }
+        // An edge crosses row centre `y` when `min(a.y, b.y) <= y < max(a.y, b.y)`.
+        edges.sort_unstable_by(|e, f| e.0.y.min(e.1.y).total_cmp(&f.0.y.min(f.1.y)));
+        active.clear();
+        prev.clear();
+        let mut next = 0;
+        // First rect of the previous row's spans in `out`, when that row had spans.
+        let mut prev_at: Option<usize> = None;
+        let y0 = (min_y.floor() as i32).max(0);
+        let y1 = (max_y.ceil() as i32).min(vh);
+        for iy in y0..y1 {
+            let y = iy as f32 + 0.5;
+            while next < edges.len() && edges[next].0.y.min(edges[next].1.y) <= y {
+                active.push(next);
+                next += 1;
             }
-        }
-        if xs.len() < 2 {
-            continue;
-        }
-        xs.sort_by(f32::total_cmp);
-        for pair in xs.chunks_exact(2) {
-            let x0 = pair[0].clamp(0.0, vw as f32);
-            let x1 = pair[1].clamp(0.0, vw as f32);
-            if x1 > x0 {
-                out.push(FRect::new(x0, iy as f32, x1 - x0, 1.0));
+            active.retain(|&e| edges[e].0.y.max(edges[e].1.y) > y);
+            xs.clear();
+            for &e in active.iter() {
+                let (a, b) = edges[e];
+                xs.push(a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y));
             }
+            if xs.len() < 2 {
+                prev_at = None;
+                continue;
+            }
+            xs.sort_by(f32::total_cmp);
+            let start = out.len();
+            let mut n = 0;
+            for pair in xs.chunks_exact(2) {
+                let x0 = pair[0].clamp(0.0, vw as f32);
+                let x1 = pair[1].clamp(0.0, vw as f32);
+                if x1 > x0 {
+                    out.push(FRect::new(x0, iy as f32, x1 - x0, 1.0));
+                    n += 1;
+                }
+            }
+            let row = &out[start..];
+            if let Some(p) = prev_at
+                && prev.len() == n
+                && row.iter().zip(prev.iter()).all(|(r, &(x, w))| r.x.to_bits() == x && r.w.to_bits() == w)
+            {
+                out.truncate(start);
+                out[p..p + n].iter_mut().for_each(|r| r.h += 1.0);
+                continue;
+            }
+            prev.clear();
+            prev.extend(out[start..].iter().map(|r| (r.x.to_bits(), r.w.to_bits())));
+            prev_at = (n > 0).then_some(start);
         }
-    }
+    });
+}
+
+#[derive(Default)]
+struct SpanScratch {
+    edges: Vec<(FPoint, FPoint)>,
+    active: Vec<usize>,
+    xs: Vec<f32>,
+    /// Previous row's spans as `(x, w)` bits.
+    prev: Vec<(u32, u32)>,
+}
+
+thread_local! {
+    static SPAN_SCRATCH: std::cell::RefCell<SpanScratch> = std::cell::RefCell::new(SpanScratch::default());
 }
 
 fn draw_screen_ring<T: RenderTarget>(canvas: &mut Canvas<T>, pts: &[FPoint]) -> Result<()> {
@@ -1705,6 +1749,80 @@ mod tests {
 
         renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
         assert!(renderer.cached_frames() > 0);
+    }
+
+    /// The pre-AET scanline fill: every edge tested on every row, one rect per span per row.
+    fn spans_reference(outline: &[FPoint], holes: &[Vec<FPoint>], vw: i32, vh: i32) -> Vec<(i32, u32, u32)> {
+        let mut out = Vec::new();
+        if outline.len() < 3 {
+            return out;
+        }
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        for p in outline {
+            (min_x, max_x, min_y, max_y) = (min_x.min(p.x), max_x.max(p.x), min_y.min(p.y), max_y.max(p.y));
+        }
+        if max_x <= 0.0 || min_x >= vw as f32 || max_y <= 0.0 || min_y >= vh as f32 {
+            return out;
+        }
+        let mut edges = Vec::new();
+        for ring in std::iter::once(outline).chain(holes.iter().map(Vec::as_slice)) {
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                if (a.y - b.y).abs() > 1e-6 {
+                    edges.push((a, b));
+                }
+            }
+        }
+        for iy in (min_y.floor() as i32).max(0)..(max_y.ceil() as i32).min(vh) {
+            let y = iy as f32 + 0.5;
+            let mut xs: Vec<f32> = edges
+                .iter()
+                .filter(|(a, b)| (a.y <= y && b.y > y) || (b.y <= y && a.y > y))
+                .map(|(a, b)| a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y))
+                .collect();
+            if xs.len() < 2 {
+                continue;
+            }
+            xs.sort_by(f32::total_cmp);
+            for pair in xs.chunks_exact(2) {
+                let (x0, x1) = (pair[0].clamp(0.0, vw as f32), pair[1].clamp(0.0, vw as f32));
+                if x1 > x0 {
+                    out.push((iy, x0.to_bits(), (x1 - x0).to_bits()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The active-edge scan with merged rows covers exactly the rows and spans of the reference.
+    #[test]
+    fn polygon_spans_match_reference_scan() {
+        let Some(gd) = test_game_data() else { return };
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let nav = scene.nav.as_ref().unwrap();
+        let (vw, vh) = (900, 700);
+        let mut checked = 0;
+        for (zoom, cx, cy) in [(1.0f32, 1500.0f32, 1100.0f32), (0.37, 1400.0, 1000.0), (1.93, 800.0, 1700.0), (0.61, 2400.0, 600.0)] {
+            let cam = Camera::centered_on((cx, cy), (vw as u32, vh as u32), zoom);
+            for area in &nav.areas {
+                let ring = |poly: &[(f32, f32)]| poly.iter().map(|&(x, y)| cam.to_screen(x, y)).collect::<Vec<_>>();
+                let (outline, holes) = (ring(&area.outline), area.holes.iter().map(|h| ring(h)).collect::<Vec<_>>());
+                let want = spans_reference(&outline, &holes, vw, vh);
+                let mut rects = Vec::new();
+                collect_polygon_spans(&outline, &holes, vw, vh, &mut rects);
+                let mut got: Vec<(i32, u32, u32)> = rects
+                    .iter()
+                    .flat_map(|r| (0..r.h as i32).map(move |k| (r.y as i32 + k, r.x.to_bits(), r.w.to_bits())))
+                    .collect();
+                let mut want_sorted = want.clone();
+                got.sort_unstable();
+                want_sorted.sort_unstable();
+                assert_eq!(got, want_sorted, "zoom {zoom}");
+                assert!(rects.iter().all(|r| r.h.fract() == 0.0 && r.y.fract() == 0.0));
+                checked += want.len();
+            }
+        }
+        assert!(checked > 1000, "{checked} spans");
     }
 
     #[test]
