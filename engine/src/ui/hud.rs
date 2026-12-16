@@ -449,6 +449,7 @@ pub struct Hud {
     pub minimap: Option<Image565>,
     minimap_key: String,
     pub heroes: Vec<HudHero>,
+    previous_heroes: Vec<HudHero>,
     /// Slots of every hero, those of the lead hero (the one G/H/J arm first) in front.
     pub action_slots: Vec<HudActionSlot>,
     action_owner: Option<usize>,
@@ -565,7 +566,9 @@ impl Hud {
             let pos = s.walk_state(tick).map_or(s.pos, |w| w.pos);
             (pos.0 as f32, pos.1 as f32)
         };
-        let before = std::mem::take(&mut self.heroes);
+        std::mem::swap(&mut self.previous_heroes, &mut self.heroes);
+        self.heroes.clear();
+        let before = &self.previous_heroes;
         for i in scene.heroes().into_iter().filter(|&i| scene.sprites[i].kind == SpriteKind::Hero) {
             let (hp, max_hp) = before.iter().find(|h| h.sprite_idx == i).map_or((100.0, 100.0), |h| (h.hp, h.max_hp));
             let stats = scene.actions.heroes.get(&i).and_then(|h| h.stats.as_ref());
@@ -592,6 +595,9 @@ impl Hud {
         }
 
         self.actor_dots.clear();
+        if !self.show_minimap || self.minimap.is_none() {
+            return;
+        }
         for (i, s) in scene.sprites.iter().enumerate().filter(|(_, s)| s.kind == SpriteKind::Actor && !s.hidden) {
             let kind = match scene.actor_of_sprite(i) {
                 _ if scene.is_blipped(i) => MinimapDotKind::Blipped,
@@ -667,11 +673,17 @@ impl Hud {
         }
         let red = mission_to_red_code(&self.mission_name).and_then(|c| sys.briefing(c));
         let text = |o: &Objective| red.and_then(|b| sys.text(b.objectives.text_id, o.text as usize));
-        let objectives = objectives.iter().map(|o| HudObjective {
-            text: text(o).map_or_else(|| format!("Objective #{}", o.text), str::to_string),
-            done: o.done,
-        });
-        self.objectives = objectives.collect();
+        self.objectives.resize_with(objectives.len(), || HudObjective { text: String::new(), done: false });
+        for (dst, o) in self.objectives.iter_mut().zip(objectives) {
+            dst.done = o.done;
+            if let Some(label) = text(o) {
+                if label != dst.text {
+                    label.clone_into(&mut dst.text);
+                }
+            } else {
+                dst.text = format!("Objective #{}", o.text);
+            }
+        }
     }
 
     pub fn update_cursor_for_scene(
@@ -937,7 +949,8 @@ impl Hud {
     /// Turn the carousel by the fewest columns that show a newly selected hero **[eng]**.
     pub fn follow_selection(&mut self, selected: &[usize]) {
         let fresh = selected.iter().copied().find(|h| !self.portrait_sel_seen.contains(h));
-        self.portrait_sel_seen = selected.to_vec();
+        self.portrait_sel_seen.clear();
+        self.portrait_sel_seen.extend_from_slice(selected);
         let Some(i) = fresh.and_then(|h| self.heroes.iter().position(|x| x.sprite_idx == h)) else { return };
         let layout = self.portrait_layout();
         if layout.arrows.is_none() || layout.cards.iter().any(|c| c.0 == i) {
@@ -1281,9 +1294,18 @@ impl Hud {
         let place = |(x, y): (f32, f32), from: f32, to: i32| {
             (x0 + (x * sx).clamp(from, (inner.w - to) as f32), y0 + (y * sy).clamp(from, (inner.h - to) as f32))
         };
-        for &(pos, kind) in &self.actor_dots {
-            let (x, y) = place(pos, 1.0, 3);
-            ui.fill(FRect::new(x - 1.0, y - 1.0, 3.0, 3.0), kind.color())?;
+        // Only combine adjacent colours: translucent dots can overlap.
+        let mut dots = [FRect::new(0.0, 0.0, 3.0, 3.0); 64];
+        ui.canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
+        for run in self.actor_dots.chunk_by(|a, b| a.1 == b.1) {
+            ui.canvas.set_draw_color(run[0].1.color());
+            for chunk in run.chunks(dots.len()) {
+                for (dst, &(pos, _)) in dots.iter_mut().zip(chunk) {
+                    let (x, y) = place(pos, 1.0, 3);
+                    *dst = FRect::new(x - 1.0, y - 1.0, 3.0, 3.0);
+                }
+                ui.canvas.fill_rects(&dots[..chunk.len()])?;
+            }
         }
         for hero in &self.heroes {
             let (x, y) = place(hero.world_pos, 2.0, 4);
