@@ -5,6 +5,7 @@ pub mod dagger;
 pub mod campaign_map;
 pub mod console;
 pub mod dialogue;
+mod glyphs;
 pub mod hud;
 pub mod leave_prompt;
 pub mod loading;

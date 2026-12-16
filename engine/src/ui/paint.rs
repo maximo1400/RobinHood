@@ -61,6 +61,7 @@ struct Tex<'tc> {
     w: i32,
     h: i32,
     tex: Texture<'tc>,
+    runs: Option<Box<super::glyphs::Runs>>,
 }
 
 pub struct UiTextures<'tc, C> {
@@ -107,7 +108,7 @@ impl<'tc, C> UiTextures<'tc, C> {
                     let px = make()?;
                     tex.update(None, &px, px.len() / h as usize)?;
                 }
-                e.insert(Tex { w: w as i32, h: h as i32, tex })
+                e.insert(Tex { w: w as i32, h: h as i32, tex, runs: None })
             }
         })
     }
@@ -123,7 +124,7 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok(tex)
     }
 
-    fn font(&mut self, font: &BitmapFont, shadow: bool) -> Result<&Tex<'tc>> {
+    fn font(&mut self, font: &BitmapFont, shadow: bool) -> Result<&mut Tex<'tc>> {
         let key = Key::Font(font.name.clone(), font.strip_width, font.height, shadow);
         let tex = self.get(key, PixelFormat::RGBA32, font.strip_width, font.height, || {
             let px = &font.strip_rgba;
@@ -185,17 +186,29 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     }
 
     fn glyphs(&mut self, font: &BitmapFont, text: &str, x: i32, y: i32, shadow: bool) -> Result<i32> {
-        if self.tex.profile.is_some() { self.tex.count_draws(text.chars().filter(|&c| c != ' ' && font.glyph(c).is_some_and(|g| g.width > 0)).count()); }
+        // SDL software geometry rasterizes triangles differently. Retain its exact blits.
+        if self.canvas.renderer_name != "software" && text.len() >= 3 {
+            self.tex.count_draws(1);
+            let atlas = self.tex.font(font, shadow)?;
+            let run = atlas.runs.get_or_insert_with(Default::default).line(font, text, x, y);
+            if !run.vertices.is_empty() {
+                self.canvas.render_geometry(&run.vertices, Some(&atlas.tex), sdl3::render::VertexIndices::Sequential)?;
+            }
+            return Ok(x + run.advance);
+        }
         let tex = &self.tex.font(font, shadow)?.tex;
+        let mut copies = 0;
         let mut pen = x;
         for ch in text.chars() {
             let Some(g) = font.glyph(ch) else { continue };
             if ch != ' ' && g.width > 0 {
                 let dst = RectI::new(pen + g.pre, y, g.width as i32, font.height as i32);
+                copies += 1;
                 self.canvas.copy(tex, Rect::new(g.x as i32, 0, g.width, font.height), FRect::from(dst))?;
             }
             pen += font.advance_of(g);
         }
+        self.tex.count_draws(copies);
         Ok(pen)
     }
 
