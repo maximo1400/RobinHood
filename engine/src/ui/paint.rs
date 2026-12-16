@@ -13,6 +13,32 @@ use sdl3::rect::Rect;
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureAccess, TextureCreator};
 use sdl3::sys::{blendmode::SDL_BLENDMODE_BLEND_PREMULTIPLIED, render::SDL_SetTextureBlendMode};
 use std::collections::HashMap;
+use std::time::Instant;
+
+/// CPU submission time per scaled pass, including target switches but excluding presentation.
+struct Profile {
+    since: Instant,
+    samples: Vec<u64>,
+    copies: usize,
+    created: usize,
+}
+
+impl Profile {
+    fn record(&mut self, start: Instant) {
+        self.samples.push(start.elapsed().as_nanos() as u64);
+        if self.since.elapsed().as_secs() > 0 {
+            self.samples.sort_unstable();
+            let n = self.samples.len();
+            let us = |pct: usize| self.samples[(n - 1) * pct / 100] as f64 / 1000.0;
+            eprintln!("UI {n} passes p50={:.1}us p95={:.1}us textured draws={} textures created={}", us(50), us(95), self.copies, self.created);
+            self.samples.clear();
+            self.copies = 0;
+            self.created = 0;
+            self.since = Instant::now();
+        }
+    }
+}
+
 
 /// Red, green, blue, alpha.
 pub type Rgba = (u8, u8, u8, u8);
@@ -39,6 +65,7 @@ struct Tex<'tc> {
 
 pub struct UiTextures<'tc, C> {
     creator: &'tc TextureCreator<C>,
+    profile: Option<Profile>,
     cache: HashMap<Key, Tex<'tc>>,
     /// Off-screen layer of the scaled UI ([`Ui::scaled`]).
     layer: Option<((u32, u32), Texture<'tc>)>,
@@ -46,7 +73,16 @@ pub struct UiTextures<'tc, C> {
 
 impl<'tc, C> UiTextures<'tc, C> {
     pub fn new(creator: &'tc TextureCreator<C>) -> Self {
-        Self { creator, cache: HashMap::new(), layer: None }
+        let profile = (std::env::var("RH_UI_PROFILE").as_deref() == Ok("1")).then(|| Profile {
+            since: Instant::now(), samples: Vec::new(), copies: 0, created: 0,
+        });
+        Self { creator, profile, cache: HashMap::new(), layer: None }
+    }
+
+    fn count_draws(&mut self, n: usize) {
+        if let Some(p) = &mut self.profile {
+            p.copies += n;
+        }
     }
 
     /// Texture `key`, made from the pixels `make` returns when it is new.
@@ -61,6 +97,7 @@ impl<'tc, C> UiTextures<'tc, C> {
                     Key::Image(_) => TextureAccess::Streaming,
                     _ => TextureAccess::Static,
                 };
+                if let Some(p) = &mut self.profile { p.created += 1; }
                 let mut tex = self.creator.create_texture(format, access, w.max(1), h.max(1))?;
                 if format != PixelFormat::RGB565 {
                     tex.set_blend_mode(BlendMode::Blend);
@@ -148,6 +185,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     }
 
     fn glyphs(&mut self, font: &BitmapFont, text: &str, x: i32, y: i32, shadow: bool) -> Result<i32> {
+        if self.tex.profile.is_some() { self.tex.count_draws(text.chars().filter(|&c| c != ' ' && font.glyph(c).is_some_and(|g| g.width > 0)).count()); }
         let tex = &self.tex.font(font, shadow)?.tex;
         let mut pen = x;
         for ch in text.chars() {
@@ -204,6 +242,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
 
     /// Image `slot` of resource `id` over `dst`.
     pub fn image(&mut self, id: u32, slot: u8, img: &ResImage, dst: impl Into<FRect>) -> Result<()> {
+        self.tex.count_draws(1);
         Ok(self.canvas.copy(&self.tex.res(id, slot, img)?.tex, None, dst.into())?)
     }
 
@@ -214,6 +253,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
 
     /// The part `src` of an image.
     pub fn image_part(&mut self, id: u32, slot: u8, img: &ResImage, src: FRect, dst: FRect) -> Result<()> {
+        self.tex.count_draws(1);
         Ok(self.canvas.copy(&self.tex.res(id, slot, img)?.tex, src, dst)?)
     }
 
@@ -258,6 +298,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
 
     /// An image whose ends of `cap` pixels keep their size while the middle is stretched.
     fn three_slices(&mut self, id: u32, slot: u8, img: &ResImage, r: RectI, cap: i32, down: bool) -> Result<()> {
+        self.tex.count_draws(3);
         let t = self.tex.res(id, slot, img)?;
         let (len, out) = if down { (t.h, r.h) } else { (t.w, r.w) };
         for (from, from_len, to, to_len) in [(0, cap, 0, cap), (cap, len - 2 * cap, cap, out - 2 * cap), (len - cap, cap, out - cap, cap)] {
@@ -278,6 +319,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         let mut rgba = None;
         for (i, y0) in (0..h).step_by(STRIP_H).enumerate() {
             let sh = STRIP_H.min(h - y0);
+            self.tex.count_draws(1);
             let t = self.tex.get(Key::Res(id, i as u8), PixelFormat::RGBA32, w as u32, sh as u32, || {
                 if rgba.is_none() {
                     rgba = Some(img.decode_rgba()?);
@@ -294,6 +336,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
 
     /// A 16-bit picture cached under `key`.
     pub fn image565(&mut self, key: &str, img: &Image565, dst: impl Into<FRect>) -> Result<()> {
+        self.tex.count_draws(1);
         let t = self.tex.get(Key::Image(key.into()), PixelFormat::RGB565, img.width, img.height, || Ok(img.as_le_bytes()))?;
         Ok(self.canvas.copy(&t.tex, None, dst.into())?)
     }
@@ -302,6 +345,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     pub fn fit565(&mut self, key: &str, img: &Image565) -> Result<FRect> {
         let (w, h) = self.canvas.output_size()?;
         let bytes = img.as_le_bytes();
+        self.tex.count_draws(1);
         let t = self.tex.get(Key::Image(key.into()), PixelFormat::RGB565, img.width, img.height, || Ok(bytes.clone()))?;
         t.tex.set_scale_mode(ScaleMode::Linear);
         t.tex.update(None, &bytes, img.width as usize * 2)?;
@@ -314,6 +358,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
 
     /// [`Self::image565`] with its green key colour see-through.
     pub fn image565_keyed(&mut self, key: &str, img: &Image565, dst: impl Into<FRect>) -> Result<()> {
+        self.tex.count_draws(1);
         let t = self.tex.get(Key::Image(key.into()), PixelFormat::RGBA32, img.width, img.height, || {
             let rgba = img.pixels.iter().flat_map(|&p| {
                 let [r, g, b] = [(p >> 11) as u32 * 255 / 31, (p as u32 >> 5 & 0x3f) * 255 / 63, (p as u32 & 0x1f) * 255 / 31].map(|v| v as u8);
@@ -347,6 +392,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     pub fn cursor(&mut self, id: u32, mx: i32, my: i32, tick: u64) -> Result<()> {
         if matches!(id, dagger::CUR_FINISH | dagger::CUR_FINISH_NO_KEY) {
             let (w, h) = (dagger::WIDTH, dagger::HEIGHT);
+            self.tex.count_draws(1);
             let t = self.tex.get(Key::Res(id, 0), PixelFormat::RGBA32, w, h, || Ok(dagger::pixels(id == dagger::CUR_FINISH)))?;
             let dst = RectI::new(mx - dagger::HOT.0, my - dagger::HOT.1, w as i32, h as i32);
             return Ok(self.canvas.copy(&t.tex, None, FRect::from(dst))?);
@@ -418,6 +464,15 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     /// ([`super::assets::ui_point`]). The layer is composited with premultiplied alpha (what drawing
     /// onto transparent black leaves), so translucent UI keeps its look; whole scales stay crisp.
     pub fn scaled<R>(&mut self, scale: f32, draw: impl FnOnce(&mut Ui<'_, 'tc, T>) -> Result<R>) -> Result<R> {
+        let start = self.tex.profile.as_ref().map(|_| Instant::now());
+        let result = self.draw_scaled(scale, draw);
+        if let (Some(start), Some(profile)) = (start, &mut self.tex.profile) {
+            profile.record(start);
+        }
+        result
+    }
+
+    fn draw_scaled<R>(&mut self, scale: f32, draw: impl FnOnce(&mut Ui<'_, 'tc, T>) -> Result<R>) -> Result<R> {
         if (scale - 1.0).abs() < 0.01 {
             return draw(&mut Ui { canvas: self.canvas, tex: self.tex, sys: self.sys });
         }
@@ -426,6 +481,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         let mut layer = match self.tex.layer.take() {
             Some((s, t)) if s == size => t,
             _ => {
+                if let Some(p) = &mut self.tex.profile { p.created += 1; }
                 let t = self.tex.creator.create_texture_target(PixelFormat::RGBA32, size.0, size.1)?;
                 // SAFETY: plain FFI call on a live texture.
                 unsafe { SDL_SetTextureBlendMode(t.raw(), SDL_BLENDMODE_BLEND_PREMULTIPLIED) };
@@ -439,6 +495,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
             canvas.clear();
             out = draw(&mut Ui { canvas, tex: self.tex, sys: self.sys });
         })?;
+        self.tex.count_draws(1);
         let copied = self.canvas.copy(&layer, None, None);
         self.tex.layer = Some((size, layer));
         copied?;
