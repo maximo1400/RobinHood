@@ -13,6 +13,7 @@ use crate::ui::Ui;
 use anyhow::{Result, anyhow};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureCreator};
+use sdl3::surface::Surface;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
@@ -257,6 +258,25 @@ fn sample_backdrop(img: &Image565, x: i32, y: i32) -> u16 {
     img.pixels[(cy * img.width + cx) as usize]
 }
 
+/// The renderer's own texture format: the first it lists (the software renderer lists its target
+/// surface's format first). The creator's default format when SDL gives none.
+fn preferred_format<C>(creator: &TextureCreator<C>) -> PixelFormat {
+    use sdl3::sys::properties::SDL_GetPointerProperty;
+    use sdl3::sys::render::{SDL_GetRendererProperties, SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER};
+    // SAFETY: plain FFI queries on a live renderer; SDL documents the property as a
+    // `SDL_PIXELFORMAT_UNKNOWN`-terminated array owned by the renderer.
+    let first = unsafe {
+        let p = SDL_GetPointerProperty(SDL_GetRendererProperties(creator.raw()), SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER, std::ptr::null_mut())
+            as *const sdl3::sys::pixels::SDL_PixelFormat;
+        if p.is_null() { None } else { Some(*p) }
+    };
+    first
+        .filter(|f| *f != sdl3::sys::pixels::SDL_PIXELFORMAT_UNKNOWN)
+        // SAFETY: a format value SDL itself listed.
+        .map(|f| unsafe { PixelFormat::from_ll(f) })
+        .unwrap_or_else(|| creator.default_pixel_format())
+}
+
 fn build_backdrop_tiles<'tc, C>(
     creator: &'tc TextureCreator<C>,
     img: &Image565,
@@ -281,9 +301,25 @@ fn build_backdrop_tiles<'tc, C>(
                 }
             }
             let src = FRect::new(1.0, 1.0, w as f32, h as f32);
-            let mut tex = creator.create_texture_static(PixelFormat::RGB565, bw, bh)?;
-            tex.update(None, &bytes, (bw * 2) as usize)?;
-            profile::texture(bytes.len());
+            let fmt = preferred_format(creator);
+            let mut tex = if fmt.bytes_per_pixel() == 4 && !fmt.is_10bit() && !fmt.is_fourcc() && !fmt.is_indexed() {
+                // Stored in the target's own 32-bit format, converted by SDL exactly as it would
+                // convert RGB565 itself: a GPU renderer has no 565 textures and expands on upload
+                // anyway, and the software renderer then scales straight into its surface instead
+                // of converting the visible part of every tile to an intermediate every frame.
+                let surf = Surface::from_data(&mut bytes, bw, bh, bw * 2, PixelFormat::RGB565)?.convert_format(fmt)?;
+                let mut tex = creator.create_texture_static(fmt, bw, bh)?;
+                let pitch = surf.pitch() as usize;
+                surf.with_lock(|px| tex.update(None, px, pitch))?;
+                profile::texture((bw * bh * 4) as usize);
+                tex.set_blend_mode(BlendMode::None);
+                tex
+            } else {
+                let mut tex = creator.create_texture_static(PixelFormat::RGB565, bw, bh)?;
+                tex.update(None, &bytes, (bw * 2) as usize)?;
+                profile::texture(bytes.len());
+                tex
+            };
             tex.set_scale_mode(filter);
             tiles.push(BackdropTile { world, src, tex });
         }
@@ -381,6 +417,9 @@ pub struct SceneRenderer<'tc, C> {
     bodies: HashMap<u32, Rc<Body>>,
     /// Occluded-enemy outline textures by (frame, ring width, colour).
     rings: HashMap<(u32, u8, u16), Option<RingTex<'tc>>>,
+    /// Occluded-enemy test results by the enemy's (frame, x, y), with the FACE masks and the
+    /// scenery over him (frame, x, y) they were computed for.
+    hidden: FastMap<(u32, i32, i32), HiddenEntry>,
 }
 
 /// Opaque pixels (neither transparent key nor shadow) of a bank frame.
@@ -412,6 +451,9 @@ struct RingTex<'tc> {
     h: u32,
     tex: Texture<'tc>,
 }
+
+type HiddenEntry = (Vec<usize>, Vec<(u32, i32, i32)>, bool);
+const HIDDEN_CACHE_LIMIT: usize = 1024;
 
 /// Share of an enemy's body that must be hidden before the occluded-enemy outline shows **[eng]**.
 const OCCLUDED_SHARE: f32 = 0.4;
@@ -541,6 +583,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             occluded_outlines: false,
             bodies: HashMap::new(),
             rings: HashMap::new(),
+            hidden: FastMap::default(),
         })
     }
 
@@ -623,22 +666,36 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if self.rings.len() > RING_CACHE_LIMIT {
             self.rings.clear();
         }
+        if self.hidden.len() > HIDDEN_CACHE_LIMIT {
+            self.hidden.clear();
+        }
         for (order, p, masks, colour) in enemies {
             let Some(body) = self.body(p.bank_frame) else { continue };
             let (x0, y0, x1, y1) = (p.x, p.y, p.x + body.w, p.y + body.h);
-            let mut over = Vec::new();
+            // The scenery drawn over him, as (frame, x, y): with his frame, place and masks it
+            // decides the hidden share, which is only worked out again when one of them changes.
+            let mut over_key = Vec::new();
             for (_, q) in scenery.iter().filter(|(o, _)| o > order) {
                 let Some(info) = self.bank.frame(q.bank_frame) else { continue };
                 let (qx1, qy1) = (q.x + info.width as i32, q.y + info.height as i32);
                 if q.x < x1 && qx1 > x0 && q.y < y1 && qy1 > y0 {
-                    if let Some(b) = self.body(q.bank_frame) {
-                        over.push((b, (q.x, q.y)));
-                    }
+                    over_key.push((q.bank_frame, q.x, q.y));
                 }
             }
-            let face: Vec<&DecodedMask> = masks.iter().filter_map(|&i| self.masks.get(i)?.as_ref()).collect();
-            let over_refs: Vec<(&Body, (i32, i32))> = over.iter().map(|(b, at)| (b.as_ref(), *at)).collect();
-            if hidden_share(&body, (p.x, p.y), &face, &over_refs) < OCCLUDED_SHARE {
+            let hkey = (p.bank_frame, p.x, p.y);
+            let hidden = match self.hidden.get(&hkey) {
+                Some((m, o, h)) if m == masks && *o == over_key => *h,
+                _ => {
+                    let over: Vec<(Rc<Body>, (i32, i32))> =
+                        over_key.iter().filter_map(|&(f, x, y)| Some((self.body(f)?, (x, y)))).collect();
+                    let face: Vec<&DecodedMask> = masks.iter().filter_map(|&i| self.masks.get(i)?.as_ref()).collect();
+                    let over_refs: Vec<(&Body, (i32, i32))> = over.iter().map(|(b, at)| (b.as_ref(), *at)).collect();
+                    let h = hidden_share(&body, (p.x, p.y), &face, &over_refs) >= OCCLUDED_SHARE;
+                    self.hidden.insert(hkey, (masks.clone(), over_key, h));
+                    h
+                }
+            };
+            if !hidden {
                 continue;
             }
             let key = (p.bank_frame, r, *colour);
@@ -1539,7 +1596,6 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
-    use sdl3::surface::Surface;
 
     #[test]
     fn draw_options_defaults_enable_transparent_shadows_and_alpha_fov() {
