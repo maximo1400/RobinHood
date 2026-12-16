@@ -7,7 +7,7 @@ use crate::formats::backdrop::Image565;
 use crate::formats::bfn::BitmapFont;
 use crate::formats::sres::{ResBody, ResImage};
 use crate::text::{Popup, TextSystem, block_height, wrap_text, write_rgba_png};
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::rect::Rect;
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureAccess, TextureCreator};
@@ -39,7 +39,6 @@ impl Profile {
         }
     }
 }
-
 
 /// Red, green, blue, alpha.
 pub type Rgba = (u8, u8, u8, u8);
@@ -81,7 +80,7 @@ pub struct UiTextures<'tc, C> {
     wrapped: std::collections::VecDeque<Wrapped>,
     cache: HashMap<Key, Tex<'tc>>,
     /// Off-screen layer of the scaled UI ([`Ui::scaled`]).
-    layer: Option<((u32, u32), Texture<'tc>)>,
+    layer: Option<((u32, u32), bool, Texture<'tc>)>,
 }
 
 impl<'tc, C> UiTextures<'tc, C> {
@@ -200,13 +199,14 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     fn glyphs(&mut self, font: &BitmapFont, text: &str, x: i32, y: i32, shadow: bool) -> Result<i32> {
         // SDL software geometry rasterizes triangles differently. Retain its exact blits.
         if self.canvas.renderer_name != "software" && text.len() >= 3 {
-            self.tex.count_draws(1);
             let atlas = self.tex.font(font, shadow)?;
             let run = atlas.runs.get_or_insert_with(Default::default).line(font, text, x, y);
+            let end = x + run.advance;
             if !run.vertices.is_empty() {
                 self.canvas.render_geometry(&run.vertices, Some(&atlas.tex), sdl3::render::VertexIndices::Sequential)?;
+                self.tex.count_draws(1);
             }
-            return Ok(x + run.advance);
+            return Ok(end);
         }
         let tex = &self.tex.font(font, shadow)?.tex;
         let mut copies = 0;
@@ -362,19 +362,30 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     pub fn tall_pic(&mut self, id: u32, x: i32, top: i32) -> Result<()> {
         let Some(img) = self.sys.pic(id) else { return Ok(()) };
         let (w, h) = (img.width as usize, img.height as usize);
+        let view_h = self.canvas.output_size()?.1 as i32;
+        if top >= view_h || top + h as i32 <= 0 {
+            return Ok(());
+        }
+        // The entire image is one compressed stream. Populate all strips on first
+        // use to avoid decompressing the credits again whenever a strip enters view.
+        let warm = self.tex.cache.contains_key(&Key::Res(id, 0));
         let mut rgba = None;
         for (i, y0) in (0..h).step_by(STRIP_H).enumerate() {
             let sh = STRIP_H.min(h - y0);
-            self.tex.count_draws(1);
+            let dst = RectI::new(x, top + y0 as i32, w as i32, sh as i32);
+            let visible = dst.y + dst.h > 0 && dst.y < view_h;
+            if warm && !visible {
+                continue;
+            }
             let t = self.tex.get(Key::Res(id, i as u8), PixelFormat::RGBA32, w as u32, sh as u32, || {
                 if rgba.is_none() {
                     rgba = Some(img.decode_rgba()?);
                 }
                 Ok(rgba.as_ref().map_or(Vec::new(), |px| px[y0 * w * 4..(y0 + sh) * w * 4].to_vec()))
             })?;
-            let dst = RectI::new(x, top + y0 as i32, w as i32, sh as i32);
-            if dst.y + dst.h > 0 && dst.y < self.canvas.output_size()?.1 as i32 {
+            if visible {
                 self.canvas.copy(&t.tex, None, FRect::from(dst))?;
+                self.tex.count_draws(1);
             }
         }
         Ok(())
@@ -390,11 +401,13 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     /// Show a 16-bit picture that changes, as large as fits on a black view; returns where.
     pub fn fit565(&mut self, key: &str, img: &Image565) -> Result<FRect> {
         let (w, h) = self.canvas.output_size()?;
-        let bytes = img.as_le_bytes();
         self.tex.count_draws(1);
-        let t = self.tex.get(Key::Image(key.into()), PixelFormat::RGB565, img.width, img.height, || Ok(bytes.clone()))?;
+        let key = Key::Image(key.into());
+        if let Some(t) = self.tex.cache.get_mut(&key) {
+            t.tex.update(None, &img.as_le_bytes(), img.width as usize * 2)?;
+        }
+        let t = self.tex.get(key, PixelFormat::RGB565, img.width, img.height, || Ok(img.as_le_bytes()))?;
         t.tex.set_scale_mode(ScaleMode::Linear);
-        t.tex.update(None, &bytes, img.width as usize * 2)?;
         self.canvas.set_draw_color(Color::BLACK);
         self.canvas.clear();
         let dst = fit_rect(img.width, img.height, w, h);
@@ -525,28 +538,34 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         }
         let (w, h) = self.canvas.output_size()?;
         let size = [w, h].map(|v| ((v as f32 / scale).round() as u32).max(1)).into();
+        let nearest = scale.fract() == 0.0;
         let mut layer = match self.tex.layer.take() {
-            Some((s, t)) if s == size => t,
+            Some((s, old_nearest, mut t)) if s == size => {
+                if nearest != old_nearest {
+                    t.set_scale_mode(if nearest { ScaleMode::Nearest } else { ScaleMode::Linear });
+                }
+                t
+            }
             _ => {
                 if let Some(p) = &mut self.tex.profile { p.created += 1; }
-                let t = self.tex.creator.create_texture_target(PixelFormat::RGBA32, size.0, size.1)?;
+                let mut t = self.tex.creator.create_texture_target(PixelFormat::RGBA32, size.0, size.1)?;
+                t.set_scale_mode(if nearest { ScaleMode::Nearest } else { ScaleMode::Linear });
                 // SAFETY: plain FFI call on a live texture.
                 unsafe { SDL_SetTextureBlendMode(t.raw(), SDL_BLENDMODE_BLEND_PREMULTIPLIED) };
                 t
             }
         };
-        layer.set_scale_mode(if scale.fract() == 0.0 { ScaleMode::Nearest } else { ScaleMode::Linear });
-        let mut out = Err(anyhow!("UI layer not drawn"));
+        let mut out = None;
         self.canvas.with_texture_canvas(&mut layer, |canvas| {
             canvas.set_draw_color(Color::RGBA(0, 0, 0, 0));
             canvas.clear();
-            out = draw(&mut Ui { canvas, tex: self.tex, sys: self.sys });
+            out = Some(draw(&mut Ui { canvas, tex: self.tex, sys: self.sys }));
         })?;
         self.tex.count_draws(1);
         let copied = self.canvas.copy(&layer, None, None);
-        self.tex.layer = Some((size, layer));
+        self.tex.layer = Some((size, nearest, layer));
         copied?;
-        out
+        out.expect("SDL invokes the draw closure on success")
     }
 }
 
