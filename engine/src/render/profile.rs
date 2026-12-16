@@ -333,6 +333,15 @@ pub fn bench_camera(t: f32, map: (u32, u32), view: (u32, u32), zoom: (f32, f32))
     super::Camera::centered_on(centre, view, z)
 }
 
+/// Benchmark screenshots: frame `k` of `frames` is saved when it ends one eighth of the sweep,
+/// as `out` with `-1` .. `-8` before the extension.
+pub fn bench_shot_path(out: &std::path::Path, k: u32, frames: u32) -> Option<std::path::PathBuf> {
+    let n = (1..=8u32).find(|&i| (u64::from(frames) * u64::from(i)).div_ceil(8) == u64::from(k) + 1)?;
+    let stem = out.file_stem()?.to_string_lossy();
+    let ext = out.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    Some(out.with_file_name(format!("{stem}-{n}{ext}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,6 +360,10 @@ mod tests {
         let c0 = bench_camera(0.0, (4000, 3000), (1000, 800), (0.3, 2.0));
         assert!((c0.zoom - 2.0).abs() < 1e-4);
         assert!((c0.center((1000, 800)).0 - 2000.0).abs() < 1e-2);
+        let shots: Vec<_> = (0..600).filter_map(|k| bench_shot_path(std::path::Path::new("a/b.png"), k, 600)).collect();
+        assert_eq!(shots.len(), 8);
+        assert_eq!(shots[7], std::path::Path::new("a/b-8.png"));
+        assert_eq!(bench_shot_path(std::path::Path::new("b.png"), 599, 600).unwrap(), std::path::Path::new("b-8.png"));
         let c1 = bench_camera(1.0 / 6.0, (4000, 3000), (1000, 800), (0.3, 2.0));
         assert!((c1.zoom - 0.3).abs() < 1e-4);
     }

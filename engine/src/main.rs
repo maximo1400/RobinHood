@@ -81,7 +81,8 @@ usage: rhviewer [MISSION] [options]
   --bench MISSION         benchmark: play MISSION with vsync off and a fixed 60 Hz step while the
                           camera sweeps the map (pan + zoom), then print the profile and exit
   --bench-seconds N       length of the --bench sweep in simulated seconds (default 20)
-  --bench-shot OUT.png    with --bench: save the last benchmark frame (GPU read-back) to OUT.png
+  --bench-shot OUT.png    with --bench: save 8 frames spread over the sweep (GPU read-back) as
+                          OUT-1.png .. OUT-8.png (the last is the final frame)
   --bench-overlays        with --bench: all heroes selected, enemy view cones and the accessible-areas
                           overlay on
   --render-driver NAME    SDL render driver (vulkan, opengl, opengles2, gpu, software; also
@@ -3222,9 +3223,12 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             }
         }
         profile::end(Stage::Draw, t_draw);
-        let bench_done = bench_frame.is_some_and(|k| f64::from(k + 1) >= (args.bench_seconds * 60.0).round().max(1.0));
-        if bench_done && let Some(out) = args.bench_shot.as_deref() {
-            warn("bench shot", save_canvas_png(&canvas, out));
+        let bench_frames = (args.bench_seconds * 60.0).round().max(1.0) as u32;
+        let bench_done = bench_frame.is_some_and(|k| k + 1 >= bench_frames);
+        if let (Some(k), Some(out)) = (bench_frame, args.bench_shot.as_deref())
+            && let Some(path) = profile::bench_shot_path(out, k, bench_frames)
+        {
+            warn("bench shot", save_canvas_png(&canvas, &path));
         }
         if profile::enabled() {
             // SAFETY: plain FFI call on a live renderer.
