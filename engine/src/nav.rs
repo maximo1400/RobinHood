@@ -1187,6 +1187,23 @@ mod tests {
     use crate::gamedata::test_game_data;
 
     #[test]
+    fn blocked_start_edges_keep_equal_cost_detours_in_waypoint_order() {
+        // Each far corner is reachable only through its near corner. The direct
+        // candidates to the far corners are shorter, but cross the wall.
+        let edges = vec![((50.0, 30.0), (50.0, 70.0))];
+        let bbox = (0.0, 0.0, 100.0, 100.0);
+        let area = NavArea {
+            layer: 0, index: 0, flat: 0, outline: vec![], holes: vec![], switch_holes: vec![],
+            bbox, grid: EdgeGrid::new(&edges, bbox), edges,
+            waypoints: vec![(40.0, 28.0), (60.0, 28.0), (40.0, 72.0), (60.0, 72.0)],
+            adj: vec![vec![(1, 20.0)], vec![], vec![(3, 20.0)], vec![]],
+            links: vec![], lift: 0, interior: false, building: None,
+        };
+        let (a, b) = ((10.0, 50.0), (90.0, 50.0));
+        assert_eq!(area.find_path(a, b, (1.0, 1.0)), Some(vec![a, (40.0, 28.0), (60.0, 28.0), b]));
+    }
+
+    #[test]
     fn jump_oneway_either_end() {
         assert!(jump_oneway([true, false]));
         assert!(jump_oneway([false, true]));
