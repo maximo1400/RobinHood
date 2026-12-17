@@ -21,6 +21,8 @@ Confidence tags: **[obs]** observed in `Game.exe` disassembly / strings, **[data
   2. Otherwise A* over the precomputed corner-waypoint graph, connecting `from` and `to` to all waypoints visible via `segment_free`.
   3. **String pulling**: intermediate path points whose predecessor and successor have mutual line-of-sight (`segment_free`) are pruned, followed by endpoint snapping (`nearest_free` radii `16` for start, `24` for goal in `NavMesh::find_path`).
 
+- **Area route costs [eng]**: the route over links prices a walk inside an area at its straight length. For heroes who can jump, a blocked walk is priced along the area's corner graph instead (lazily, A* toward the goal; link-end tables cached in `NavMesh::walks`), and a same-area move whose straight line is blocked may still use links. Without this a hero on Nottingham's riverbank walked round by the bridge instead of over the two stepping stones (both banks are area 3; playtest 2026-12-17, `nav::tests::stepping_stones_beat_the_bridge`). Non-jumpers (all NPCs) keep the straight-line Dijkstra.
+
 ### Inter-Area Links **[obs] / [inf]**
 `STAT` contains **no edges between distinct walk areas** **[obs]**. In `Game.exe`, doors and lifts are traversed via chained actor orders (`FUN_00467a50`, `"P:\Robin Hood\RHelementactor.cpp"`, `"VERBOTEN: Dead man walking !"` at `0x467d28`) **[obs]**. The engine models four inter-area link types in [engine/src/nav.rs:36-47](../engine/src/nav.rs#L36-L47) **[inf]**:
 1. **`Door` (`FARM` outside doors/gates)**: links two outdoor walk areas across `FARM` door records (`(x, y, area, layer)`, types `0`, `3`, `7`). Bidirectional.

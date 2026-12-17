@@ -181,6 +181,25 @@ pub struct NavMesh {
     pub flat: Vec<Option<usize>>,
     pub size: Vec2,
     pub half: Vec2,
+    /// Corner-graph distances from each link end, filled as routes need them (geometry is fixed).
+    walks: WalkCache,
+}
+
+/// Link end id -> its free start point and [`NavArea::distances_from`] table **[eng]**.
+/// Also the priced walk between two link ends (`None`: no way).
+#[derive(Default)]
+struct WalkCache(std::sync::Mutex<HashMap<usize, std::sync::Arc<(Option<Vec2>, Vec<f32>)>>>, std::sync::Mutex<HashMap<(u32, u32), Option<f32>>>);
+
+impl Clone for WalkCache {
+    fn clone(&self) -> Self {
+        WalkCache(std::sync::Mutex::new(self.0.lock().unwrap().clone()), std::sync::Mutex::new(self.1.lock().unwrap().clone()))
+    }
+}
+
+impl std::fmt::Debug for WalkCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WalkCache")
+    }
 }
 
 // FUN_00558670
@@ -376,6 +395,34 @@ fn in_poly(poly: &[Vec2], p: Vec2) -> bool {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Open(f32, u32);
+
+/// A queued step of `NavMesh::area_route`: reach node `v` from `u` (walk, then `extra`). Exact:
+/// `g` is `v`'s cost; else `g` is `u`'s and the walk is still to be priced. `key` adds the goal
+/// estimate.
+struct Step {
+    key: f32,
+    g: f32,
+    v: u32,
+    u: u32,
+    extra: f32,
+    exact: bool,
+}
+impl PartialEq for Step {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o) == Ordering::Equal
+    }
+}
+impl Eq for Step {}
+impl Ord for Step {
+    fn cmp(&self, o: &Self) -> Ordering {
+        o.key.total_cmp(&self.key).then(o.v.cmp(&self.v)).then(self.exact.cmp(&o.exact))
+    }
+}
+impl PartialOrd for Step {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
 impl Eq for Open {}
 impl Ord for Open {
     fn cmp(&self, o: &Self) -> Ordering {
@@ -456,6 +503,47 @@ impl NavArea {
             }
             if let Some((_, q)) = best {
                 return Some(q);
+            }
+        }
+        None
+    }
+
+    /// Corner-graph distances from the free point `a` to every waypoint **[eng]** (for pricing
+    /// many walks from one place; see [`NavArea::walk_from`]).
+    fn distances_from(&self, a: Vec2, half: Vec2) -> Vec<f32> {
+        let n = self.waypoints.len();
+        let mut g = vec![f32::INFINITY; n];
+        let mut heap: BinaryHeap<Open> = BinaryHeap::new();
+        for (i, &w) in self.waypoints.iter().enumerate() {
+            if self.segment_free(a, w, half) {
+                g[i] = dist(a, w);
+                heap.push(Open(g[i], i as u32));
+            }
+        }
+        while let Some(Open(gu, u)) = heap.pop() {
+            if gu > g[u as usize] {
+                continue;
+            }
+            for &(v, c) in &self.adj[u as usize] {
+                if gu + c < g[v as usize] {
+                    g[v as usize] = gu + c;
+                    heap.push(Open(gu + c, v));
+                }
+            }
+        }
+        g
+    }
+
+    /// Length of the walk from `a` (with its [`NavArea::distances_from`] `g`) to the free point `b`.
+    fn walk_from(&self, a: Vec2, g: &[f32], b: Vec2, half: Vec2) -> Option<f32> {
+        if self.segment_free(a, b, half) {
+            return Some(dist(a, b));
+        }
+        let mut via: BinaryHeap<Open> =
+            g.iter().enumerate().filter(|(_, d)| d.is_finite()).map(|(i, &d)| Open(d + dist(self.waypoints[i], b), i as u32)).collect();
+        while let Some(Open(d, i)) = via.pop() {
+            if self.segment_free(self.waypoints[i as usize], b, half) {
+                return Some(d);
             }
         }
         None
@@ -636,7 +724,7 @@ impl NavMesh {
                 }
             }
         }
-        let mut mesh = NavMesh { areas, links: Vec::new(), door_links: Vec::new(), flat, size, half };
+        let mut mesh = NavMesh { areas, links: Vec::new(), door_links: Vec::new(), flat, size, half, walks: WalkCache::default() };
         // A building record's doors all lead into the building itself (`FUN_0057e710` passes the building to
         // `FUN_0051b2a0`), never onto a STAT walk area.
         let mut building_index = 0;
@@ -1061,7 +1149,23 @@ impl NavMesh {
     }
 
     fn area_route(&self, fa: usize, from: Vec2, ta: usize, to: Vec2, banned: &HashSet<(usize, usize)>, caps: Caps) -> Option<Vec<Leg>> {
-        if fa == ta && !banned.contains(&(START, GOAL)) {
+        // Priced walks only reorder routes over the same links: no plain route, no route.
+        let plain = self.route_search(fa, from, ta, to, banned, caps, false)?;
+        if !caps.jump {
+            return Some(plain);
+        }
+        self.route_search(fa, from, ta, to, banned, caps, true).or(Some(plain))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn route_search(&self, fa: usize, from: Vec2, ta: usize, to: Vec2, banned: &HashSet<(usize, usize)>, caps: Caps, priced: bool) -> Option<Vec<Leg>> {
+        // Same area and a clear line: nothing beats it. Otherwise links may (stepping stones).
+        // Only jumpers price walks along the area's path: links that are not jumps rarely shortcut
+        // within one area, and NPC routing is the hot path.
+        if fa == ta
+            && !banned.contains(&(START, GOAL))
+            && (!priced || self.areas[fa].interior || self.areas[fa].segment_free(from, to, self.half))
+        {
             return Some(vec![Leg { area: fa, a: from, b: to, ka: START, kb: GOAL, exit: None }]);
         }
         let end = |k: usize| {
@@ -1069,37 +1173,95 @@ impl NavMesh {
             if k.is_multiple_of(2) { l.a } else { l.b }
         };
         let n = self.links.len() * 2;
-        let mut g = vec![f32::INFINITY; n + 2];
+        let (s, t) = (n, n + 1);
+        // Jumpers' walks are priced along the area's own path **[eng]**: a walk is queued at its
+        // straight-line length (a lower bound) and priced only when it comes up, with the
+        // straight distance to the goal steering the search (A*; a settled node reopens when a
+        // cheaper way turns up). Straight-line costs alone sent a hero round a bridge rather than
+        // over two stepping stones, both banks being one area (playtest 2026-12-17). Everyone else
+        // keeps the plain Dijkstra over straight walks.
+        let end_pos = |u: usize| if u == s { from } else if u == t { to } else { end(u).pos };
+        let h = |v: usize| if priced { dist(end_pos(v), to) } else { 0.0 };
+        let mut best = vec![f32::INFINITY; n + 2];
         let mut prev = vec![usize::MAX; n + 2];
         let mut heap = BinaryHeap::new();
-        let (s, t) = (n, n + 1);
-        g[s] = 0.0;
-        heap.push(Open(0.0, s as u32));
-        while let Some(Open(gu, u)) = heap.pop() {
-            let u = u as usize;
-            if gu > g[u] {
+        let mut sources: HashMap<usize, std::sync::Arc<(Option<Vec2>, Vec<f32>)>> = HashMap::new();
+        best[s] = 0.0;
+        heap.push(Step { key: h(s), g: 0.0, v: s as u32, u: s as u32, extra: 0.0, exact: true });
+        while let Some(Step { g, v, u, extra, exact, .. }) = heap.pop() {
+            let (v, u) = (v as usize, u as usize);
+            if !exact {
+                // `g` is the cost of `u` when this walk was queued.
+                if g > best[u] {
+                    continue;
+                }
+                let (area, pos) = if u == s { (fa, from) } else { let e = end(u); (e.area, e.pos) };
+                let goal = if v == t { to } else { end(v ^ 1).pos };
+                let ar = &self.areas[area];
+                let pair = (u != s && v != t).then_some((u as u32, (v ^ 1) as u32));
+                let known = pair.and_then(|k| self.walks.1.lock().unwrap().get(&k).copied());
+                let walk = if let Some(w) = known {
+                    let Some(w) = w else { continue };
+                    w
+                } else if ar.segment_free(pos, goal, self.half) {
+                    dist(pos, goal)
+                } else {
+                    let src = sources.entry(u).or_insert_with(|| {
+                        let table = || {
+                            let a = ar.nearest_free(pos, self.half, 16);
+                            std::sync::Arc::new((a, a.map(|a| ar.distances_from(a, self.half)).unwrap_or_default()))
+                        };
+                        if u == s {
+                            return table();
+                        }
+                        let cached = self.walks.0.lock().unwrap().get(&u).cloned();
+                        cached.unwrap_or_else(|| {
+                            let t = table();
+                            self.walks.0.lock().unwrap().insert(u, t.clone());
+                            t
+                        })
+                    });
+                    let len = src.0.zip(ar.nearest_free(goal, self.half, 16)).and_then(|(a, b)| ar.walk_from(a, &src.1, b, self.half));
+                    if let Some(k) = pair {
+                        self.walks.1.lock().unwrap().insert(k, len);
+                    }
+                    let Some(len) = len else { continue };
+                    len
+                };
+                let c = g + walk + extra;
+                if c < best[v] {
+                    best[v] = c;
+                    prev[v] = u;
+                    heap.push(Step { key: c + h(v), g: c, v: v as u32, u: u as u32, extra, exact: true });
+                }
                 continue;
             }
-            if u == t {
+            if g > best[v] {
+                continue;
+            }
+            if v == t {
                 break;
             }
-            let (area, pos, uid) = if u == s {
-                (fa, from, START)
-            } else {
-                let e = end(u);
-                (e.area, e.pos, u)
-            };
-            let mut push = |v: usize, c: f32, heap: &mut BinaryHeap<Open>| {
-                if gu + c < g[v] {
-                    g[v] = gu + c;
-                    prev[v] = u;
-                    heap.push(Open(gu + c, v as u32));
+            let (area, pos) = if v == s { (fa, from) } else { let e = end(v); (e.area, e.pos) };
+            let uid = if v == s { START } else { v };
+            let interior = self.areas[area].interior;
+            let mut push = |w: usize, p: Vec2, extra: f32, heap: &mut BinaryHeap<Step>| {
+                if interior || !priced {
+                    let c = g + if interior { 0.0 } else { dist(pos, p) } + extra;
+                    if c < best[w] {
+                        best[w] = c;
+                        prev[w] = v;
+                        heap.push(Step { key: c + h(w), g: c, v: w as u32, u: v as u32, extra, exact: true });
+                    }
+                } else {
+                    let est = g + dist(pos, p) + extra;
+                    if est < best[w] {
+                        heap.push(Step { key: est + h(w), g, v: w as u32, u: v as u32, extra, exact: false });
+                    }
                 }
             };
-            // [inf]
-            let walk = |p: Vec2| if self.areas[area].interior { 0.0 } else { dist(pos, p) };
             if area == ta && !banned.contains(&(uid, GOAL)) {
-                push(t, walk(to), &mut heap);
+                push(t, to, 0.0, &mut heap);
             }
             for &li in &self.areas[area].links {
                 let link = &self.links[li];
@@ -1115,7 +1277,7 @@ impl NavMesh {
                     // Walk to end k, then cross to the other side: node k^1, at the link's cost
                     // `+0x28` (length + `link_penalty`).
                     let cross = dist(e.pos, end(k ^ 1).pos) + link_penalty(link);
-                    push(k ^ 1, walk(e.pos) + cross, &mut heap);
+                    push(k ^ 1, e.pos, cross, &mut heap);
                 }
             }
         }
@@ -1215,6 +1377,22 @@ mod tests {
                 assert_eq!(l.oneway, l.start_ok[0] != l.start_ok[1], "{name} {:?}", l.a.pos);
             }
         }
+    }
+
+    /// Playtest 2026-12-17: from Nottingham's riverbank over two stepping stones, not round by
+    /// the bridge (both banks are one area, so straight-line area costs hid the detour).
+    #[test]
+    fn stepping_stones_beat_the_bridge() {
+        let Some((_, nav)) = load("nottingham") else { return };
+        let (from, to) = ((1489.5, 3425.0), (1245.0, 3391.0));
+        let (fa, ta) = (nav.locate(from, None).unwrap(), nav.locate(to, None).unwrap());
+        assert_eq!(fa, ta, "both banks are one area");
+        let path = nav.find_path(fa, from, ta, to).unwrap();
+        let jumps = path.iter().filter_map(|p| p.link).filter(|&l| matches!(nav.links[l].kind, LinkKind::Jump { .. })).count();
+        assert_eq!(jumps, 3, "bank, both stones, bank: {path:?}");
+        assert!(path_length(&path) < 500.0, "{}", path_length(&path));
+        let walker = Caps { jump: false, ..Caps::ALL };
+        assert!(path_length(&nav.find_path_caps(fa, from, ta, to, walker).unwrap()) > 1000.0, "non-jumpers take the bridge");
     }
 
     pub(crate) const LEVELS: [&str; 9] =
@@ -1387,3 +1565,5 @@ mod tests {
     }
 
 }
+
+
