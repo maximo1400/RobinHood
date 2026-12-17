@@ -734,6 +734,14 @@ fn layer_of(s: &Sprite) -> Option<u16> {
     s.motion.as_deref().map(|m| m.layer)
 }
 
+/// Hero feet and footstep radius stay fixed until movers and actions advance after AI.
+struct HeroStimulus {
+    sprite: usize,
+    feet: [f32; 3],
+    plane: Option<usize>,
+    noise: f32,
+}
+
 impl Ai {
     pub fn attach(scene: &mut Scene, rhm: &[u8]) -> Ai {
         let reserves = scene.mission.raw.iter().find(|c| c.tag == "CAVE").map(|c| archery::reserves(&c.data));
@@ -945,9 +953,14 @@ impl Ai {
 
     /// 3D point of a sprite's feet (`FUN_0055f290`).
     pub fn point3(&self, scene: &Scene, si: usize) -> [f32; 3] {
+        self.ground_point(scene, si).0
+    }
+
+    fn ground_point(&self, scene: &Scene, si: usize) -> ([f32; 3], Option<usize>) {
         let s = &scene.sprites[si];
-        let Some(m) = s.motion.as_deref() else { return [s.pos.0 as f32, s.pos.1 as f32, 0.0] };
-        self.mover_prism(scene, m).map_or([m.pos.0, m.pos.1, 0.0], |k| self.prisms[k].lift(m.pos))
+        let Some(m) = s.motion.as_deref() else { return ([s.pos.0 as f32, s.pos.1 as f32, 0.0], None) };
+        let plane = self.mover_prism(scene, m);
+        (plane.map_or([m.pos.0, m.pos.1, 0.0], |k| self.prisms[k].lift(m.pos)), plane)
     }
 
     /// [`Self::prism_under`] `m`; crossing a doorway (`0x46d6a4` [bin]), that of the transit's end in his area.
@@ -1018,17 +1031,18 @@ impl Ai {
         let mut range = n.sight_regrow().map_or(self.range, |r| f32::from(r).min(self.range));
         let mut half = HALF_ANGLE;
         // View mode 4 of posture 0x13: half the circle, straight ahead.
-        let bent = scene.npc_bent(n.sprite);
+        let actor = scene.actions.npcs.get(&n.sprite);
+        let bent = actor.is_some_and(|a| a.bent);
         if bent {
             half = archery::BENT_HALF_ANGLE;
         } else if n.tracking {
             (half, range) = (HALF_ANGLE * TRACK_ANGLE, range * TRACK_RANGE);
         }
-        let rider = rides(scene, n.sprite);
+        let rider = actor.is_some_and(|a| a.rider);
         if rider {
             range *= TRACK_RANGE;
         }
-        let drunk = drunkenness(scene, n.sprite);
+        let drunk = actor.map_or(0, |a| a.drunk);
         if drunk > 0 {
             // `0x487805..0x487973`: four phases, advanced every tick.
             let t = scene.actions.now as f64;
@@ -1055,6 +1069,12 @@ impl Ai {
 
     /// Visibility score (0..1) of sprite `h` for NPC `i` (`FUN_00489680`, `FUN_00489d00`).
     pub fn visibility(&self, scene: &Scene, i: usize, h: usize) -> f32 {
+        self.visibility_from(scene, i, h, &mut None, None)
+    }
+
+    fn visibility_from(
+        &self, scene: &Scene, i: usize, h: usize, view: &mut Option<View>, hero: Option<&HeroStimulus>,
+    ) -> f32 {
         let n = &self.npcs[i];
         let sp = &scene.sprites[h];
         // Nobody outdoors sees into or out of a building (`0x489710..0x4897a4`; see [`house`]), and nobody sees a
@@ -1062,17 +1082,26 @@ impl Ai {
         if n.helpless() || inside(&scene.sprites[n.sprite]) || inside(sp) || scene.ambush_posture(h) {
             return 0.0;
         }
-        let v = self.view(scene, i);
         let h_pos = sp.motion.as_deref().map_or((sp.pos.0 as f32, sp.pos.1 as f32), |m| m.pos);
         // Projection leaves x unchanged, and lamps can extend reach only as far as day range.
         let lit_mode = matches!(scene.mission.mode, 2 | 4);
+        // Reject distant targets before locating the observer on the nav mesh. Tracking and
+        // riding can each extend range once. Regrowth and drunkenness only shorten it.
+        let bound = (self.range * TRACK_RANGE * TRACK_RANGE).max(RANGE_DAY + 1.0);
+        if (h_pos.0 - self.pos(scene, i).0).abs() > bound {
+            return 0.0;
+        }
+        let v = *view.get_or_insert_with(|| self.view(scene, i));
         let max_range = if lit_mode { v.range.max(RANGE_DAY + 1.0) } else { v.range };
         let dx = h_pos.0 - v.eye[0];
         if dx * dx > max_range * max_range {
             return 0.0;
         }
-        let plane = sp.motion.as_deref().and_then(|m| self.mover_prism(scene, m)).map(|p| &self.prisms[p]);
-        let t = plane.map_or([h_pos.0, h_pos.1, 0.0], |p| p.lift(h_pos));
+        let (t, plane) = match hero {
+            Some(hero) => (hero.feet, hero.plane),
+            None => self.ground_point(scene, h),
+        };
+        let plane = plane.map(|p| &self.prisms[p]);
         let dy = (t[1] - v.eye[1]) * Y_STRETCH;
         if dx * dx + dy * dy > max_range * max_range {
             return 0.0;
@@ -1153,6 +1182,20 @@ impl Ai {
         }
     }
 
+    fn hero_stimulus(&self, scene: &Scene, sprite: usize, tick: u64) -> HeroStimulus {
+        let (feet, plane) = self.ground_point(scene, sprite);
+        let mut noise = 0.0;
+        if tick.is_multiple_of(3) && let Some(m) = scene.sprites[sprite].motion.as_deref() {
+            let moving = m.is_moving();
+            let material = if moving { self.materials.at(m.pos) } else { 0 };
+            noise = perception::walk_noise(moving, m.running, material);
+            if moving && m.crouched {
+                noise *= 0.5;
+            }
+        }
+        HeroStimulus { sprite, feet, plane, noise }
+    }
+
     /// One 40 ms tick, before the movers step (`tick` = the clock after this step).
     pub fn step(&mut self, scene: &mut Scene, tick: u64) {
         self.events.clear();
@@ -1173,20 +1216,25 @@ impl Ai {
             return;
         }
         let standing = |&h: &usize| scene.sprites[h].kind == SpriteKind::Hero && hero_up(scene, h);
-        let heroes: Vec<usize> = (0..scene.sprites.len()).filter(standing).collect();
+        let heroes: Vec<_> = (0..scene.sprites.len()).filter(standing)
+            .map(|h| self.hero_stimulus(scene, h, tick)).collect();
         self.form_patrols(scene, tick);
         self.update_fights(scene);
         self.stimuli(scene, tick);
         self.prune_phalanx(scene);
         self.prune_archery(scene);
         self.straighten_archers(scene);
+        // New casualties and net captures occur in step_actions. A net can come off
+        // during AI, so recheck these candidates when each observer looks.
+        let bodies: Vec<_> = scene.actions.npcs.iter()
+            .filter_map(|(&b, n)| (n.down() || n.netted.is_some()).then_some(b)).collect();
         for i in 0..self.npcs.len() {
-            self.step_npc(scene, i, &heroes, tick);
+            self.step_npc(scene, i, &heroes, &bodies, tick);
         }
         self.step_back_from_parapet(scene);
     }
 
-    fn step_npc(&mut self, scene: &mut Scene, i: usize, heroes: &[usize], tick: u64) {
+    fn step_npc(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], bodies: &[usize], tick: u64) {
         let si = self.npcs[i].sprite;
         // Hidden, but still on his way through a building (`FUN_0051b2a0` [bin]).
         let indoors = inside(&scene.sprites[si]);
@@ -1223,7 +1271,7 @@ impl Ai {
             {
                 self.prune_known(scene, i);
                 self.perceive(scene, i, heroes, tick);
-                self.perceive_bodies(scene, i, tick);
+                self.perceive_bodies(scene, i, bodies, tick);
             }
             return;
         }
@@ -1260,7 +1308,7 @@ impl Ai {
         if senses {
             self.prune_known(scene, i);
             self.perceive(scene, i, heroes, tick);
-            self.perceive_bodies(scene, i, tick);
+            self.perceive_bodies(scene, i, bodies, tick);
             self.perceive_beggars(scene, i, tick);
             self.perceive_items(scene, i, tick);
             self.check_squad(scene, i, tick);
@@ -1283,7 +1331,7 @@ impl Ai {
     /// side ([`hero_visibility`]), else `16 · s`; `s` = distance score × movement factor (`FUN_00489680`). At
     /// [`METER_VIEW`], or at once for an alerted guard, it is `EVENT-VIEW`. Without input it loses 1 every 20 ticks.
     /// `EVENT-SEES-SHADOW` comes when a hero starts to count above [`METER_SHADOW`] (`FUN_00488e00`).
-    fn perceive(&mut self, scene: &mut Scene, i: usize, heroes: &[usize], tick: u64) {
+    fn perceive(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], tick: u64) {
         let role = self.npcs[i].role;
         let sheriff = self.sheriff_side(scene, i);
         let me = self.pos(scene, i);
@@ -1296,11 +1344,13 @@ impl Ai {
         // `FUN_00488f60` case 0: a grey silhouette (`+8`) does not see heroes either, unless he is indoors
         // (`FUN_00485e60`) [bin].
         let unknown = self.reveals && scene.is_blipped(observer) && self.outdoors(scene, i);
-        for &h in heroes.iter().filter(|_| !unknown) {
+        let mut view = None;
+        for hero in heroes.iter().filter(|_| !unknown) {
+            let h = hero.sprite;
             if self.invisible.contains(&h) || perception::disguise_hides(scene, observer, h) {
                 continue;
             }
-            let score = self.visibility(scene, i, h);
+            let score = self.visibility_from(scene, i, h, &mut view, Some(hero));
             if score <= 0.0 {
                 continue;
             }
@@ -1414,7 +1464,7 @@ impl Ai {
 
     /// Guards listen for steps every 3 ticks (`FUN_0048cec0`); `EVENT-HEAR` comes when they start to hear a hero
     /// (`FUN_00488a40`, `0x488aba`) [bin].
-    fn hear_steps(&mut self, scene: &mut Scene, i: usize, heroes: &[usize], tick: u64) {
+    fn hear_steps(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], tick: u64) {
         if self.npcs[i].locked && self.script_watching(scene, i).is_none()
             || self.npcs[i].role != Role::Guard
             || !tick.is_multiple_of(3)
@@ -1425,17 +1475,17 @@ impl Ai {
             self.npcs[i].heard = false;
             return;
         }
-        let me = self.point3(scene, self.npcs[i].sprite);
+        let x = self.pos(scene, i).0;
+        let mut me = None;
         let mut heard: Option<(f32, Vec2, usize)> = None;
-        for &h in heroes {
-            let Some(m) = scene.sprites[h].motion.as_deref() else { continue };
-            let mut r = perception::walk_noise(m.is_moving(), m.running, self.materials.at(m.pos));
-            if m.crouched && m.is_moving() {
-                r *= 0.5;
+        for hero in heroes {
+            if (hero.feet[0] - x).abs() >= hero.noise {
+                continue;
             }
-            let s = perception::hear(me, self.point3(scene, h), r);
+            let listener = *me.get_or_insert_with(|| self.point3(scene, self.npcs[i].sprite));
+            let s = perception::hear(listener, hero.feet, hero.noise);
             if s > 0.0 && heard.is_none_or(|b| s > b.0) {
-                heard = Some((s, m.pos, h));
+                heard = Some((s, scene.feet_of(hero.sprite), hero.sprite));
             }
         }
         let rising = heard.is_some() && !self.npcs[i].heard;
@@ -2091,13 +2141,15 @@ impl Ai {
 
     /// Bodies in sight (`EVENT-SEESBODY`, `FUN_00488f60` case 1); a comrade under a net counts as one
     /// (`FUN_0044a750`, net counter `+0x23c`) [bin].
-    fn perceive_bodies(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+    fn perceive_bodies(&mut self, scene: &mut Scene, i: usize, bodies: &[usize], tick: u64) {
         // Worth nothing to an observer on the heroes' side (`0x489559..0x489582`) [bin].
         if self.npcs[i].main >= ATTACKING || self.npcs[i].body.is_some() || !self.sheriff_side(scene, i) {
             return;
         }
         let mut best: Option<(f32, usize)> = None;
-        for (&b, bn) in &scene.actions.npcs {
+        let mut view = None;
+        for &b in bodies {
+            let bn = &scene.actions.npcs[&b];
             if b == self.npcs[i].sprite
                 || !(bn.down() || bn.netted.is_some())
                 || bn.carried_by.is_some()
@@ -2106,7 +2158,7 @@ impl Ai {
             {
                 continue;
             }
-            let score = self.visibility(scene, i, b);
+            let score = self.visibility_from(scene, i, b, &mut view, None);
             // Ties by sprite: `actions.npcs` is a HashMap [eng].
             if score > 0.0 && best.is_none_or(|x| score > x.0 || score == x.0 && b < x.1) {
                 best = Some((score, b));
