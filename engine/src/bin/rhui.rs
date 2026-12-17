@@ -121,21 +121,30 @@ fn main() -> Result<()> {
     menu.set_view_size(1024, 768);
     menu.mouse_pos = (512.0, 450.0);
 
-    for (screen, file) in [
-        (MenuScreen::Main, "ui_menu_main.png"),
-        (MenuScreen::Pause, "ui_menu_pause.png"),
-        (MenuScreen::Options, "ui_menu_options.png"),
-        (MenuScreen::MissionSelect, "ui_menu_missions.png"),
+    for (screen, tab, (w, h), file) in [
+        (MenuScreen::Main, 0, (1024, 768), "ui_menu_main.png"),
+        (MenuScreen::Pause, 0, (1024, 768), "ui_menu_pause.png"),
+        (MenuScreen::Options, 0, (1024, 768), "ui_menu_options.png"),
+        (MenuScreen::Options, 1, (1024, 768), "ui_menu_options_graphics.png"),
+        (MenuScreen::Options, 2, (1024, 768), "ui_menu_options_game.png"),
+        (MenuScreen::Options, 1, (800, 600), "ui_menu_options_800x600.png"),
+        (MenuScreen::MissionSelect, 0, (1024, 768), "ui_menu_missions.png"),
     ] {
+        menu.set_view_size(w, h);
+        menu.mouse_pos = (512.0, 450.0);
         if screen == MenuScreen::Options {
             menu.screen = MenuScreen::Main;
-            // Point at the "Auto-continue melee" row to show its help line.
-            menu.mouse_pos = (380.0, 64.0 + 360.0);
+            menu.open_options(tab);
+            // Point at the second row to show its help line.
+            let (x, y) = (w as f32 / 2.0 - 250.0, h as f32 / 2.0 - 92.0);
+            let motion = sdl3::event::Event::MouseMotion {
+                timestamp: 0, window_id: 0, which: 0, mousestate: sdl3::mouse::MouseState::from_sdl_state(0), x, y, xrel: 0.0, yrel: 0.0,
+            };
+            menu.handle_event(&motion, &sys, None);
         } else {
-            menu.mouse_pos = (512.0, 450.0);
+            menu.open(screen);
         }
-        menu.open(screen);
-        let surf = Surface::new(1024, 768, PixelFormat::ABGR8888).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let surf = Surface::new(w, h, PixelFormat::ABGR8888).map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut canvas = Canvas::from_surface(surf).map_err(|e| anyhow::anyhow!("{e}"))?;
         let tc = canvas.texture_creator();
         let mut sr = SceneRenderer::new(&tc, &bank, &day_scene)?;

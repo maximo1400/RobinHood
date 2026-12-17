@@ -99,10 +99,6 @@ impl UiScale {
         want.min([2.0, 1.5, 1.25].into_iter().find(|&s| room >= s).unwrap_or(1.0))
     }
 
-    pub fn next(self) -> UiScale {
-        Self::ALL[(self as usize + 1) % Self::ALL.len()]
-    }
-
     pub fn config_str(self) -> &'static str {
         ["auto", "1", "1.25", "1.5", "2"][self as usize]
     }
@@ -121,20 +117,27 @@ const CREDITS_SCROLL_PX_PER_SEC: f32 = 50.0;
 /// Credits step of the arrow keys and the wheel, in pixels.
 const CREDITS_STEP: f32 = 48.0;
 
-/// Size of the Options and Cheats scroll: the original's `PIC 0xa2` is sliced to 592 px, which fits
-/// an 800x600 window. The offsets below count from its top **[eng: rows packed to fit]**.
+/// Size of the Cheats scroll: the original's `PIC 0xa2` is sliced to 592 px, which fits an 800x600
+/// window. The offsets below count from its top **[eng: rows packed to fit]**.
 const OPT_W: i32 = 520;
 const OPT_H: i32 = 592;
-const OPT_GFX_Y: i32 = 230;
-const OPT_TOGGLE_Y: i32 = 252;
-const OPT_TOGGLE_STEP: i32 = 28;
-/// Width of the two columns of toggles.
-const OPT_TOGGLE_COL_W: i32 = 220;
-const OPT_DIFF_Y: i32 = 368;
-const OPT_SCALE_Y: i32 = 406;
-const OPT_KEYS_Y: i32 = 444;
 const OPT_ACTIONS_Y: i32 = 482;
 const OPT_HELP_Y: i32 = 524;
+/// The Options screen: one tab per subject and one option per row, the label on the left and its
+/// control in a column on the right **[eng: the original has a single sheet]**.
+const TAB_SOUND: usize = 0;
+const TAB_GRAPHICS: usize = 1;
+const TAB_GAME: usize = 2;
+const TABS: usize = TAB_GAME + 1;
+const ROW_Y: i32 = 124;
+const ROW_STEP: i32 = 35;
+const ROW_H: i32 = 32;
+/// Left edge and width of the controls.
+const CONTROL_X: i32 = 272;
+const CONTROL_W: i32 = 420;
+const SLIDER_W: i32 = 330;
+/// Volume step of the arrow keys.
+const VOLUME_STEP: f32 = 0.05;
 /// First row, row pitch and button width of the Cheats screen.
 const CHEAT_ROW_Y: i32 = 72;
 const CHEAT_ROW_STEP: i32 = 37;
@@ -214,6 +217,8 @@ const VOLUMES: [OptionRow<f32>; 4] = [
     ),
 ];
 const FREQUENCY_HELP: &str = "How often heroes speak comments: 0 = silent, 5 = combat/status, 9 = all clicks and orders.";
+/// The Graphics switches, then those of the Game tab.
+const GRAPHICS_TOGGLES: usize = 6;
 const TOGGLES: [OptionRow<bool>; 7] = [
     OptionRow(
         48, "Transparent shadows", |s| &mut s.transparent_shadows,
@@ -260,6 +265,8 @@ enum BtnAction {
     Go(MenuScreen),
     Do(UiAction),
     Set(MenuSettings),
+    /// Show a tab of the Options screen.
+    Tab(usize),
     Ask(Modal),
     /// Scroll the list by rows.
     Scroll(isize),
@@ -353,8 +360,8 @@ struct Layout {
     buttons: Vec<Btn>,
     /// The [`VOLUMES`] and the comments frequency.
     sliders: Vec<RectI>,
-    /// Boxes of the [`TOGGLES`].
-    toggles: Vec<RectI>,
+    /// Rows of the [`TOGGLES`] in view, with their index.
+    toggles: Vec<(usize, RectI)>,
     /// The visible rows of the list, with their index.
     rows: Vec<(usize, RectI)>,
 }
@@ -404,6 +411,7 @@ pub struct Menu {
     pub draw_cursor: bool,
     last_view: (i32, i32),
     hover: Option<Target>,
+    options_tab: usize,
     /// Button held or slider dragged.
     pressed: Option<Target>,
     /// Sounds to play after the current event.
@@ -511,6 +519,12 @@ impl Menu {
             if custom { self.shortcuts_custom_draft } else { InputBindings::preset_diks(self.shortcuts_key_set) };
     }
 
+    /// Open the Options screen at a tab (sounds, graphics, game).
+    pub fn open_options(&mut self, tab: usize) {
+        self.open(MenuScreen::Options);
+        self.options_tab = tab.min(TABS - 1);
+    }
+
     pub fn open_save_load(&mut self, mode: SaveLoadMode) {
         if self.screen != MenuScreen::SaveLoad {
             self.return_screen = self.screen;
@@ -564,9 +578,16 @@ impl Menu {
                     self.bind_shortcut(slot, scancode?, sys);
                 } else if self.modal.is_some() {
                     return self.modal_key(keycode?, keymod);
+                } else if self.screen == MenuScreen::Options && keycode != Some(Keycode::Escape) {
+                    return self.options_key(keycode?, sys);
                 } else {
                     return self.handle_key(keycode?);
                 }
+            }
+            Event::KeyDown { keycode: Some(key @ (Keycode::Left | Keycode::Right)), repeat: true, .. }
+                if self.screen == MenuScreen::Options && matches!(self.hover, Some(Target::Slider(_))) =>
+            {
+                return self.options_key(key, sys);
             }
             Event::MouseWheel { y, .. } if y != 0.0 => match self.screen {
                 MenuScreen::Credits => self.scroll_credits(if y > 0.0 { -CREDITS_STEP } else { CREDITS_STEP }),
@@ -610,11 +631,7 @@ impl Menu {
                         self.sounds.push(SFX_MISSION_SLIDER);
                         return self.drag_slider(i, sys);
                     }
-                    Target::Toggle(i) => {
-                        let on = TOGGLES[i].2(&mut self.settings);
-                        *on = !*on;
-                        return self.trigger(Set(self.settings));
-                    }
+                    Target::Toggle(i) => return self.flip(i),
                     Target::Row(idx) => {
                         let (list, ..) = self.list()?;
                         self.lists[list].selected = idx;
@@ -641,6 +658,83 @@ impl Menu {
                         return button.enabled.then(|| self.trigger(button.action)).flatten();
                     }
                     _ => {}
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn flip(&mut self, toggle: usize) -> Option<UiAction> {
+        let on = TOGGLES[toggle].2(&mut self.settings);
+        *on = !*on;
+        self.trigger(Set(self.settings))
+    }
+
+    /// The Options screen by keyboard **[eng]**: Tab shows the next tab, the arrows move between the
+    /// widgets and change a slider, Enter or Space uses the widget; Enter with none picked is OK.
+    fn options_key(&mut self, key: Keycode, sys: &TextSystem) -> Option<UiAction> {
+        let l = self.layout(sys);
+        match key {
+            Keycode::Tab => {
+                self.hover = None;
+                return self.trigger(Tab((self.options_tab + 1) % TABS));
+            }
+            Keycode::Return | Keycode::KpEnter | Keycode::Space => match self.hover {
+                Some(Target::Button(i)) => {
+                    let b = l.buttons.into_iter().nth(i)?;
+                    return b.enabled.then(|| self.trigger(b.action)).flatten();
+                }
+                Some(Target::Toggle(i)) => return self.flip(i),
+                None if key != Keycode::Space => return self.trigger(OkOptions),
+                _ => {}
+            },
+            Keycode::Left | Keycode::Right if matches!(self.hover, Some(Target::Slider(_))) => {
+                let Some(Target::Slider(i)) = self.hover else { return None };
+                let up = key == Keycode::Right;
+                match VOLUMES.get(i) {
+                    Some(volume) => {
+                        let v = volume.2(&mut self.settings);
+                        let steps = (*v / VOLUME_STEP).round() + if up { 1.0 } else { -1.0 };
+                        *v = (steps * VOLUME_STEP).clamp(0.0, 1.0);
+                    }
+                    None => {
+                        let f = &mut self.settings.comments_frequency;
+                        *f = if up { (*f + 1).min(MAX_COMMENTS_FREQUENCY) } else { f.saturating_sub(1) };
+                    }
+                }
+                self.sounds.push(SFX_HOVER);
+                return Some(UiAction::UpdateSettings(self.settings));
+            }
+            Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right => {
+                let buttons = l.buttons.iter().enumerate().filter(|(_, b)| b.enabled);
+                let spots: Vec<(Target, RectI)> = l.sliders.iter().enumerate().map(|(i, &r)| (Target::Slider(i), r))
+                    .chain(l.toggles.iter().map(|&(i, r)| (Target::Toggle(i), r)))
+                    .chain(buttons.map(|(i, b)| (Target::Button(i), b.rect)))
+                    .collect();
+                let mid = |r: RectI| (r.x + r.w / 2, r.y + r.h / 2);
+                let next = match spots.iter().find(|s| Some(s.0) == self.hover) {
+                    // First the widgets of the tab, from its top.
+                    None => spots.iter().filter(|s| s.1.y >= self.panel().y + ROW_Y).min_by_key(|s| (s.1.y, s.1.x)),
+                    Some(&(_, from)) => {
+                        let (x, y) = mid(from);
+                        spots.iter().filter(|s| {
+                            let same_row = s.1.y < from.y + from.h && from.y < s.1.y + s.1.h;
+                            match key {
+                                Keycode::Up => !same_row && mid(s.1).1 < y,
+                                Keycode::Down => !same_row && mid(s.1).1 > y,
+                                Keycode::Left => same_row && mid(s.1).0 < x,
+                                _ => same_row && mid(s.1).0 > x,
+                            }
+                        }).min_by_key(|s| {
+                            let (dx, dy) = ((mid(s.1).0 - x).abs(), (mid(s.1).1 - y).abs());
+                            if matches!(key, Keycode::Up | Keycode::Down) { (dy, dx) } else { (dx, dy) }
+                        })
+                    }
+                };
+                if let Some(&(target, _)) = next {
+                    self.hover = Some(target);
+                    self.sounds.push(SFX_HOVER);
                 }
             }
             _ => {}
@@ -795,6 +889,7 @@ impl Menu {
                 self.open(MenuScreen::Main);
                 return Some(UiAction::QuitToMainMenu);
             }
+            Tab(i) => self.options_tab = i,
             OkOptions => {
                 self.saved_settings = self.settings;
                 return self.cancel_options();
@@ -886,7 +981,7 @@ impl Menu {
         let button = l.buttons.iter().position(|b| hit(&b.rect)).map(Target::Button);
         button
             .or_else(|| l.sliders.iter().position(hit).map(Target::Slider))
-            .or_else(|| l.toggles.iter().position(hit).map(Target::Toggle))
+            .or_else(|| l.toggles.iter().find(|(_, r)| hit(r)).map(|&(i, _)| Target::Toggle(i)))
             .or_else(|| l.rows.iter().find(|(_, r)| hit(r)).map(|&(i, _)| Target::Row(i)))
     }
 
@@ -898,7 +993,8 @@ impl Menu {
     fn panel(&self) -> RectI {
         let view = self.view();
         let (w, h) = match self.screen {
-            MenuScreen::Options | MenuScreen::Cheats => {
+            MenuScreen::Options => (736, 536),
+            MenuScreen::Cheats => {
                 let r = view.centre(OPT_W, OPT_H);
                 return RectI { y: r.y.max(0), ..r };
             }
@@ -996,57 +1092,70 @@ impl Menu {
             }
             MenuScreen::Options => {
                 let s = self.settings;
-                l.sliders = below(RectI::new(p.x + 244, p.y + 90, 210, 26), 0).take(VOLUMES.len() + 1).collect();
-                // Two columns of four rows; the Cheats button takes the last cell.
-                let toggle = RectI::new(p.x + 40 + OPT_TOGGLE_COL_W - 41, p.y + OPT_TOGGLE_Y + 5, 18, 18);
-                let cell = |i| toggle.at(i / 4 * OPT_TOGGLE_COL_W, i % 4 * OPT_TOGGLE_STEP);
-                l.toggles = (0..TOGGLES.len() as i32).map(cell).collect();
-
-                let cells = |y| across(RectI::new(p.x + 148, p.y + y, 100, 34), 10);
-                let difficulties = [
-                    (Difficulty::Easy, "Easy: more of the spared soldiers join your band after a victory."),
-                    (Difficulty::Medium, "Medium: the normal campaign balance."),
-                    (Difficulty::Hard, "Hard: every soldier you kill costs you more recruits after a victory."),
-                ];
-                l.buttons.extend(cells(OPT_DIFF_Y).zip(difficulties).map(|(r, (d, help))| {
-                    let set = Set(MenuSettings { difficulty: d, ..s });
-                    btn(r, d.label(sys), set).selected(s.difficulty == d).help(help)
+                let tabs = [text(19, "Sounds"), text(18, "Graphics"), "Game"];
+                let first = centred(p, TABS as i32, RectI::new(0, p.y + 72, 200, 34), 12);
+                l.buttons.extend(across(first, 12).zip(tabs).enumerate().map(|(i, (r, name))| {
+                    btn(r, name, Tab(i)).selected(self.options_tab == i)
                 }));
-                let size = if s.ui_scale == UiScale::Auto { "Auto".into() } else { format!("{}x", s.ui_scale.config_str()) };
-                let wide = RectI::new(p.x + 148, p.y + OPT_SCALE_Y, 120, 34);
-                l.buttons.extend([
-                    btn(wide, size, Set(MenuSettings { ui_scale: s.ui_scale.next(), ..s })).help(
-                        "Size of the HUD and menus. Auto keeps 1x up to 1440p (1.25x from 1600 px tall, 1.5x on 4K).",
-                    ),
-                    btn(
-                        wide.at(200, 0), if s.wide_zoom { "Far" } else { "Classic" },
-                        Set(MenuSettings { wide_zoom: !s.wide_zoom, ..s }),
-                    )
-                    .help("Far: zoom out to 0.4x (mouse wheel, +/-). Classic: stop at 0.75x like before. 0 resets the zoom."),
-                    btn(
-                        RectI::new(p.x + 276, p.y + OPT_TOGGLE_Y + 3 * OPT_TOGGLE_STEP, 180, 26), "Cheats...",
-                        Go(MenuScreen::Cheats),
-                    )
-                    .enabled(self.return_screen == MenuScreen::Pause)
-                    .help("Every cheat code as a button (only during a mission). The F11 console still works."),
-                ]);
-                let key_sets = [
-                    (KeySet::Wasd, "Modern", "Modern keys: WASD moves the camera, E stands up, X deselects, Z saves a QuickAction."),
-                    (KeySet::Default1, "Original", "Original keys: the game's first key set (keyset1.cfg)."),
-                    (KeySet::Default2, "Numpad", "Original numpad keys: the game's second key set (keyset2.cfg)."),
-                ];
-                l.buttons.extend(cells(OPT_KEYS_Y).zip(key_sets).map(|(r, (k, label, help))| {
-                    btn(r, label, Set(MenuSettings { key_set: k, ..s })).selected(s.key_set == k).help(help)
+                let row = |i: usize| option_row(p, i);
+                let control = |i: usize| RectI { x: p.x + CONTROL_X, w: CONTROL_W, ..row(i) };
+                // `n` equal buttons over the control column.
+                let cells = |i, n: i32| across(RectI { w: (CONTROL_W - 8 * (n - 1)) / n, ..control(i) }, 8);
+                match self.options_tab {
+                    TAB_SOUND => {
+                        l.sliders = (0..=VOLUMES.len())
+                            .map(|i| RectI { y: control(i).y + 3, w: SLIDER_W, h: 26, ..control(i) })
+                            .collect();
+                    }
+                    TAB_GRAPHICS => {
+                        l.toggles = (0..GRAPHICS_TOGGLES).map(|i| (i, row(i))).collect();
+                        l.buttons.extend(cells(GRAPHICS_TOGGLES, UiScale::ALL.len() as i32).zip(UiScale::ALL).map(|(r, size)| {
+                            let name = if size == UiScale::Auto { "Auto".into() } else { format!("{}x", size.config_str()) };
+                            btn(r, name, Set(MenuSettings { ui_scale: size, ..s })).selected(s.ui_scale == size).help(
+                                "Size of the HUD and menus. Auto keeps 1x up to 1440p (1.25x from 1600 px tall, 1.5x on 4K).",
+                            )
+                        }));
+                        let zooms = [
+                            (true, "Far", "Far: zoom out to 0.4x (mouse wheel, +/-). 0 resets the zoom."),
+                            (false, "Classic", "Classic: stop zooming out at 0.75x, like the original. 0 resets the zoom."),
+                        ];
+                        l.buttons.extend(cells(GRAPHICS_TOGGLES + 1, 2).zip(zooms).map(|(r, (far, name, help))| {
+                            btn(r, name, Set(MenuSettings { wide_zoom: far, ..s })).selected(s.wide_zoom == far).help(help)
+                        }));
+                    }
+                    _ => {
+                        let difficulties = [
+                            (Difficulty::Easy, "Easy: more of the spared soldiers join your band after a victory."),
+                            (Difficulty::Medium, "Medium: the normal campaign balance."),
+                            (Difficulty::Hard, "Hard: every soldier you kill costs you more recruits after a victory."),
+                        ];
+                        l.buttons.extend(cells(0, 3).zip(difficulties).map(|(r, (d, help))| {
+                            let set = Set(MenuSettings { difficulty: d, ..s });
+                            btn(r, d.label(sys), set).selected(s.difficulty == d).help(help)
+                        }));
+                        l.toggles = (GRAPHICS_TOGGLES..TOGGLES.len()).map(|i| (i, row(1 + i - GRAPHICS_TOGGLES))).collect();
+                        let key_sets = [
+                            (KeySet::Wasd, "Modern", "Modern keys: WASD moves the camera, E stands up, X deselects, Z saves a QuickAction."),
+                            (KeySet::Default1, "Original", "Original keys: the game's first key set (keyset1.cfg)."),
+                            (KeySet::Default2, "Numpad", "Original numpad keys: the game's second key set (keyset2.cfg)."),
+                        ];
+                        l.buttons.extend(cells(2, 3).zip(key_sets).map(|(r, (k, label, help))| {
+                            btn(r, label, Set(MenuSettings { key_set: k, ..s })).selected(s.key_set == k).help(help)
+                        }));
+                        l.buttons.extend([
+                            btn(control(3), text(20, "Shortcuts"), Open(MenuScreen::Shortcuts))
+                                .selected(s.key_set == KeySet::UserDefined)
+                                .help("Customize individual key bindings on top of any key set."),
+                            btn(control(4), "Cheats...", Go(MenuScreen::Cheats))
+                                .enabled(self.return_screen == MenuScreen::Pause)
+                                .help("Every cheat code as a button (only during a mission). The F11 console still works."),
+                        ]);
+                    }
+                }
+                let first = centred(p, 2, RectI::new(0, footer, 166, 39), 16);
+                l.buttons.extend(across(first, 16).zip([(ok, OkOptions), (cancel, CancelOptions)]).map(|(r, (name, action))| {
+                    btn(r, name, action)
                 }));
-                let buttons = [
-                    btn(p, ok, OkOptions),
-                    btn(p, text(20, "Shortcuts"), Open(MenuScreen::Shortcuts))
-                        .selected(s.key_set == KeySet::UserDefined)
-                        .help("Customize individual key bindings on top of any key set."),
-                    btn(p, cancel, CancelOptions),
-                ];
-                let first = centred(p, 3, RectI::new(0, p.y + OPT_ACTIONS_Y, 132, 39), 10);
-                l.buttons.extend(across(first, 10).zip(buttons).map(|(rect, b)| Btn { rect, ..b }));
             }
             MenuScreen::MissionSelect => {
                 let (list, detail) = self.columns();
@@ -1159,7 +1268,7 @@ impl Menu {
         let (title, dy, h, line) = match self.screen {
             MenuScreen::Main | MenuScreen::Credits => (String::new(), 0, 0, 0),
             MenuScreen::Pause => ("Pause".into(), 30, 40, 76),
-            MenuScreen::Options => (title(27, "Options"), 20, 38, 60),
+            MenuScreen::Options => (title(27, "Options"), 12, 38, 56),
             MenuScreen::Cheats => ("Cheats".into(), 20, 38, 60),
             MenuScreen::MissionSelect => (format!("{} ({})", title(297, "Select mission"), self.missions.len()), 14, 40, 60),
             MenuScreen::SaveLoad => (save_title(), 14, 40, 60),
@@ -1170,7 +1279,7 @@ impl Menu {
         match self.screen {
             MenuScreen::Main | MenuScreen::Credits => {}
             MenuScreen::Pause => ui.pic(PIC_PAUSE_SCROLL, p.x, p.y)?,
-            MenuScreen::Options | MenuScreen::Cheats => ui.parchment((ui.view().0 - 496) / 2, p.y, OPT_H)?,
+            MenuScreen::Cheats => ui.parchment((ui.view().0 - 496) / 2, p.y, OPT_H)?,
             screen => {
                 let alpha = match screen {
                     MenuScreen::MissionSelect => 228,
@@ -1384,61 +1493,81 @@ impl Menu {
     fn draw_options<T: RenderTarget>(&self, ui: &mut Ui<T>, l: &Layout) -> Result<()> {
         let sys = ui.sys;
         let p = self.panel();
-        let (font, head) = (sys.font("PopupScroll"), sys.font("MenuButtonEnabled"));
+        let font = sys.font("ActiveShortBriefing");
         let mut settings = self.settings;
-        // The help of the option under the pointer.
-        let mut help = "";
         let pointed = |r: RectI| r.contains(self.mouse_pos.0, self.mouse_pos.1);
+        let text_y = |r: RectI| r.y + (r.h - font.height as i32) / 2;
+        // The help of the picked option, or of the row under the pointer.
+        let mut help = match self.hover {
+            Some(Target::Button(i)) => l.buttons.get(i).map_or("", |b| b.help),
+            _ => "",
+        };
+        // Label of row `i` on its band, lit while its option is picked.
+        let row = |ui: &mut Ui<T>, i: usize, name: &str, lit: bool| -> Result<RectI> {
+            let r = option_row(p, i);
+            ui.fill(r, if lit { (126, 100, 52, 150) } else { (74, 60, 38, 110) })?;
+            ui.text(font, &fit_line(font, name, CONTROL_X - 48), r.x + 12, text_y(r))?;
+            Ok(r)
+        };
 
-        ui.text(head, label(sys, 19, "Sounds"), p.x + 56, p.y + 68)?;
         for (i, &r) in l.sliders.iter().enumerate() {
-            let (idx, english, value, text) = match VOLUMES.get(i) {
-                Some(&OptionRow(idx, english, volume, text)) => (idx, english, *volume(&mut settings), text),
+            let target = Some(Target::Slider(i));
+            let lit = self.pressed == target || self.hover == target;
+            let (idx, english, value, shown, text) = match VOLUMES.get(i) {
+                Some(&OptionRow(idx, english, volume, text)) => {
+                    let v = *volume(&mut settings);
+                    (idx, english, v, format!("{:.0}%", v * 100.0), text)
+                }
                 None => {
                     let steps = settings.comments_frequency.min(MAX_COMMENTS_FREQUENCY);
-                    (60, "Comments frequency", steps as f32 / MAX_COMMENTS_FREQUENCY as f32, FREQUENCY_HELP)
+                    let share = steps as f32 / MAX_COMMENTS_FREQUENCY as f32;
+                    (60, "Comments frequency", share, format!("{steps} / {MAX_COMMENTS_FREQUENCY}"), FREQUENCY_HELP)
                 }
             };
-            ui.text(font, label(sys, idx, english), p.x + 60, r.y + 4)?;
-            let target = Some(Target::Slider(i));
-            ui.slider(r, value, self.pressed == target || self.hover == target)?;
-            if pointed(RectI::new(p.x + 50, r.y, r.x + r.w - (p.x + 50), r.h)) {
+            let lit = lit || self.hover.is_none() && pointed(option_row(p, i));
+            let band = row(ui, i, label(sys, idx, english), lit)?;
+            ui.slider(r, value, lit)?;
+            ui.text(font, &shown, band.x + band.w - 12 - font.measure_line(&shown), text_y(band))?;
+            if lit || help.is_empty() && pointed(band) {
                 help = text;
             }
         }
-
-        ui.pic(PIC_DIVIDER, (ui.view().0 - 422) / 2, p.y + OPT_GFX_Y - 8)?;
-        ui.text(head, label(sys, 18, "Graphics"), p.x + 56, p.y + OPT_GFX_Y)?;
-        for (i, (&r, OptionRow(idx, english, value, text))) in l.toggles.iter().zip(&TOGGLES).enumerate() {
-            let row = toggle_row(r);
-            let on = *value(&mut settings);
-            let hovered = self.hover == Some(Target::Toggle(i));
-            ui.text(font, &fit_line(font, label(sys, *idx, english), OPT_TOGGLE_COL_W - 58), row.x + 4, r.y + 1)?;
+        for &(i, r) in &l.toggles {
+            let OptionRow(idx, english, value, text) = &TOGGLES[i];
+            let (on, lit) = (*value(&mut settings), self.hover == Some(Target::Toggle(i)));
+            row(ui, ((r.y - p.y - ROW_Y) / ROW_STEP) as usize, label(sys, *idx, english), lit)?;
             // The original wax seal is taller than one row: a plain box **[eng]**.
-            let fill = if hovered { HOT } else if on { (51, 87, 60, 255) } else { (226, 197, 144, 255) };
-            ui.panel(r, fill, (88, 53, 24, 255))?;
+            let b = RectI::new(p.x + CONTROL_X, r.y + 6, 20, 20);
+            ui.panel(b, if on { (51, 87, 60, 255) } else { (30, 24, 16, 255) }, if lit { HOT } else { (198, 162, 86, 255) })?;
             if on {
-                let tick = if hovered { (88, 53, 24, 255) } else { (255, 228, 135, 255) };
+                ui.canvas.set_draw_color((255, 228, 135, 255));
                 for d in [0, 1] {
-                    let pt = |x, y| FPoint::new((r.x + x) as f32, (r.y + y + d) as f32);
-                    ui.canvas.set_draw_color(tick);
-                    ui.canvas.draw_line(pt(3, 8), pt(7, 12))?;
-                    ui.canvas.draw_line(pt(7, 12), pt(14, 4))?;
+                    let pt = |x, y| FPoint::new((b.x + x) as f32, (b.y + y + d) as f32);
+                    ui.canvas.draw_line(pt(4, 9), pt(8, 13))?;
+                    ui.canvas.draw_line(pt(8, 13), pt(15, 5))?;
                 }
             }
-            if pointed(row) {
+            ui.text(font, if on { "On" } else { "Off" }, b.x + 32, text_y(r))?;
+            if lit {
                 help = text;
             }
         }
-        for (text, x, y) in [
-            ("Difficulty", 54, OPT_DIFF_Y), ("UI size", 54, OPT_SCALE_Y), ("Zoom", 286, OPT_SCALE_Y), ("Keys", 54, OPT_KEYS_Y),
-        ] {
-            ui.text(font, text, p.x + x, p.y + y + (34 - font.height as i32) / 2)?;
+        let rows: &[(usize, &str)] = match self.options_tab {
+            TAB_SOUND => &[],
+            TAB_GRAPHICS => &[(GRAPHICS_TOGGLES, "UI size"), (GRAPHICS_TOGGLES + 1, "Zoom")],
+            _ => &[(0, "Difficulty"), (2, "Keys"), (3, "Key bindings"), (4, "Cheats")],
+        };
+        for &(i, name) in rows {
+            let r = option_row(p, i);
+            let lit = matches!(self.hover, Some(Target::Button(b)) if l.buttons.get(b).is_some_and(|b| b.rect.overlaps(r)));
+            row(ui, i, name, lit)?;
         }
-        if let Some(b) = l.buttons.iter().find(|b| pointed(b.rect)) {
-            help = b.help;
+        let help = if help.is_empty() { "Arrow keys pick and change an option, Tab shows the next page." } else { help };
+        let y = p.y + p.h - 56 - 2 * (font.height as i32 + 1) - 4;
+        for (i, line) in ui.wrap(font, help, p.w - 60, None).iter().take(2).enumerate() {
+            ui.centered_at(font, line, p, y + i as i32 * (font.height as i32 + 1))?;
         }
-        draw_foot(ui, if help.is_empty() { "Point at an option for a short explanation." } else { help }, p, 98)
+        Ok(())
     }
 
     /// The campaign picture over the briefing of the selected mission.
@@ -1502,15 +1631,15 @@ impl Menu {
     }
 }
 
-/// Fill of a toggle box under the pointer.
+/// Frame of a toggle box under the pointer.
 const HOT: Rgba = (255, 238, 173, 255);
 
-/// Label and box of the toggle whose box is `r`.
-fn toggle_row(r: RectI) -> RectI {
-    RectI::new(r.x + 41 - OPT_TOGGLE_COL_W, r.y, OPT_TOGGLE_COL_W - 6, r.h)
+/// Row `i` of the Options panel `p`.
+fn option_row(p: RectI, i: usize) -> RectI {
+    RectI::new(p.x + 24, p.y + ROW_Y + i as i32 * ROW_STEP, p.w - 48, ROW_H)
 }
 
-/// Two lines at the foot of the Options scroll, `margin` narrower than it.
+/// Two lines at the foot of the Cheats scroll, `margin` narrower than it.
 fn draw_foot<T: RenderTarget>(ui: &mut Ui<T>, text: &str, p: RectI, margin: i32) -> Result<()> {
     let font = ui.sys.font("PopupScroll");
     for (i, line) in ui.wrap(font, text, p.w - margin, None).iter().take(2).enumerate() {
@@ -1675,7 +1804,6 @@ mod tests {
                 assert!(view.0 as f32 / f >= 800.0 && view.1 as f32 / f >= 600.0, "{u:?} {view:?}");
             }
         }
-        assert_eq!(UiScale::X2.next(), UiScale::Auto);
     }
 
     #[test]
@@ -1738,25 +1866,95 @@ mod tests {
         assert!(!menu.pending_confirm());
     }
 
-    /// Every Options widget is inside an 800x600 window, overlaps no other and shows its whole label.
+    /// On every tab the Options widgets are inside an 800x600 window, overlap no other and show their whole label.
     #[test]
     fn options_fit_the_minimum_window() {
         let Some((sys, mut menu)) = menu(MenuScreen::Main, (800, 600)) else { return };
         menu.open(MenuScreen::Options);
-        let l = menu.layout(&sys);
-        assert_eq!((l.sliders.len(), l.toggles.len()), (5, 7));
         let font = sys.font("MenuButtonEnabled");
-        for b in &l.buttons {
-            assert!(font.measure_line(&b.label) <= b.rect.w - 18, "clipped label {}", b.label);
+        let mut toggles = 0;
+        for tab in 0..TABS {
+            menu.trigger(Tab(tab));
+            let (l, p) = (menu.layout(&sys), menu.panel());
+            assert_eq!(l.sliders.len(), if tab == TAB_SOUND { 5 } else { 0 });
+            toggles += l.toggles.len();
+            for b in &l.buttons {
+                assert!(font.measure_line(&b.label) <= b.rect.w - 18, "clipped label {}", b.label);
+            }
+            assert!(p.y >= 0 && p.y + p.h <= 600);
+            let rects: Vec<RectI> = l.sliders.iter().copied()
+                .chain(l.toggles.iter().map(|t| t.1))
+                .chain(l.buttons.iter().map(|b| b.rect))
+                .collect();
+            for (i, r) in rects.iter().enumerate() {
+                assert!(r.x >= p.x && r.y >= p.y && r.x + r.w <= p.x + p.w && r.y + r.h <= p.y + p.h, "{r:?} off the panel");
+                assert!(rects[i + 1..].iter().all(|o| !r.overlaps(*o)), "tab {tab}: {r:?} overlaps");
+            }
+            // The rows end above the two help lines.
+            let foot = p.y + p.h - 56;
+            let rows = rects.iter().filter(|r| r.y < foot).map(|r| r.y + r.h).max().unwrap();
+            assert!(rows <= foot - 2 * (sys.font("ActiveShortBriefing").height as i32 + 1) - 4, "tab {tab}: {rows}");
         }
-        let top = menu.panel().y;
-        assert!(top >= 0 && top + OPT_HELP_Y + 30 <= 600);
-        let toggles = l.toggles.iter().map(|&r| toggle_row(r));
-        let rects: Vec<RectI> = l.sliders.iter().copied().chain(toggles).chain(l.buttons.iter().map(|b| b.rect)).collect();
-        for (i, r) in rects.iter().enumerate() {
-            assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= 800 && r.y + r.h <= 600, "{r:?} off screen");
-            assert!(rects[i + 1..].iter().all(|o| !r.overlaps(*o)), "{r:?} overlaps");
+        assert_eq!(toggles, TOGGLES.len());
+    }
+
+    /// Every option can be reached and changed with the keyboard alone.
+    #[test]
+    fn options_work_from_the_keyboard() {
+        let Some((sys, mut menu)) = menu(MenuScreen::Pause, (1024, 768)) else { return };
+        menu.open(MenuScreen::Options);
+        let key = |menu: &mut Menu, k| press(menu, &sys, k, Scancode::Unknown);
+        let start = menu.settings;
+
+        key(&mut menu, Keycode::Down);
+        assert_eq!(menu.hover, Some(Target::Slider(0)));
+        key(&mut menu, Keycode::Left);
+        assert!((menu.settings.fx_volume - (start.fx_volume - VOLUME_STEP)).abs() < 1e-4);
+        for _ in 0..4 {
+            key(&mut menu, Keycode::Down);
         }
+        assert_eq!(menu.hover, Some(Target::Slider(4)));
+        for _ in 0..12 {
+            key(&mut menu, Keycode::Right);
+        }
+        assert_eq!(menu.settings.comments_frequency, MAX_COMMENTS_FREQUENCY);
+
+        for tab in [TAB_GRAPHICS, TAB_GAME] {
+            key(&mut menu, Keycode::Tab);
+            assert_eq!((menu.options_tab, menu.hover), (tab, None));
+            // Arrows from the first widget reach every enabled one.
+            key(&mut menu, Keycode::Down);
+            let mut seen = vec![menu.hover.unwrap()];
+            let mut at = 0;
+            while at < seen.len() {
+                for k in [Keycode::Up, Keycode::Down, Keycode::Left, Keycode::Right] {
+                    menu.hover = Some(seen[at]);
+                    key(&mut menu, k);
+                    let h = menu.hover.unwrap();
+                    if !seen.contains(&h) {
+                        seen.push(h);
+                    }
+                }
+                at += 1;
+            }
+            let l = menu.layout(&sys);
+            assert_eq!(seen.len(), l.toggles.len() + l.buttons.iter().filter(|b| b.enabled).count(), "tab {tab}");
+        }
+
+        menu.hover = Some(Target::Toggle(GRAPHICS_TOGGLES));
+        key(&mut menu, Keycode::Space);
+        assert_ne!(menu.settings.auto_continue_melee, start.auto_continue_melee);
+        // Escape undoes everything; Enter keeps it.
+        assert_eq!(key(&mut menu, Keycode::Escape), Some(UiAction::UpdateSettings(start)));
+        assert_eq!(menu.screen, MenuScreen::Pause);
+        menu.open(MenuScreen::Options);
+        menu.hover = Some(Target::Toggle(GRAPHICS_TOGGLES));
+        key(&mut menu, Keycode::Return);
+        menu.hover = None;
+        let changed = menu.settings;
+        assert_eq!(key(&mut menu, Keycode::Return), Some(UiAction::UpdateSettings(changed)));
+        assert_ne!(changed, start);
+        assert_eq!((menu.screen, menu.settings), (MenuScreen::Pause, changed));
     }
 
     #[test]
@@ -1821,12 +2019,12 @@ mod tests {
     #[test]
     fn options_cheats_screen_lists_every_code() {
         let Some((sys, mut main)) = menu(MenuScreen::Main, (1024, 768)) else { return };
-        main.open(MenuScreen::Options);
+        main.open_options(TAB_GAME);
         click(&mut main, &sys, "Cheats...");
         assert_eq!(main.screen, MenuScreen::Options, "no cheats from the main menu");
 
         let Some((sys, mut menu)) = menu(MenuScreen::Pause, (1024, 768)) else { return };
-        menu.open(MenuScreen::Options);
+        menu.open_options(TAB_GAME);
         menu.settings.fx_volume = 0.1; // an unconfirmed edit
         assert_eq!(click(&mut menu, &sys, "Cheats..."), None);
         assert_eq!(menu.screen, MenuScreen::Cheats);
