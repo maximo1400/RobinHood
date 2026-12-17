@@ -251,13 +251,6 @@ struct Scratch {
 /// `SHADOW_FACTOR / 256` as an 8-bit modulate value (closest to the original 153/256).
 const SHADOW_MOD: u8 = ((occlusion::SHADOW_FACTOR * 255 + 128) / 256) as u8;
 
-#[inline]
-fn sample_backdrop(img: &Image565, x: i32, y: i32) -> u16 {
-    let cx = x.clamp(0, img.width as i32 - 1) as u32;
-    let cy = y.clamp(0, img.height as i32 - 1) as u32;
-    img.pixels[(cy * img.width + cx) as usize]
-}
-
 /// The renderer's own texture format: the first it lists (the software renderer lists its target
 /// surface's format first). The creator's default format when SDL gives none.
 fn preferred_format<C>(creator: &TextureCreator<C>) -> PixelFormat {
@@ -292,14 +285,22 @@ fn build_backdrop_tiles<'tc, C>(
             let world = FRect::new(tx as f32, ty as f32, w as f32, h as f32);
             let bw = w + 2;
             let bh = h + 2;
-            let mut bytes = Vec::with_capacity((bw * bh * 2) as usize);
+            // A one-pixel filtering border samples the neighbouring tile, or
+            // repeats the outermost pixel at the edge of the map. Copy whole
+            // interior rows instead of clamping and packing every pixel.
+            let mut pixels = Vec::with_capacity((bw * bh) as usize);
+            let left = tx.saturating_sub(1) as usize;
+            let right = (tx + w).min(img.width - 1) as usize;
             for oy in 0..bh {
-                let sy = ty as i32 + oy as i32 - 1;
-                for ox in 0..bw {
-                    let sx = tx as i32 + ox as i32 - 1;
-                    bytes.extend_from_slice(&sample_backdrop(img, sx, sy).to_le_bytes());
-                }
+                let sy = (ty + oy).saturating_sub(1).min(img.height - 1);
+                let row = &img.pixels[(sy * img.width) as usize..];
+                pixels.push(row[left]);
+                pixels.extend_from_slice(&row[tx as usize..(tx + w) as usize]);
+                pixels.push(row[right]);
             }
+            #[cfg(target_endian = "big")]
+            pixels.iter_mut().for_each(|p| *p = p.to_le());
+            let bytes = bytemuck::cast_slice_mut(&mut pixels);
             let src = FRect::new(1.0, 1.0, w as f32, h as f32);
             let fmt = preferred_format(creator);
             let mut tex = if fmt.bytes_per_pixel() == 4 && !fmt.is_10bit() && !fmt.is_fourcc() && !fmt.is_indexed() {
@@ -307,7 +308,7 @@ fn build_backdrop_tiles<'tc, C>(
                 // convert RGB565 itself: a GPU renderer has no 565 textures and expands on upload
                 // anyway, and the software renderer then scales straight into its surface instead
                 // of converting the visible part of every tile to an intermediate every frame.
-                let surf = Surface::from_data(&mut bytes, bw, bh, bw * 2, PixelFormat::RGB565)?.convert_format(fmt)?;
+                let surf = Surface::from_data(bytes, bw, bh, bw * 2, PixelFormat::RGB565)?.convert_format(fmt)?;
                 let mut tex = creator.create_texture_static(fmt, bw, bh)?;
                 let pitch = surf.pitch() as usize;
                 surf.with_lock(|px| tex.update(None, px, pitch))?;
@@ -316,7 +317,7 @@ fn build_backdrop_tiles<'tc, C>(
                 tex
             } else {
                 let mut tex = creator.create_texture_static(PixelFormat::RGB565, bw, bh)?;
-                tex.update(None, &bytes, (bw * 2) as usize)?;
+                tex.update(None, bytes, (bw * 2) as usize)?;
                 profile::texture(bytes.len());
                 tex
             };
