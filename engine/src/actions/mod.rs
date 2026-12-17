@@ -3544,7 +3544,7 @@ impl Scene {
         let Some(sp) = self.sprites.get(i) else {
             return false;
         };
-        let t = AnimTable::new(sp.object());
+        let t = sp.object().anim_table();
         if acts.iter().any(|a| !t.has(a.anim)) || self.npc_busy(i) {
             return false;
         }

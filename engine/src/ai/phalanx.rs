@@ -418,6 +418,12 @@ impl Ai {
 
     /// Per step: drops the links of soldiers out of play or out of the shield substates and puts their shields away.
     pub(super) fn prune_phalanx(&mut self, scene: &mut Scene) {
+        let p = &self.phalanx;
+        if p.prev.is_empty() && p.next.is_empty() && p.bearer_of.is_empty()
+            && p.slot.is_empty() && p.advanced.is_empty() && scene.actions.shields.raised.is_empty()
+        {
+            return;
+        }
         for i in 0..self.npcs.len() {
             let ok = self.comrade_ok(scene, i);
             let Npc { sub: s, sprite: si, role, .. } = self.npcs[i];

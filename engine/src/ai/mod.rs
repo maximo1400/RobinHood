@@ -924,6 +924,9 @@ impl Ai {
 
     /// Drops recycled props and comrades back on their feet from what `i` knows.
     fn prune_known(&mut self, scene: &Scene, i: usize) {
+        if self.npcs[i].known.is_empty() {
+            return;
+        }
         let seeking = self.seek_queue.contains_key(&self.npcs[i].sprite);
         self.npcs[i].known.retain(|&s| {
             let sprite = scene.sprites.get(s);
@@ -1224,7 +1227,11 @@ impl Ai {
         self.stimuli(scene, tick);
         self.prune_phalanx(scene);
         self.prune_archery(scene);
-        self.straighten_archers(scene);
+        // Bending starts only when the action animation finishes, after the AI step.
+        let bent = scene.actions.npcs.values().any(|n| n.bent);
+        if bent {
+            self.straighten_archers(scene);
+        }
         // New casualties and net captures occur in step_actions. A net can come off
         // during AI, so recheck these candidates when each observer looks.
         let bodies: Vec<_> = scene.actions.npcs.iter()
@@ -1232,7 +1239,9 @@ impl Ai {
         for i in 0..self.npcs.len() {
             self.step_npc(scene, i, &heroes, &bodies, tick);
         }
-        self.step_back_from_parapet(scene);
+        if bent {
+            self.step_back_from_parapet(scene);
+        }
     }
 
     fn step_npc(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], bodies: &[usize], tick: u64) {
@@ -1302,7 +1311,7 @@ impl Ai {
         // set in a `FARM` building is [inf]).
         if indoors {
             if !(self.perception && self.perceive_indoors(scene, i, tick)) && !scene.npc_busy(si) {
-                self.behave(scene, i, tick);
+                self.behave(scene, i, heroes, tick);
             }
             return;
         }
@@ -1320,7 +1329,7 @@ impl Ai {
         // `SetAIState` 7: he waits for the script, unless an event above moved him on.
         let held = self.npcs[i].sub == SCRIPT_DRIVEN && self.script_hold.contains(&si);
         if !held && !scene.npc_busy(si) {
-            self.behave(scene, i, tick);
+            self.behave(scene, i, heroes, tick);
         }
     }
 
@@ -1337,7 +1346,7 @@ impl Ai {
         let sheriff = self.sheriff_side(scene, i);
         let me = self.pos(scene, i);
         let observer = self.npcs[i].sprite;
-        let lookout = if scene.npc_bent(observer) { PERCEPTION_LOOKOUT_MULT } else { PERCEPTION_MULT };
+        let mut lookout = None;
         let mut input = 0.0;
         let mut best: Option<(f32, usize)> = None;
         let mut fighter: Option<usize> = None;
@@ -1376,9 +1385,12 @@ impl Ai {
                     * if carries { CARRY_SUSPICION_MULTIPLIER } else { 1.0 }
             };
             let raw = if sheriff { hero_visibility(&hs.label, self.forest) * 2.0 * s / 100.0 } else { 16.0 * s };
-            let value = (raw * lookout).floor();
+            let mult = lookout.get_or_insert_with(|| {
+                if scene.npc_bent(observer) { PERCEPTION_LOOKOUT_MULT } else { PERCEPTION_MULT }
+            });
+            let value = (raw * *mult).floor();
             input += value;
-            if value > 0.0 {
+            if value > 0.0 && sheriff && role == Role::Civilian {
                 seen.push(h);
             }
             if best.is_none_or(|b| score > b.0) {
@@ -2507,7 +2519,7 @@ impl Ai {
         Ok(())
     }
 
-    fn behave(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+    fn behave(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], tick: u64) {
         if self.behave_items(scene, i, tick)
             || self.behave_noise(scene, i, tick)
             || self.behave_shot(scene, i, tick)
@@ -2707,7 +2719,7 @@ impl Ai {
                 if timed_out {
                     self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
                     self.npcs[i].next_repath = 0;
-                    self.chase(scene, i, tick);
+                    self.chase(scene, i, heroes, tick);
                 }
             }
             RUNNING_TO_ENEMY
@@ -2719,7 +2731,7 @@ impl Ai {
             | ARCHER_RETIRE
             | ARCHER_RETIRE_TURN
             | ARCHER_RUN_ON_PATH
-            | ARCHER_FINAL_SPRINT => self.chase(scene, i, tick),
+            | ARCHER_FINAL_SPRINT => self.chase(scene, i, heroes, tick),
             PROTECTING_WITH_SHIELD
             | ADVANCING_WITH_SHIELD
             | BOW_RUNNING_BEHIND_SHIELD_BEARER
@@ -2730,7 +2742,7 @@ impl Ai {
         }
     }
 
-    fn chase(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+    fn chase(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], tick: u64) {
         let Npc { target, sprite: si, ranged, .. } = self.npcs[i];
         let Some(h) = target else {
             self.resume(scene, i);
@@ -2806,17 +2818,16 @@ impl Ai {
         }
         let d = dist(me, hp);
         let strikes = scene.strikes_against(si, h);
-        let reach_of = |k: usize| scene.sword_of(si).map_or(0.0, |p| p.reach(k).1);
+        let sword = scene.sword_of(si);
+        let reach_of = |k: usize| sword.map_or(0.0, |p| p.reach(k).1);
         let max_reach = strikes.iter().map(|&k| reach_of(k)).fold(0.0f32, f32::max).max(CONTACT);
         let in_reach = |&hi: &usize| {
-            scene.sprites[hi].kind == SpriteKind::Hero
-                && hero_up(scene, hi)
-                && dist(me, scene.feet_of(hi)) <= max_reach + STRIKE_SLACK
+            dist(me, scene.feet_of(hi)) <= max_reach + STRIKE_SLACK
         };
         let foe = Melee {
             h,
             d,
-            near: (0..scene.sprites.len()).filter(in_reach).collect(),
+            near: heroes.iter().map(|hero| hero.sprite).filter(in_reach).collect(),
             skill: scene.soldier_skill(si),
             drunk: drunkenness(scene, si),
             crouched: scene.crouched(h),

@@ -185,6 +185,7 @@ impl Prism {
 
     /// `FUN_004f0230`: does the 3D segment a→b pass through the prism? It blocks when it crosses a footprint edge
     /// between the planes, or a plane inside the footprint. A segment wholly inside crosses nothing [bin].
+    #[inline]
     pub fn blocks(&self, a: P3, b: P3) -> bool {
         let bb = self.bbox;
         if a[0].max(b[0]) < bb.0
@@ -196,6 +197,10 @@ impl Prism {
         {
             return false;
         }
+        self.crosses(a, b)
+    }
+
+    fn crosses(&self, a: P3, b: P3) -> bool {
         let over = |p: P3, plane: &Plane| p[2] - plane.at(p[0], p[1]);
         let (ta, tb) = (over(a, &self.top), over(b, &self.top));
         let (ua, ub) = if self.flat { (1.0, 1.0) } else { (over(a, &self.bottom), over(b, &self.bottom)) };
