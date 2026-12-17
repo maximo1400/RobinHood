@@ -1,6 +1,8 @@
 //! Compressed RGB565 images (`.map`, `.min`, `.pak`), repeated: `u16 w, u16 h, u32 codec (2 bzip2, 1 zlib), u32
 //! size, stream`.
 
+mod cache;
+
 use anyhow::{Context, Result, bail};
 use std::cell::RefCell;
 use std::io::Read;
@@ -27,6 +29,17 @@ impl Image565 {
 
 /// Decode every image in a file.
 pub fn read_images(data: &[u8]) -> Result<Vec<Image565>> {
+    read_images_with(data, decode_pixels)
+}
+
+pub(crate) fn load_images(path: &Path) -> Result<Vec<Image565>> {
+    cache::load(path, &std::fs::read(path)?)
+}
+
+fn read_images_with(
+    data: &[u8],
+    mut pixels_for: impl FnMut(u32, &[u8], usize, usize) -> Result<Vec<u16>>,
+) -> Result<Vec<Image565>> {
     let mut out = Vec::new();
     let mut off = 0;
     while off + 12 <= data.len() {
@@ -38,19 +51,7 @@ pub fn read_images(data: &[u8]) -> Result<Vec<Image565>> {
             .get(off + 12..off + 12 + csize)
             .with_context(|| format!("image at {off:#x} overruns file"))?;
         let n = (w * h) as usize;
-        let raw = match kind {
-            2 => decode_bzip2(body, n * 2).context("bzip2")?,
-            1 => {
-                let mut raw = Vec::with_capacity(n * 2);
-                flate2::read::ZlibDecoder::new(body).read_to_end(&mut raw).context("zlib")?;
-                raw
-            }
-            _ => bail!("image at {off:#x}: unsupported codec {kind}"),
-        };
-        if raw.len() != n * 2 {
-            bail!("image at {off:#x}: {} bytes, expected {}", raw.len(), n * 2);
-        }
-        let pixels = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let pixels = pixels_for(kind, body, n, off)?;
         out.push(Image565 { width: w, height: h, kind, pixels });
         off += 12 + csize;
     }
@@ -58,6 +59,22 @@ pub fn read_images(data: &[u8]) -> Result<Vec<Image565>> {
         bail!("{} trailing bytes", data.len() - off);
     }
     Ok(out)
+}
+
+fn decode_pixels(kind: u32, body: &[u8], n: usize, off: usize) -> Result<Vec<u16>> {
+    let raw = match kind {
+        2 => decode_bzip2(body, n * 2).context("bzip2")?,
+        1 => {
+            let mut raw = Vec::with_capacity(n * 2);
+            flate2::read::ZlibDecoder::new(body).read_to_end(&mut raw).context("zlib")?;
+            raw
+        }
+        _ => bail!("image at {off:#x}: unsupported codec {kind}"),
+    };
+    if raw.len() != n * 2 {
+        bail!("image at {off:#x}: {} bytes, expected {}", raw.len(), n * 2);
+    }
+    Ok(raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
 }
 
 /// Maps are single streams of several 900 KB bzip2 blocks. Decode independent
@@ -115,8 +132,9 @@ impl PendingBackdrop {
         }) {
             return Ok(Self::Ready(image));
         }
+        let path = path.to_owned();
         let worker = std::thread::Builder::new().spawn(move || {
-            let image = read_backdrop(&compressed)?;
+            let image = cache::load(&path, &compressed)?.into_iter().next().context("empty image file")?;
             Ok((compressed, image))
         })?;
         Ok(Self::Decoding(worker))

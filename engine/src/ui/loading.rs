@@ -6,7 +6,7 @@
 
 use super::assets::menu_text_or;
 use super::paint::Ui;
-use crate::formats::backdrop::{Image565, read_images};
+use crate::formats::backdrop::{Image565, load_images};
 use crate::gamedata::GameData;
 use crate::text::TextSystem;
 use anyhow::{Context, Result, ensure};
@@ -70,7 +70,7 @@ fn step_label(sys: &TextSystem, step: usize) -> &str {
 
 impl LoadingScreen {
     pub fn load(gd: &GameData) -> Result<Self> {
-        let images = read_images(&gd.read(&["DATA", "Interface", "Loading.pak"])?).context("decoding Loading.pak")?;
+        let images = load_images(&gd.require(&["DATA", "Interface", "Loading.pak"])?).context("decoding Loading.pak")?;
         let [base, filled, mask, ..] = &images[..] else { anyhow::bail!("Loading.pak expected 3 images, got {}", images.len()) };
         let same_size = |i: &Image565| (i.width, i.height) == (base.width, base.height);
         ensure!(same_size(filled) && same_size(mask), "Loading.pak frame size mismatch");

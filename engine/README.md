@@ -27,6 +27,12 @@ cargo run --release -- H01_Lin_VL --data /path/to/game --zoom 2 --debug --skip-b
 
 `--data` is the game directory that contains `DATA/`. The default is `../game`, relative to the current directory.
 
+The engine caches decoded mission backdrops and menu artwork in
+`$XDG_CACHE_HOME/robinhood/rgb565-v1` (default `~/.cache/robinhood/rgb565-v1`).
+Each image file is cached on first use. You can delete this directory at any time.
+The engine checks the original file's size, modification time and checksum before reuse
+and decodes directly if the cache is unavailable.
+
 Flow: main menu → briefing → mission (HUD) → Esc pause menu (continue / options / restart / quit) →
 victory or defeat screen (next campaign mission / retry / main menu). See `notes/game-flow.md`.
 

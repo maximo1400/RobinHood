@@ -6,6 +6,8 @@ default-run = "rhviewer"
 
 [dependencies]
 anyhow = "1"
+bytemuck = "1"
+crc32fast = "1"
 bzip2 = "0.6"
 flate2 = "1"
 lewton = "0.10"

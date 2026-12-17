@@ -6,7 +6,7 @@ use super::assets::*;
 use super::console::CHEAT_INFO;
 use super::paint::{Rgba, Ui};
 use crate::audio::Audio;
-use crate::formats::backdrop::{Image565, read_images};
+use crate::formats::backdrop::{Image565, load_images};
 use crate::formats::bfn::BitmapFont;
 use crate::gamedata::GameData;
 use crate::input::{BindAction, InputBindings, NUM_ACTIVE_KEYS, RebindOutcome, key_display_name};
@@ -417,7 +417,7 @@ impl Menu {
 
     pub fn with_screen(gd: &GameData, sys: &TextSystem, screen: MenuScreen) -> Result<Self> {
         let start = gd.find(&["2047", "data", "Interface", "Start.sxt"]);
-        let start = start.or_else(|| gd.find(&["DATA", "Interface", "Start.sxt"])).and_then(|p| std::fs::read(p).ok());
+        let start = start.or_else(|| gd.find(&["DATA", "Interface", "Start.sxt"]));
         Ok(Self {
             screen,
             missions: discover_missions(gd, sys),
@@ -425,7 +425,7 @@ impl Menu {
             profiles: vec![PlayerProfile::new(0, DEFAULT_PROFILE_NAME, 1)],
             credits_max_scroll: sys.pic(PIC_CREDITS_ROLL).map_or(0.0, |p| p.height as f32),
             shortcuts_keys: InputBindings::preset_diks(KeySet::Wasd),
-            start_backdrop: start.and_then(|bytes| read_images(&bytes).ok()?.into_iter().next()),
+            start_backdrop: start.and_then(|path| load_images(&path).ok()?.into_iter().next()),
             mouse_pos: (512.0, 384.0),
             draw_cursor: true,
             last_view: (1024, 768),
