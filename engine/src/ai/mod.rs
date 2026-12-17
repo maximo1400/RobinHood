@@ -3659,7 +3659,7 @@ impl Ai {
         let s = &mut scene.sprites[self.npcs[i].sprite];
         let obj = &s.rhs.objects[s.object];
         let Some(m) = s.motion.as_deref_mut() else { return false };
-        if !m.follow(path, run, obj, &AnimTable::new(obj)) {
+        if !m.follow(path, run, obj, obj.anim_table()) {
             return false;
         }
         (s.anim, s.anim_hold) = (m.anim, false);
@@ -3695,7 +3695,7 @@ impl Ai {
         let s = &mut scene.sprites[self.npcs[i].sprite];
         let obj = &s.rhs.objects[s.object];
         if let Some(m) = s.motion.as_deref_mut().filter(|m| m.is_moving()) {
-            m.stop(obj, &AnimTable::new(obj));
+            m.stop(obj, obj.anim_table());
             sync(s);
         }
         self.npcs[i].goal = None;
@@ -3707,7 +3707,7 @@ impl Ai {
         let obj = &s.rhs.objects[s.object];
         if let Some(m) = s.motion.as_deref_mut() {
             m.dir = dir & 15;
-            if let Some(g) = AnimTable::new(obj).group(obj, m.anim, m.dir) {
+            if let Some(g) = obj.anim_table().group(obj, m.anim, m.dir) {
                 (m.group, s.group) = (g, g);
             }
         }

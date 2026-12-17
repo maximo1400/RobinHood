@@ -2175,7 +2175,7 @@ impl Scene {
         let Some(p) = self.sword_of(i) else {
             return Vec::new();
         };
-        let t = AnimTable::new(self.sprites[i].object());
+        let t = self.sprites[i].object().anim_table();
         (0..9)
             .filter(|&k| {
                 let st = &p.strikes[k];
@@ -2194,7 +2194,7 @@ impl Scene {
         if !self.crouched_any(target) || self.sword_of(i).is_none() {
             return v;
         }
-        let t = AnimTable::new(self.sprites[i].object());
+        let t = self.sprites[i].object().anim_table();
         v.extend(
             sword::LOW_STRIKES
                 .into_iter()
@@ -3171,7 +3171,7 @@ impl Scene {
             return;
         };
         let obj = &s.rhs.objects[s.object];
-        let t = AnimTable::new(obj);
+        let t = obj.anim_table();
         if let Some(g) = t.group(obj, s.anim, dir) {
             s.group = g;
             if let Some(m) = s.motion.as_deref_mut() {
@@ -3674,7 +3674,7 @@ impl Scene {
         if sp.hidden {
             return false;
         }
-        let t = AnimTable::new(sp.object());
+        let t = sp.object().anim_table();
         let (left, right) = if alert && t.has(GLANCE_LEFT_ALERT) && t.has(GLANCE_RIGHT_ALERT) {
             (GLANCE_LEFT_ALERT, GLANCE_RIGHT_ALERT)
         } else if t.has(GLANCE_LEFT_CALM) && t.has(GLANCE_RIGHT_CALM) {
@@ -3700,7 +3700,7 @@ impl Scene {
         if sp.hidden {
             return false;
         }
-        let t = AnimTable::new(sp.object());
+        let t = sp.object().anim_table();
         let pick = |a: u16, c: u16| if alert && t.has(a) { Some(a) } else { t.has(c).then_some(c) };
         let Some(anim) = (if left { pick(205, 203) } else { pick(204, 202) }) else {
             return false;
@@ -3776,7 +3776,7 @@ impl Scene {
                 if empty {
                     // [inf]
                     let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
-                        let t = AnimTable::new(s.object());
+                        let t = s.object().anim_table();
                         if bent && t.has(ids::BOW_BENT) { return ids::BOW_BENT; }
                         if t.has(anim::ids::STAND) || !t.has(anim::ids::IDLE_REST) { anim::ids::STAND } else { anim::ids::IDLE_REST }
                     });
@@ -3803,7 +3803,7 @@ impl Scene {
                     n.dir
                 };
                 let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
-                    let t = AnimTable::new(s.object());
+                    let t = s.object().anim_table();
                     if t.has(anim::ids::STAND) || !t.has(anim::ids::IDLE_REST) {
                         anim::ids::STAND
                     } else {
@@ -3908,7 +3908,7 @@ impl Scene {
             return 0;
         };
         let obj = &s.rhs.objects[s.object];
-        let t = AnimTable::new(obj);
+        let t = obj.anim_table();
         let Some(g) = t.group(obj, anim, dir) else {
             return 0;
         };
@@ -3933,7 +3933,7 @@ impl Scene {
 
     fn hero_idle(&mut self, h: usize) {
         let s = &self.sprites[h];
-        let t = AnimTable::new(s.object());
+        let t = s.object().anim_table();
         let crouched = self.crouched(h);
         let idle = if let Some(a) = self.shield_idle(h) {
             a
@@ -5590,7 +5590,7 @@ impl Scene {
                 continue;
             }
             let obj = &s.rhs.objects[s.object];
-            if let Some(g) = AnimTable::new(obj).group(obj, ids::DRUNK_WALK, m.dir) {
+            if let Some(g) = obj.anim_table().group(obj, ids::DRUNK_WALK, m.dir) {
                 let nf = obj.groups[g].frames.len();
                 if nf > 0 {
                     m.frame %= nf;

@@ -131,7 +131,7 @@ struct Foe {
 impl Ai {
     pub(super) fn can_bear_shield(&self, scene: &Scene, i: usize) -> bool {
         let n = &self.npcs[i];
-        n.role == Role::Guard && !n.ranged && AnimTable::new(scene.sprites[n.sprite].object()).has(SHIELD_RAISE)
+        n.role == Role::Guard && !n.ranged && scene.sprites[n.sprite].object().anim_table().has(SHIELD_RAISE)
     }
 
     /// Soldier `j` is up and in play.

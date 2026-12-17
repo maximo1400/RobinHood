@@ -13,7 +13,7 @@ use crate::actions::stats::Stats;
 use crate::ai::filter::EventFilter;
 use crate::ai::perception::{Prism, Y_STRETCH, line_of_sight, within_listen};
 use crate::ai::{ScriptWatch, with_ai};
-use crate::anim::{self, AnimTable};
+use crate::anim;
 use crate::campaign::ProductionKind;
 use crate::formats::actors::ActorKind;
 use crate::gamedata::GameData;
@@ -1307,17 +1307,17 @@ impl ScriptRuntime {
             }
             let (x, y) = e.ipos();
             let obj = &sp.rhs.objects[sp.object];
-            let table = AnimTable::new(obj);
+            let table = obj.anim_table();
             let (mut id, mut start, mut hold) = (sp.anim, sp.anim_start, false);
-            let standing = crate::scene::initial_anim(obj, anim::ids::STAND as u32);
+            let standing = || crate::scene::initial_anim(obj, anim::ids::STAND as u32);
             if let Some(a) = e.anim {
                 (id, start, hold) = (a.id, a.start, a.mode == AnimMode::Freeze);
                 let len = table.group(obj, a.id, e.dir).map_or(0, |g| anim::group_ticks(&obj.groups[g]));
                 if a.mode == AnimMode::Once && self.tick >= a.start + len {
-                    (id, start) = (standing.unwrap_or(a.id), a.start + len);
+                    (id, start) = (standing().unwrap_or(a.id), a.start + len);
                 }
             } else if e.moving.is_none() && !table.has(id) {
-                id = standing.unwrap_or(id);
+                id = standing().unwrap_or(id);
             }
             id = host.anim_replacements.get(&(ei, id)).copied().unwrap_or(id);
             if let Some(g) = table.group(obj, id, e.dir) {
