@@ -2,7 +2,7 @@
 
 use crate::anim::{self, AnimTable, Route, Stride};
 use crate::formats::actors::{Actor, ActorKind, parse_actors};
-use crate::formats::backdrop::{Image565, load_shared_backdrop};
+use crate::formats::backdrop::{Image565, PendingBackdrop};
 use crate::formats::level::{Element, Level};
 use crate::formats::mission::Mission;
 use crate::formats::profile::Profiles;
@@ -360,6 +360,17 @@ impl Scene {
         let rhp = gd.read(&["DATA", "Levels", &format!("{}.rhp", mission.level)])?;
         let level =
             Level::parse(&rhp).with_context(|| format!("parsing level {}", mission.level))?;
+        let backdrop_path = gd
+            .backdrop_path(&mission.level, mission.mode)
+            .with_context(|| {
+                format!(
+                    "no backdrop for level {} mode {:#x}",
+                    mission.level, mission.mode
+                )
+            })?;
+        // Decode while building navigation, sprite tables and world objects.
+        let backdrop = PendingBackdrop::start(&backdrop_path)
+            .with_context(|| format!("reading {}", backdrop_path.display()))?;
         let mut warnings = Vec::new();
         let mut nav = match NavMesh::build(&level, &rhp) {
             Ok(n) => Some(n),
@@ -374,16 +385,6 @@ impl Scene {
                 level.proto_id, mission.proto_id
             ));
         }
-        let backdrop_path = gd
-            .backdrop_path(&mission.level, mission.mode)
-            .with_context(|| {
-                format!(
-                    "no backdrop for level {} mode {:#x}",
-                    mission.level, mission.mode
-                )
-            })?;
-        let backdrop = load_shared_backdrop(&backdrop_path)
-            .with_context(|| format!("decoding {}", backdrop_path.display()))?;
         let (bank, frame_sizes) = open_sprite_frames(gd, &mut warnings);
 
         let mut loader = RhsLoader {
@@ -586,6 +587,8 @@ impl Scene {
             rows.into_iter().unzip();
         world.rebind_sprites(&sprites);
         let ai = crate::ai::Ai::default();
+        let backdrop = backdrop.finish()
+            .with_context(|| format!("decoding {}", backdrop_path.display()))?;
         let mut scene = Scene {
             mission_name: stem.to_string(),
             mission,

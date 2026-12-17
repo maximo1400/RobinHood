@@ -91,27 +91,49 @@ pub fn read_backdrop(data: &[u8]) -> Result<Image565> {
     read_images(data)?.into_iter().next().context("empty image file")
 }
 
-/// Keep the last decoded mission backdrop for restarts and save loads. Compare the
-/// compressed bytes so a replaced asset is decoded even if its path is unchanged.
-pub(crate) fn load_shared_backdrop(path: &Path) -> Result<Rc<Image565>> {
-    struct CachedBackdrop {
-        compressed: Vec<u8>,
-        image: Rc<Image565>,
+struct CachedBackdrop {
+    compressed: Vec<u8>,
+    image: Rc<Image565>,
+}
+
+thread_local! {
+    static LAST_BACKDROP: RefCell<Option<CachedBackdrop>> = const { RefCell::new(None) };
+}
+
+pub(crate) enum PendingBackdrop {
+    Ready(Rc<Image565>),
+    Decoding(std::thread::JoinHandle<Result<(Vec<u8>, Image565)>>),
+}
+
+impl PendingBackdrop {
+    /// Keep the last decoded mission backdrop for restarts and save loads. Compare the
+    /// compressed bytes so a replaced asset is decoded even if its path is unchanged.
+    pub fn start(path: &Path) -> Result<Self> {
+        let compressed = std::fs::read(path)?;
+        if let Some(image) = LAST_BACKDROP.with_borrow(|cache| {
+            cache.as_ref().filter(|c| c.compressed == compressed).map(|c| Rc::clone(&c.image))
+        }) {
+            return Ok(Self::Ready(image));
+        }
+        let worker = std::thread::Builder::new().spawn(move || {
+            let image = read_backdrop(&compressed)?;
+            Ok((compressed, image))
+        })?;
+        Ok(Self::Decoding(worker))
     }
-    thread_local! {
-        static LAST_BACKDROP: RefCell<Option<CachedBackdrop>> = const { RefCell::new(None) };
+
+    pub fn finish(self) -> Result<Rc<Image565>> {
+        let worker = match self {
+            Self::Ready(image) => return Ok(image),
+            Self::Decoding(worker) => worker,
+        };
+        let (compressed, decoded) = worker.join().unwrap_or_else(|e| std::panic::resume_unwind(e))?;
+        let image = Rc::new(decoded);
+        LAST_BACKDROP.with_borrow_mut(|cache| {
+            *cache = Some(CachedBackdrop { compressed, image: Rc::clone(&image) });
+        });
+        Ok(image)
     }
-    let compressed = std::fs::read(path)?;
-    if let Some(image) = LAST_BACKDROP.with_borrow(|cache| {
-        cache.as_ref().filter(|c| c.compressed == compressed).map(|c| Rc::clone(&c.image))
-    }) {
-        return Ok(image);
-    }
-    let image = Rc::new(read_backdrop(&compressed)?);
-    LAST_BACKDROP.with_borrow_mut(|cache| {
-        *cache = Some(CachedBackdrop { compressed, image: Rc::clone(&image) });
-    });
-    Ok(image)
 }
 
 #[cfg(test)]
