@@ -183,11 +183,11 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         self.frame(r, border)
     }
 
-    /// Line strip through `pts`.
+    /// Anti-aliased line strip through `pts`.
     pub fn lines(&mut self, pts: &[FPoint], color: Rgba) -> Result<()> {
         self.canvas.set_blend_mode(BlendMode::Blend);
         self.canvas.set_draw_color(color);
-        Ok(self.canvas.draw_lines(pts)?)
+        crate::render::stroke(self.canvas, pts)
     }
 
     /// Darken the whole view.
