@@ -103,6 +103,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "mibz2"
+version = "0.5.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7db23099084351a4123f37eea04aec237655a6b65fbdfe998d30f62430578745"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -159,6 +165,7 @@ dependencies = [
  "flate2",
  "lewton",
  "memmap2",
+ "mibz2",
  "png",
  "rhvm",
  "sdl3",

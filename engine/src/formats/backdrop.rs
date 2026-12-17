@@ -38,10 +38,13 @@ pub fn read_images(data: &[u8]) -> Result<Vec<Image565>> {
             .get(off + 12..off + 12 + csize)
             .with_context(|| format!("image at {off:#x} overruns file"))?;
         let n = (w * h) as usize;
-        let mut raw = Vec::with_capacity(n * 2);
-        match kind {
-            2 => bzip2::read::BzDecoder::new(body).read_to_end(&mut raw).context("bzip2")?,
-            1 => flate2::read::ZlibDecoder::new(body).read_to_end(&mut raw).context("zlib")?,
+        let raw = match kind {
+            2 => decode_bzip2(body, n * 2).context("bzip2")?,
+            1 => {
+                let mut raw = Vec::with_capacity(n * 2);
+                flate2::read::ZlibDecoder::new(body).read_to_end(&mut raw).context("zlib")?;
+                raw
+            }
             _ => bail!("image at {off:#x}: unsupported codec {kind}"),
         };
         if raw.len() != n * 2 {
@@ -55,6 +58,32 @@ pub fn read_images(data: &[u8]) -> Result<Vec<Image565>> {
         bail!("{} trailing bytes", data.len() - off);
     }
     Ok(out)
+}
+
+/// Maps are single streams of several 900 KB bzip2 blocks. Decode independent
+/// blocks concurrently, avoiding worker setup for small UI and minimap images.
+fn decode_bzip2(body: &[u8], expected: usize) -> std::io::Result<Vec<u8>> {
+    if body.len() >= 128 * 1024 {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(expected.div_ceil(900_000))
+            .min(12);
+        let decoded = if workers > 1 {
+            mibz2::decode_parallel(body, workers)
+        } else {
+            mibz2::decode(body)
+        };
+        if let Ok(bytes) = decoded
+            && bytes.len() == expected
+        {
+            return Ok(bytes);
+        }
+        // Retain the original decoder's handling of legacy streams, trailing
+        // data (it stops at the first stream), and malformed input.
+    }
+    let mut raw = Vec::with_capacity(expected);
+    bzip2::read::BzDecoder::new(body).read_to_end(&mut raw)?;
+    Ok(raw)
 }
 
 /// First image of a `.map` file.
@@ -88,6 +117,21 @@ pub(crate) fn load_shared_backdrop(path: &Path) -> Result<Rc<Image565>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multi_block_map_matches_single_stream_decoder() {
+        let gd = game_data!();
+        let bytes = gd.read(&["DATA", "Levels", "Day", "Croisement01.map"]).unwrap();
+        let img = read_backdrop(&bytes).unwrap();
+        let mut reference = Vec::new();
+        bzip2::read::BzDecoder::new(&bytes[12..]).read_to_end(&mut reference).unwrap();
+        assert_eq!(img.as_le_bytes(), reference);
+
+        // A concatenated stream must not change the first image.
+        let mut extra = bytes[12..].to_vec();
+        extra.extend_from_slice(&bytes[12..]);
+        assert_eq!(decode_bzip2(&extra, reference.len()).unwrap(), reference);
+    }
 
     #[test]
     fn decodes_real_backdrops() {

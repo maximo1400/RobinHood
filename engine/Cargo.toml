@@ -10,6 +10,7 @@ bzip2 = "0.6"
 flate2 = "1"
 lewton = "0.10"
 memmap2 = "0.9"
+mibz2 = "0.5.31"
 png = "0.18"
 rhvm = { path = "../rhvm" }
 sdl3 = "0.23"
