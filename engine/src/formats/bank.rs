@@ -51,7 +51,10 @@ pub struct SpriteBank {
 
 impl SpriteBank {
     pub fn open(dic: &Path, bks: &Path) -> Result<Self> {
-        let dic_data = std::fs::read(dic).with_context(|| format!("reading {}", dic.display()))?;
+        let index = File::open(dic).with_context(|| format!("opening {}", dic.display()))?;
+        // SAFETY: like the pixel bank below, the index is a read-only game asset.
+        // The mapping is only live while copying the parsed palettes and frames.
+        let dic_data = unsafe { Mmap::map(&index) }.context("mmap dic")?;
         let (palettes, frames) = parse_dic(&dic_data)?;
         let file = File::open(bks).with_context(|| format!("opening {}", bks.display()))?;
         // SAFETY: the bank is a read-only game file; we never write through the map and assume it
@@ -237,16 +240,15 @@ fn parse_dic(d: &[u8]) -> Result<(Vec<Vec<u16>>, Vec<FrameInfo>)> {
             .collect::<Vec<u16>>())
     })?;
     let n = r.u32()? as usize;
-    let mut frames = Vec::with_capacity(n);
-    for _ in 0..n {
-        frames.push(FrameInfo {
-            width: r.u16()?,
-            height: r.u16()?,
-            offset: r.u32()?,
-            size: r.u32()?,
-            palette: r.u16()?,
-        });
-    }
+    // Check the fixed-width table once before decoding its 400k records.
+    let table = r.bytes(n.checked_mul(14).context("frame table too large")?)?;
+    let frames = table.as_chunks::<14>().0.iter().map(|f| FrameInfo {
+        width: u16::from_le_bytes([f[0], f[1]]),
+        height: u16::from_le_bytes([f[2], f[3]]),
+        offset: u32::from_le_bytes(f[4..8].try_into().unwrap()),
+        size: u32::from_le_bytes(f[8..12].try_into().unwrap()),
+        palette: u16::from_le_bytes([f[12], f[13]]),
+    }).collect();
     r.expect_end(".dic")?;
     Ok((palettes, frames))
 }
