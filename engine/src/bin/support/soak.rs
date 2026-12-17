@@ -120,7 +120,11 @@ fn growing([a, b, c]: [u64; 3], metric: usize) -> bool {
     let slack = match METRICS[metric] {
         "rss_KiB" => 16 * 1024,
         "ns/step" => a / 2,
-        "queues" | "deferred_AI" => 16,
+        "queues" => 16,
+        // Bounded per NPC (16 script events, one search route), so it follows how many are searching.
+        "deferred_AI" => 64,
+        // Scripts may keep these 12-byte handles, so they are never freed; only a runaway script matters.
+        "temp_locations" => 16 * 1024,
         "projectiles" => 4,
         _ => 0,
     };
