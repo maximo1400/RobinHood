@@ -44,6 +44,7 @@ Game controls (default **WASD** preset; Options → Shortcuts also offers **Orig
 | left drag; Q all, X none | box-select; select / unselect all |
 | Esc, X (Modern keys) | cancel an armed action, else deselect the heroes |
 | right click ground | move selected heroes; double right-click runs |
+| right drag empty ground (2+ heroes) | spread the selected heroes along the dragged line (otherwise right / middle drag pans) |
 | right click character / body / scroll / door | context action: attack / knock out, search / pick up, collect, or move through door |
 | Ctrl + right click a knocked-out soldier | finish him off (Will Scarlet and one kind of merry man); the cursor is a bloody dagger, grey without Ctrl |
 | C / E, HUD crouch / stand | crouch (sneak) / stand up; crouch while carrying a body (or right click the carrier) puts it down |

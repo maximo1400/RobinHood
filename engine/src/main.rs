@@ -90,7 +90,7 @@ usage: rhviewer [MISSION] [options]
   --vsync on|off          present with or without vsync (default on; off with --bench)
 
 Game keys (WASD): left click selects heroes (Shift adds), double left click empty ground deselects.
-Drag empty ground with a group to form a line, Shift+drag to box-select. V + right click appends an order.
+Left-drag to box-select; right-drag empty ground with a group to form a line. V + right click appends an order.
 Ctrl + right click a knocked-out soldier to finish him off (Will Scarlet). Heal: click a portrait. Shield: press the same action again to lower it. Esc / X deselects (Esc again pauses).
 Right click ground moves selected heroes (double right-click runs); right click a character/body,
 scroll, target or door for its context action; right-drag on a hostile enemy performs a directional sword gesture
@@ -1338,6 +1338,7 @@ impl<'tc, C> Session<'tc, C> {
         self.sel.ground_clicks = ClickTracker::default();
         self.sel.queue_held = false;
         self.sel.line_start = None;
+        self.sel.line_drag = None;
         self.sel.line_preview = None;
         self.ui_press = false;
         self.go_behind_house_held = false;
@@ -1593,6 +1594,8 @@ impl<'tc, C> Session<'tc, C> {
             {
                 self.sel.pan_from = None;
                 self.sel.combat_drag = None;
+                self.sel.line_start = None;
+                self.sel.line_drag = None;
                 return None;
             }
             MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } if self.hud.hits_interactive(sys, x, y) => {
@@ -1724,7 +1727,6 @@ impl<'tc, C> Session<'tc, C> {
                 self.sel.press = Some((x, y, x, y));
                 let p = self.to_map(x, y);
                 let plain = !add && self.armed.is_none() && self.empty_ground(p, tick);
-                self.sel.line_start = (plain && self.sel.heroes.len() >= 2).then_some(p);
                 if !plain {
                     self.sel.ground_clicks = ClickTracker::default();
                 }
@@ -1737,8 +1739,6 @@ impl<'tc, C> Session<'tc, C> {
             MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
                 let (x0, y0, _, _) = self.sel.press.take()?;
                 let p = self.to_map(x, y);
-                let start = self.sel.line_start.take();
-                self.sel.line_preview = None;
                 let drag = (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0;
                 if drag || add || self.armed.is_some() || !self.empty_ground(p, tick) {
                     self.sel.ground_clicks = ClickTracker::default();
@@ -1748,14 +1748,6 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 if drag {
                     if self.armed.is_some() { return None; }
-                    if !add && let Some(a) = start {
-                        if let Some(spots) = formation::line(&self.scene, &self.sel.heroes, a, p) {
-                            for (hero, area, target) in spots {
-                                self.plan_or_run(QuickCommand::MoveInto { hero, area, target, run: false });
-                            }
-                        }
-                        return None;
-                    }
                     let (a, b) = (self.to_map(x0.min(x), y0.min(y)), self.to_map(x0.max(x), y0.max(y)));
                     let inside: Vec<usize> = self
                         .scene
@@ -1840,6 +1832,17 @@ impl<'tc, C> Session<'tc, C> {
                 } else {
                     None
                 };
+                // Right-drag over empty ground with a group lays out a formation line (playtest:
+                // left drag box-selects, right drag forms up); otherwise it pans.
+                let p = self.to_map(x, y);
+                if self.sel.combat_drag.is_none()
+                    && self.armed.is_none()
+                    && self.sel.heroes.len() >= 2
+                    && self.empty_ground(p, tick)
+                {
+                    self.sel.line_start = Some(p);
+                    self.sel.line_drag = Some((x, y, x, y));
+                }
                 self.sel.pan_from = Some((x, y));
             }
             MouseButtonDown { mouse_btn: MouseButton::Middle, x, y, .. } => {
@@ -1847,8 +1850,22 @@ impl<'tc, C> Session<'tc, C> {
             }
             MouseButtonUp { mouse_btn: btn @ (MouseButton::Right | MouseButton::Middle), x, y, .. } => {
                 let combat_drag = self.sel.combat_drag.take();
+                let line = self.sel.line_start.take().zip(self.sel.line_drag.take());
+                self.sel.line_preview = None;
                 if btn == MouseButton::Right {
                     self.sel.append = self.sel.queue_held;
+                }
+                if btn == MouseButton::Right
+                    && let Some((a, (x0, y0, _, _))) = line
+                    && ((x - x0).abs() > 4.0 || (y - y0).abs() > 4.0)
+                {
+                    self.sel.pan_from = None;
+                    if let Some(spots) = formation::line(&self.scene, &self.sel.heroes, a, self.to_map(x, y)) {
+                        for (hero, area, target) in spots {
+                            self.plan_or_run(QuickCommand::MoveInto { hero, area, target, run: false });
+                        }
+                    }
+                    return None;
                 }
                 if btn == MouseButton::Right
                     && let Some(mut drag) = combat_drag
@@ -1996,6 +2013,11 @@ impl<'tc, C> Session<'tc, C> {
                             }
                         }
                     }
+                }
+            }
+            MouseMotion { x, y, .. } if self.sel.line_drag.is_some() => {
+                if let Some(d) = self.sel.line_drag.as_mut() {
+                    (d.2, d.3) = (x, y);
                 }
             }
             MouseMotion { x, y, .. } if self.sel.combat_drag.is_some() => {
@@ -2344,8 +2366,8 @@ impl<'tc, C> Session<'tc, C> {
         if self.hud.show_walk_overlay {
             rhviewer::render::draw_accessible_overlay(ui.canvas, &self.scene, &self.cam, &self.sel.heroes)?;
         }
-        let line = self.sel.line_start.filter(|_| !self.shift_held && self.armed.is_none());
-        let line_draw = if let (Some(a), Some((x0, y0, x1, y1))) = (line, self.sel.press)
+        let line = self.sel.line_start.filter(|_| self.armed.is_none());
+        let line_draw = if let (Some(a), Some((x0, y0, x1, y1))) = (line, self.sel.line_drag)
             && ((x1 - x0).abs() > 4.0 || (y1 - y0).abs() > 4.0)
         {
             let b = (self.cam.x + x1 / self.cam.zoom, self.cam.y + y1 / self.cam.zoom);
@@ -4962,6 +4984,8 @@ struct Selection {
     /// Last firing spot of the bow preview, with what it was searched for.
     walk_stop: Option<(WalkKey, Option<(f32, f32)>)>,
     line_start: Option<(f32, f32)>,
+    /// Right button press (x0, y0) and current (x, y) of a formation-line drag, screen pixels.
+    line_drag: Option<(f32, f32, f32, f32)>,
     /// Last formation preview while line-dragging, cached to avoid per-frame pathfinding stutter.
     line_preview: Option<(LineKey, Option<Vec<formation::Spot>>)>,
     queue_held: bool,
@@ -5084,22 +5108,20 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
             draw_ellipse(canvas, c, 14.0 * ms + grow, 7.0 * ms + grow)?;
         }
     }
-    if let Some((x0, y0, x1, y1)) = sel.press
+    if let Some((a, b, spots)) = line_draw {
+        if let Some(spots) = spots {
+            for &(h, _, p) in spots {
+                line(canvas, scene.feet_of(h), p)?;
+                draw_ellipse(canvas, pt(p), 9., 5.)?;
+            }
+        } else {
+            canvas.set_draw_color(Color::RGB(255, 80, 60));
+        }
+        line(canvas, a, b)?;
+    } else if let Some((x0, y0, x1, y1)) = sel.press
         && ((x1 - x0).abs() > 4.0 || (y1 - y0).abs() > 4.0)
     {
-        if let Some((a, b, spots)) = line_draw {
-            if let Some(spots) = spots {
-                for &(h, _, p) in spots {
-                    line(canvas, scene.feet_of(h), p)?;
-                    draw_ellipse(canvas, pt(p), 9., 5.)?;
-                }
-            } else {
-                canvas.set_draw_color(Color::RGB(255, 80, 60));
-            }
-            line(canvas, a, b)?;
-        } else {
-            canvas.draw_rect(FRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()))?;
-        }
+        canvas.draw_rect(FRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()))?;
     }
     if let Some(drag) = sel.combat_drag.as_ref()
         && drag.points.len() >= 2

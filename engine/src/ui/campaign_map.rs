@@ -501,16 +501,29 @@ pub fn draw_team_select<T: RenderTarget>(
     let view = ui.view();
     let mut hits = Vec::new();
     ui.dim(150)?;
-    let page = RectI::new(0, 0, view.0, view.1).centre(520.min(view.0 - 16), 640.min(view.1 - 16));
-    let RectI { x, y, w, h } = page;
-    ui.parchment(x, y, h)?;
     let (title_font, font, small) = (sys.font("MissionTitle"), sys.font("PopupScroll"), sys.font("Tooltips"));
     let (line_h, small_h) = (font.height as i32 + 2, small.height as i32 + 1);
+    let chosen = c.chosen.as_deref().and_then(|id| c.missions.iter().position(|m| m.id == id));
+    let sending = c.sending_men.then(|| c.active_strategic()).flatten();
+    let reqs = if sending.is_none() { team_requirements(c) } else { Vec::new() };
+    const MSG_LINES: i32 = 3;
+    let check_h = if sending.is_none() { line_h.max(16) + 4 } else { 0 };
+    let cols = 3;
+    let ch = PORTRAIT.1 + 6 + line_h + small_h + 8;
+    // The scroll grows with the window until every portrait row fits **[eng]**.
+    let header = 24
+        + if chosen.or(sending).is_some() { title_font.height as i32 + 4 } else { 0 }
+        + if sending.is_some() { 2 * (font.height as i32 + 4) + 4 } else { font.height as i32 + 6 }
+        + if reqs.is_empty() { 0 } else { 56 };
+    let footer = 106 + 6 + MSG_LINES * line_h + 6 + check_h;
+    let rows_wanted = (c.band.len() as i32 + cols - 1) / cols;
+    let want_h = header + rows_wanted.max(1) * ch + footer;
+    let page = RectI::new(0, 0, view.0, view.1).centre(520.min(view.0 - 16), want_h.max(640).min(view.1 - 16));
+    let RectI { x, y, w, h } = page;
+    ui.parchment(x, y, h)?;
     // Text stays inside the parchment's painted area.
     let text_x = x + 52;
     let mut cy = y + 24;
-    let chosen = c.chosen.as_deref().and_then(|id| c.missions.iter().position(|m| m.id == id));
-    let sending = c.sending_men.then(|| c.active_strategic()).flatten();
     if let Some(i) = chosen.or(sending) {
         ui.centered_at(title_font, &mission_title(sys, c, i).0, page, cy)?;
         cy += title_font.height as i32 + 4;
@@ -529,7 +542,6 @@ pub fn draw_team_select<T: RenderTarget>(
     }
     let mut hover_lines: Vec<String> = Vec::new();
     // Requirement icons, the camp widget's assets (`FUN_005db920`) [bin; layout eng].
-    let reqs = if sending.is_none() { team_requirements(c) } else { Vec::new() };
     if !reqs.is_empty() {
         const STEP: i32 = 46;
         let label_w = small.measure_line("Needed:") + 8;
@@ -555,10 +567,8 @@ pub fn draw_team_select<T: RenderTarget>(
     }
 
     let [send, back] = [106, 70].map(|dy| RectI::new(x + 55, y + h - dy, w - 110, 30));
-    const MSG_LINES: i32 = 3;
     let msg_y = send.y - 6 - MSG_LINES * line_h;
     // "Auto-assign camp jobs" checkbox above the message lines (not when swapping men for coats).
-    let check_h = if sending.is_none() { line_h.max(16) + 4 } else { 0 };
     if sending.is_none() {
         let label = "Auto-assign camp jobs to those who stay";
         let top = msg_y - check_h;
@@ -587,8 +597,7 @@ pub fn draw_team_select<T: RenderTarget>(
     // Portrait grid **[eng]**: as many 3+ columns as fit, scrolling rows.
     let (inner_x, inner_w) = (x + 40, w - 80);
     let grid_top = cy;
-    let cols = ((inner_w - 24) / 128).clamp(3, 4);
-    let (cw, ch) = ((inner_w - 24) / cols, PORTRAIT.1 + 6 + line_h + small_h + 8);
+    let cw = (inner_w - 24) / cols;
     let n = c.band.len() as i32;
     let rows = (n + cols - 1) / cols;
     let visible = ((msg_y - 6 - check_h - grid_top) / ch).max(1);

@@ -911,19 +911,23 @@ fn paused_formation_ground_click_queue_and_shield() {
             Some((a, b, spots))
         })
         .unwrap();
-    let drag = |m: &mut Mouse, s: &mut Session<_>, mods| {
-        m.send(s, click(Left, a)[0].clone(), mods);
+    // Playtest: left drag box-selects, right drag over empty ground forms the group up.
+    let drag = |m: &mut Mouse, s: &mut Session<_>, btn| {
+        m.send(s, click(btn, a)[0].clone(), Mod::empty());
         m.hover(s, b);
-        m.send(s, click(Left, b)[1].clone(), mods);
+        m.send(s, click(btn, b)[1].clone(), Mod::empty());
     };
     s.quick_actions.plan_slot(0);
     s.armed = Some(Order::Shoot);
-    drag(&mut m, &mut s, Mod::empty());
+    drag(&mut m, &mut s, Right);
     assert!(!s.quick_actions.any_first());
     s.armed = None;
-    drag(&mut m, &mut s, Mod::LSHIFTMOD);
-    assert!(!s.quick_actions.any_first());
-    drag(&mut m, &mut s, Mod::empty());
+    let (cam, picked) = ((s.cam.x, s.cam.y), s.sel.heroes.clone());
+    drag(&mut m, &mut s, Left);
+    assert!(!s.quick_actions.any_first(), "a left drag never forms a line");
+    s.sel.heroes = picked;
+    drag(&mut m, &mut s, Right);
+    assert_eq!((s.cam.x, s.cam.y), cam, "a formation drag does not pan");
     assert_eq!(s.quick_actions.launch_all(0, |_| true), 2);
     let commands = s.quick_actions.next(&s.scene);
     for (hero, area, target) in spots {
