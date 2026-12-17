@@ -500,7 +500,7 @@ pub struct Ai {
     /// An audio device reports the end of barks (`radio_bark_ended`); else `0x60` lasts `radio::REPORT_TICKS` [eng].
     pub bark_end_feedback: bool,
     pub rng: u32,
-    sprite_npc: HashMap<usize, usize>,
+    sprite_npc: Vec<Option<usize>>,
     /// Strike fatigue by sprite (`human +0x240`): −10 per choice, +50 for the chosen slot.
     pub strike_fatigue: HashMap<usize, [u16; 9]>,
     /// Heroes under `SetInvisible` (PC `+0x23e`).
@@ -753,6 +753,7 @@ impl Ai {
             seek_points: build_seek_points(&scene.mission.seek_points),
             prisms: scene.level.obstacles.iter().map(Prism::new).collect(),
             area_prism: area_prisms(scene),
+            sprite_npc: vec![None; scene.sprites.len()],
             materials: Materials::new(&scene.level),
             reserves: reserves.unwrap_or_default(),
             range: if scene.mission.mode & 6 != 0 { RANGE_DARK } else { RANGE_DAY },
@@ -809,7 +810,7 @@ impl Ai {
         }
         for i in 0..ai.npcs.len() {
             let Npc { sprite, actor, path, .. } = ai.npcs[i];
-            ai.sprite_npc.insert(sprite, i);
+            ai.sprite_npc[sprite] = Some(i);
             let a = &scene.actors[actor];
             let s = &mut scene.sprites[sprite];
             let p = (a.x as f32, a.y as f32);
@@ -840,7 +841,7 @@ impl Ai {
     }
 
     pub fn npc_of(&self, sprite: usize) -> Option<usize> {
-        self.sprite_npc.get(&sprite).copied()
+        self.sprite_npc.get(sprite).copied().flatten()
     }
 
     /// `SetInvisible(pc, on)` (`0x489021`).
@@ -3788,7 +3789,13 @@ impl Ai {
     // --- restored saves
 
     pub fn rebuild_sprite_index(&mut self) {
-        self.sprite_npc = self.npcs.iter().enumerate().map(|(i, n)| (n.sprite, i)).collect();
+        // Keep the scene's bound rather than allocating from untrusted save indices.
+        self.sprite_npc.fill(None);
+        for (i, n) in self.npcs.iter().enumerate() {
+            if let Some(slot) = self.sprite_npc.get_mut(n.sprite) {
+                *slot = Some(i);
+            }
+        }
     }
 
     /// `(busy, taken)` of the level's seek points; a search loses stops the level does not have.
