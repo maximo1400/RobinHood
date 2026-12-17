@@ -1151,3 +1151,105 @@ fn round54_formation_v_queue_and_shield_fixes() {
     m.click(&mut s, Right, (ok_scr.x, ok_scr.y), Mod::empty());
     assert!(!s.scene.shield_raised(will), "successful move must drop shield");
 }
+
+/// Playtest requests: a single left click on the ground or an enemy keeps the selection, a quick
+/// double click on empty ground clears it.
+#[test]
+fn ground_double_click_deselects_and_single_clicks_keep_the_selection() {
+    let Some((g, mut sys)) = TestGame::new() else { return };
+    let mut s = g.mission(&mut sys, "H02_Not_EC");
+    let mut m = Mouse::new(&sys, (1280, 720));
+    play(&mut s, 1.);
+    s.paused = true;
+    let h = s.scene.heroes().into_iter().find(|&h| m.body(&mut s, h, false).is_some()).expect("an exposed hero");
+    m.select(&mut s, h, false).unwrap();
+    let f = s.scene.feet_of(h);
+    m.focus(&mut s, f);
+    let tick = s.tick();
+    let ground = (-12..=12)
+        .flat_map(|i| (-8..=8).map(move |j| (i as f32 * 12., j as f32 * 12.)))
+        .map(|(dx, dy)| { let p = s.cam.to_screen(f.0 + 60. + dx, f.1 + dy); (p.x.round(), p.y.round()) })
+        .find(|&p| m.visible(&s, p) && s.empty_ground(s.to_map(p.0, p.1), tick))
+        .expect("empty ground near the hero");
+    m.click(&mut s, Left, ground, Mod::empty());
+    assert_eq!(s.sel.heroes, [h], "one click on the ground keeps the selection");
+    m.ms += 2000;
+    m.click(&mut s, Left, ground, Mod::empty());
+    assert_eq!(s.sel.heroes, [h], "a slow second click is not a double click");
+    if let Some(p) = s.scene.actions.npcs.keys().copied().collect::<Vec<_>>().into_iter().find_map(|v| m.body(&mut s, v, false)) {
+        m.ms += 2000;
+        m.click(&mut s, Left, p, Mod::empty());
+        assert_eq!(s.sel.heroes, [h], "a click on a character keeps the selection");
+        m.focus(&mut s, f);
+    }
+    m.ms += 2000;
+    m.click(&mut s, Left, ground, Mod::empty());
+    m.click(&mut s, Left, ground, Mod::empty());
+    assert!(s.sel.heroes.is_empty(), "a double click on empty ground deselects");
+}
+
+/// Playtest request: a carried body can be put down, with the crouch key or a right click on the carrier.
+#[test]
+fn carried_body_drops_by_crouch_key_and_right_click() {
+    let Some((g, mut sys)) = TestGame::new() else { return };
+    let ko = rhviewer::actions::Hit { health: 0, ko: 400 };
+    let crouch = [Scancode::C, Scancode::LCtrl, Scancode::PageDown, Scancode::Q, Scancode::V, Scancode::Kp0]
+        .into_iter()
+        .find(|&k| InputBindings::wasd().action_for(k) == Some(rhviewer::input::BindAction::CrouchDown))
+        .expect("a crouch key");
+    let keycode = Keycode::from_scancode(crouch, Mod::empty(), false).unwrap();
+    let mut tested = 0;
+    for mission in ["Tac03_FoC_MP", "H04_Lei_VL", "H02_Not_EC"] {
+        let mut s = g.mission(&mut sys, mission);
+        let mut m = Mouse::new(&sys, (1280, 720));
+        play(&mut s, 1.);
+        let mut npcs: Vec<_> = s.scene.actions.npcs.keys().copied().collect();
+        npcs.sort_unstable();
+        // A carrier (only Little John's kind can carry) next to a knocked-out enemy he may lift.
+        let Some((h, v)) = s.scene.heroes().into_iter().find_map(|h| {
+            npcs.iter().copied().find(|&v| {
+                let f = s.scene.feet_of(v);
+                let d = s.scene.feet_of(h);
+                ((f.0 - d.0).powi(2) + (f.1 - d.1).powi(2)).sqrt() < 400. && s.scene.is_hostile_npc(v) && {
+                    let saved = s.scene.actions.npcs[&v].clone();
+                    s.scene.on_npc_hit(v, None, ko);
+                    let ok = s.scene.can_order(h, Order::Carry, v).is_ok();
+                    *s.scene.actions.npcs.get_mut(&v).unwrap() = saved;
+                    ok
+                }
+            }).map(|v| (h, v))
+        }) else { continue };
+        s.scene.ai.enabled = false;
+        s.scene.on_npc_hit(v, None, ko);
+        play(&mut s, 2.);
+        for way in ["crouch", "right click"] {
+            m.select(&mut s, h, false).unwrap();
+            let Some(p) = m.body(&mut s, v, true) else { break };
+            m.click(&mut s, Right, p, Mod::empty());
+            for _ in 0..200 {
+                play(&mut s, 0.04);
+                if s.scene.actions.heroes[&h].carrying == Some(v) && !s.scene.actions.heroes[&h].busy() {
+                    break;
+                }
+            }
+            assert_eq!(s.scene.actions.heroes[&h].carrying, Some(v), "{mission}: picked up by right click");
+            if way == "crouch" {
+                m.press(&mut s, crouch, keycode);
+            } else {
+                let p = m.body(&mut s, h, false).expect("the carrier on screen");
+                m.click(&mut s, Right, p, Mod::empty());
+            }
+            for _ in 0..100 {
+                play(&mut s, 0.04);
+            }
+            assert_eq!(s.scene.actions.heroes[&h].carrying, None, "{mission}: dropped by {way}");
+            assert_eq!(s.scene.actions.npcs[&v].carried_by, None);
+            assert!(!s.scene.crouched(h) || way != "crouch", "the crouch key put the body down instead of crouching");
+            tested += 1;
+        }
+        if tested > 0 {
+            break;
+        }
+    }
+    assert_eq!(tested, 2, "no carrier next to an enemy in the sampled missions");
+}
