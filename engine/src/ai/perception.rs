@@ -185,6 +185,7 @@ impl Prism {
 
     /// `FUN_004f0230`: does the 3D segment a→b pass through the prism? It blocks when it crosses a footprint edge
     /// between the planes, or a plane inside the footprint. A segment wholly inside crosses nothing [bin].
+    #[inline]
     pub fn blocks(&self, a: P3, b: P3) -> bool {
         let bb = self.bbox;
         if a[0].max(b[0]) < bb.0
@@ -196,6 +197,10 @@ impl Prism {
         {
             return false;
         }
+        self.crosses(a, b)
+    }
+
+    fn crosses(&self, a: P3, b: P3) -> bool {
         let over = |p: P3, plane: &Plane| p[2] - plane.at(p[0], p[1]);
         let (ta, tb) = (over(a, &self.top), over(b, &self.top));
         let (ua, ub) = if self.flat { (1.0, 1.0) } else { (over(a, &self.bottom), over(b, &self.bottom)) };
@@ -458,6 +463,19 @@ pub struct View {
     pub range: f32,
 }
 
+pub(super) struct ConeDistance {
+    pub ground_sq: f32,
+    pub space_sq: f32,
+}
+
+impl ConeDistance {
+    pub(super) fn visible(&self, view: &View, reach: f32, clear: impl FnOnce() -> bool) -> bool {
+        let max_r = view.range.max(reach);
+        self.ground_sq <= max_r * max_r
+            && (self.space_sq < TOUCH2 || reach > 0.0 && self.ground_sq <= reach * reach && clear())
+    }
+}
+
 impl View {
     /// Ground unit vector of the head direction.
     pub fn forward(&self) -> P2 {
@@ -474,25 +492,25 @@ impl View {
         target: P3,
         reach: f32,
     ) -> Option<f32> {
+        let d = self.in_cone(target)?;
+        d.visible(self, reach, || line_of_sight(prisms, enabled, extra, self.eye, target)).then(|| d.space_sq.sqrt())
+    }
+
+    pub(super) fn in_cone(&self, target: P3) -> Option<ConeDistance> {
         let d = [target[0] - self.eye[0], (target[1] - self.eye[1]) * Y_STRETCH, target[2] - self.eye[2]];
-        let d2_2d = d[0] * d[0] + d[1] * d[1];
-        let d2_3d = d2_2d + d[2] * d[2];
-        let max_r = self.range.max(reach);
+        let ground_sq = d[0] * d[0] + d[1] * d[1];
+        let space_sq = ground_sq + d[2] * d[2];
         let f = self.forward();
         let front = f.0 * d[0] + f.1 * d[1];
-        if d2_2d > max_r * max_r || front < 0.0 && d2_2d > NEAR2 {
-            return None;
-        }
-        if d2_3d < TOUCH2 {
-            return Some(d2_3d.sqrt());
-        }
-        let in_cone = if d2_3d <= NEAR2 {
+        let in_cone = if space_sq < TOUCH2 {
+            true
+        } else if space_sq <= NEAR2 {
             front >= 0.0
         } else {
-            front / d2_2d.sqrt().max(1e-6) >= self.half_angle.cos()
+            !(front < 0.0 && ground_sq > NEAR2)
+                && front / ground_sq.sqrt().max(1e-6) >= self.half_angle.cos()
         };
-        let in_reach = reach > 0.0 && d2_2d <= reach * reach;
-        (in_reach && in_cone && line_of_sight(prisms, enabled, extra, self.eye, target)).then(|| d2_3d.sqrt())
+        in_cone.then_some(ConeDistance { ground_sq, space_sq })
     }
 }
 

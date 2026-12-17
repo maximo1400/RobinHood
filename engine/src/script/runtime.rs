@@ -7,13 +7,13 @@
 
 use super::host::{EngineHost, Outcome, SoundEvent, UiEvent, WALK_SPEED, WorldOp};
 use super::player::{Player, anim_ticks, arrive, step_movement};
-use super::world::{AnimMode, AnimState, Entity, EntityKind, World, handle, tag, unhandle};
+use super::world::{AnimMode, AnimState, Entity, EntityKind, LocationKind, World, handle, tag, unhandle};
 use crate::actions::NpcState;
 use crate::actions::stats::Stats;
 use crate::ai::filter::EventFilter;
 use crate::ai::perception::{Prism, Y_STRETCH, line_of_sight, within_listen};
 use crate::ai::{ScriptWatch, with_ai};
-use crate::anim::{self, AnimTable};
+use crate::anim;
 use crate::campaign::ProductionKind;
 use crate::formats::actors::ActorKind;
 use crate::gamedata::GameData;
@@ -83,9 +83,11 @@ fn is_dead(e: &Entity, scene: &Scene) -> bool {
     let actions = &scene.actions;
     e.dead
         || e.sprite.is_some_and(|s| {
-            let pc = actions.heroes.get(&s).filter(|_| e.kind.is_pc()).map(|h| (h.state, h.health));
-            let npc = actions.npcs.get(&s).filter(|_| e.kind.is_npc()).map(|n| (Some(n.state), n.health));
-            pc.or(npc).is_some_and(|(state, health)| state == Some(NpcState::Dead) || health <= 0)
+            if e.kind.is_pc() {
+                actions.heroes.get(&s).is_some_and(|h| h.state == Some(NpcState::Dead) || h.health <= 0)
+            } else {
+                e.kind.is_npc() && actions.npcs.get(&s).is_some_and(|n| n.state == NpcState::Dead || n.health <= 0)
+            }
         })
 }
 
@@ -335,9 +337,7 @@ impl ScriptRuntime {
         self.process_messages();
         self.launch_sequences();
         // Initial zone contents do not fire events [I]: occupancy starts from the startup state.
-        for z in 0..self.zones.len() {
-            self.occupancy[z] = self.zone_contents(z);
-        }
+        self.update_zones(false);
     }
 
     fn entity_of_class(&self, ci: usize) -> Option<usize> {
@@ -350,21 +350,47 @@ impl ScriptRuntime {
         }
     }
 
-    fn zone_contents(&self, z: usize) -> BTreeSet<usize> {
-        let loc = &self.host.world.locations[self.zones[z].0];
-        self.host
-            .world
-            .entities
-            .iter()
-            .enumerate()
-            .filter(|&(i, e)| e.kind.is_character() && e.present() && !self.in_building.contains(&i) && loc.contains(e.pos))
-            .map(|(i, _)| i)
-            .collect()
-    }
-
-    fn update_zones(&mut self) {
+    fn update_zones(&mut self, notify: bool) {
+        let mut characters = Vec::new();
+        let mut members = Vec::new();
+        let mut refresh = true;
         for z in 0..self.zones.len() {
-            let now = self.zone_contents(z);
+            if refresh {
+                characters.clear();
+                for (i, e) in self.host.world.entities.iter().enumerate() {
+                    if e.kind.is_character() && e.present() && !self.in_building.contains(&i) {
+                        characters.push((i, e.pos));
+                    }
+                }
+                refresh = false;
+            }
+            let loc = &self.host.world.locations[self.zones[z].0];
+            members.clear();
+            if let LocationKind::Sector { poly, .. } = &loc.kind {
+                // Reject distant characters before ray casting. Leave a pixel of
+                // slack in x for rounding the intersection of an edge with the ray.
+                let (mut x0, mut y0, mut x1, mut y1) = (i16::MAX, i16::MAX, i16::MIN, i16::MIN);
+                for &(x, y) in poly {
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                }
+                for &(i, (x, y)) in &characters {
+                    if x >= f32::from(x0) - 1.0 && x <= f32::from(x1) + 1.0
+                        && y >= f32::from(y0) && y < f32::from(y1) && loc.contains((x, y))
+                    {
+                        members.push(i);
+                    }
+                }
+            }
+            if members.iter().eq(self.occupancy[z].iter()) {
+                continue;
+            }
+            let now: BTreeSet<_> = members.iter().copied().collect();
+            if !notify {
+                self.occupancy[z] = now;
+                continue;
+            }
+            // A zone callback can move or remove a character before the next zone.
+            refresh = true;
             let ci = self.zones[z].1;
             let entered: Vec<usize> = now.difference(&self.occupancy[z]).copied().collect();
             let left: Vec<usize> = self.occupancy[z].difference(&now).copied().collect();
@@ -419,7 +445,7 @@ impl ScriptRuntime {
         self.launch_sequences();
         self.player.tick(&mut self.host, scene);
         step_movement(&mut self.host);
-        self.update_zones();
+        self.update_zones(true);
         if self.tick.is_multiple_of(anim::TICKS_PER_SECOND) {
             let sec = (self.tick / anim::TICKS_PER_SECOND) as i32;
             self.call_startup("Hourglass", &[sec]);
@@ -841,7 +867,7 @@ impl ScriptRuntime {
                 };
             }
             let walking = sp.motion.as_deref().is_some_and(|m| m.is_moving());
-            let hero = scene.actions.heroes.get(&s).filter(|_| e.kind.is_pc());
+            let hero = if e.kind.is_pc() { scene.actions.heroes.get(&s) } else { None };
             let action = match hero.and_then(|h| h.action()).or(e.anim.map(|a| a.id)) {
                 Some(id) => id,
                 None if e.kind.is_pc() && !walking => 0,
@@ -1307,17 +1333,17 @@ impl ScriptRuntime {
             }
             let (x, y) = e.ipos();
             let obj = &sp.rhs.objects[sp.object];
-            let table = AnimTable::new(obj);
+            let table = obj.anim_table();
             let (mut id, mut start, mut hold) = (sp.anim, sp.anim_start, false);
-            let standing = crate::scene::initial_anim(obj, anim::ids::STAND as u32);
+            let standing = || crate::scene::initial_anim(obj, anim::ids::STAND as u32);
             if let Some(a) = e.anim {
                 (id, start, hold) = (a.id, a.start, a.mode == AnimMode::Freeze);
                 let len = table.group(obj, a.id, e.dir).map_or(0, |g| anim::group_ticks(&obj.groups[g]));
                 if a.mode == AnimMode::Once && self.tick >= a.start + len {
-                    (id, start) = (standing.unwrap_or(a.id), a.start + len);
+                    (id, start) = (standing().unwrap_or(a.id), a.start + len);
                 }
             } else if e.moving.is_none() && !table.has(id) {
-                id = standing.unwrap_or(id);
+                id = standing().unwrap_or(id);
             }
             id = host.anim_replacements.get(&(ei, id)).copied().unwrap_or(id);
             if let Some(g) = table.group(obj, id, e.dir) {

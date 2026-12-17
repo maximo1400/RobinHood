@@ -6,7 +6,7 @@
 use super::host::{CAMERA_SPEED_UNIT, EngineHost, Message, SCROLL_SPEED, Spar, UiEvent};
 use super::world::{AnimMode, AnimState, Arrival, Entity, EntityKind, Movement, tag, unhandle};
 use crate::actions::ids;
-use crate::anim::{self, AnimTable};
+use crate::anim;
 use crate::save::codec::{Bin, BinReader, BinWriter, Part, part, record, tagged};
 use anyhow::{Result, bail};
 use crate::scene::Scene;
@@ -388,7 +388,7 @@ impl Player {
 /// Ticks animation `id` of `en` lasts (one pass over its facing group); `None` without a sprite.
 pub(super) fn anim_ticks(en: &Entity, scene: &Scene, id: u16) -> Option<u64> {
     let obj = scene.sprites.get(en.sprite?)?.object();
-    Some(AnimTable::new(obj).group(obj, id, en.dir).map_or(0, |g| anim::group_ticks(&obj.groups[g])))
+    Some(obj.anim_table().group(obj, id, en.dir).map_or(0, |g| anim::group_ticks(&obj.groups[g])))
 }
 
 /// The actor an actor element of a sequence is given to (the steps a player order replaces).

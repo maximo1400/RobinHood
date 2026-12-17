@@ -364,12 +364,12 @@ fn seg_hits_convex(a: Vec2, b: Vec2, poly: &[Vec2]) -> bool {
 
 fn in_poly(poly: &[Vec2], p: Vec2) -> bool {
     let mut inside = false;
-    let n = poly.len();
-    for i in 0..n {
-        let (a, b) = (poly[i], poly[(i + n - 1) % n]);
+    let Some(mut b) = poly.last().copied() else { return false };
+    for &a in poly {
         if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
             inside = !inside;
         }
+        b = a;
     }
     inside
 }
@@ -444,10 +444,9 @@ impl NavArea {
         for r in 1..=radius {
             let mut best: Option<(f32, Vec2)> = None;
             for dy in -r..=r {
-                for dx in -r..=r {
-                    if dx.abs() != r && dy.abs() != r {
-                        continue;
-                    }
+                // Visit only the perimeter in the original row order (ties keep the first).
+                let stride = if dy.abs() == r { 1 } else { 2 * r as usize };
+                for dx in (-r..=r).step_by(stride) {
                     let q = (p.0 + dx as f32, p.1 + dy as f32);
                     let d = (dx * dx + dy * dy) as f32;
                     if best.is_none_or(|b| d < b.0) && self.point_free(q, half) {
@@ -470,43 +469,45 @@ impl NavArea {
         }
         let n = self.waypoints.len();
         let (start, goal) = (n as u32, n as u32 + 1);
-        let goal_vis: HashSet<u32> =
-            (0..n as u32).filter(|&i| self.segment_free(self.waypoints[i as usize], b, half)).collect();
-        if goal_vis.is_empty() {
-            return None;
-        }
         let pos = |i: u32| if i == start { a } else if i == goal { b } else { self.waypoints[i as usize] };
         let mut g = vec![f32::INFINITY; n + 2];
         let mut prev = vec![u32::MAX; n + 2];
-        let mut heap = BinaryHeap::new();
-        g[start as usize] = 0.0;
-        heap.push(Open(dist(a, b), start));
-        let mut start_nbrs: Vec<(u32, f32)> = Vec::new();
-        for i in 0..n as u32 {
-            let w = self.waypoints[i as usize];
-            if self.segment_free(a, w, half) {
-                start_nbrs.push((i, dist(a, w)));
-            }
-        }
-        while let Some(Open(_, u)) = heap.pop() {
+        // Queue potential start edges by the same A* key as confirmed edges. Only
+        // test their swept boxes if popped. Keep indirect paths independently until
+        // then: a blocked direct edge must never suppress a longer route. On equal
+        // cost the direct edge wins, just as if relaxed first from the start.
+        let mut heap: BinaryHeap<_> = self.waypoints.iter().enumerate()
+            .map(|(i, &w)| (Open(dist(a, w) + dist(w, b), i as u32), true))
+            .collect();
+        while let Some((Open(_, u), direct)) = heap.pop() {
             if u == goal {
                 break;
             }
-            let gu = g[u as usize];
-            let nbrs: &[(u32, f32)] = if u == start { &start_nbrs } else { &self.adj[u as usize] };
-            let mut relax = |v: u32, c: f32, heap: &mut BinaryHeap<Open>| {
+            let k = u as usize;
+            let w = self.waypoints[k];
+            if direct {
+                let cost = dist(a, w);
+                if cost > g[k] || !self.segment_free(a, w, half) {
+                    continue;
+                }
+                g[k] = cost;
+                prev[k] = start;
+            }
+            let gu = g[k];
+            let mut relax = |v: u32, c: f32| {
                 let nv = gu + c;
                 if nv < g[v as usize] {
                     g[v as usize] = nv;
                     prev[v as usize] = u;
-                    heap.push(Open(nv + dist(pos(v), b), v));
+                    heap.push((Open(nv + dist(pos(v), b), v), false));
                 }
             };
-            for &(v, c) in nbrs {
-                relax(v, c, &mut heap);
+            for &(v, c) in &self.adj[k] {
+                relax(v, c);
             }
-            if goal_vis.contains(&u) {
-                relax(goal, dist(pos(u), b), &mut heap);
+            // Likewise only test goal edges from expanded nodes.
+            if self.segment_free(w, b, half) {
+                relax(goal, dist(w, b));
             }
         }
         if prev[goal as usize] == u32::MAX {
@@ -912,13 +913,20 @@ impl NavMesh {
 
     /// [inf]
     pub fn locate(&self, p: Vec2, prefer_layer: Option<u16>) -> Option<usize> {
-        let c = self.areas_at(p);
-        if let Some(l) = prefer_layer
-            && let Some(&a) = c.iter().find(|&&a| self.areas[a].layer == l)
-        {
-            return Some(a);
+        // A preferred hit wins immediately. Otherwise retain the first area on
+        // the highest layer, including when several overlap on that same layer.
+        let mut best = None;
+        for (i, a) in self.areas.iter().enumerate() {
+            if !a.interior && a.contains(p) {
+                if Some(a.layer) == prefer_layer {
+                    return Some(i);
+                }
+                if best.is_none_or(|(_, layer)| a.layer > layer) {
+                    best = Some((i, a.layer));
+                }
+            }
         }
-        c.into_iter().max_by_key(|&a| (self.areas[a].layer, std::cmp::Reverse(a)))
+        best.map(|(i, _)| i)
     }
 
     pub fn resolve(&self, p: Vec2, prefer_layer: Option<u16>, radius: i32) -> Option<(usize, Vec2)> {
@@ -1177,6 +1185,23 @@ pub(crate) fn jump_oneway(start_ok: [bool; 2]) -> bool {
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
+
+    #[test]
+    fn blocked_start_edges_keep_equal_cost_detours_in_waypoint_order() {
+        // Each far corner is reachable only through its near corner. The direct
+        // candidates to the far corners are shorter, but cross the wall.
+        let edges = vec![((50.0, 30.0), (50.0, 70.0))];
+        let bbox = (0.0, 0.0, 100.0, 100.0);
+        let area = NavArea {
+            layer: 0, index: 0, flat: 0, outline: vec![], holes: vec![], switch_holes: vec![],
+            bbox, grid: EdgeGrid::new(&edges, bbox), edges,
+            waypoints: vec![(40.0, 28.0), (60.0, 28.0), (40.0, 72.0), (60.0, 72.0)],
+            adj: vec![vec![(1, 20.0)], vec![], vec![(3, 20.0)], vec![]],
+            links: vec![], lift: 0, interior: false, building: None,
+        };
+        let (a, b) = ((10.0, 50.0), (90.0, 50.0));
+        assert_eq!(area.find_path(a, b, (1.0, 1.0)), Some(vec![a, (40.0, 28.0), (60.0, 28.0), b]));
+    }
 
     #[test]
     fn jump_oneway_either_end() {

@@ -640,6 +640,10 @@ pub struct Npc {
 }
 
 impl Npc {
+    pub(crate) fn leaves_parapet(&self) -> bool {
+        self.running.is_some_and(|r| r.anim == ids::LEAVE_PARAPET)
+    }
+
     pub fn down(&self) -> bool {
         self.state != NpcState::Active || self.tied
     }
@@ -1331,13 +1335,17 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
 
 impl Scene {
     pub fn feet_of(&self, i: usize) -> (f32, f32) {
-        let Some(s) = self.sprites.get(i) else {
+        Self::sprite_feet(&self.sprites, i, self.actions.now)
+    }
+
+    fn sprite_feet(sprites: &[Sprite], i: usize, tick: u64) -> (f32, f32) {
+        let Some(s) = sprites.get(i) else {
             return (0.0, 0.0);
         };
         if let Some(m) = s.motion.as_deref() {
             return m.pos;
         }
-        let p = s.walk_state(self.actions.now).map_or(s.pos, |w| w.pos);
+        let p = s.walk_state(tick).map_or(s.pos, |w| w.pos);
         (p.0 as f32, p.1 as f32)
     }
 
@@ -2175,7 +2183,7 @@ impl Scene {
         let Some(p) = self.sword_of(i) else {
             return Vec::new();
         };
-        let t = AnimTable::new(self.sprites[i].object());
+        let t = self.sprites[i].object().anim_table();
         (0..9)
             .filter(|&k| {
                 let st = &p.strikes[k];
@@ -2194,7 +2202,7 @@ impl Scene {
         if !self.crouched_any(target) || self.sword_of(i).is_none() {
             return v;
         }
-        let t = AnimTable::new(self.sprites[i].object());
+        let t = self.sprites[i].object().anim_table();
         v.extend(
             sword::LOW_STRIKES
                 .into_iter()
@@ -3171,7 +3179,7 @@ impl Scene {
             return;
         };
         let obj = &s.rhs.objects[s.object];
-        let t = AnimTable::new(obj);
+        let t = obj.anim_table();
         if let Some(g) = t.group(obj, s.anim, dir) {
             s.group = g;
             if let Some(m) = s.motion.as_deref_mut() {
@@ -3536,7 +3544,7 @@ impl Scene {
         let Some(sp) = self.sprites.get(i) else {
             return false;
         };
-        let t = AnimTable::new(sp.object());
+        let t = sp.object().anim_table();
         if acts.iter().any(|a| !t.has(a.anim)) || self.npc_busy(i) {
             return false;
         }
@@ -3599,7 +3607,7 @@ impl Scene {
     }
 
     pub(crate) fn npc_leaves_parapet(&self, i: usize) -> bool {
-        self.actions.npcs.get(&i).is_some_and(|n| n.running.is_some_and(|r| r.anim == ids::LEAVE_PARAPET))
+        self.actions.npcs.get(&i).is_some_and(Npc::leaves_parapet)
     }
 
     pub(crate) fn npc_bend_broken(&mut self, i: usize) {
@@ -3674,7 +3682,7 @@ impl Scene {
         if sp.hidden {
             return false;
         }
-        let t = AnimTable::new(sp.object());
+        let t = sp.object().anim_table();
         let (left, right) = if alert && t.has(GLANCE_LEFT_ALERT) && t.has(GLANCE_RIGHT_ALERT) {
             (GLANCE_LEFT_ALERT, GLANCE_RIGHT_ALERT)
         } else if t.has(GLANCE_LEFT_CALM) && t.has(GLANCE_RIGHT_CALM) {
@@ -3700,7 +3708,7 @@ impl Scene {
         if sp.hidden {
             return false;
         }
-        let t = AnimTable::new(sp.object());
+        let t = sp.object().anim_table();
         let pick = |a: u16, c: u16| if alert && t.has(a) { Some(a) } else { t.has(c).then_some(c) };
         let Some(anim) = (if left { pick(205, 203) } else { pick(204, 202) }) else {
             return false;
@@ -3776,7 +3784,7 @@ impl Scene {
                 if empty {
                     // [inf]
                     let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
-                        let t = AnimTable::new(s.object());
+                        let t = s.object().anim_table();
                         if bent && t.has(ids::BOW_BENT) { return ids::BOW_BENT; }
                         if t.has(anim::ids::STAND) || !t.has(anim::ids::IDLE_REST) { anim::ids::STAND } else { anim::ids::IDLE_REST }
                     });
@@ -3803,7 +3811,7 @@ impl Scene {
                     n.dir
                 };
                 let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
-                    let t = AnimTable::new(s.object());
+                    let t = s.object().anim_table();
                     if t.has(anim::ids::STAND) || !t.has(anim::ids::IDLE_REST) {
                         anim::ids::STAND
                     } else {
@@ -3908,7 +3916,7 @@ impl Scene {
             return 0;
         };
         let obj = &s.rhs.objects[s.object];
-        let t = AnimTable::new(obj);
+        let t = obj.anim_table();
         let Some(g) = t.group(obj, anim, dir) else {
             return 0;
         };
@@ -3933,7 +3941,7 @@ impl Scene {
 
     fn hero_idle(&mut self, h: usize) {
         let s = &self.sprites[h];
-        let t = AnimTable::new(s.object());
+        let t = s.object().anim_table();
         let crouched = self.crouched(h);
         let idle = if let Some(a) = self.shield_idle(h) {
             a
@@ -5414,19 +5422,21 @@ impl Scene {
         self.actions.now = tick;
         let exhausted = std::mem::take(&mut self.actions.stimuli.exhausted);
         self.actions.stimuli = Stimuli { exhausted, ..Stimuli::default() };
-        let mut npcs: Vec<usize> = self.actions.npcs.keys().copied().collect();
-        npcs.sort_unstable();
-        for &i in &npcs {
-            let p = self.feet_of(i);
-            let n = self.actions.npcs.get_mut(&i).unwrap();
+        // BTreeMap already visits sprites in order. Collect only the non-idle
+        // timers so waking a character can still mutate the rest of the scene.
+        let mut timers = Vec::new();
+        for (&i, n) in &mut self.actions.npcs {
+            let p = Self::sprite_feet(&self.sprites, i, tick);
             n.vel = n.last.map_or((0.0, 0.0), |l| (p.0 - l.0, p.1 - l.1));
             n.last = Some(p);
+            if n.ko_meter != 0 || n.tied || n.carried_by.is_some() || matches!(n.state, NpcState::KnockedOut { .. }) {
+                timers.push(i);
+            }
         }
-        for &i in &npcs {
+        for i in timers {
             self.npc_ko_timer(i, tick);
         }
-        let mut heroes: Vec<usize> = self.actions.heroes.keys().copied().collect();
-        heroes.sort_unstable();
+        let heroes: Vec<usize> = self.actions.heroes.keys().copied().collect();
         self.track_heroes(&heroes);
         for &h in &heroes {
             self.hero_timers(h, tick);
@@ -5435,8 +5445,10 @@ impl Scene {
                 self.step_melee_lock(h, tick);
             }
         }
+        let npcs: Vec<_> = self.actions.npcs.keys().copied().collect();
         for &i in &npcs {
-            if self.actions.npcs[&i].running.is_some() || !self.actions.npcs[&i].acts.is_empty() {
+            let n = &self.actions.npcs[&i];
+            if n.running.is_some() || !n.acts.is_empty() {
                 self.advance_npc(i);
             }
         }
@@ -5521,7 +5533,17 @@ impl Scene {
         }
         self.step_items(tick);
         self.step_shields(tick);
-        for &i in &npcs {
+        let mut recovering = Vec::new();
+        let mut drunk = Vec::new();
+        for (&i, n) in &self.actions.npcs {
+            if n.recover_at.is_some_and(|at| tick >= at) {
+                recovering.push(i);
+            }
+            if n.drunk != 0 {
+                drunk.push(i);
+            }
+        }
+        for i in recovering {
             let n = &self.actions.npcs[&i];
             if let Some(at) = n.recover_at
                 && tick >= at
@@ -5570,9 +5592,8 @@ impl Scene {
             }
         }
         // 0x4a34de 0x4a3565
-        for i in npcs {
-            let n = &self.actions.npcs[&i];
-            if n.drunk == 0 || n.down() || self.npc_busy(i) {
+        for i in drunk {
+            if self.npc_busy(i) {
                 continue;
             }
             let Some(s) = self.sprites.get_mut(i) else {
@@ -5590,7 +5611,7 @@ impl Scene {
                 continue;
             }
             let obj = &s.rhs.objects[s.object];
-            if let Some(g) = AnimTable::new(obj).group(obj, ids::DRUNK_WALK, m.dir) {
+            if let Some(g) = obj.anim_table().group(obj, ids::DRUNK_WALK, m.dir) {
                 let nf = obj.groups[g].frames.len();
                 if nf > 0 {
                     m.frame %= nf;

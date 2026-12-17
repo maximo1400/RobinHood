@@ -977,7 +977,7 @@ fn meter_after_a_look(s: &mut Play, g: usize, h: usize, pos: Vec2, layer: u16, a
     s.sprites[h].anim = anim;
     s.set(g, DEFAULT, ONPOST);
     (s.npc(g).meter, s.npc(g).head) = (0.0, 0.0);
-    s.ai(|ai, s| ai.perceive(s, g, &[h], 1));
+    s.ai(|ai, s| ai.perceive(s, g, &[ai.hero_stimulus(s, h, 1)], 1));
     s.npc(g).meter
 }
 
