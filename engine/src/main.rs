@@ -3263,17 +3263,23 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     Ok(())
 }
 
-/// Draws and presents the loading screen at each step of a mission load.
+/// Show the loading screen immediately, then refresh at most ten times a second.
+/// A present can wait for vsync, often longer than the remaining load steps.
 fn loading_progress<'a, 'tc, T: RenderTarget>(
     canvas: &'a mut Canvas<T>,
     tex: &'a mut UiTextures<'tc, T::Context>,
     screen: Option<&'a LoadingScreen>,
     title: Option<String>,
 ) -> impl FnMut(&TextSystem, f32, usize) + 'a {
+    let mut last_present: Option<Instant> = None;
     move |sys, progress, step| {
+        if last_present.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(100)) {
+            return;
+        }
         let ui = &mut Ui { canvas: &mut *canvas, tex: &mut *tex, sys };
         if screen.is_some_and(|ls| ls.draw(ui, progress, step, title.as_deref()).is_ok()) {
             ui.canvas.present();
+            last_present = Some(Instant::now());
         }
     }
 }
