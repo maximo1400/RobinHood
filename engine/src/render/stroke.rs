@@ -2,9 +2,21 @@
 //! pixel centres (Wu), batching by opacity for SDL's software and GPU paths.
 use super::*;
 
+const LEVELS: usize = 16;
+
+thread_local! {
+    /// Point bins kept between calls (strokes are drawn by the hundred per frame).
+    static BINS: std::cell::RefCell<[Vec<FPoint>; LEVELS]> = std::cell::RefCell::new(Default::default());
+}
+
 pub fn stroke<T: RenderTarget>(canvas: &mut Canvas<T>, points: &[FPoint]) -> Result<()> {
-    const LEVELS: usize = 16;
-    let mut bins: [Vec<FPoint>; LEVELS] = Default::default();
+    BINS.with_borrow_mut(|bins| {
+        bins.iter_mut().for_each(Vec::clear);
+        stroke_into(canvas, points, bins)
+    })
+}
+
+fn stroke_into<T: RenderTarget>(canvas: &mut Canvas<T>, points: &[FPoint], bins: &mut [Vec<FPoint>; LEVELS]) -> Result<()> {
     let (w, h) = canvas.output_size()?;
     for edge in points.windows(2) {
         let (a, b) = (edge[0], edge[1]);

@@ -111,6 +111,7 @@ impl<'tc> HdBackdrop<'tc> {
             let up = r.and_then(|(w, h, px)| {
                 let mut t = creator.create_texture_static(PixelFormat::XRGB8888, w, h)?;
                 t.update(None, &px, (w * 4) as usize)?;
+                super::profile::texture(px.len());
                 t.set_scale_mode(scale);
                 Ok((t, w as u64 * h as u64 * 4))
             });

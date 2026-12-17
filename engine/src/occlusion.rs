@@ -120,6 +120,83 @@ pub fn masks_hiding(level: &Level, layer: u16, frame: (i32, i32, i32, i32), feet
         .collect()
 }
 
+/// Uniform grid over the level's drawable FACE masks (`flags & 1`) **[eng]**: [`MaskIndex::hiding`]
+/// gives exactly [`masks_hiding`] (same masks, ascending), testing only the masks whose cells
+/// the frame overlaps instead of every mask of the level for every character every frame.
+#[derive(Debug, Clone, Default)]
+pub struct MaskIndex {
+    x0: i32,
+    y0: i32,
+    cols: i32,
+    rows: i32,
+    /// Ascending mask indices per cell, row-major.
+    cells: Vec<Vec<u32>>,
+}
+
+const MASK_CELL: i32 = 128;
+
+impl MaskIndex {
+    pub fn new(level: &Level) -> MaskIndex {
+        let rect = |m: &FaceMask| (m.x as i32, m.y as i32, m.x as i32 + m.w as i32, m.y as i32 + m.h as i32);
+        let drawn = || level.masks.iter().enumerate().filter(|(_, m)| m.flags & 1 != 0 && m.w > 0 && m.h > 0);
+        let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for (_, m) in drawn() {
+            let r = rect(m);
+            (x0, y0, x1, y1) = (x0.min(r.0), y0.min(r.1), x1.max(r.2), y1.max(r.3));
+        }
+        if x0 >= x1 || y0 >= y1 {
+            return MaskIndex::default();
+        }
+        let cols = (x1 - x0 + MASK_CELL - 1) / MASK_CELL;
+        let rows = (y1 - y0 + MASK_CELL - 1) / MASK_CELL;
+        let mut idx = MaskIndex { x0, y0, cols, rows, cells: vec![Vec::new(); (cols * rows) as usize] };
+        for (i, m) in drawn() {
+            let r = rect(m);
+            let (c0, r0, c1, r1) = idx.span(r.0, r.1, r.2, r.3);
+            for row in r0..=r1 {
+                for col in c0..=c1 {
+                    idx.cells[(row * cols + col) as usize].push(i as u32);
+                }
+            }
+        }
+        idx
+    }
+
+    /// Cells (inclusive, clamped to the grid) touched by the half-open rect `x0..x1, y0..y1`.
+    fn span(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> (i32, i32, i32, i32) {
+        let c = |v: i32, o: i32, n: i32| ((v - o).div_euclid(MASK_CELL)).clamp(0, n - 1);
+        (c(x0, self.x0, self.cols), c(y0, self.y0, self.rows), c(x1 - 1, self.x0, self.cols), c(y1 - 1, self.y0, self.rows))
+    }
+
+    /// [`masks_hiding`] into `out` (cleared first).
+    pub fn hiding(&self, level: &Level, layer: u16, frame: (i32, i32, i32, i32), feet: (f32, f32), out: &mut Vec<usize>) {
+        out.clear();
+        let (fx, fy, fw, fh) = frame;
+        if self.cells.is_empty() || fw <= 0 || fh <= 0 {
+            return;
+        }
+        let (c0, r0, c1, r1) = self.span(fx, fy, fx + fw, fy + fh);
+        for row in r0..=r1 {
+            for col in c0..=c1 {
+                out.extend(self.cells[(row * self.cols + col) as usize].iter().map(|&i| i as usize));
+            }
+        }
+        if r0 != r1 || c0 != c1 {
+            out.sort_unstable();
+            out.dedup();
+        }
+        out.retain(|&i| {
+            let m = &level.masks[i];
+            m.layer == layer
+                && (m.x as i32) < fx + fw
+                && fx < m.x as i32 + m.w as i32
+                && (m.y as i32) < fy + fh
+                && fy < m.y as i32 + m.h as i32
+                && m.is_behind(feet.0, feet.1)
+        });
+    }
+}
+
 /// FUN_004e9570
 pub fn in_lit_zone(level: &Level, mode: u32, layer: u16, p: (f32, f32)) -> bool {
     level.dark_zones.iter().any(|z| z.layer == layer && z.modes & mode != 0 && point_in_poly(&z.poly, p.0, p.1))
@@ -200,6 +277,33 @@ mod tests {
         let mut b = vec![1, 2, 3, 4];
         apply_mask(&mut b, 4, 1, 10, 5, &m, None);
         assert_eq!(b, vec![1, 2, KEY_TRANSPARENT, 4]);
+    }
+
+    /// The grid finds exactly what the full scan finds, on every level's masks.
+    #[test]
+    fn mask_index_matches_full_scan() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        for mission in ["H04_Lei_VL", "H01_Lin_VL", "Tac03_FoC_MP"] {
+            let scene = crate::scene::Scene::load(&gd, mission).unwrap();
+            let lv = &scene.level;
+            let idx = MaskIndex::new(lv);
+            let mut out = Vec::new();
+            let mut hits = 0;
+            let (w, h) = (scene.backdrop.width as i32, scene.backdrop.height as i32);
+            for layer in 0..4u16 {
+                for y in (-100..h + 100).step_by(37) {
+                    for x in (-100..w + 100).step_by(41) {
+                        let frame = (x, y, 30 + (x % 90).abs(), 60 + (y % 70).abs());
+                        let feet = ((x + frame.2 / 2) as f32, (y + frame.3) as f32 - 3.0);
+                        let want = masks_hiding(lv, layer, frame, feet);
+                        idx.hiding(lv, layer, frame, feet, &mut out);
+                        assert_eq!(out, want, "{mission} layer {layer} frame {frame:?}");
+                        hits += want.len();
+                    }
+                }
+            }
+            assert!(hits > 0, "{mission}: no mask ever hides");
+        }
     }
 
     #[test]

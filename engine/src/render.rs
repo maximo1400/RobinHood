@@ -6,18 +6,21 @@ use crate::formats::backdrop::Image565;
 use crate::formats::bank::SpriteBank;
 use crate::formats::{KEY_SHADOW, rgb565_to_rgb888, sprite_pixel_rgba};
 use crate::nav::{Caps, LinkKind};
-use crate::occlusion::{self, DecodedMask};
+use crate::occlusion::{self, DecodedMask, MaskIndex};
 use crate::formats::level::Point;
 use crate::scene::{Placement, Scene, SpriteKind};
 use crate::ui::Ui;
 use anyhow::{Result, anyhow};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureCreator};
+use sdl3::surface::Surface;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::path::{Path, PathBuf};
 
 mod hd;
+pub mod profile;
 mod informer;
 pub use informer::{draw_informer_marks, informer_targets};
 mod stroke;
@@ -170,8 +173,80 @@ struct BackdropTile<'tc> {
     tex: Texture<'tc>,
 }
 
-/// Masked frames are cached by position; drop them all past this many entries.
+/// Masked frames are cached by position; past this many entries the ones not drawn for
+/// [`MASKED_KEEP_FRAMES`] frames are dropped (all of them only if that is not enough).
 const MASKED_CACHE_LIMIT: usize = 2048;
+const MASKED_KEEP_FRAMES: u64 = 120;
+
+/// FxHash-style multiplicative hasher for the renderer's small integer keys **[eng]**: the frame
+/// caches are probed once or twice per drawn sprite per frame, where SipHash showed up in profiles.
+#[derive(Default, Clone, Copy)]
+struct FastHasher(u64);
+
+impl FastHasher {
+    #[inline]
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            let mut b = [0u8; 8];
+            b[..c.len()].copy_from_slice(c);
+            self.add(u64::from_le_bytes(b));
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u16(&mut self, v: u16) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.add(v);
+    }
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_i32(&mut self, v: i32) {
+        self.add(v as u32 as u64);
+    }
+    #[inline]
+    fn write_isize(&mut self, v: isize) {
+        self.add(v as u64);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+
+/// A sprite to draw this frame: (sprite index, placement, frame width, height, screen rect).
+type DrawItem = (usize, Placement, i32, i32, FRect);
+
+/// Per-frame buffers kept between frames so drawing does not allocate.
+#[derive(Default)]
+struct Scratch {
+    baked: Vec<usize>,
+    sorted: Vec<(i32, DrawItem)>,
+    masks: Vec<usize>,
+    enemies: Vec<(usize, Placement, Vec<usize>, u16)>,
+    scenery: Vec<(usize, Placement)>,
+}
 
 /// `SHADOW_FACTOR / 256` as an 8-bit modulate value (closest to the original 153/256).
 const SHADOW_MOD: u8 = ((occlusion::SHADOW_FACTOR * 255 + 128) / 256) as u8;
@@ -181,6 +256,25 @@ fn sample_backdrop(img: &Image565, x: i32, y: i32) -> u16 {
     let cx = x.clamp(0, img.width as i32 - 1) as u32;
     let cy = y.clamp(0, img.height as i32 - 1) as u32;
     img.pixels[(cy * img.width + cx) as usize]
+}
+
+/// The renderer's own texture format: the first it lists (the software renderer lists its target
+/// surface's format first). The creator's default format when SDL gives none.
+fn preferred_format<C>(creator: &TextureCreator<C>) -> PixelFormat {
+    use sdl3::sys::properties::SDL_GetPointerProperty;
+    use sdl3::sys::render::{SDL_GetRendererProperties, SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER};
+    // SAFETY: plain FFI queries on a live renderer; SDL documents the property as a
+    // `SDL_PIXELFORMAT_UNKNOWN`-terminated array owned by the renderer.
+    let first = unsafe {
+        let p = SDL_GetPointerProperty(SDL_GetRendererProperties(creator.raw()), SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER, std::ptr::null_mut())
+            as *const sdl3::sys::pixels::SDL_PixelFormat;
+        if p.is_null() { None } else { Some(*p) }
+    };
+    first
+        .filter(|f| *f != sdl3::sys::pixels::SDL_PIXELFORMAT_UNKNOWN)
+        // SAFETY: a format value SDL itself listed.
+        .map(|f| unsafe { PixelFormat::from_ll(f) })
+        .unwrap_or_else(|| creator.default_pixel_format())
 }
 
 fn build_backdrop_tiles<'tc, C>(
@@ -207,8 +301,25 @@ fn build_backdrop_tiles<'tc, C>(
                 }
             }
             let src = FRect::new(1.0, 1.0, w as f32, h as f32);
-            let mut tex = creator.create_texture_static(PixelFormat::RGB565, bw, bh)?;
-            tex.update(None, &bytes, (bw * 2) as usize)?;
+            let fmt = preferred_format(creator);
+            let mut tex = if fmt.bytes_per_pixel() == 4 && !fmt.is_10bit() && !fmt.is_fourcc() && !fmt.is_indexed() {
+                // Stored in the target's own 32-bit format, converted by SDL exactly as it would
+                // convert RGB565 itself: a GPU renderer has no 565 textures and expands on upload
+                // anyway, and the software renderer then scales straight into its surface instead
+                // of converting the visible part of every tile to an intermediate every frame.
+                let surf = Surface::from_data(&mut bytes, bw, bh, bw * 2, PixelFormat::RGB565)?.convert_format(fmt)?;
+                let mut tex = creator.create_texture_static(fmt, bw, bh)?;
+                let pitch = surf.pitch() as usize;
+                surf.with_lock(|px| tex.update(None, px, pitch))?;
+                profile::texture((bw * bh * 4) as usize);
+                tex.set_blend_mode(BlendMode::None);
+                tex
+            } else {
+                let mut tex = creator.create_texture_static(PixelFormat::RGB565, bw, bh)?;
+                tex.update(None, &bytes, (bw * 2) as usize)?;
+                profile::texture(bytes.len());
+                tex
+            };
             tex.set_scale_mode(filter);
             tiles.push(BackdropTile { world, src, tex });
         }
@@ -279,10 +390,16 @@ pub struct SceneRenderer<'tc, C> {
     hd: Option<hd::HdBackdrop<'tc>>,
     /// The option's last requested state (a missing pack is not looked up again until it changes).
     hd_requested: bool,
-    frames: HashMap<FrameKey, FrameTex<'tc>>,
-    masked: HashMap<FrameKey, FrameTex<'tc>>,
+    frames: FastMap<FrameKey, FrameTex<'tc>>,
+    /// Masked frames with the draw count they were last drawn at.
+    masked: FastMap<FrameKey, (FrameTex<'tc>, u64)>,
     info: Vec<SpriteInfo>,
     masks: Vec<Option<DecodedMask>>,
+    /// Grid over the level's FACE masks (`masks_hiding` per character without scanning them all).
+    mask_index: MaskIndex,
+    /// Frames drawn so far (masked-cache ageing).
+    draws: u64,
+    scratch: Scratch,
     mode: u32,
     /// Draw hidden parts of characters as a silhouette outline (`FUN_005bc3c0`) instead of
     /// clearing them. In the game this is an option (`FUN_00546050()+0x17`, default 0).
@@ -300,6 +417,9 @@ pub struct SceneRenderer<'tc, C> {
     bodies: HashMap<u32, Rc<Body>>,
     /// Occluded-enemy outline textures by (frame, ring width, colour).
     rings: HashMap<(u32, u8, u16), Option<RingTex<'tc>>>,
+    /// Occluded-enemy test results by the enemy's (frame, x, y), with the FACE masks and the
+    /// scenery over him (frame, x, y) they were computed for.
+    hidden: FastMap<(u32, i32, i32), HiddenEntry>,
 }
 
 /// Opaque pixels (neither transparent key nor shadow) of a bank frame.
@@ -331,6 +451,9 @@ struct RingTex<'tc> {
     h: u32,
     tex: Texture<'tc>,
 }
+
+type HiddenEntry = (Vec<usize>, Vec<(u32, i32, i32)>, bool);
+const HIDDEN_CACHE_LIMIT: usize = 1024;
 
 /// Share of an enemy's body that must be hidden before the occluded-enemy outline shows **[eng]**.
 const OCCLUDED_SHARE: f32 = 0.4;
@@ -445,10 +568,13 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             backdrop_path: scene.backdrop_path.clone(),
             hd: None,
             hd_requested: false,
-            frames: HashMap::new(),
-            masked: HashMap::new(),
+            frames: FastMap::default(),
+            masked: FastMap::default(),
             info: sprite_infos(scene),
             masks,
+            mask_index: MaskIndex::new(&scene.level),
+            draws: 0,
+            scratch: Scratch::default(),
             mode: scene.mission.mode,
             outlines: false,
             occlusion: true,
@@ -457,6 +583,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             occluded_outlines: false,
             bodies: HashMap::new(),
             rings: HashMap::new(),
+            hidden: FastMap::default(),
         })
     }
 
@@ -539,22 +666,36 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if self.rings.len() > RING_CACHE_LIMIT {
             self.rings.clear();
         }
+        if self.hidden.len() > HIDDEN_CACHE_LIMIT {
+            self.hidden.clear();
+        }
         for (order, p, masks, colour) in enemies {
             let Some(body) = self.body(p.bank_frame) else { continue };
             let (x0, y0, x1, y1) = (p.x, p.y, p.x + body.w, p.y + body.h);
-            let mut over = Vec::new();
+            // The scenery drawn over him, as (frame, x, y): with his frame, place and masks it
+            // decides the hidden share, which is only worked out again when one of them changes.
+            let mut over_key = Vec::new();
             for (_, q) in scenery.iter().filter(|(o, _)| o > order) {
                 let Some(info) = self.bank.frame(q.bank_frame) else { continue };
                 let (qx1, qy1) = (q.x + info.width as i32, q.y + info.height as i32);
                 if q.x < x1 && qx1 > x0 && q.y < y1 && qy1 > y0 {
-                    if let Some(b) = self.body(q.bank_frame) {
-                        over.push((b, (q.x, q.y)));
-                    }
+                    over_key.push((q.bank_frame, q.x, q.y));
                 }
             }
-            let face: Vec<&DecodedMask> = masks.iter().filter_map(|&i| self.masks.get(i)?.as_ref()).collect();
-            let over_refs: Vec<(&Body, (i32, i32))> = over.iter().map(|(b, at)| (b.as_ref(), *at)).collect();
-            if hidden_share(&body, (p.x, p.y), &face, &over_refs) < OCCLUDED_SHARE {
+            let hkey = (p.bank_frame, p.x, p.y);
+            let hidden = match self.hidden.get(&hkey) {
+                Some((m, o, h)) if m == masks && *o == over_key => *h,
+                _ => {
+                    let over: Vec<(Rc<Body>, (i32, i32))> =
+                        over_key.iter().filter_map(|&(f, x, y)| Some((self.body(f)?, (x, y)))).collect();
+                    let face: Vec<&DecodedMask> = masks.iter().filter_map(|&i| self.masks.get(i)?.as_ref()).collect();
+                    let over_refs: Vec<(&Body, (i32, i32))> = over.iter().map(|(b, at)| (b.as_ref(), *at)).collect();
+                    let h = hidden_share(&body, (p.x, p.y), &face, &over_refs) >= OCCLUDED_SHARE;
+                    self.hidden.insert(hkey, (masks.clone(), over_key, h));
+                    h
+                }
+            };
+            if !hidden {
                 continue;
             }
             let key = (p.bank_frame, r, *colour);
@@ -562,6 +703,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 let (w, h, rgba) = ring_rgba(&body, r as i32, rgb565_to_rgb888(*colour));
                 let tex = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok().and_then(|mut t| {
                     t.update(None, &rgba, (w * 4) as usize).ok()?;
+                    profile::texture(rgba.len());
                     t.set_blend_mode(BlendMode::Blend);
                     t.set_scale_mode(self.filter);
                     Some(t)
@@ -571,6 +713,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             if let Some(Some(ring)) = self.rings.get(&key) {
                 let dst = cam.rect((p.x - ring.pad) as f32, (p.y - ring.pad) as f32, ring.w as f32, ring.h as f32);
                 canvas.copy(&ring.tex, None, dst).map_err(|e| anyhow!("{e}"))?;
+                profile::copies(1);
             }
         }
         Ok(())
@@ -619,6 +762,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let upload = |bytes: &[u8], mode: BlendMode| -> Option<Texture<'tc>> {
             let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok()?;
             t.update(None, bytes, (w * 4) as usize).ok()?;
+            profile::texture(bytes.len());
             t.set_blend_mode(mode);
             t.set_scale_mode(self.filter);
             Some(t)
@@ -628,6 +772,133 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             color: if any_color { upload(&rgba, BlendMode::Blend) } else { None },
             shadow: if any_shadow { upload(&shadow, BlendMode::Mod) } else { None },
         })
+    }
+
+    /// The sprites in draw order (baked patches, then by depth), then the occluded-enemy outlines.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sprites<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        scene: &Scene,
+        cam: &Camera,
+        tick: u64,
+        opts: DrawOptions,
+        (vw, vh): (u32, u32),
+        sc: &mut Scratch,
+    ) -> Result<()> {
+        let visible = |r: &FRect| r.x < vw as f32 && r.y < vh as f32 && r.x + r.w > 0.0 && r.y + r.h > 0.0;
+        let tints = occlusion::tint_for_mode(self.mode).is_some();
+        // Open patches whose end frame Game.exe paints into the backdrop (`FUN_0054fc40(1)`, e.g.
+        // a lowered drawbridge) are drawn first, under every sorted sprite.
+        sc.baked.clear();
+        sc.baked.extend(scene.world.patches.baked_sprites());
+        let bank = self.bank;
+        let visible_sprite = |i| -> Option<DrawItem> {
+            let s: &crate::scene::Sprite = &scene.sprites[i];
+            if s.hidden {
+                return None;
+            }
+            let p = scene.sprite_placement_at(i, tick)?;
+            let info = bank.frame(p.bank_frame)?;
+            let (fw, fh) = (i32::from(info.width), i32::from(info.height));
+            let dst = cam.rect(p.x as f32, p.y as f32, fw as f32, fh as f32);
+            visible(&dst).then_some((i, p, fw, fh, dst))
+        };
+        // Baked sprites first, in their own order (not sorted), then only the visible sprites by
+        // depth, the original order breaking ties.
+        sc.sorted.clear();
+        for &i in &sc.baked {
+            if let Some(item) = visible_sprite(i) {
+                sc.sorted.push((i32::MIN, item));
+            }
+        }
+        let n_baked = sc.sorted.len();
+        for i in 0..self.info.len().min(scene.sprites.len()) {
+            if sc.baked.contains(&i) {
+                continue;
+            }
+            if let Some(item) = visible_sprite(i) {
+                sc.sorted.push((scene.sprites[i].sort_y_at(tick), item));
+            }
+        }
+        sc.sorted[n_baked..].sort_unstable_by_key(|(depth, item)| (*depth, item.0));
+        let transparent_shadows = self.transparent_shadows && opts.transparent_shadows;
+        // Occluded-enemy outlines [eng]: enemies drawn (with their FACE masks and outline colour)
+        // and the scenery drawn after them, in draw order.
+        sc.enemies.clear();
+        sc.scenery.clear();
+        for (order, &(_, (idx, p, fw, fh, dst))) in sc.sorted.iter().enumerate() {
+            // Sprites added after the renderer was built have no info: skip them.
+            let Some(mut si) = self.info.get(idx).copied() else { continue };
+            let s = &scene.sprites[idx];
+            // Ordered heroes change layer on stairs/doors (workstream M): occlude with the current one.
+            if let Some(m) = s.motion.as_deref() {
+                si.layer = m.layer;
+            }
+            // Blipped NPCs draw as neutral grey `Blip 00` silhouettes; keep their occluded outline
+            // grey too so it does not leak soldier vs. civilian before UnBlip [inf].
+            if scene.is_blipped(idx) {
+                si.outline = OUTLINE_BLIP;
+            }
+            let character = si.style == Style::Character;
+            sc.masks.clear();
+            let mut tinted = false;
+            if character {
+                // Walkers: current feet; others: their placed position.
+                let feet = s.walk_state(tick).map_or(s.pos, |w| w.pos);
+                let feet = (feet.0 as f32, feet.1 as f32);
+                // A key-frame step onto / off a ledge is tested from the hang point (`ClimbState::occlusion_feet`).
+                let feet = s.motion.as_deref().and_then(|m| m.climb.occlusion_feet()).unwrap_or(feet);
+                if self.occlusion {
+                    self.mask_index.hiding(&scene.level, si.layer, (p.x, p.y, fw, fh), feet, &mut sc.masks);
+                    sc.masks.retain(|&i| scene.world.patches.is_mask_enabled(i));
+                }
+                tinted = tints && self.lighting && !occlusion::in_lit_zone(&scene.level, self.mode, si.layer, feet);
+            }
+            let key = FrameKey {
+                frame: p.bank_frame,
+                style: si.style,
+                tinted,
+                transparent_shadows,
+                lighting: self.lighting,
+                masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, si.outline, self.outlines)),
+            };
+            let tex = if key.masked.is_some() {
+                if !self.masked.contains_key(&key) {
+                    let Some(tex) = self.build(key, &sc.masks) else { continue };
+                    self.masked.insert(key, (tex, 0));
+                }
+                let e = self.masked.get_mut(&key).expect("inserted");
+                e.1 = self.draws;
+                &e.0
+            } else {
+                if !self.frames.contains_key(&key) {
+                    let Some(tex) = self.build(key, &[]) else { continue };
+                    self.frames.insert(key, tex);
+                }
+                &self.frames[&key]
+            };
+            // Shadow and colour pixels are disjoint, so the two passes equal the original single blit.
+            for t in [&tex.shadow, &tex.color].into_iter().flatten() {
+                canvas.copy(t, Some(tex.src), dst).map_err(|e| anyhow!("{e}"))?;
+                profile::copies(1);
+            }
+            if self.occluded_outlines {
+                if character
+                    && si.enemy
+                    && !scene.is_blipped(idx)
+                    && scene.npc_state(idx) != Some(crate::actions::NpcState::Dead)
+                {
+                    sc.enemies.push((order, p, sc.masks.clone(), si.outline));
+                } else if matches!(si.style, Style::ElementSoft | Style::ElementHard) && !sc.enemies.is_empty() {
+                    sc.scenery.push((order, p));
+                }
+            }
+        }
+        if !sc.enemies.is_empty() {
+            self.draw_occluded_outlines(canvas, cam, &sc.enemies, &sc.scenery)?;
+        }
+        Ok(())
     }
 
     pub fn draw<T: RenderTarget<Context = C>>(
@@ -667,103 +938,22 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                     None => (&tile.tex, tile.src),
                 };
                 canvas.copy(tex, Some(src), dst).map_err(|e| anyhow!("{e}"))?;
+                profile::copies(1);
             }
         }
+        self.draws += 1;
         if self.masked.len() > MASKED_CACHE_LIMIT {
-            self.masked.clear();
-        }
-        let tints = occlusion::tint_for_mode(self.mode).is_some();
-        // Open patches whose end frame Game.exe paints into the backdrop (`FUN_0054fc40(1)`, e.g.
-        // a lowered drawbridge) are drawn first, under every sorted sprite.
-        let baked = scene.world.patches.baked_sprites();
-        let bank = self.bank;
-        let visible_sprite = |i| {
-            let s: &crate::scene::Sprite = &scene.sprites[i];
-            if s.hidden {
-                return None;
-            }
-            let p = scene.sprite_placement_at(i, tick)?;
-            let info = bank.frame(p.bank_frame)?;
-            let (fw, fh) = (i32::from(info.width), i32::from(info.height));
-            let dst = cam.rect(p.x as f32, p.y as f32, fw as f32, fh as f32);
-            visible(&dst).then_some((i, p, fw, fh, dst))
-        };
-        let under = baked.iter().copied().filter_map(visible_sprite);
-        // Sort only visible sprites. Keep the original sprite order for equal depths.
-        let mut sorted: Vec<_> = (0..self.info.len().min(scene.sprites.len()))
-            .filter(|i| !baked.contains(i))
-            .filter_map(visible_sprite)
-            .map(|item| (scene.sprites[item.0].sort_y_at(tick), item))
-            .collect();
-        sorted.sort_unstable_by_key(|(depth, item)| (*depth, item.0));
-        // Occluded-enemy outlines [eng]: enemies drawn (with their FACE masks and outline colour)
-        // and the scenery drawn after them, in draw order.
-        let mut enemies: Vec<(usize, Placement, Vec<usize>, u16)> = Vec::new();
-        let mut scenery: Vec<(usize, Placement)> = Vec::new();
-        for (order, (idx, p, fw, fh, dst)) in under.chain(sorted.into_iter().map(|(_, item)| item)).enumerate() {
-            // Sprites added after the renderer was built have no info: skip them.
-            let Some(mut si) = self.info.get(idx).copied() else { continue };
-            let s = &scene.sprites[idx];
-            // Ordered heroes change layer on stairs/doors (workstream M): occlude with the current one.
-            if let Some(m) = s.motion.as_deref() {
-                si.layer = m.layer;
-            }
-            // Blipped NPCs draw as neutral grey `Blip 00` silhouettes; keep their occluded outline
-            // grey too so it does not leak soldier vs. civilian before UnBlip [inf].
-            if scene.is_blipped(idx) {
-                si.outline = OUTLINE_BLIP;
-            }
-            let character = si.style == Style::Character;
-            // Walkers: current feet; others: their placed position.
-            let feet = s.walk_state(tick).map_or(s.pos, |w| w.pos);
-            let feet = (feet.0 as f32, feet.1 as f32);
-            // A key-frame step onto / off a ledge is tested from the hang point (`ClimbState::occlusion_feet`).
-            let feet = s.motion.as_deref().and_then(|m| m.climb.occlusion_feet()).unwrap_or(feet);
-            let masks = if character && self.occlusion {
-                let mut m = occlusion::masks_hiding(&scene.level, si.layer, (p.x, p.y, fw, fh), feet);
-                m.retain(|&i| scene.world.patches.is_mask_enabled(i));
-                m
-            } else {
-                Vec::new()
-            };
-            let tinted = character
-                && tints
-                && self.lighting
-                && !occlusion::in_lit_zone(&scene.level, self.mode, si.layer, feet);
-            let transparent_shadows = self.transparent_shadows && opts.transparent_shadows;
-            let key = FrameKey {
-                frame: p.bank_frame,
-                style: si.style,
-                tinted,
-                transparent_shadows,
-                lighting: self.lighting,
-                masked: (!masks.is_empty()).then_some((p.x, p.y, si.layer, si.outline, self.outlines)),
-            };
-            let cache = if key.masked.is_some() { &self.masked } else { &self.frames };
-            if !cache.contains_key(&key) {
-                let Some(tex) = self.build(key, &masks) else { continue };
-                if key.masked.is_some() { &mut self.masked } else { &mut self.frames }.insert(key, tex);
-            }
-            let tex = if key.masked.is_some() { &self.masked[&key] } else { &self.frames[&key] };
-            // Shadow and colour pixels are disjoint, so the two passes equal the original single blit.
-            for t in [&tex.shadow, &tex.color].into_iter().flatten() {
-                canvas.copy(t, Some(tex.src), dst).map_err(|e| anyhow!("{e}"))?;
-            }
-            if self.occluded_outlines {
-                if character
-                    && si.enemy
-                    && !scene.is_blipped(idx)
-                    && scene.npc_state(idx) != Some(crate::actions::NpcState::Dead)
-                {
-                    enemies.push((order, p, masks, si.outline));
-                } else if matches!(si.style, Style::ElementSoft | Style::ElementHard) && !enemies.is_empty() {
-                    scenery.push((order, p));
-                }
+            let keep = self.draws.saturating_sub(MASKED_KEEP_FRAMES);
+            self.masked.retain(|_, (_, used)| *used >= keep);
+            if self.masked.len() > MASKED_CACHE_LIMIT / 2 {
+                self.masked.clear();
             }
         }
-        if !enemies.is_empty() {
-            self.draw_occluded_outlines(canvas, cam, &enemies, &scenery)?;
-        }
+        let mut sc = std::mem::take(&mut self.scratch);
+        let r = self.draw_sprites(canvas, scene, cam, tick, opts, (vw, vh), &mut sc);
+        sc.enemies.clear();
+        self.scratch = sc;
+        r?;
         if opts.overlay {
             draw_overlay_with_alpha(canvas, scene, cam, opts.alpha_fov)?;
         }
@@ -1097,6 +1287,11 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
     Ok(())
 }
 
+/// Even-odd scanline fill of `outline` minus `holes` at pixel-centre rows, clipped to the view,
+/// appended to `out` as rects. Rows whose spans equal the previous row's extend those rects
+/// downwards instead of adding new ones (same pixels, fewer rects to submit). Edges enter and
+/// leave an active list as the scan passes their ends, so each row only intersects the edges
+/// that cross it.
 fn collect_polygon_spans(
     outline: &[FPoint],
     holes: &[Vec<FPoint>],
@@ -1120,48 +1315,87 @@ fn collect_polygon_spans(
     if max_x <= 0.0 || min_x >= vw as f32 || max_y <= 0.0 || min_y >= vh as f32 {
         return;
     }
-    let mut edges: Vec<(FPoint, FPoint)> = Vec::with_capacity(
-        outline.len() + holes.iter().map(Vec::len).sum::<usize>(),
-    );
-    for ring in std::iter::once(outline).chain(holes.iter().map(Vec::as_slice)) {
-        if ring.len() < 2 {
-            continue;
-        }
-        for i in 0..ring.len() {
-            let a = ring[i];
-            let b = ring[(i + 1) % ring.len()];
-            if (a.y - b.y).abs() > 1e-6 {
-                edges.push((a, b));
+    SPAN_SCRATCH.with_borrow_mut(|sc| {
+        let SpanScratch { edges, active, xs, prev } = sc;
+        edges.clear();
+        for ring in std::iter::once(outline).chain(holes.iter().map(Vec::as_slice)) {
+            if ring.len() < 2 {
+                continue;
+            }
+            for i in 0..ring.len() {
+                let a = ring[i];
+                let b = ring[(i + 1) % ring.len()];
+                if (a.y - b.y).abs() > 1e-6 {
+                    edges.push((a, b));
+                }
             }
         }
-    }
-    if edges.is_empty() {
-        return;
-    }
-    let y0 = (min_y.floor() as i32).max(0);
-    let y1 = (max_y.ceil() as i32).min(vh);
-    let mut xs: Vec<f32> = Vec::with_capacity(16);
-    for iy in y0..y1 {
-        let y = iy as f32 + 0.5;
-        xs.clear();
-        for &(a, b) in &edges {
-            if (a.y <= y && b.y > y) || (b.y <= y && a.y > y) {
-                let x = a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
-                xs.push(x);
+        if edges.is_empty() {
+            return;
+        }
+        // An edge crosses row centre `y` when `min(a.y, b.y) <= y < max(a.y, b.y)`.
+        edges.sort_unstable_by(|e, f| e.0.y.min(e.1.y).total_cmp(&f.0.y.min(f.1.y)));
+        active.clear();
+        prev.clear();
+        let mut next = 0;
+        // First rect of the previous row's spans in `out`, when that row had spans.
+        let mut prev_at: Option<usize> = None;
+        let y0 = (min_y.floor() as i32).max(0);
+        let y1 = (max_y.ceil() as i32).min(vh);
+        for iy in y0..y1 {
+            let y = iy as f32 + 0.5;
+            while next < edges.len() && edges[next].0.y.min(edges[next].1.y) <= y {
+                active.push(next);
+                next += 1;
             }
-        }
-        if xs.len() < 2 {
-            continue;
-        }
-        xs.sort_by(f32::total_cmp);
-        for pair in xs.chunks_exact(2) {
-            let x0 = pair[0].clamp(0.0, vw as f32);
-            let x1 = pair[1].clamp(0.0, vw as f32);
-            if x1 > x0 {
-                out.push(FRect::new(x0, iy as f32, x1 - x0, 1.0));
+            active.retain(|&e| edges[e].0.y.max(edges[e].1.y) > y);
+            xs.clear();
+            for &e in active.iter() {
+                let (a, b) = edges[e];
+                xs.push(a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y));
             }
+            if xs.len() < 2 {
+                prev_at = None;
+                continue;
+            }
+            xs.sort_by(f32::total_cmp);
+            let start = out.len();
+            let mut n = 0;
+            for pair in xs.chunks_exact(2) {
+                let x0 = pair[0].clamp(0.0, vw as f32);
+                let x1 = pair[1].clamp(0.0, vw as f32);
+                if x1 > x0 {
+                    out.push(FRect::new(x0, iy as f32, x1 - x0, 1.0));
+                    n += 1;
+                }
+            }
+            let row = &out[start..];
+            if let Some(p) = prev_at
+                && prev.len() == n
+                && row.iter().zip(prev.iter()).all(|(r, &(x, w))| r.x.to_bits() == x && r.w.to_bits() == w)
+            {
+                out.truncate(start);
+                out[p..p + n].iter_mut().for_each(|r| r.h += 1.0);
+                continue;
+            }
+            prev.clear();
+            prev.extend(out[start..].iter().map(|r| (r.x.to_bits(), r.w.to_bits())));
+            prev_at = (n > 0).then_some(start);
         }
-    }
+    });
+}
+
+#[derive(Default)]
+struct SpanScratch {
+    edges: Vec<(FPoint, FPoint)>,
+    active: Vec<usize>,
+    xs: Vec<f32>,
+    /// Previous row's spans as `(x, w)` bits.
+    prev: Vec<(u32, u32)>,
+}
+
+thread_local! {
+    static SPAN_SCRATCH: std::cell::RefCell<SpanScratch> = std::cell::RefCell::new(SpanScratch::default());
 }
 
 fn draw_screen_ring<T: RenderTarget>(canvas: &mut Canvas<T>, pts: &[FPoint]) -> Result<()> {
@@ -1362,7 +1596,6 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
-    use sdl3::surface::Surface;
 
     #[test]
     fn draw_options_defaults_enable_transparent_shadows_and_alpha_fov() {
@@ -1572,6 +1805,80 @@ mod tests {
 
         renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
         assert!(renderer.cached_frames() > 0);
+    }
+
+    /// The pre-AET scanline fill: every edge tested on every row, one rect per span per row.
+    fn spans_reference(outline: &[FPoint], holes: &[Vec<FPoint>], vw: i32, vh: i32) -> Vec<(i32, u32, u32)> {
+        let mut out = Vec::new();
+        if outline.len() < 3 {
+            return out;
+        }
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        for p in outline {
+            (min_x, max_x, min_y, max_y) = (min_x.min(p.x), max_x.max(p.x), min_y.min(p.y), max_y.max(p.y));
+        }
+        if max_x <= 0.0 || min_x >= vw as f32 || max_y <= 0.0 || min_y >= vh as f32 {
+            return out;
+        }
+        let mut edges = Vec::new();
+        for ring in std::iter::once(outline).chain(holes.iter().map(Vec::as_slice)) {
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                if (a.y - b.y).abs() > 1e-6 {
+                    edges.push((a, b));
+                }
+            }
+        }
+        for iy in (min_y.floor() as i32).max(0)..(max_y.ceil() as i32).min(vh) {
+            let y = iy as f32 + 0.5;
+            let mut xs: Vec<f32> = edges
+                .iter()
+                .filter(|(a, b)| (a.y <= y && b.y > y) || (b.y <= y && a.y > y))
+                .map(|(a, b)| a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y))
+                .collect();
+            if xs.len() < 2 {
+                continue;
+            }
+            xs.sort_by(f32::total_cmp);
+            for pair in xs.chunks_exact(2) {
+                let (x0, x1) = (pair[0].clamp(0.0, vw as f32), pair[1].clamp(0.0, vw as f32));
+                if x1 > x0 {
+                    out.push((iy, x0.to_bits(), (x1 - x0).to_bits()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The active-edge scan with merged rows covers exactly the rows and spans of the reference.
+    #[test]
+    fn polygon_spans_match_reference_scan() {
+        let Some(gd) = test_game_data() else { return };
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let nav = scene.nav.as_ref().unwrap();
+        let (vw, vh) = (900, 700);
+        let mut checked = 0;
+        for (zoom, cx, cy) in [(1.0f32, 1500.0f32, 1100.0f32), (0.37, 1400.0, 1000.0), (1.93, 800.0, 1700.0), (0.61, 2400.0, 600.0)] {
+            let cam = Camera::centered_on((cx, cy), (vw as u32, vh as u32), zoom);
+            for area in &nav.areas {
+                let ring = |poly: &[(f32, f32)]| poly.iter().map(|&(x, y)| cam.to_screen(x, y)).collect::<Vec<_>>();
+                let (outline, holes) = (ring(&area.outline), area.holes.iter().map(|h| ring(h)).collect::<Vec<_>>());
+                let want = spans_reference(&outline, &holes, vw, vh);
+                let mut rects = Vec::new();
+                collect_polygon_spans(&outline, &holes, vw, vh, &mut rects);
+                let mut got: Vec<(i32, u32, u32)> = rects
+                    .iter()
+                    .flat_map(|r| (0..r.h as i32).map(move |k| (r.y as i32 + k, r.x.to_bits(), r.w.to_bits())))
+                    .collect();
+                let mut want_sorted = want.clone();
+                got.sort_unstable();
+                want_sorted.sort_unstable();
+                assert_eq!(got, want_sorted, "zoom {zoom}");
+                assert!(rects.iter().all(|r| r.h.fract() == 0.0 && r.y.fract() == 0.0));
+                checked += want.len();
+            }
+        }
+        assert!(checked > 1000, "{checked} spans");
     }
 
     #[test]
