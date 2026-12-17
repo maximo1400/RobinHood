@@ -952,10 +952,6 @@ impl Scene {
             ai.step(self, tick);
             self.ai = ai;
         }
-        let frozen: Vec<bool> = (0..self.sprites.len())
-            .map(|i| (self.timeless && !self.actions.heroes.contains_key(&i)) || self.npc_leaves_parapet(i))
-            .collect();
-        let down: Vec<bool> = (0..self.sprites.len()).map(|i| self.hero_down(i)).collect();
         let shield_walkers = self.shield_walkers();
         // FUN_00468f40
         let gaits = self.gait_overrides();
@@ -964,12 +960,18 @@ impl Scene {
             let Some(m) = s.motion.as_deref_mut() else {
                 continue;
             };
-            if frozen[i] {
+            let hero = self.actions.heroes.get(&i);
+            let down = hero.is_some_and(|h| h.down());
+            if !down && !m.is_moving() {
+                m.ticks = tick;
+                continue;
+            }
+            if (self.timeless && hero.is_none()) || self.actions.npcs.get(&i).is_some_and(|n| n.leaves_parapet()) {
                 // Resumes from here: the mover restarts its step clock on the next live tick.
                 m.ticks = tick;
                 continue;
             }
-            if down[i] {
+            if down {
                 m.ticks = tick;
                 m.path.clear();
                 m.next = 0;
@@ -978,10 +980,6 @@ impl Scene {
                 if m.cancel_transit(self.nav.as_ref()) {
                     sync_feet(s);
                 }
-                continue;
-            }
-            if !m.is_moving() {
-                m.ticks = tick;
                 continue;
             }
             let obj = &s.rhs.objects[s.object];
