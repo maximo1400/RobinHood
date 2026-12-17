@@ -412,3 +412,36 @@ off frees them. `rhshots ... --hd ROOT` writes `<mission>_hd.png` next to the ot
 **Open**: animated map elements and patches drawn over the backdrop stay 1× and can look softer than the
 HD scenery around them; x4plus renders foliage slightly "painterly"; no mipmaps, so the pack is not used
 below zoom 1.
+
+## Frame profiler and benchmark [eng]
+
+`RH_PROFILE=1` (or `rhviewer --profile`) prints one line per second and a summary on exit: frame
+time and the loop's stages (events, update, draw = scene + world markers + HUD, `scene` =
+`SceneRenderer::draw`, `ui`, `flush` = `SDL_FlushRenderer`, `present`) as p50 / p95 / max, plus
+the scene renderer's texture copies, texture creations and upload bytes per frame. The last line
+is `PROFILE key=value ...` for scripts. `RH_PROFILE=sync` adds a 1x1 read-back after the flush
+(`gpu-sync`), which waits for the GPU.
+
+`rhviewer --bench MISSION [--bench-seconds 20] [--render-driver vulkan|opengl|opengles2|gpu|software]`
+plays the mission in the real window with vsync off, default options, the opening dialogue
+skipped and a fixed 60 Hz step, while the camera runs a figure-eight over the map and swings the
+zoom three times over its range; then it prints the summary and exits. `--bench-overlays` turns
+the enemy view cones and the accessible-areas overlay on with every hero selected.
+`--bench-shot OUT.png` saves 8 read-backs over the sweep (`OUT-1.png` .. `OUT-8.png`): with
+`--seed N` two builds give byte-identical frames when they draw the same pixels, which checks a
+renderer change on the GPU path itself. Profiling knobs: `RH_PROFILE_SCENE_REPEAT=N` draws the
+scene N times per frame (its cost then stands out of the fixed per-frame overhead),
+`RH_BENCH_ZOOM=Z` holds the zoom.
+
+Findings (i5-1235U / Iris Xe, Hyprland, 1280x720, Dec 2026):
+
+- With OpenGL (SDL's default here) or GLES2 a frame costs ~0.35-0.5 ms (p50), 0.5-1 ms (p95).
+  Most of it is fixed: `present` + `flush` (driver), then the HUD (text layout per frame). The
+  scene's CPU side is 0.01-0.05 ms; its GPU side is ~0.1 ms, ~0.3-0.45 ms zoomed out (bilinear
+  minification of the backdrop tiles, no mipmaps). Vulkan and `gpu` cost ~1.3-1.6 ms per frame
+  (Vulkan's flush, `gpu`'s present), software ~9-14 ms: keep SDL's default.
+- Software renderer: ~35 % of a frame is the HUD's unscaled RLE alpha blits, ~40 % linear
+  stretching of the scene; a copy that is partly off screen is first scaled whole into a
+  temporary surface (`SDL_render_sw.c`), so zoomed-in tiles cost far more than what shows.
+- The accessible-areas overlay adds ~1 ms (thousands of one-row rects, then SDL GL's
+  client-side vertex arrays in the flush); the enemy view cones ~0.3 ms.
