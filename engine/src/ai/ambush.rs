@@ -52,11 +52,11 @@ impl Ai {
     /// `FUN_004387e0` and the substates `0x4c..0x4e`; true when `i` is checking a bush.
     pub(super) fn behave_ambush(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
         let Npc { sprite: si, role, main, sub: cur, until, .. } = self.npcs[i];
-        if role != Role::Guard || !self.perception || scene.soldier_intel(si) < AMBUSH_INTEL_MIN {
+        if main != SEEKING || role != Role::Guard || !self.perception || scene.soldier_intel(si) < AMBUSH_INTEL_MIN {
             self.ambush.remove(&i);
             return false;
         }
-        if main == SEEKING && matches!(cur, PASSED_AMBUSH_LEFT | PASSED_AMBUSH_RIGHT | CHECKING_AMBUSH_POINT) {
+        if matches!(cur, PASSED_AMBUSH_LEFT | PASSED_AMBUSH_RIGHT | CHECKING_AMBUSH_POINT) {
             if let Some(b) = self.checked_bush(scene, i) {
                 let me = self.pos(scene, i);
                 let found = |&h: &usize| {
@@ -75,7 +75,7 @@ impl Ai {
             }
             return true;
         }
-        if main != SEEKING || cur != sub::SEEKPOINT {
+        if cur != sub::SEEKPOINT {
             self.ambush.remove(&i);
             return false;
         }

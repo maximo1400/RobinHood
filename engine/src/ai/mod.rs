@@ -674,8 +674,9 @@ impl Bin for ScriptWatch {
 
 /// Visibility factor of a hero for enemies (profile `+0x92` forest / `+0x90` town).
 pub fn hero_visibility(label: &str, forest: bool) -> f32 {
-    let l = label.to_ascii_lowercase();
-    let is = |names: &[&str]| names.iter().any(|n| l.starts_with(n));
+    let is = |names: &[&str]| {
+        names.iter().any(|n| label.get(..n.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(n)))
+    };
     let (f, t) = if is(&["will"]) {
         (200.0, 200.0)
     } else if is(&["friar", "tuck", "lady", "marian"]) {
@@ -841,7 +842,11 @@ impl Ai {
     }
 
     pub fn npc_of(&self, sprite: usize) -> Option<usize> {
-        self.sprite_npc.get(sprite).copied().flatten()
+        // A manually assembled AI can also have sprites beyond the attached scene.
+        match self.sprite_npc.get(sprite) {
+            Some(&i) => i,
+            None => self.npcs.iter().rposition(|n| n.sprite == sprite),
+        }
     }
 
     /// `SetInvisible(pc, on)` (`0x489021`).
@@ -1140,8 +1145,17 @@ impl Ai {
         } else {
             TARGET_HEIGHT
         };
-        let (enabled, carts) = self.sight_blockers(scene);
         let target = [t[0], t[1], t[2] + tz];
+        // Ordinary sight needs the cone even when a lamp extends its reach.
+        // Reject it before building cart prisms or testing lights. The forest
+        // allies below use their own front/near rules.
+        let cone = if forest_friendly {
+            None
+        } else {
+            let Some(d) = v.in_cone(target) else { return 0.0 };
+            Some(d)
+        };
+        let (enabled, carts) = self.sight_blockers(scene);
         // `FUN_0048db80`: the reach on the target's plane, longer at night when the cone covers a visible lamp.
         // The score below still divides by the plain range `+0x6cc` [bin].
         let eye_height = plane.map_or(v.eye[2], |p| p.height_above_top(v.eye));
@@ -1159,7 +1173,7 @@ impl Ai {
         }
         // `0x4897aa..0x489809` → `FUN_0048a350`: in forest levels the heroes' side sees everything before it and,
         // within 50 px, also behind, with a plain line of sight [bin].
-        if forest_friendly {
+        let Some(d) = cone else {
             let d2 = dx * dx + dy * dy;
             if d2 > v.range * v.range {
                 return 0.0;
@@ -1177,13 +1191,11 @@ impl Ai {
                 && d2 <= reach * reach
                 && perception::line_of_sight(&self.prisms, enabled, &carts, v.eye, target);
             return f32::from(u8::from(seen));
+        };
+        if !d.visible(&v, reach, || perception::line_of_sight(&self.prisms, enabled, &carts, v.eye, target)) {
+            return 0.0;
         }
-        match v.sees_point(&self.prisms, enabled, &carts, target, reach) {
-            // `FUN_00489d00`.
-            Some(_) if dx.powi(2) + dy.powi(2) <= perception::NEAR2 => 1.0,
-            Some(d) => perception::distance_score(d, v.range),
-            None => 0.0,
-        }
+        if d.ground_sq <= perception::NEAR2 { 1.0 } else { perception::distance_score(d.space_sq.sqrt(), v.range) }
     }
 
     fn hero_stimulus(&self, scene: &Scene, sprite: usize, tick: u64) -> HeroStimulus {
