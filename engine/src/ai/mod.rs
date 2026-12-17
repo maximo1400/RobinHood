@@ -2180,6 +2180,7 @@ impl Ai {
                 || bn.carried_by.is_some()
                 || scene.sprites[b].hidden
                 || self.npcs[i].known.contains(&b)
+                || scene.placed_dead(b)
             {
                 continue;
             }

@@ -1806,3 +1806,27 @@ fn tax_collector_falls_into_the_pit() {
         assert_eq!((m.entity(e).money, m.rt.outcome()), (0, Some(Outcome::Victory)), "{name}");
     }
 }
+
+/// Playtest 2026-12-17: H02's hanged man (`TG_Corps`), once taken down (message 100 shows actor 59,
+/// laid out with initial action 45), is a body Little John carries home to his mother
+/// (`Ramene_Maison`: objective 6). Bodies the level lays out dead start dead [bin: `FUN_00414550`].
+#[test]
+fn h02_hanged_man_is_carried_home() {
+    let Some(mut m) = running("H02_Not_EC", 50) else { return };
+    let (h59, h198) = (m.call(3, &[59]), m.call(3, &[198]));
+    let body = m.sprite((h59 & 0xffffff) as usize);
+    assert!(m.scene.placed_dead(body));
+    assert_eq!(m.scene.npc_state(body), Some(crate::actions::NpcState::Dead));
+    // The take-down (`TG_Corps.ActivatedByHand` -> StartUp message 100).
+    m.call(114, &[h59]);
+    m.call(113, &[h198]);
+    m.run(5);
+    let john = m.scene.heroes().into_iter().find(|&h| m.scene.sprites[h].label.starts_with("LittleJohn")).unwrap();
+    m.scene.ai.enabled = false;
+    m.scene.order_action(john, crate::actions::Order::Carry, body).expect("Little John lifts the body");
+    assert!(m.run_until(600, |m| m.scene.actions.heroes[&john].carrying == Some(body)), "picked up");
+    let (home, _) = m.zone("Ramene_Maison");
+    assert!(m.scene.order_move(&[john], home, false) >= 1, "can walk while carrying");
+    let done = |m: &mut Run| m.rt.host.objectives.iter().any(|o| o.text == 6 && o.done);
+    assert!(m.run_until(8000, done), "objective 6 once the body is home");
+}

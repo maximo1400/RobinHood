@@ -171,6 +171,11 @@ s16 x, s16 y            // backdrop pixels (feet)
 u32 dir                 // facing = dir & 15 -> sprite +0xd8/+0xda
 u32 action              // initial action/state (TOTO: FUN_004a1450 switch 0,3,14,45,47,48,134,136,159,162,219,270;
                         //   OILE/BORG store it at vbase+0x4c4). 3 is by far the most common.
+                        //   Civilians/soldiers (AI init FUN_00414550 [bin]): 0/1/3 normal; 0x2d / 0x2f laid out
+                        //   DEAD (AI state (0,1), health zeroed via vfunc +0xc4, actor +0x490 = 1); 0x30 KO
+                        //   (vfunc +0xdc(300,0,0)); 0x9f kneeling; 0xa2; 0x10e; others "Initial action %u not
+                        //   supported by AI". Engine: `Scene::placed_dead` (68 actors, e.g. H02's hanged man,
+                        //   Str02's battlefield); 0x30 (one archer in H12) is not modelled yet.
 s16 sight_area          // index into level table +0x4144 ("projection area"), -1 none; the engine warns
                         //   "Civilian (%d,%d) map position not lying in projection area screen box"
 s16 area                // walk area, index into +0x4064 (-1 -> default +0x4184)

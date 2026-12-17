@@ -1611,6 +1611,14 @@ impl Scene {
         self.actors.get(ai)
     }
 
+    /// A civilian or soldier the level lays out dead: initial action 45 / 47 (`FUN_00414550`, AI
+    /// state (0, 1), health zeroed through actor vfunc `+0xc4`, actor `+0x490 = 1`) [bin]. The H02
+    /// hanged man taken down and carried home is one. Guards pass such bodies by [inf: `+0x490`].
+    pub fn placed_dead(&self, sprite_idx: usize) -> bool {
+        self.actor_of_sprite(sprite_idx)
+            .is_some_and(|a| matches!(a.kind, ActorKind::Civilian | ActorKind::Soldier) && matches!(a.action, 0x2d | 0x2f))
+    }
+
     /// FUN_005b5de0 FUN_005b5e00 [obs]
     pub fn sprite_placement_at(&self, sprite_idx: usize, tick: u64) -> Option<Placement> {
         let s = self.sprites.get(sprite_idx)?;

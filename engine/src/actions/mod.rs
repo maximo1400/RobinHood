@@ -1281,6 +1281,11 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     acts: VecDeque::new(),
                     running: None,
                 };
+                let mut npc = npc;
+                if actor.is_some_and(|x| matches!(x.action, 0x2d | 0x2f)) {
+                    npc.health = 0;
+                    npc.state = NpcState::Dead;
+                }
                 a.npcs.insert(i, npc);
             }
             _ => {}

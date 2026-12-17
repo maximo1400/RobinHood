@@ -2181,7 +2181,8 @@ fn collect_scene_mission_stats(
     let mut lives_spared = 0u32;
     let mut enemies_killed = 0u32;
     let mut enemies_neutralized = 0u32;
-    for npc in scene.ai.npcs.iter().filter(|n| n.role == crate::ai::Role::Guard) {
+    // Bodies laid out by the level were never the heroes' to spare or kill.
+    for npc in scene.ai.npcs.iter().filter(|n| n.role == crate::ai::Role::Guard && !scene.placed_dead(n.sprite)) {
         total_enemies += 1;
         if let Some(a) = scene.actions.npcs.get(&npc.sprite) {
             if a.state == crate::actions::NpcState::Dead || a.health <= 0 {
