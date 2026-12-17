@@ -392,8 +392,9 @@ pub struct SceneRenderer<'tc, C> {
     /// The option's last requested state (a missing pack is not looked up again until it changes).
     hd_requested: bool,
     frames: FastMap<FrameKey, FrameTex<'tc>>,
-    /// Masked frames with the draw count they were last drawn at.
-    masked: FastMap<FrameKey, (FrameTex<'tc>, u64)>,
+    /// Masked frames with the draw count they were last drawn at and the masks cut out of them: a
+    /// patch can swap those while the character stands still.
+    masked: FastMap<FrameKey, (FrameTex<'tc>, u64, Vec<usize>)>,
     info: Vec<SpriteInfo>,
     masks: Vec<Option<DecodedMask>>,
     /// Grid over the level's FACE masks (`masks_hiding` per character without scanning them all).
@@ -865,9 +866,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, si.outline, self.outlines)),
             };
             let tex = if key.masked.is_some() {
-                if !self.masked.contains_key(&key) {
+                if self.masked.get(&key).is_none_or(|e| e.2 != sc.masks) {
                     let Some(tex) = self.build(key, &sc.masks) else { continue };
-                    self.masked.insert(key, (tex, 0));
+                    self.masked.insert(key, (tex, 0, sc.masks.clone()));
                 }
                 let e = self.masked.get_mut(&key).expect("inserted");
                 e.1 = self.draws;
@@ -945,7 +946,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         self.draws += 1;
         if self.masked.len() > MASKED_CACHE_LIMIT {
             let keep = self.draws.saturating_sub(MASKED_KEEP_FRAMES);
-            self.masked.retain(|_, (_, used)| *used >= keep);
+            self.masked.retain(|_, (_, used, _)| *used >= keep);
             if self.masked.len() > MASKED_CACHE_LIMIT / 2 {
                 self.masked.clear();
             }
@@ -2195,6 +2196,39 @@ mod tests {
         assert!(s.sprites[wall].hidden, "activated single-group patch hides the wall overlay");
         assert!(hidden(&s) < 0.5, "cutaway open: the hero is drawn ({})", hidden(&s));
         shot(&s, "h01_tower_cutaway.png");
+
+        // A renderer that already drew him redraws him when only the enabled masks change, at every spot of the room.
+        let cam = Camera::centered_on(feet, (640, 480), 1.0);
+        let new_canvas = || Canvas::from_surface(Surface::new(640, 480, PixelFormat::RGBA32).unwrap()).unwrap();
+        let (mut canvas, mut fresh) = (new_canvas(), new_canvas());
+        let (creator, fresh_creator) = (canvas.texture_creator(), fresh.texture_creator());
+        let mut kept = SceneRenderer::new(&creator, &bank, &s).unwrap();
+        let mut swaps = 0;
+        for (dx, dy) in (-60..=60).step_by(20).flat_map(|x| (-60..=60).step_by(20).map(move |y| (x, y))) {
+            let a = s.sprites[h].object().anchor;
+            let sp = &mut s.sprites[h];
+            sp.motion.as_deref_mut().unwrap().pos = (feet.0 + dx as f32, feet.1 + dy as f32);
+            sp.pos = sp.motion.as_deref().unwrap().feet();
+            sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+            sp.sort_y = sp.pos.1;
+            let mut sets = Vec::new();
+            for on in [false, true] {
+                s.world.patches.set_patch_active(patch, on, 1, &mut s.sprites, s.nav.as_mut());
+                kept.draw(&mut canvas, &s, &cam, 1, DrawOptions::default()).unwrap();
+                let mut sr = SceneRenderer::new(&fresh_creator, &bank, &s).unwrap();
+                sr.draw(&mut fresh, &s, &cam, 1, DrawOptions::default()).unwrap();
+                assert!(read_canvas_rgba(&mut canvas) == read_canvas_rgba(&mut fresh), "stale hero at {dx},{dy}, open: {on}");
+                let p = s.sprite_placement_at(h, 1).unwrap();
+                let f = bank.frame(p.bank_frame).unwrap();
+                let layer = s.sprites[h].motion.as_deref().unwrap().layer;
+                let at = s.sprites[h].walk_state(1).map_or(s.sprites[h].pos, |w| w.pos);
+                let mut m = occlusion::masks_hiding(&s.level, layer, (p.x, p.y, f.width.into(), f.height.into()), (at.0 as f32, at.1 as f32));
+                m.retain(|&i| s.world.patches.is_mask_enabled(i));
+                sets.push(m);
+            }
+            swaps += usize::from(sets[0] != sets[1] && sets.iter().all(|m| !m.is_empty()));
+        }
+        assert!(swaps > 0, "no spot where one mask replaces another");
     }
 
     /// Multi-group patches after `ActivatePatch` (`0x550150`): group 149 plays once (`+0xb`), then
