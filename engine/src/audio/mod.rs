@@ -54,6 +54,17 @@ impl AudioCallback<f32> for MixerCallback {
     }
 }
 
+/// A playing stream that is safe to drop. The `sdl3` crate frees the callback before it destroys the stream, so SDL's
+/// audio thread could still run it (abort at exit). Clearing the callback first takes the stream's lock: it waits for a
+/// running callback and no later one starts.
+struct PlaybackStream<CB>(AudioStreamWithCallback<CB>);
+
+impl<CB> Drop for PlaybackStream<CB> {
+    fn drop(&mut self) {
+        unsafe { sdl3::sys::audio::SDL_SetAudioStreamGetCallback(self.0.raw(), None, std::ptr::null_mut()) };
+    }
+}
+
 struct LevelSourceRuntime {
     source: SoundSource,
     initial_active: bool,
@@ -119,7 +130,7 @@ const ARMOR_IMPACT_PAIRS: [&str; 12] = [
 pub struct Audio {
     gd: GameData,
     mixer: Arc<Mutex<Mixer>>,
-    _sdl_stream: Option<AudioStreamWithCallback<MixerCallback>>,
+    _sdl_stream: Option<PlaybackStream<MixerCallback>>,
     fxg_game: FxgBank,
     fxg_menu: FxgBank,
     barks: Option<barks::Barks>,
@@ -166,8 +177,10 @@ impl Audio {
         };
         let stream = audio_sub
             .open_playback_stream(&spec, cb)
+            .map(PlaybackStream)
             .map_err(|e| anyhow::anyhow!("open SDL audio stream failed: {e}"))?;
         stream
+            .0
             .resume()
             .map_err(|e| anyhow::anyhow!("resume SDL audio stream failed: {e}"))?;
         this._sdl_stream = Some(stream);
@@ -1042,11 +1055,66 @@ pub fn level_music_name(level: &str, mode: u32) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use super::*;
     use crate::formats::level::Level;
     use crate::formats::loud::parse_loud_chunk;
     use crate::formats::mission::Mission;
     use crate::gamedata::test_game_data;
+
+    /// Reports a drop that happens while the audio thread is inside `callback`.
+    struct SlowCallback {
+        running: Arc<AtomicBool>,
+        calls: Arc<AtomicU32>,
+        dropped_while_running: Arc<AtomicBool>,
+    }
+
+    impl AudioCallback<f32> for SlowCallback {
+        fn callback(&mut self, stream: &mut AudioStream, requested: i32) {
+            // Own handles: without the fix `self` may be freed while this sleeps.
+            let (running, calls) = (Arc::clone(&self.running), Arc::clone(&self.calls));
+            running.store(true, Ordering::SeqCst);
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let _ = stream.put_data_f32(&vec![0.0; requested.max(0) as usize]);
+            running.store(false, Ordering::SeqCst);
+        }
+    }
+
+    impl Drop for SlowCallback {
+        fn drop(&mut self) {
+            if self.running.load(Ordering::SeqCst) {
+                self.dropped_while_running.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    fn dropping_the_stream_waits_for_the_audio_thread() {
+        sdl3::hint::set("SDL_AUDIO_DRIVER", "dummy");
+        let sdl = sdl3::init().unwrap();
+        let audio = sdl.audio().unwrap();
+        let spec = AudioSpec::new(Some(44100), Some(2), Some(AudioFormat::f32_sys()));
+        let dropped_while_running = Arc::new(AtomicBool::new(false));
+        for _ in 0..10 {
+            let (running, calls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
+            let cb = SlowCallback {
+                running: Arc::clone(&running),
+                calls: Arc::clone(&calls),
+                dropped_while_running: Arc::clone(&dropped_while_running),
+            };
+            let stream = PlaybackStream(audio.open_playback_stream(&spec, cb).unwrap());
+            stream.0.resume().unwrap();
+            let start = std::time::Instant::now();
+            while !running.load(Ordering::SeqCst) {
+                assert!(start.elapsed().as_secs() < 5, "the audio thread never ran the callback");
+                std::thread::yield_now();
+            }
+            drop(stream);
+            assert!(calls.load(Ordering::SeqCst) > 0);
+        }
+        assert!(!dropped_while_running.load(Ordering::SeqCst), "callback freed while the audio thread was in it");
+    }
 
     #[test]
     fn offline_mixes_fxg_music_and_level_ambients() {
