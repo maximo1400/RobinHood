@@ -437,7 +437,7 @@ fn initial_npc_actions_match_the_level_poses() {
             let (slot, main, substate, state) = match a.action {
                 0x30 => (0, NONE, SLEEPING_UNCONSCIOUS, NpcState::KnockedOut { until: 300 }),
                 0x9f => (1, DEFAULT, ONPOST, NpcState::Active),
-                0xa2 => (2, NONE, SLEEPING_NAPPING, NpcState::Active),
+                0xa2 => (2, DEFAULT, if n.path.is_some() { GOTOROUTE } else { ONPOST }, NpcState::Active),
                 0x10e => (3, DEFAULT, ONPOST, NpcState::Active),
                 _ => continue,
             };

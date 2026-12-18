@@ -836,7 +836,9 @@ impl Ai {
             // Civilian and soldier initial actions (FUN_00414550 [bin]).
             match a.action {
                 0x30 => (n.main, n.sub) = (NONE, SLEEPING_UNCONSCIOUS),
-                0xa2 => (n.main, n.sub) = (NONE, SLEEPING_NAPPING),
+                // 0xa2 is SLEEPING-NAPPING (0, 3) in Game.exe, but what wakes a napper is not decoded
+                // yet: until it is, nappers keep their duty rather than sleep forever [eng].
+                0xa2 if !n.posted => n.sub = GOTOROUTE,
                 // Start ONPOST even with a route. The first duty tick must keep the
                 // nearest waypoint, not advance past it as after a waypoint wait.
                 0x9f | 0x10e => n.advance = 0,

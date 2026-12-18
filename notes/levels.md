@@ -193,7 +193,7 @@ The engine already selects the matching animation for each of the four poses 48,
 
 **Open** — The effects of `+0x16f` and `+0x170` beyond the initial pose are unknown. Actors with routes
 start on post and take up their routes on duty **[eng]**. The two calls for 0xa2 and the original conditions
-for waking a napper are unresolved. The engine assigns no speculative wake time.
+for waking a napper are unresolved. Until the wake conditions are decoded the engine keeps 0xa2 actors on duty (no endless nap) **[eng]**.
 
 SCOT uses the same first 26 bytes (`a`=dir, `b`=action, `c`=sight_area) without `type`. Facing **[obs+inf]**:
 .rhs character groups come 16 per animation and the group points trace an ellipse starting at (0,−r) and going
