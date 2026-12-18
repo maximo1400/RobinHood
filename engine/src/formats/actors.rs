@@ -64,6 +64,10 @@ pub struct Actor {
 }
 
 impl Actor {
+    pub fn placed_dead(&self) -> bool {
+        matches!(self.kind, ActorKind::Civilian | ActorKind::Soldier) && matches!(self.action, 0x2d | 0x2f)
+    }
+
     fn new(kind: ActorKind, index: usize) -> Actor {
         Actor {
             kind,

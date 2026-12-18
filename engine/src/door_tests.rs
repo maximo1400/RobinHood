@@ -624,3 +624,65 @@ fn sherwood_stream_blocked_except_fallen_trunk_crossing() {
     assert!(east.0 > 1550.0, "with a mission chosen, Robin stays across the stream (got {east:?})");
     assert!(rt2.host.hq.team.contains(&0), "crossing into Zone_de_deployement adds Robin to the team");
 }
+
+#[test]
+fn carried_body_follows_the_carrier_inside_and_back_out() {
+    let Some(mut s) = scene("H02_Not_EC", &["LittleJohn"]) else { return };
+    s.ai.enabled = false;
+    let h = s.heroes()[0];
+    let body = *s.actions.npcs.keys().find(|&&i| s.placed_dead(i)).unwrap();
+    let door = house_door(&s);
+    set_flags(&mut s, door, [false; 4]);
+    put(&mut s, h, door, 0);
+    put(&mut s, body, door, 0);
+    s.actions.heroes.get_mut(&h).unwrap().carrying = Some(body);
+    s.actions.npcs.get_mut(&body).unwrap().carried_by = Some(h);
+    let link = s.nav.as_ref().unwrap().links[door].clone();
+    let mut tick = 0;
+    for (end, inside) in [(link.b, true), (link.a, false)] {
+        assert_eq!(s.order_move_into(&[h], end.area, end.pos, false), 1);
+        for _ in 0..200 {
+            tick += 1;
+            s.step(tick);
+            if !s.sprites[h].motion.as_ref().unwrap().is_moving() {
+                break;
+            }
+        }
+        assert_eq!(s.sprites[h].hidden, inside);
+        assert_eq!(s.sprites[body].hidden, inside);
+        assert_eq!(s.inside_building(body), inside);
+        assert_eq!(s.actions.heroes[&h].carrying, Some(body));
+    }
+}
+
+#[test]
+fn carried_body_changes_layer_with_john_on_a_ladder() {
+    let Some(mut s) = scene("H03_Der_MK", &["LittleJohn"]) else { return };
+    s.ai.enabled = false;
+    let h = s.heroes().into_iter().find(|&i| s.sprites[i].label.starts_with("LittleJohn")).unwrap();
+    let body = *s.actions.npcs.keys().find(|&&i| s.placed_dead(i)).unwrap();
+    let links = &s.nav.as_ref().unwrap().links;
+    let (bottom, top) = links.iter().enumerate().find_map(|(i, l)| {
+        if l.kind != (LinkKind::Lift { kind: 2 }) || l.stop != 5 {
+            return None;
+        }
+        let top = links.iter().find(|t| t.kind == l.kind && t.stop == 4 && t.b.area == l.b.area)?;
+        Some((i, top.a))
+    }).unwrap();
+    put(&mut s, h, bottom, 0);
+    put(&mut s, body, bottom, 0);
+    s.actions.heroes.get_mut(&h).unwrap().carrying = Some(body);
+    s.actions.npcs.get_mut(&body).unwrap().carried_by = Some(h);
+    assert_eq!(s.order_move_into(&[h], top.area, top.pos, false), 1);
+    for tick in 1..=500 {
+        s.step(tick);
+        let john = s.sprites[h].motion.as_ref().unwrap();
+        let carried = s.sprites[body].motion.as_ref().unwrap();
+        assert_eq!((carried.pos, carried.area, carried.layer), (john.pos, john.area, john.layer));
+        if !john.is_moving() {
+            assert_eq!(john.area, Some(top.area));
+            return;
+        }
+    }
+    panic!("John did not reach the top");
+}

@@ -1215,11 +1215,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                 a.heroes.insert(i, hero);
             }
             SpriteKind::Actor => {
-                let actor = scene.actors.iter().find(|x| {
-                    x.kind != ActorKind::Hero
-                        && x.kind != ActorKind::Target
-                        && (x.x as i32, x.y as i32) == s.pos
-                });
+                let actor = scene.actor_of_sprite(i);
                 let soldier = actor.filter(|x| x.kind == ActorKind::Soldier);
                 let profile = soldier.and_then(|x| x.type_idx).and_then(|idx| stats.soldiers.get(idx as usize));
                 let (health, sword, ko_period, ko_scale) = match actor {
@@ -1252,7 +1248,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     x.kind == ActorKind::Civilian
                         && x.type_idx.is_some_and(|idx| stats.civilian_is_vip(idx))
                 });
-                let npc = Npc {
+                let mut npc = Npc {
                     health: health as i32,
                     max_health: health,
                     ko_meter: 0,
@@ -1281,8 +1277,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     acts: VecDeque::new(),
                     running: None,
                 };
-                let mut npc = npc;
-                if actor.is_some_and(|x| matches!(x.action, 0x2d | 0x2f)) {
+                if scene.placed_dead(i) {
                     npc.health = 0;
                     npc.state = NpcState::Dead;
                 }
@@ -4975,12 +4970,16 @@ impl Scene {
             return;
         };
         let p = hs.pos;
-        let hm = hs.motion.as_deref().map(|m| (m.pos, m.area, m.layer));
+        let hm = hs.motion.as_deref().map(|m| (m.pos, m.area, m.layer, m.climb.inside));
         let Some(s) = self.sprites.get_mut(t) else {
             return;
         };
-        if let (Some(m), Some((pos, area, layer))) = (s.motion.as_deref_mut(), hm) {
+        if let (Some(m), Some((pos, area, layer, inside))) = (s.motion.as_deref_mut(), hm) {
             (m.pos, m.area, m.layer) = (pos, area, layer);
+            if m.climb.inside != inside {
+                m.climb.inside = inside;
+                s.hidden = inside || self.script_absent.contains(&t);
+            }
         }
         let a = s.object().anchor;
         s.pos = p;

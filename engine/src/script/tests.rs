@@ -1830,3 +1830,21 @@ fn h02_hanged_man_is_carried_home() {
     let done = |m: &mut Run| m.rt.host.objectives.iter().any(|o| o.text == 6 && o.done);
     assert!(m.run_until(8000, done), "objective 6 once the body is home");
 }
+
+#[test]
+fn placed_dead_are_dead_before_startup() {
+    let Some(mut m) = mission("H02_Not_EC") else { return };
+    let body = m.call(3, &[59]);
+    assert_eq!(m.call(87, &[body]), 1, "IsDead during Initialize");
+}
+
+#[test]
+fn placed_dead_soldiers_neither_score_nor_count_as_spared() {
+    let Some(mut m) = running("S03_FoB_MP", 2) else { return };
+    let enemies = m.rt.host.world.entities.iter().filter(|e| e.kind == EntityKind::Soldier && !e.ally);
+    let alive = enemies.clone().filter(|e| !e.dead).count() as u32;
+    assert_eq!(enemies.count() as u32 - alive, 7);
+    let stats = m.rt.collect_mission_stats(&m.scene, Outcome::Defeat, false, 0);
+    assert_eq!((stats.enemies_killed, stats.mission_score), (0, 0));
+    assert_eq!((stats.total_enemies, stats.lives_spared, m.rt.counters.total_enemies), (alive, alive, alive));
+}
