@@ -917,6 +917,69 @@ fn paused_formation_ground_click_queue_and_shield() {
         m.hover(s, b);
         m.send(s, click(btn, b)[1].clone(), Mod::empty());
     };
+    let begin = |m: &mut Mouse, s: &mut Session<_>| {
+        m.send(s, click(Right, a)[0].clone(), Mod::empty());
+        let mut ev = motion(b.0, b.1);
+        if let Event::MouseMotion { mousestate, xrel, .. } = &mut ev {
+            *mousestate = sdl3::mouse::MouseState::from_sdl_state(4);
+            *xrel = b.0 - a.0;
+        }
+        m.send(s, ev, Mod::empty());
+        assert!(s.sel.line_drag.is_some());
+    };
+    let picked = s.sel.heroes.clone();
+    let cam = (s.cam.x, s.cam.y);
+    let hud = m.centre(&s, s.hud.portrait_rects()[0].1);
+    // The middle button takes over panning, even during a right drag.
+    begin(&mut m, &mut s);
+    m.send(&mut s, click(MouseButton::Middle, b)[0].clone(), Mod::empty());
+    let mut pan = motion(b.0 + 20., b.1);
+    if let Event::MouseMotion { mousestate, xrel, .. } = &mut pan {
+        *mousestate = sdl3::mouse::MouseState::from_sdl_state(6);
+        *xrel = 20.;
+    }
+    m.send(&mut s, pan, Mod::empty());
+    assert!(s.cam.x < cam.0);
+    m.send(&mut s, click(Right, b)[1].clone(), Mod::empty());
+    m.send(&mut s, click(MouseButton::Middle, b)[1].clone(), Mod::empty());
+    (s.cam.x, s.cam.y) = cam;
+    let mut interrupted = Vec::new();
+    for reason in ["focus", "HUD", "Escape", "arm"] {
+        s.quick_actions.plan_slot(0);
+        begin(&mut m, &mut s);
+        match reason {
+            "focus" => {
+                m.send(&mut s, Event::Window {
+                    timestamp: 0, window_id: 0, win_event: sdl3::event::WindowEvent::FocusLost,
+                }, Mod::empty());
+            }
+            "HUD" => { m.send(&mut s, click(Right, hud)[1].clone(), Mod::empty()); }
+            "Escape" => {
+                s.hud.show_walk_overlay = true;
+                m.press(&mut s, Scancode::Escape, Keycode::Escape);
+                assert!(!s.hud.show_walk_overlay);
+            }
+            _ => {
+                s.arm_hero_slot(h, k);
+                assert_eq!(s.armed, Some(Order::Shield));
+            }
+        }
+        m.send(&mut s, click(Right, b)[1].clone(), Mod::empty());
+        if s.quick_actions.any_first() {
+            interrupted.push(reason);
+        }
+        s.quick_actions = Default::default();
+        s.armed = None;
+        s.sel.heroes = picked.clone();
+    }
+    assert!(interrupted.is_empty(), "cancelled drags issued orders: {interrupted:?}");
+    assert_eq!((s.cam.x, s.cam.y), cam);
+    m.press(&mut s, Scancode::V, Keycode::V);
+    drag(&mut m, &mut s, Right);
+    assert_eq!(s.quick_actions.markers(&s.scene, &picked, None, 0).len(), 2);
+    assert!(!s.sel.append);
+    s.quick_actions = Default::default();
+    m.send(&mut s, key_up(Scancode::V, Keycode::V), Mod::empty());
     s.quick_actions.plan_slot(0);
     s.armed = Some(Order::Shoot);
     drag(&mut m, &mut s, Right);
