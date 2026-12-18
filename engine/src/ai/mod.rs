@@ -38,6 +38,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Substate codes (`FUN_0041c130`).
 pub mod sub {
+    pub const SLEEPING_UNCONSCIOUS: u8 = 0x02;
+    pub const SLEEPING_NAPPING: u8 = 0x03;
     pub const GOTOROUTE: u8 = 0x09;
     pub const ONPOST: u8 = 0x0b;
     pub const ONPOST_LOOKING_SIDEWARDS: u8 = 0x0c;
@@ -827,9 +829,19 @@ impl Ai {
             let near = path.map(|path| ai.nearest_waypoint(path, p));
             let n = &mut ai.npcs[i];
             n.squad = a.squad.iter().filter_map(|b| borg_npc.get(&usize::from(*b)).copied()).collect();
-            match near {
-                Some(wp) => (n.cursor, n.sub) = (Cursor::new(wp), GOTOROUTE),
-                None => n.posted = true,
+            n.posted = near.is_none();
+            if let Some(wp) = near {
+                n.cursor = Cursor::new(wp);
+            }
+            // Civilian and soldier initial actions (FUN_00414550 [bin]).
+            match a.action {
+                0x30 => (n.main, n.sub) = (NONE, SLEEPING_UNCONSCIOUS),
+                0xa2 => (n.main, n.sub) = (NONE, SLEEPING_NAPPING),
+                // Start ONPOST even with a route. The first duty tick must keep the
+                // nearest waypoint, not advance past it as after a waypoint wait.
+                0x9f | 0x10e => n.advance = 0,
+                _ if !n.posted => n.sub = GOTOROUTE,
+                _ => {}
             }
         }
         ai
@@ -916,6 +928,17 @@ impl Ai {
     pub fn forget_body(&mut self, sprite: usize) {
         for n in &mut self.npcs {
             n.known.retain(|&k| k != sprite);
+        }
+    }
+
+    /// A placed unconscious guard starts off duty. A combat KO keeps its previous AI state.
+    pub(crate) fn on_wake(&mut self, sprite: usize) {
+        self.forget_known(sprite);
+        if let Some(i) = self.npc_of(sprite)
+            && self.npcs[i].sub == SLEEPING_UNCONSCIOUS
+        {
+            let duty = if self.npcs[i].posted { ONPOST } else { GOTOROUTE };
+            self.set(i, DEFAULT, duty, 0);
         }
     }
 
@@ -1302,6 +1325,10 @@ impl Ai {
         }
         for e in self.queued_events.remove(&si).into_iter().flatten() {
             self.handle_event(scene, i, e.ev, e.relayed, tick);
+        }
+        // A napping soldier has no active duty or sight cone (main 0).
+        if self.npcs[i].sub == SLEEPING_NAPPING {
+            return;
         }
         // A hero comes to take a scroll from him (`FUN_0048be40`, `+0x500 != 0`): he waits, facing the hero.
         if let Some((hero, taker)) = scene.world.beggars.take_pending

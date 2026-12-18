@@ -171,11 +171,7 @@ s16 x, s16 y            // backdrop pixels (feet)
 u32 dir                 // facing = dir & 15 -> sprite +0xd8/+0xda
 u32 action              // initial action/state (TOTO: FUN_004a1450 switch 0,3,14,45,47,48,134,136,159,162,219,270;
                         //   OILE/BORG store it at vbase+0x4c4). 3 is by far the most common.
-                        //   Civilians/soldiers (AI init FUN_00414550 [bin]): 0/1/3 normal; 0x2d / 0x2f laid out
-                        //   DEAD (AI state (0,1), health zeroed via vfunc +0xc4, actor +0x490 = 1); 0x30 KO
-                        //   (vfunc +0xdc(300,0,0)); 0x9f kneeling; 0xa2; 0x10e; others "Initial action %u not
-                        //   supported by AI". Engine: `Scene::placed_dead` (68 actors, e.g. H02's hanged man,
-                        //   Str02's battlefield); 0x30 (one archer in H12) is not modelled yet.
+                        //   Civilian/soldier AI init: see below.
 s16 sight_area          // index into level table +0x4144 ("projection area"), -1 none; the engine warns
                         //   "Civilian (%d,%d) map position not lying in projection area screen box"
 s16 area                // walk area, index into +0x4064 (-1 -> default +0x4184)
@@ -183,6 +179,22 @@ u16 layer               // -> sprite +0xde
 u32 light               // -> sprite +0xfc (same as SCOT `light`)
 u32 type                // index into the profile.cpf table for this class (TOTO: PCs, OILE: civilians, BORG: soldiers)
 ```
+Civilian and soldier initial actions, `FUN_00414550` **[bin]**. Counts across all 39 missions **[obs]**.
+The engine already selects the matching animation for each of the four poses 48, 159, 162 and 270.
+
+| Action | AI (main, sub) | Placement and engine behaviour |
+|---|---|---|
+| 0, 1, 3 | (1, 0xb) | Normal duty. Other unsupported ids log “Initial action %u not supported by AI” and act like 3 in the original. |
+| 0x2d, 0x2f | (0, 1) | Dead, zero health via vfunc `+0xc4`, actor `+0x490 = 1`. `Scene::placed_dead` covers 68 bodies including H02's hanged man and Str02's battlefield. |
+| 0x30 | (0, 2) | Unconscious, vfunc `+0xdc(300, 0, 0)`. The hero switch sets posture 3 (lying). H12_Not_MP sprite 67, SDBW Archer03, starts in the lying loop. The engine interprets 300 as ticks to wake **[inf]** and seeds the ordinary KO meter and countdown. |
+| 0x9f | (1, 0xb) | Kneeling, posture set and `+0x16f = 1`. 41 civilians and 54 soldiers, including H12 sprite 249 with a route. |
+| 0xa2 | (0, 3) | `SLEEPING-NAPPING` (`FUN_0041c130`), then `FUN_00486f60` and `FUN_00419fb0(4)`. 26 soldiers. AI starts off duty, with no KO meter or KO timer. |
+| 0x10e | (1, 0xb) | `+0x170 = 1`. 21 civilians and 89 soldiers. |
+
+**Open** — The effects of `+0x16f` and `+0x170` beyond the initial pose are unknown. Actors with routes
+start on post and take up their routes on duty **[eng]**. The two calls for 0xa2 and the original conditions
+for waking a napper are unresolved. The engine assigns no speculative wake time.
+
 SCOT uses the same first 26 bytes (`a`=dir, `b`=action, `c`=sight_area) without `type`. Facing **[obs+inf]**:
 .rhs character groups come 16 per animation and the group points trace an ellipse starting at (0,−r) and going
 clockwise, so dir 0 = up/north, 4 = east (screen right), 8 = south, 12 = west.
