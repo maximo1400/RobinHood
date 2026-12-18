@@ -183,6 +183,8 @@ pub struct NavMesh {
     pub half: Vec2,
     /// Corner-graph distances from each link end, filled as routes need them (geometry is fixed).
     walks: WalkCache,
+    /// Directed building passages cheaper than walking straight between their outdoor ends.
+    shortcuts: Vec<(Vec2, Vec2, f32)>,
 }
 
 /// Link end id -> its free start point and [`NavArea::distances_from`] table **[eng]**.
@@ -724,7 +726,7 @@ impl NavMesh {
                 }
             }
         }
-        let mut mesh = NavMesh { areas, links: Vec::new(), door_links: Vec::new(), flat, size, half, walks: WalkCache::default() };
+        let mut mesh = NavMesh { areas, links: Vec::new(), door_links: Vec::new(), flat, size, half, walks: WalkCache::default(), shortcuts: Vec::new() };
         // A building record's doors all lead into the building itself (`FUN_0057e710` passes the building to
         // `FUN_0051b2a0`), never onto a STAT walk area.
         let mut building_index = 0;
@@ -773,6 +775,18 @@ impl NavMesh {
             mesh.areas[l.a.area].links.push(i);
             if l.b.area != l.a.area {
                 mesh.areas[l.b.area].links.push(i);
+            }
+        }
+        for area in mesh.areas.iter().filter(|a| a.interior && a.links.len() > 1) {
+            for &i in &area.links {
+                let enter = &mesh.links[i];
+                for &j in &area.links {
+                    let exit = &mesh.links[j];
+                    let cost = crossing_cost(enter) + crossing_cost(exit);
+                    if cost < dist(enter.a.pos, exit.a.pos) {
+                        mesh.shortcuts.push((enter.a.pos, exit.a.pos, cost));
+                    }
+                }
             }
         }
         Ok(mesh)
@@ -1157,14 +1171,48 @@ impl NavMesh {
         self.route_search(fa, from, ta, to, banned, caps, true).or(Some(plain))
     }
 
+    /// Lower bounds for outdoor points: walk straight to the goal or to a passage that
+    /// beats the straight line. Inside a building the walk between doors costs nothing.
+    /// Ignore obstacles and locks here, so changing a door cannot overestimate the cost.
+    fn route_goals(&self, ta: usize, to: Vec2) -> Vec<(Vec2, f32)> {
+        let mut goals = vec![(to, 0.)];
+        if self.areas[ta].interior {
+            for &i in &self.areas[ta].links {
+                let door = &self.links[i];
+                goals.push((door.a.pos, crossing_cost(door)));
+            }
+        }
+        let first = goals.len();
+        goals.extend(self.shortcuts.iter().map(|&(entry, _, _)| (entry, f32::INFINITY)));
+        // Relax backwards to include chains of passages (at most 12 directed shortcuts
+        // on the shipped maps). A cheapest route need never repeat a shortcut.
+        for _ in 0..self.shortcuts.len() {
+            let mut changed = false;
+            for (i, &(_, exit, cost)) in self.shortcuts.iter().enumerate() {
+                let via = cost + estimate(exit, &goals);
+                if via < goals[first + i].1 {
+                    goals[first + i].1 = via;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        goals
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn route_search(&self, fa: usize, from: Vec2, ta: usize, to: Vec2, banned: &HashSet<(usize, usize)>, caps: Caps, priced: bool) -> Option<Vec<Leg>> {
-        // Same area and a clear line: nothing beats it. Otherwise links may (stepping stones).
+        let goals = std::cell::LazyCell::new(|| self.route_goals(ta, to));
+        // Even a clear walk can lose to a free passage between distant doors.
         // Only jumpers price walks along the area's path: links that are not jumps rarely shortcut
         // within one area, and NPC routing is the hot path.
         if fa == ta
             && !banned.contains(&(START, GOAL))
-            && (!priced || self.areas[fa].interior || self.areas[fa].segment_free(from, to, self.half))
+            && (!priced || self.areas[fa].interior
+                || (self.areas[fa].segment_free(from, to, self.half)
+                    && (dist(from, to) <= 2. * DOOR_PENALTY || estimate(from, &goals) >= dist(from, to))))
         {
             return Some(vec![Leg { area: fa, a: from, b: to, ka: START, kb: GOAL, exit: None }]);
         }
@@ -1176,12 +1224,30 @@ impl NavMesh {
         let (s, t) = (n, n + 1);
         // Jumpers' walks are priced along the area's own path **[eng]**: a walk is queued at its
         // straight-line length (a lower bound) and priced only when it comes up, with the
-        // straight distance to the goal steering the search (A*; a settled node reopens when a
+        // passage-aware estimate steering the search (A*; a settled node reopens when a
         // cheaper way turns up). Straight-line costs alone sent a hero round a bridge rather than
         // over two stepping stones, both banks being one area (playtest 2026-12-17). Everyone else
         // keeps the plain Dijkstra over straight walks.
-        let end_pos = |u: usize| if u == s { from } else if u == t { to } else { end(u).pos };
-        let h = |v: usize| if priced { dist(end_pos(v), to) } else { 0.0 };
+        let mut estimates = if priced { vec![None; n] } else { Vec::new() };
+        let mut h = |v: usize| {
+            if !priced || v == s || v == t {
+                return 0.;
+            }
+            *estimates[v].get_or_insert_with(|| {
+                let e = end(v);
+                let area = &self.areas[e.area];
+                if !area.interior {
+                    estimate(e.pos, &goals)
+                } else if e.area == ta {
+                    0.
+                } else {
+                    area.links.iter().map(|&i| {
+                        let door = &self.links[i];
+                        crossing_cost(door) + estimate(door.a.pos, &goals)
+                    }).fold(f32::INFINITY, f32::min)
+                }
+            })
+        };
         let mut best = vec![f32::INFINITY; n + 2];
         let mut prev = vec![usize::MAX; n + 2];
         let mut heap = BinaryHeap::new();
@@ -1276,7 +1342,7 @@ impl NavMesh {
                     }
                     // Walk to end k, then cross to the other side: node k^1, at the link's cost
                     // `+0x28` (length + `link_penalty`).
-                    let cross = dist(e.pos, end(k ^ 1).pos) + link_penalty(link);
+                    let cross = crossing_cost(link);
                     push(k ^ 1, e.pos, cross, &mut heap);
                 }
             }
@@ -1325,6 +1391,14 @@ fn link_penalty(link: &Link) -> f32 {
     }
 }
 
+fn crossing_cost(link: &Link) -> f32 {
+    dist(link.a.pos, link.b.pos) + link_penalty(link)
+}
+
+fn estimate(p: Vec2, goals: &[(Vec2, f32)]) -> f32 {
+    goals.iter().map(|&(q, cost)| dist(p, q) + cost).fold(f32::INFINITY, f32::min)
+}
+
 struct Leg {
     area: usize,
     a: Vec2,
@@ -1363,6 +1437,23 @@ mod tests {
         };
         let (a, b) = ((10.0, 50.0), (90.0, 50.0));
         assert_eq!(area.find_path(a, b, (1.0, 1.0)), Some(vec![a, (40.0, 28.0), (60.0, 28.0), b]));
+    }
+
+    #[test]
+    fn free_interior_walk_beats_the_longer_leicester_route() {
+        let Some((_, nav)) = load("leicester") else { return };
+        let path = nav.find_path(1, (1055., 1167.), 23, (1739., 1093.)).unwrap();
+        // Doors 7 and 9 give a route costing 742 including both penalties.
+        let cost: f32 = path.windows(2).map(|w| {
+            if let Some(i) = w[0].link {
+                dist(w[0].pos, w[1].pos) + link_penalty(&nav.links[i])
+            } else if nav.areas[w[0].area].interior {
+                0.
+            } else {
+                dist(w[0].pos, w[1].pos)
+            }
+        }).sum();
+        assert!(cost < 743., "{cost}: {path:?}");
     }
 
     #[test]
