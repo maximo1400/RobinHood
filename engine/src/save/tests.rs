@@ -1205,3 +1205,24 @@ fn interrupted_slot_upgrade_never_mixes_snapshots() {
         }
     }
 }
+
+#[test]
+fn placed_dead_stay_out_of_the_score_after_loading() {
+    let gd = game_data!();
+    let mut scene = Scene::load(&gd, "S03_FoB_MP").unwrap();
+    let mut rt = started(&gd, &scene, 5);
+    run(&mut scene, &mut rt, 1..=2);
+    let bytes = canonical_bytes(&scene, rt.as_ref(), 2);
+    let (scene, rt, _) = reload(&gd, &bytes);
+    let mut rt = rt.unwrap();
+    let mut bodies = 0;
+    for e in rt.host.world.entities.iter().filter(|e| e.placed_dead) {
+        let sprite = e.sprite.unwrap();
+        assert!(e.dead && scene.placed_dead(sprite));
+        assert_eq!(scene.npc_state(sprite), Some(crate::actions::NpcState::Dead));
+        bodies += 1;
+    }
+    assert_eq!(bodies, 10);
+    let stats = rt.collect_mission_stats(&scene, crate::script::host::Outcome::Defeat, false, 0);
+    assert_eq!((stats.enemies_killed, stats.mission_score), (0, 0));
+}

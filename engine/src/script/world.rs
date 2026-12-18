@@ -113,6 +113,8 @@ pub struct Entity {
     pub invisible: bool,
     /// actor+8.
     pub blipped: bool,
+    /// Static placement data, restored from the level even for actors without a sprite.
+    pub placed_dead: bool,
     pub dead: bool,
     pub ko: bool,
     pub tied: bool,
@@ -382,6 +384,8 @@ impl World {
                     path: a.path,
                     class_code: a.class_code.clone(),
                     ally: a.ally,
+                    placed_dead: a.placed_dead(),
+                    dead: a.placed_dead(),
                     sheriff_civilian: a.sheriff_civilian,
                     blipped: !lv.forest && kind.is_npc() && (kind == EntityKind::Civilian || !a.ally),
                     money: a.wealth as i32,

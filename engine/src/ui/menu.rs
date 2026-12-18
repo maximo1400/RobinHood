@@ -676,10 +676,7 @@ impl Menu {
     fn options_key(&mut self, key: Keycode, sys: &TextSystem) -> Option<UiAction> {
         let l = self.layout(sys);
         match key {
-            Keycode::Tab => {
-                self.hover = None;
-                return self.trigger(Tab((self.options_tab + 1) % TABS));
-            }
+            Keycode::Tab => return self.trigger(Tab((self.options_tab + 1) % TABS)),
             Keycode::Return | Keycode::KpEnter | Keycode::Space => match self.hover {
                 Some(Target::Button(i)) => {
                     let b = l.buttons.into_iter().nth(i)?;
@@ -854,6 +851,8 @@ impl Menu {
     fn cancel_options(&mut self) -> Option<UiAction> {
         self.settings = self.saved_settings;
         self.screen = self.return_screen;
+        self.pressed = None;
+        self.hover = None;
         Some(UiAction::UpdateSettings(self.settings))
     }
 
@@ -889,7 +888,11 @@ impl Menu {
                 self.open(MenuScreen::Main);
                 return Some(UiAction::QuitToMainMenu);
             }
-            Tab(i) => self.options_tab = i,
+            Tab(i) => {
+                self.options_tab = i;
+                self.pressed = None;
+                self.hover = None;
+            }
             OkOptions => {
                 self.saved_settings = self.settings;
                 return self.cancel_options();
@@ -1896,6 +1899,18 @@ mod tests {
             assert!(rows <= foot - 2 * (sys.font("ActiveShortBriefing").height as i32 + 1) - 4, "tab {tab}: {rows}");
         }
         assert_eq!(toggles, TOGGLES.len());
+    }
+
+    #[test]
+    fn options_keyboard_navigation_cancels_old_mouse_presses() {
+        let Some((sys, mut menu)) = menu(MenuScreen::Pause, (1024, 768)) else { return };
+        menu.open_options(TAB_SOUND);
+        menu.pressed = Some(Target::Button(TABS)); // OK on Sound, first scale on Graphics
+        press(&mut menu, &sys, Keycode::Tab, Scancode::Tab);
+        assert_eq!(menu.pressed, None);
+        menu.pressed = Some(Target::Button(0));
+        press(&mut menu, &sys, Keycode::Escape, Scancode::Escape);
+        assert_eq!(menu.pressed, None);
     }
 
     /// Every option can be reached and changed with the keyboard alone.

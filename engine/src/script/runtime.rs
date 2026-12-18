@@ -71,7 +71,7 @@ impl MissionCounters {
         for a in &scene.actors {
             if matches!(a.kind, ActorKind::Civilian | ActorKind::Soldier) {
                 c.money_on_characters = c.money_on_characters.saturating_add(a.wealth.into());
-                c.total_enemies += u32::from(a.kind == ActorKind::Soldier && !a.ally);
+                c.total_enemies += u32::from(a.kind == ActorKind::Soldier && !a.ally && !a.placed_dead());
             }
         }
         c
@@ -533,7 +533,9 @@ impl ScriptRuntime {
     pub fn update_counters(&mut self, scene: &Scene) {
         let c = &mut self.counters;
         for (ei, e) in self.host.world.entities.iter().enumerate() {
-            if !(e.kind == EntityKind::Soldier || e.kind.is_pc()) || !is_dead(e, scene) || !c.seen_dead.insert(ei) {
+            if e.placed_dead || !(e.kind == EntityKind::Soldier || e.kind.is_pc())
+                || !is_dead(e, scene) || !c.seen_dead.insert(ei)
+            {
                 continue;
             }
             if e.kind.is_pc() {
@@ -563,7 +565,7 @@ impl ScriptRuntime {
         let mut total_enemies = 0u32;
         let mut enemies_killed = 0u32;
         let mut enemies_neutralized = 0u32;
-        for e in w.entities.iter().filter(|e| e.kind == EntityKind::Soldier && !e.ally) {
+        for e in w.entities.iter().filter(|e| e.kind == EntityKind::Soldier && !e.ally && !e.placed_dead) {
             total_enemies += 1;
             if is_dead(e, scene) {
                 enemies_killed += 1;

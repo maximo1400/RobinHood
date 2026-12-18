@@ -18,7 +18,8 @@ pub fn stroke<T: RenderTarget>(canvas: &mut Canvas<T>, points: &[FPoint]) -> Res
 
 fn stroke_into<T: RenderTarget>(canvas: &mut Canvas<T>, points: &[FPoint], bins: &mut [Vec<FPoint>; LEVELS]) -> Result<()> {
     let (w, h) = canvas.output_size()?;
-    for edge in points.windows(2) {
+    let closed = points.first() == points.last();
+    for (index, edge) in points.windows(2).enumerate() {
         let (a, b) = (edge[0], edge[1]);
         let steep = (b.y - a.y).abs() > (b.x - a.x).abs();
         let axes = |p: FPoint| if steep { (p.y, p.x) } else { (p.x, p.y) };
@@ -28,7 +29,15 @@ fn stroke_into<T: RenderTarget>(canvas: &mut Canvas<T>, points: &[FPoint], bins:
             continue;
         }
         let slope = (v - y) / (end - x);
-        for i in (x.min(end).round() as i32).max(0)..(x.max(end).round() as i32).min(limit as i32) {
+        // Each edge owns its start in strip order. Sorting the endpoints before
+        // excluding one would double-paint minima and leave holes at maxima.
+        let last = !closed && index + 2 == points.len();
+        let (lo, hi) = if x < end {
+            (x.round(), end.round() + u8::from(last) as f32)
+        } else {
+            (end.round() + u8::from(!last) as f32, x.round() + 1.)
+        };
+        for i in (lo as i32).max(0)..(hi as i32).min(limit as i32) {
             let j = y + slope * (i as f32 - x);
             if j < -1. || j >= other as f32 {
                 continue;
@@ -69,6 +78,18 @@ fn stroke_into<T: RenderTarget>(canvas: &mut Canvas<T>, points: &[FPoint], bins:
 mod tests {
     use super::*;
     use sdl3::surface::Surface;
+
+    #[test]
+    fn closed_strip_covers_each_corner_once() {
+        let surface = Surface::new(8, 8, PixelFormat::RGBA32).unwrap();
+        let mut canvas = Canvas::from_surface(surface).unwrap();
+        let points = [(1., 1.), (6., 1.), (6., 6.), (1., 6.), (1., 1.)].map(|(x, y)| FPoint::new(x, y));
+        let mut bins = Default::default();
+        stroke_into(&mut canvas, &points, &mut bins).unwrap();
+        for corner in &points[..4] {
+            assert_eq!(bins[LEVELS - 1].iter().filter(|p| *p == corner).count(), 1, "{corner:?}");
+        }
+    }
 
     #[test]
     fn fractional_stroke_splits_coverage_and_restores_canvas() {

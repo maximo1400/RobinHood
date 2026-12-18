@@ -1615,8 +1615,7 @@ impl Scene {
     /// state (0, 1), health zeroed through actor vfunc `+0xc4`, actor `+0x490 = 1`) [bin]. The H02
     /// hanged man taken down and carried home is one. Guards pass such bodies by [inf: `+0x490`].
     pub fn placed_dead(&self, sprite_idx: usize) -> bool {
-        self.actor_of_sprite(sprite_idx)
-            .is_some_and(|a| matches!(a.kind, ActorKind::Civilian | ActorKind::Soldier) && matches!(a.action, 0x2d | 0x2f))
+        self.actor_of_sprite(sprite_idx).is_some_and(Actor::placed_dead)
     }
 
     /// FUN_005b5de0 FUN_005b5e00 [obs]
@@ -1916,6 +1915,21 @@ impl Scene {
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
+
+    #[test]
+    fn placed_dead_does_not_spread_to_a_living_actor_at_the_same_position() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "H02_Not_EC").unwrap();
+        let body = *s.actions.npcs.keys().find(|&&i| s.placed_dead(i)).unwrap();
+        let live = *s.actions.npcs.keys().find(|&&i| !s.placed_dead(i)).unwrap();
+        let (x, y) = s.sprites[body].pos;
+        let actor = s.sprite_actor[live].unwrap();
+        (s.actors[actor].x, s.actors[actor].y) = (x as i16, y as i16);
+        s.sprites[live].pos = (x, y);
+        crate::actions::attach(&mut s, &gd);
+        assert_eq!(s.npc_state(body), Some(crate::actions::NpcState::Dead));
+        assert_eq!(s.npc_state(live), Some(crate::actions::NpcState::Active));
+    }
 
     #[test]
     fn loads_emb01() {

@@ -1226,6 +1226,7 @@ impl<'tc, C> Session<'tc, C> {
         } else {
             self.sel.heroes.insert(0, h);
         }
+        self.sel.cancel_drag();
         self.armed = Some(order);
     }
 
@@ -1268,6 +1269,7 @@ impl<'tc, C> Session<'tc, C> {
         if order.is_none() {
             eprintln!("action {} is not available for the selected heroes", slot + 1);
         }
+        self.sel.cancel_drag();
         self.armed = if order == self.armed { None } else { order };
     }
 
@@ -1332,14 +1334,10 @@ impl<'tc, C> Session<'tc, C> {
     fn cancel_play_input(&mut self) {
         self.hud.cancel_mouse_press();
         self.sel.press = None;
-        self.sel.pan_from = None;
-        self.sel.combat_drag = None;
+        self.sel.cancel_drag();
         self.clicks = ClickTracker::default();
         self.sel.ground_clicks = ClickTracker::default();
         self.sel.queue_held = false;
-        self.sel.line_start = None;
-        self.sel.line_drag = None;
-        self.sel.line_preview = None;
         self.ui_press = false;
         self.go_behind_house_held = false;
     }
@@ -1551,6 +1549,7 @@ impl<'tc, C> Session<'tc, C> {
                 || self.hud.show_enemy_fov
                 || !self.sel.heroes.is_empty())
         {
+            self.sel.cancel_drag();
             if self.armed.take().is_some() {
                 return None;
             }
@@ -1592,10 +1591,9 @@ impl<'tc, C> Session<'tc, C> {
             | MouseButtonUp { mouse_btn: MouseButton::Right, x, y, .. }
                 if self.hud.hits_interactive(sys, x, y) =>
             {
-                self.sel.pan_from = None;
-                self.sel.combat_drag = None;
-                self.sel.line_start = None;
-                self.sel.line_drag = None;
+                if !self.sel.middle_pan {
+                    self.sel.cancel_drag();
+                }
                 return None;
             }
             MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } if self.hud.hits_interactive(sys, x, y) => {
@@ -1818,6 +1816,9 @@ impl<'tc, C> Session<'tc, C> {
                 // heroes got deselected after knock-outs and scrolls); X / the UnselectAll key deselects.
             }
             MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. } => {
+                if self.sel.middle_pan {
+                    return None;
+                }
                 self.sel.combat_drag = if self.armed.is_none()
                     && let Some(&h) = self.sel.heroes.first()
                     && let Some(v) = game::pick_npc(&self.scene, self.to_map(x, y), tick)
@@ -1845,18 +1846,17 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 self.sel.pan_from = Some((x, y));
             }
-            MouseButtonDown { mouse_btn: MouseButton::Middle, x, y, .. } => {
-                self.sel.pan_from = Some((x, y));
+            MouseButtonDown { mouse_btn: MouseButton::Middle, .. } => {
+                self.sel.cancel_drag();
+                self.sel.middle_pan = true;
             }
-            MouseButtonUp { mouse_btn: btn @ (MouseButton::Right | MouseButton::Middle), x, y, .. } => {
+            MouseButtonUp { mouse_btn: MouseButton::Middle, .. } => self.sel.middle_pan = false,
+            MouseButtonUp { mouse_btn: MouseButton::Right, x, y, .. } => {
                 let combat_drag = self.sel.combat_drag.take();
                 let line = self.sel.line_start.take().zip(self.sel.line_drag.take());
                 self.sel.line_preview = None;
-                if btn == MouseButton::Right {
-                    self.sel.append = self.sel.queue_held;
-                }
-                if btn == MouseButton::Right
-                    && let Some((a, (x0, y0, _, _))) = line
+                self.sel.append = self.sel.queue_held;
+                if let Some((a, (x0, y0, _, _))) = line
                     && ((x - x0).abs() > 4.0 || (y - y0).abs() > 4.0)
                 {
                     self.sel.pan_from = None;
@@ -1867,9 +1867,7 @@ impl<'tc, C> Session<'tc, C> {
                     }
                     return None;
                 }
-                if btn == MouseButton::Right
-                    && let Some(mut drag) = combat_drag
-                {
+                if let Some(mut drag) = combat_drag {
                     if drag
                         .points
                         .last()
@@ -2033,7 +2031,7 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
             MouseMotion { xrel, yrel, mousestate, .. }
-                if self.sel.pan_from.is_some() && (mousestate.right() || mousestate.middle()) =>
+                if (self.sel.pan_from.is_some() && mousestate.right()) || (self.sel.middle_pan && mousestate.middle()) =>
             {
                 self.cam.x -= xrel / self.cam.zoom;
                 self.cam.y -= yrel / self.cam.zoom;
@@ -4992,13 +4990,23 @@ struct Selection {
     append: bool,
     /// Left button press (x0, y0) and current (x, y), screen pixels.
     press: Option<(f32, f32, f32, f32)>,
-    /// Right/middle press position (pan vs click).
+    /// Right press position (pan vs click). Middle drags only pan.
     pan_from: Option<(f32, f32)>,
+    middle_pan: bool,
     /// Right-drag sword gesture points while dragging over a hostile enemy.
     combat_drag: Option<CombatDrag>,
 }
 
 impl Selection {
+    fn cancel_drag(&mut self) {
+        self.pan_from = None;
+        self.middle_pan = false;
+        self.combat_drag = None;
+        self.line_start = None;
+        self.line_drag = None;
+        self.line_preview = None;
+    }
+
     fn pick(&mut self, h: usize, add: bool) -> bool {
         if !add {
             self.heroes = vec![h];
