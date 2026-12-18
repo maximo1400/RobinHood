@@ -170,6 +170,14 @@ impl Play {
         (self.npc(i).locked, self.npc(i).locks) = (false, 0);
     }
 
+    /// S02's guard on path 4 starts napping. Return him to duty for the route tests.
+    fn wake_patrollers(&mut self) {
+        for i in self.npcs(|n| n.sub == SLEEPING_NAPPING && n.path.is_some()) {
+            let sprite = self.sp(i);
+            assert!(self.ai(|ai, scene| ai.script_set_state(scene, sprite, 1, 0)));
+        }
+    }
+
     fn post(&mut self, g: usize) {
         let home = (self.pos(g), self.m(self.sp(g)).dir);
         // Alone: a patrol man would walk to his chief (`FUN_00411a00`).
@@ -418,6 +426,31 @@ fn at_waypoint(n: &Npc) -> bool {
     n.goal.is_none() && matches!(n.sub, ONPOST | ONPOST_LOOKING_SIDEWARDS | ENROUTE)
 }
 
+#[test]
+fn initial_npc_actions_match_the_level_poses() {
+    let gd = game_data!();
+    let mut counts = [0; 4];
+    for name in missions(&gd) {
+        let s = Scene::load(&gd, &name).unwrap();
+        for n in &s.ai.npcs {
+            let a = &s.actors[n.actor];
+            let (slot, main, substate, state) = match a.action {
+                0x30 => (0, NONE, SLEEPING_UNCONSCIOUS, NpcState::KnockedOut { until: 300 }),
+                0x9f => (1, DEFAULT, ONPOST, NpcState::Active),
+                0xa2 => (2, NONE, SLEEPING_NAPPING, NpcState::Active),
+                0x10e => (3, DEFAULT, ONPOST, NpcState::Active),
+                _ => continue,
+            };
+            counts[slot] += 1;
+            let i = n.sprite;
+            assert_eq!((n.main, n.sub), (main, substate), "{name} sprite {i}");
+            assert_eq!(s.npc_state(i), Some(state), "{name} sprite {i}");
+            assert_eq!(u32::from(s.sprites[i].anim), a.action, "{name} sprite {i}");
+        }
+    }
+    assert_eq!(counts, [1, 95, 26, 110]);
+}
+
 /// Every patrolling NPC walks its RAIL path and stays on walk areas for 60 s (perception off). Men
 /// with a chief walk with him instead of their own path (`FUN_00411a00`).
 #[test]
@@ -436,6 +469,7 @@ fn patrols_follow_rails_on_walk_areas() {
     for m in missions(&gd) {
         let Some(mut s) = play(&gd, &m).filter(|s| s.nav.is_some()) else { continue };
         s.ai.perception = false;
+        s.wake_patrollers();
         let mut walks: Vec<Walk> = (0..s.ai.npcs.len())
             .filter(|&i| s.ai.npcs[i].path.is_some_and(|p| s.ai.rails[p].len() >= 2))
             .filter(|&i| !s.ai.npcs.iter().any(|c| c.squad.contains(&i)))
@@ -1986,6 +2020,7 @@ fn patrols_cross_buildings_and_ignore_the_outside_there() {
         for (mission, path) in [("H02_Not_EC", 16), (S02, 4)] {
             let Some(mut s) = load(mission) else { return };
             s.ai.perception = noisy;
+            s.wake_patrollers();
             let men: Vec<usize> = (0..s.ai.npcs.len()).filter(|&i| s.ai.npcs[i].path == Some(path)).collect();
             assert!(!men.is_empty());
             let mut visited = vec![BTreeSet::new(); men.len()];

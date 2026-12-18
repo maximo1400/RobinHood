@@ -240,6 +240,61 @@ fn crouch_sneak_and_stand() {
 }
 
 #[test]
+fn h12_archer_starts_lying_and_wakes_without_a_fall() {
+    let Some(mut s) = Scene::test_load("H12_Not_MP") else { return };
+    let body = 67;
+    assert_eq!(s.sprites[body].label, "SDBW Archer03");
+    let k = s.ai.npc_of(body).unwrap();
+    s.ai.perception = false;
+    for t in 0..300 {
+        assert_eq!(s.npc_state(body), Some(NpcState::KnockedOut { until: 300 }));
+        assert_eq!(s.sprites[body].anim, ids::KO_LIE);
+        s.step(t + 1);
+    }
+    assert_eq!(s.npc_state(body), Some(NpcState::Active));
+    assert_eq!(s.sprites[body].anim, ids::GET_UP);
+    assert_eq!((s.ai.npcs[k].main, s.ai.npcs[k].sub), (1, 0xb));
+    assert!(s.drain_action_events().contains(&ActionEvent::WokeUp { target: body, tick: 300 }));
+    for t in 301..=400 {
+        s.step(t);
+    }
+    assert!(!s.ai.is_locked(body));
+    assert_eq!(s.sprites[body].anim, anim::ids::STAND);
+}
+
+#[test]
+fn h12_archer_stays_down_when_tied_and_can_be_carried() {
+    let Some(mut s) = Scene::test_load("H12_Not_MP") else { return };
+    s.ai.enabled = false;
+    let body = 67;
+    let tuck = hero(&s, "Friar Tuck");
+    let john = hero(&s, "LittleJohn");
+    place_near(&mut s, tuck, body, 20.0);
+    s.order_action(tuck, Order::Tie, body).unwrap();
+    let mut t = 0;
+    run(&mut s, &mut t, 320, &[], &mut []);
+    assert!(s.actions.npcs[&body].tied);
+    assert!(matches!(s.npc_state(body), Some(NpcState::KnockedOut { .. })));
+    place_near(&mut s, john, body, -20.0);
+    s.order_action(john, Order::Carry, body).unwrap();
+    run(&mut s, &mut t, 80, &[], &mut []);
+    assert_eq!(s.actions.heroes[&john].carrying, Some(body));
+}
+
+#[test]
+fn another_guard_can_wake_the_h12_archer_early() {
+    let Some(mut s) = Scene::test_load("H12_Not_MP") else { return };
+    s.ai.enabled = false;
+    let body = 67;
+    let guard = soldier(&s, 0);
+    place_near(&mut s, guard, body, 30.0);
+    assert!(s.npc_kneel(guard, body, true));
+    run(&mut s, &mut 0, 100, &[], &mut []);
+    assert_eq!(s.npc_state(body), Some(NpcState::Active));
+    assert!(!s.ai.is_locked(body));
+}
+
+#[test]
 fn punches_knock_out_and_soldier_gets_up() {
     use NpcState::*;
     let Some((mut s, mut t)) = scene() else {

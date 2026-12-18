@@ -1252,7 +1252,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     x.kind == ActorKind::Civilian
                         && x.type_idx.is_some_and(|idx| stats.civilian_is_vip(idx))
                 });
-                let npc = Npc {
+                let mut npc = Npc {
                     health: health as i32,
                     max_health: health,
                     ko_meter: 0,
@@ -1281,10 +1281,25 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     acts: VecDeque::new(),
                     running: None,
                 };
-                let mut npc = npc;
-                if actor.is_some_and(|x| matches!(x.action, 0x2d | 0x2f)) {
-                    npc.health = 0;
-                    npc.state = NpcState::Dead;
+                match actor.map(|x| x.action) {
+                    Some(0x2d | 0x2f) => {
+                        npc.health = 0;
+                        npc.state = NpcState::Dead;
+                    }
+                    Some(0x30) => {
+                        // FUN_00414550 [bin]: +0xdc(300, 0, 0), already lying (anim 48).
+                        // Read 300 as ticks [inf]. Invert ko_recovery_ticks so the normal
+                        // meter handles tying, carrying and early waking without a hit.
+                        const TICKS: u16 = 300;
+                        let cycle = ko_period.saturating_add(1);
+                        npc.ko_meter = KO_UP_THRESHOLD + (TICKS - 1) / cycle;
+                        npc.ko_countdown = (TICKS - 1) % cycle;
+                        npc.state = NpcState::KnockedOut {
+                            until: ko_recovery_ticks(npc.ko_meter, npc.ko_countdown, ko_period),
+                        };
+                        scene.ai.set_lock(i, crate::ai::LockOwner::Combat, true);
+                    }
+                    _ => {}
                 }
                 a.npcs.insert(i, npc);
             }
@@ -5418,7 +5433,7 @@ impl Scene {
                 .unwrap_or(ids::GET_UP);
             let len = self.play(i, up, dir, true);
             self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(tick + len.max(1));
-            self.ai.forget_known(i);
+            self.ai.on_wake(i);
             self.actions.push(ActionEvent::WokeUp { tick, target: i });
         }
     }
