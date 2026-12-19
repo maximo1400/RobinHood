@@ -509,6 +509,7 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
     }
     s.actions.restore_state(r)?;
     read_world_objects(r, &mut s.world)?;
+    s.world.bonuses.restore_clovers(&mut s.sprites);
     // Door trigger activation (`SetDoorActivation` #191) lives in `PatchSystem::door_enabled`.
     if let Some(nav) = s.nav.as_mut() {
         for (d, &on) in s.world.patches.door_enabled.iter().enumerate() {

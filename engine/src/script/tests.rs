@@ -1848,3 +1848,81 @@ fn placed_dead_soldiers_neither_score_nor_count_as_spared() {
     assert_eq!((stats.enemies_killed, stats.mission_score), (0, 0));
     assert_eq!((stats.total_enemies, stats.lives_spared, m.rt.counters.total_enemies), (alive, alive, alive));
 }
+
+/// OILE payment lists, SKRO difficulty bytes and the real IsTaken handlers [data].
+#[test]
+fn h01_h02_beggars_reveal_then_stop() {
+    use crate::world::{BEGGAR_PRICE, BeggarEvent};
+    let Some(_) = test_game_data() else { return };
+    let cases: &[(&str, u8, &[(usize, &[usize])])] = &[
+        ("H01_Lin_VL", 1, &[(6, &[12, 11, 10, 9, 13])]),
+        ("H02_Not_EC", 1, &[(15, &[9]), (16, &[8]), (17, &[11, 12]), (18, &[4, 7, 5])]),
+        ("H02_Not_EC", 0, &[(15, &[9, 10]), (17, &[11, 12, 13])]),
+    ];
+    for &(mission, difficulty, sellers) in cases {
+        let mut m = running(mission, 50).unwrap();
+        m.scene.ai.perception = false;
+        m.scene.set_difficulty(difficulty);
+        m.scene.actions.purse = 1000;
+        let h = m.robin();
+        for &(actor, slots) in sellers {
+            let b = m.scene.world.beggars.beggars.iter().find(|b| b.actor == actor).unwrap().sprite;
+            for (k, &slot) in slots.iter().enumerate() {
+                m.place_near(h, b, (20.0, 0.0));
+                let price_before = m.scene.band_money();
+                let sp = m.scene.world.scrolls.scrolls[slot].sprite.unwrap();
+                assert!(m.scene.sprites[sp].hidden, "{mission} {slot}");
+                // The mission script may mark a listed scroll itself first (H02 `_1_Show_Mend2`, slot 7):
+                // that payment then reveals nothing, as in `FUN_00471090`.
+                let fresh = m.scene.world.scrolls.can_reveal(&m.scene.mission, difficulty, slot);
+                assert_eq!(m.scene.order_beggar_or_scroll(h, b, false), Some(Ok(())), "{mission} {actor} {slot}");
+                let BeggarEvent::Paid { revealed, bark, .. } = wait_for_payment(&mut m);
+                assert_eq!(m.scene.band_money(), price_before - BEGGAR_PRICE);
+                let last = k + 1 == slots.len();
+                if !fresh {
+                    assert!(revealed.is_empty(), "{mission} {actor} {slot}");
+                    assert_eq!(bark, if last { 102 } else { 100 }, "{mission} {actor} {slot}");
+                    m.run(40);
+                    continue;
+                }
+                assert_eq!(revealed, [slot], "{mission} {actor}");
+                assert_eq!(bark, if last { 101 } else { 99 }, "{mission} {actor} {slot}");
+                let clover = mission == "H02_Not_EC" && matches!(slot, 10 | 13);
+                let status = if clover { 2 } else { 1 };
+                let e = m.rt.host.world.slot_entity(EntityKind::Scroll, slot).unwrap();
+                assert_eq!(m.entity(e).scroll_status, status);
+                assert!(!m.scene.sprites[sp].hidden, "{mission} {slot}");
+                m.run(40);
+                if clover {
+                    let restored = &mut m.scene;
+                    assert_eq!(restored.beggar_cursor(h, b), None);
+                    assert_eq!(restored.sprites[sp].kind, crate::scene::SpriteKind::Bonus);
+                    let bonus = restored.world.bonuses.bonuses.last().unwrap();
+                    assert_eq!((bonus.sprite, bonus.kind), (Some(sp), 10));
+                    let before = restored.clovers();
+                    assert!(restored.pick_up_bonus(h, bonus.index));
+                    assert_eq!(restored.clovers(), before + 1);
+                }
+            }
+            let money = m.scene.band_money();
+            assert_eq!(m.scene.beggar_cursor(h, b), None);
+            assert!(!m.scene.beggar_for(h, b));
+            assert!(m.scene.order_beggar_or_scroll(h, b, false).unwrap().is_err());
+            assert!(m.scene.order_context(h, b, false).is_err());
+            m.scene.beggar_paid(h, b);
+            assert_eq!(m.scene.band_money(), money);
+            assert!(m.scene.world.beggars.events.is_empty());
+        }
+        // H01 BeggarHaldric and H02 Marian_Maison set objectives only upon reading.
+        let (slot, objective, popup) = match (mission, difficulty) {
+            ("H01_Lin_VL", _) => (10, 4, 7),
+            ("H02_Not_EC", 1) => (8, 8, 14),
+            _ => continue,
+        };
+        m.rt.take_ui_events();
+        m.scene.world.scrolls.collect_now(h, slot, &mut m.scene.sprites).unwrap();
+        m.run(400);
+        assert!(m.rt.host.objectives.iter().any(|o| o.text == objective), "{mission}");
+        assert!(m.rt.take_ui_events().contains(&UiEvent::Popup { text: popup }), "{mission}");
+    }
+}

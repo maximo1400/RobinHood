@@ -458,6 +458,8 @@ pub struct Hud {
     pub show_objectives: bool,
     pub show_minimap: bool,
     pub reveal: MinimapReveal,
+    /// Short caption for the spoken reply, including with voices muted [eng].
+    beggar_caption: Option<(String, u32)>,
     pub crouching: bool,
     pub show_enemy_fov: bool,
     pub show_walk_overlay: bool,
@@ -524,6 +526,27 @@ impl Hud {
         self.last_view = (width.max(1) as i32, height.max(1) as i32);
     }
 
+    /// Caption the result, not a transcription of a particular CVMT voice variant [eng].
+    pub fn beggar_reply(&mut self, scene: &Scene, scrolls: &[usize], bark: u16) {
+        use crate::world::beggars::{BARK_NOTHING_MORE, BARK_REVEALED_MORE};
+        let mark = match scrolls {
+            [] => "Nothing new to mark.",
+            [i] if scene.difficulty() == 0 && scene.mission.scrolls[*i].enabled[0] == 0 =>
+                "I marked a clover on your map.",
+            [i] if scene.world.beggars.carried_scrolls.contains(i) =>
+                "I marked the scroll carrier on your map.",
+            [_] => "I marked a scroll on your map.",
+            _ => "I marked the locations on your map.",
+        };
+        let more = if matches!(bark, BARK_REVEALED_MORE | BARK_NOTHING_MORE) {
+            "I know more."
+        } else {
+            "That's all I know."
+        };
+        self.beggar_caption = Some((format!("Beggar: {mark} {more}"), 100));
+        self.reveal_scrolls(scene, scrolls);
+    }
+
     /// A beggar sold scroll locations (`BeggarEvent::Paid`): queue them, and open a hidden minimap
     /// until the reveal ends (`FUN_00549f50`).
     pub fn reveal_scrolls(&mut self, scene: &Scene, scrolls: &[usize]) {
@@ -536,6 +559,12 @@ impl Hud {
 
     /// Advance the minimap reveal by one tick.
     pub fn tick_reveal(&mut self) {
+        if let Some((_, ticks)) = &mut self.beggar_caption {
+            *ticks -= 1;
+            if *ticks == 0 {
+                self.beggar_caption = None;
+            }
+        }
         if self.reveal.tick() {
             self.show_minimap = false;
         }
@@ -1155,6 +1184,14 @@ impl Hud {
         if self.paused {
             self.draw_paused_badge(ui)?;
         }
+        if let Some((text, _)) = &self.beggar_caption {
+            let font = ui.sys.font("MenuButtonEnabled");
+            let (w, h) = (font.measure_line(text) + 24, font.height as i32 + 14);
+            let (vw, vh) = self.last_view;
+            let r = RectI::new((vw - w) / 2, vh - 158 - h, w, h);
+            ui.panel(r, (20, 17, 12, 235), (205, 168, 88, 240))?;
+            ui.centered(font, text, r)?;
+        }
         self.draw_tooltip(ui)?;
         if self.draw_cursor {
             let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
@@ -1322,6 +1359,9 @@ impl Hud {
             for e in self.reveal.entries.iter().filter(|e| e.shown) {
                 let (x, y) = place(e.pos, 0.0, 0);
                 let (w, h) = (img.width as f32, img.height as f32);
+                // Keep the small parchment legible among actor dots [eng].
+                let marker = FRect::new((x - w / 2.0).round() - 2.0, (y - h / 2.0).round() - 2.0, w + 4.0, h + 4.0);
+                ui.panel(marker, (20, 17, 12, 215), (255, 221, 90, 255))?;
                 ui.image(0x1e, 0x12, img, FRect::new((x - w / 2.0).round(), (y - h / 2.0).round(), w, h))?;
             }
         }
@@ -1558,6 +1598,30 @@ mod tests {
         for (i, a) in rects.iter().enumerate() {
             assert!(rects[i + 1..].iter().all(|b| !a.overlaps(*b)), "{what}: {a:?} overlaps");
         }
+    }
+
+    #[test]
+    fn beggar_caption_and_marker_render_without_audio() {
+        let Some((sys, scene, mut hud)) = load("H02_Not_EC", (1024, 768)) else { return };
+        hud.show_minimap = false;
+        hud.beggar_reply(&scene, &[8], 101);
+        assert!(hud.reveal.popped);
+        let map = hud.minimap_rect();
+        let before = pixels(&mut hud, &sys, map);
+        for _ in 0..=REVEAL_STEP_TICKS {
+            hud.tick_reveal();
+        }
+        assert_ne!(before, pixels(&mut hud, &sys, map));
+        let caption = RectI::new(100, 560, 824, 55);
+        let shown = pixels(&mut hud, &sys, caption);
+        assert!(hud.beggar_caption.as_ref().unwrap().0.contains("all I know"));
+        for _ in 0..100 {
+            hud.tick_reveal();
+        }
+        assert!(!hud.show_minimap && hud.beggar_caption.is_none());
+        assert_ne!(shown, pixels(&mut hud, &sys, caption));
+        hud.beggar_reply(&scene, &[], 100);
+        assert!(!hud.show_minimap && hud.beggar_caption.as_ref().unwrap().0.contains("more"));
     }
 
     #[test]

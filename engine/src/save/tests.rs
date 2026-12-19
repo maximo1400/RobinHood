@@ -1226,3 +1226,27 @@ fn placed_dead_stay_out_of_the_score_after_loading() {
     let stats = rt.collect_mission_stats(&scene, crate::script::host::Outcome::Defeat, false, 0);
     assert_eq!((stats.enemies_killed, stats.mission_score), (0, 0));
 }
+
+#[test]
+fn h02_beggar_clover_survives_reload() {
+    let gd = game_data!();
+    let mut scene = Scene::load(&gd, "H02_Not_EC").unwrap();
+    scene.set_difficulty(0);
+    let seller = scene.world.beggars.beggars.iter().find(|b| b.actor == 15).unwrap().sprite;
+    let h = scene.heroes().into_iter().find(|&h| scene.named_hero(h)).unwrap();
+    place_hero_near(&mut scene, h, seller, 20.0);
+    scene.actions.purse = 200;
+    scene.beggar_paid(h, seller);
+    scene.beggar_paid(h, seller);
+    let bytes = canonical_bytes(&scene, None, 0);
+    let (mut restored, _, _) = reload(&gd, &bytes);
+    assert_eq!(restored.beggar_cursor(h, seller), None);
+    assert_eq!(restored.band_money(), 100);
+    let bonus = restored.world.bonuses.bonuses.last().unwrap();
+    let sp = &restored.sprites[bonus.sprite.unwrap()];
+    assert_eq!(sp.kind, crate::scene::SpriteKind::Bonus);
+    assert_eq!(sp.placement_at(0).unwrap().bank_frame, scene.sprites[bonus.sprite.unwrap()].placement_at(0).unwrap().bank_frame);
+    let before = restored.clovers();
+    assert!(restored.pick_up_bonus(h, bonus.index));
+    assert_eq!(restored.clovers(), before + 1);
+}

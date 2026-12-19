@@ -175,6 +175,13 @@ impl ScrollSystem {
         }
     }
 
+    /// FUN_004ba400, FUN_004ba4c0 [bin]. On Easy a disabled scroll still counts
+    /// because it will be replaced by a clover. A taken or already revealed one never counts.
+    pub fn can_reveal(&self, mission: &Mission, difficulty: u8, i: usize) -> bool {
+        self.scrolls.get(i).is_some_and(|s| !s.collected && s.status == 0 && s.sprite.is_some())
+            && mission.scrolls.get(i).is_some_and(|r| difficulty == 0 || r.enabled[difficulty as usize] != 0)
+    }
+
     /// Scroll whose rendered parchment covers `p`; overlapping scrolls resolve to the front-most.
     pub fn scroll_at(
         &self,
