@@ -1,8 +1,8 @@
 //! Beggars who sell information (civilian kind 4, `OILE` lists, `0x470a10`).
 //! A named hero with [`BEGGAR_PRICE`] right-clicks one (cursor `0x67`, `0x68` when short, `0x470f70`; approach 36
 //! px), plays anim 125, the purse loses 50 (`0x496510` case 0x11), the beggar plays anim 265 and at its key frame
-//! `FUN_00471090` reveals the scrolls of list `paid` (`+0x704`) and barks [obs]. Carried scrolls get status 2 and
-//! a marker; revealed ones are queued on the minimap. Bark 99 while a list from `paid` on still holds such a
+//! `FUN_00471090` reveals the scrolls of list `paid` (`+0x704`) and barks [obs]. Easy substitutes a clover for
+//! scrolls disabled at that difficulty; revealed ones are queued on the minimap. Bark 99 while a list from `paid` on still holds such a
 //! scroll, else 101; 100 / 102 with nothing to reveal; 0x66 after ten payments [obs].
 //! An NPC holding a scroll (`AttachScrollToNPC`, `+0x500`), beggar or not, is never paid: the hero talks to it
 //! (30..50 px) and takes the scroll as a ground pickup (`0x48be40`, element 0xaf → `0x4ba4e0`) [obs]. Cursor
@@ -49,6 +49,13 @@ pub struct Beggar {
     pub info: Vec<Vec<u16>>,
     /// Payments received (`+0x704`).
     pub paid: usize,
+}
+
+impl Beggar {
+    /// Remaining OILE lists, including any gaps (e.g. H12).
+    pub fn remaining(&self) -> impl Iterator<Item = usize> + '_ {
+        self.info.iter().take(BEGGAR_MAX_PAYMENTS).skip(self.paid).flatten().map(|&i| i as usize)
+    }
 }
 
 /// Something a beggar did.
@@ -130,7 +137,7 @@ impl BeggarSystem {
         sprite: usize,
         available: impl Fn(usize) -> bool,
     ) -> Option<(Vec<(usize, u8)>, u16, u8)> {
-        let carried = self.carried_scrolls.clone();
+        let carried = &self.carried_scrolls;
         let b = self.beggars.iter_mut().find(|b| b.sprite == sprite)?;
         if b.paid >= BEGGAR_MAX_PAYMENTS {
             return Some((Vec::new(), BARK_PAID_OUT, BEGGAR_PAID_OUT_PRIORITY));
@@ -142,14 +149,15 @@ impl BeggarSystem {
                 .collect()
         };
         let now = b.info.get(b.paid).map(&live).unwrap_or_default();
-        let later = b.info.iter().skip(b.paid + 1).any(|l| !live(l).is_empty());
+        b.paid += 1;
+        // 0x470310 checks *after* the current list was revealed.
+        let later = b.remaining().any(|i| !now.contains(&i) && available(i));
         let bark = match (now.is_empty(), later) {
             (false, true) => BARK_REVEALED_MORE,
             (false, false) => BARK_REVEALED_LAST,
             (true, true) => BARK_NOTHING_MORE,
             (true, false) => BARK_NOTHING_LAST,
         };
-        b.paid += 1;
         let reveal = now
             .into_iter()
             .map(|s| (s, if carried.contains(&s) { 2 } else { 1 }))

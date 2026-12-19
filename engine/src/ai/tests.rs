@@ -1667,9 +1667,10 @@ fn melee_turn_taking_reclaims_turn_on_exhausted_opponent() {
 fn beggar_paid_plays_anim_265_and_returns_to_idle() {
     use crate::world::{BEGGAR_THANKS_ANIM, BeggarEvent};
     let Some(mut s) = load("H12_Not_MP") else { return };
-    let beggar = s.world.beggars.beggars[0].sprite;
     let named = |s: &Play, h| s.actions.heroes[&h].stats.as_ref().is_some_and(|st| st.named);
     let h = s.heroes().into_iter().find(|&h| named(&s, h)).unwrap();
+    // A beggar with something left to sell: paid-out ones refuse payment.
+    let beggar = s.world.beggars.beggars.iter().map(|b| b.sprite).find(|&b| s.beggar_for(h, b)).unwrap();
     (s.ai.enabled, s.ai.perception, s.actions.purse) = (true, false, 200);
     let (at, layer, idle) = (s.feet_of(beggar), s.m(h).layer, s.sprites[beggar].anim);
     let area = s.m(h).area;

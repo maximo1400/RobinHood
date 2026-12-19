@@ -2515,6 +2515,10 @@ impl Scene {
             (true, false) if self.can_order(h, Carry, target).is_ok() => Carry,
             (true, false) if self.hero_has_skill(h, SKILL_TIE) => Tie,
             (true, false) => Carry,
+            // An exhausted seller must not fall through to a pickpocket or punch [eng].
+            (false, false) if self.world.beggars.is_beggar(target) && self.named_hero(h) => {
+                return Err("not hostile");
+            }
             (false, _)
                 if !alerted
                     && has_money

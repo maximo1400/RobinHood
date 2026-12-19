@@ -794,9 +794,7 @@ impl<'tc, C> Session<'tc, C> {
             let rhviewer::world::BeggarEvent::Paid { beggar, revealed, bark, priority, .. } = ev;
             self.gameplay_audio
                 .on_npc_remark(&self.scene, beggar, bark as usize, priority, self.sim_tick);
-            if !revealed.is_empty() {
-                self.hud.reveal_scrolls(&self.scene, &revealed);
-            }
+            self.hud.beggar_reply(&self.scene, &revealed, bark);
         }
         self.hud.tick_reveal();
     }
@@ -4882,13 +4880,14 @@ mod tests {
         flow.in_campaign = true;
         let mut s = game.load(&mut sys, "H12_Not_MP", &MenuSettings::default(), Some(&flow));
         assert_eq!(s.scene.actions.purse, 0);
-        let beggar = s.scene.world.beggars.beggars.first().expect("H12 beggar").sprite;
         let hero = s
             .scene
             .heroes()
             .into_iter()
             .find(|&h| s.scene.actions.heroes.get(&h).and_then(|x| x.stats.as_ref()).is_some_and(|st| st.named))
             .expect("named hero");
+        // A beggar with something left to sell: paid-out ones refuse payment.
+        let beggar = s.scene.world.beggars.beggars.iter().map(|b| b.sprite).find(|&b| s.scene.beggar_for(hero, b)).expect("H12 beggar");
         assert_eq!(s.scene.beggar_cursor(hero, beggar), Some(true));
         assert!(s.scene.order_give_money(hero, beggar).is_ok());
     }

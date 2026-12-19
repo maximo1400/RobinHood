@@ -1265,7 +1265,7 @@ impl Scene {
     }
 
     /// True if `hero` is a named hero (`vfunc +0xf8`) who may deal with beggars.
-    fn named_hero(&self, hero: usize) -> bool {
+    pub(crate) fn named_hero(&self, hero: usize) -> bool {
         self.actions
             .heroes
             .get(&hero)
@@ -1273,11 +1273,19 @@ impl Scene {
             .is_some_and(|st| st.named)
     }
 
+    /// 0x470310 [bin] checks for more information to choose a bark. Also use it to stop
+    /// offering payments once all remaining lists are empty or already known [eng].
+    fn beggar_has_info(&self, sprite: usize) -> bool {
+        self.world.beggars.of_sprite(sprite).is_some_and(|b| {
+            b.remaining().any(|i| self.world.scrolls.can_reveal(&self.mission, self.difficulty(), i))
+        })
+    }
+
     /// Standing beggar that `hero` can pay right now except for the purse (`FUN_00470e50`
     /// without the 50 gold test): a named hero, the beggar alive, conscious, and holding no
     /// scroll (`+0x500 == 0`) [obs].
     pub fn beggar_for(&self, hero: usize, sprite: usize) -> bool {
-        self.world.beggars.is_beggar(sprite)
+        self.beggar_has_info(sprite)
             && !self.world.beggars.is_holding(sprite)
             && self.named_hero(hero)
             && !self.hero_down(hero)
@@ -1298,7 +1306,8 @@ impl Scene {
         let b = self.world.beggars.is_beggar(sprite)
             && self.named_hero(hero)
             && self.actions.npcs.get(&sprite).is_some_and(|n| !n.down());
-        b.then_some(self.band_money() >= crate::world::BEGGAR_PRICE)
+        (b && (self.world.beggars.is_holding(sprite) || self.beggar_has_info(sprite)))
+            .then_some(self.band_money() >= crate::world::BEGGAR_PRICE)
     }
 
     /// FUN_0048af40 0x48b1b0 FUN_0048be40 0x4a4aa0 0x4a4bf6 0x48af40 0x4a4c30 0x4a4d51 0x48be40
@@ -1363,7 +1372,9 @@ impl Scene {
         if self.npc_scroll_for(hero, npc).is_some() {
             return Some(self.order_take_npc_scroll(hero, npc));
         }
-        if self.beggar_cursor(hero, npc).is_some() && !self.world.beggars.is_holding(npc) {
+        if self.world.beggars.is_beggar(npc) && !self.world.beggars.is_holding(npc)
+            && self.named_hero(hero) && self.actions.npcs.get(&npc).is_some_and(|n| !n.down())
+        {
             return Some(self.order_give_money(hero, npc));
         }
         None
@@ -1402,16 +1413,20 @@ impl Scene {
         if !near || !self.beggar_for(hero, beggar) || self.band_money() < price {
             return;
         }
-        self.actions.purse -= price;
-        self.actions.stolen.push((usize::MAX, -price));
-        // `FUN_004ba4c0`: on the map and status (`+0x164`) still 0 (not revealed nor taken) [obs].
-        let scrolls = &self.world.scrolls.scrolls;
+        let difficulty = self.difficulty();
         let Some((reveal, bark, priority)) = self.world.beggars.sell_info(beggar, |i| {
-            scrolls.get(i).is_some_and(|s| !s.collected && s.status == 0)
+            self.world.scrolls.can_reveal(&self.mission, difficulty, i)
         }) else {
             return;
         };
-        for &(scroll, status) in &reveal {
+        self.actions.purse -= price;
+        self.actions.stolen.push((usize::MAX, -price));
+        for &(scroll, mut status) in &reveal {
+            // 0x4ba550 / 0x4ba5d0 [bin]: Easy substitutes a clover for a disabled parchment.
+            if difficulty == 0 && self.mission.scrolls[scroll].enabled[0] == 0 {
+                status = 2;
+                self.world.bonuses.reveal_clover(&mut self.world.scrolls.scrolls[scroll], &mut self.sprites);
+            }
             self.world.scrolls.set_status(scroll, status, &mut self.sprites);
             self.world.beggars.script_sync.push((scroll, status));
         }

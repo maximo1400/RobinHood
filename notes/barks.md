@@ -138,6 +138,7 @@ of the 34 `.dat` tables:
     - 41 un-throttled situations (`12..=24, 30, 31, 50, 57..=60, 62..=72, 77, 84, 85, 98..=102, 109, 110`): no cooldown.
     - All other 75 situations: `200` ticks, scope `0x01` (same voice code).
   - **Beggar paid (`FUN_00471090` → `FUN_00418c40(id, 0x0a)`, paid out: `(0x66, 0)`) [obs]**: global 99 / 100 / 101 / 102 = `CV E21..E24` (revealed + more / nothing + more / revealed, last / nothing left); played via `GameplayAudio::on_npc_remark` passing `flags` verbatim (`0x0a = BARK_FLAG_INTERRUPT | BARK_FLAG_BYPASS_COOLDOWN`, paid-out `0`) from `BeggarEvent::Paid`.
+    - What a payment buys: the beggar's OILE list for that payment (`+0x704`, up to ten) is revealed on the minimap if the scroll is still unseen (`FUN_004ba4c0`) and enabled at the difficulty (SKRO `+0x16c[difficulty]`, `FUN_004ba400`); on Easy a disabled scroll becomes a clover bonus instead (`0x4ba550` / `0x4ba5d0`) [bin]. Game.exe keeps taking the 50 gold after everything is sold; the engine stops offering payment once nothing remaining can be revealed, and captions each reply ("I marked a scroll on your map. I know more.") so the result is visible with voices off [eng]. A list whose scroll the mission script already marked yields nothing (H02 `_1_Show_Mend2`, slot 7) [data].
   - **`#264 ForbidNPCRemark` suppression (`GameplayAudio::sync_forbidden_remarks`) [obs]**: blocks non-hero barks whose global situation ID is present in the entity's active `forbidden_remarks` mask.
 
 ## 6. Open questions

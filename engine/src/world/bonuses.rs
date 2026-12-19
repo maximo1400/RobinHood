@@ -207,6 +207,8 @@ pub struct BonusSystem {
     pub lucky: std::collections::BTreeSet<usize>,
     /// Sherwood only: hidden pile sprites `(kind, sprite)` and one trophy sprite per relic kind.
     reserve_pool: Vec<(u16, usize)>,
+    /// Art for Easy clovers revealed by beggars (0x4ba5d0).
+    beggar_clover: Option<Rc<Rhs>>,
 }
 
 impl BonusSystem {
@@ -248,6 +250,14 @@ impl BonusSystem {
                 sprite,
             });
         }
+        let beggar_clover = if mission.scrolls.iter().any(|s| s.enabled[0] == 0) {
+            let stem = bonus_rhs_stem(10).unwrap();
+            cache.entry(stem).or_insert_with(|| {
+                gd.character_path(stem).and_then(|p| std::fs::read(p).ok()).and_then(|d| Rhs::parse(&d).ok()).map(Rc::new)
+            }).clone()
+        } else {
+            None
+        };
         let base_count = bonuses.len();
         let mut reserve_pool = Vec::new();
         if mission.level.eq_ignore_ascii_case(crate::campaign::HQ_FILE) {
@@ -280,6 +290,36 @@ impl BonusSystem {
             arrived: Vec::new(),
             lucky: Default::default(),
             reserve_pool,
+            beggar_clover,
+        }
+    }
+
+    /// 0x4ba5d0 creates bonus kind 10 at the scroll. Reuse its hidden sprite slot so the
+    /// sprite count and all other indices stay stable across mission saves [eng].
+    pub fn reveal_clover(&mut self, scroll: &mut super::Scroll, sprites: &mut [Sprite]) {
+        let Some(si) = scroll.sprite.take() else { return };
+        let i = self.spawn_item_drop(10, si, (scroll.x as f32, scroll.y as f32));
+        self.bonuses[i].layer = scroll.layer;
+        self.bind_clover(&mut sprites[si]);
+        sprites[si].hidden = false;
+    }
+
+    fn bind_clover(&self, sp: &mut Sprite) {
+        let Some(rhs) = &self.beggar_clover else { return };
+        let obj = &rhs.objects[0];
+        sp.kind = SpriteKind::Bonus;
+        sp.rhs = rhs.clone();
+        sp.group = AnimTable::new(obj).group(obj, BONUS_BASE_ANIM, 0).unwrap_or(0);
+        sp.anim = obj.groups[sp.group].anim_id;
+        sp.origin = (sp.pos.0 - obj.anchor.0 as i32, sp.pos.1 - obj.anchor.1 as i32);
+    }
+
+    /// Sprite art is mission data, omitted from saves. Reapply the Easy substitution on load.
+    pub(crate) fn restore_clovers(&self, sprites: &mut [Sprite]) {
+        for b in &self.bonuses[self.base_count..] {
+            if b.kind == 10 && let Some(sp) = b.sprite.and_then(|i| sprites.get_mut(i)) {
+                self.bind_clover(sp);
+            }
         }
     }
 

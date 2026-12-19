@@ -77,6 +77,8 @@ pub struct ScrollRecord {
     pub sight_area: i16,
     pub area: i16,
     pub layer: u16,
+    /// SKRO +0x16c, indexed by difficulty (0x4ba400). A zero on Easy yields a clover (0x4ba550).
+    pub enabled: [u8; 3],
     pub b16f: u8,
     pub flag: u8,
     pub script: Option<String>,
@@ -168,13 +170,11 @@ fn read_scrolls(r: &mut Reader) -> Result<Vec<ScrollRecord>> {
         let sight_area = r.s16()?;
         let area = r.s16()?;
         let layer = r.u16()?;
-        for _ in 0..3 {
-            r.u8()?;
-        }
+        let enabled = [r.u8()?, r.u8()?, r.u8()?];
         let b16f = r.u8()?;
         let flag = r.u8()?;
         let script = if r.u8()? != 0 { Some(r.str16()?) } else { None };
-        Ok(ScrollRecord { x, y, facing, action, sight_area, area, layer, b16f, flag, script })
+        Ok(ScrollRecord { x, y, facing, action, sight_area, area, layer, enabled, b16f, flag, script })
     })
 }
 
