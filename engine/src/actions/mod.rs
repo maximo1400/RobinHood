@@ -466,6 +466,9 @@ pub enum NpcEffect {
     FreeNet {
         net: usize,
     },
+    TakeCoin {
+        coin: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -902,6 +905,8 @@ pub struct Actions {
     soldier_flags: BTreeMap<usize, u8>,
     /// Per-soldier curiosity (`profile.cpf` section 4 `+0x56`; `FUN_00438cb0` cases 0xd / 0xe) [bin].
     soldier_curiosity: BTreeMap<usize, u16>,
+    /// Nonzero profile +0x54 (FUN_00438cb0 case 7) [bin].
+    money_takers: std::collections::HashSet<usize>,
     /// Per-soldier unscaled base health (`profile.cpf` section 4 `+0x30`, `0x4a1d00` / `0x435ec6`).
     soldier_base_health: BTreeMap<usize, u16>,
     /// FUN_005c1dd0 [bin]
@@ -965,6 +970,7 @@ impl Default for Actions {
             soldier_ai_roles: BTreeMap::new(),
             soldier_flags: BTreeMap::new(),
             soldier_curiosity: BTreeMap::new(),
+            money_takers: std::collections::HashSet::new(),
             soldier_base_health: BTreeMap::new(),
             soldier_tier: BTreeMap::new(),
             ranged_profiles: Vec::new(),
@@ -1164,6 +1170,9 @@ impl Actions {
         self.soldier_ai_roles.insert(i, p.tier);
         self.soldier_flags.insert(i, p.flags);
         self.soldier_curiosity.insert(i, p.curiosity);
+        if p.takes_money {
+            self.money_takers.insert(i);
+        }
         self.soldier_ranged_skills.insert(i, p.ranged_skill);
         self.soldier_skills.insert(i, p.melee_skill);
         self.experience.insert(i, stats::Experience::new(p.melee_skill.into(), p.ranged_skill.into()));
@@ -1953,6 +1962,10 @@ impl Scene {
     /// FUN_00438cb0 [bin]
     pub fn soldier_curiosity(&self, i: usize) -> u16 {
         self.actions.soldier_curiosity.get(&i).copied().unwrap_or(0)
+    }
+
+    pub fn soldier_takes_money(&self, i: usize) -> bool {
+        self.actions.money_takers.contains(&i)
     }
 
     /// Soldier who does not leave his post for a noise (profile `+0x5c` bit `0x10`;
@@ -3890,6 +3903,9 @@ impl Scene {
             }
             NpcEffect::Drink { ale } => self.drink_ale(i, ale),
             NpcEffect::FreeNet { net } => self.free_net(net, i),
+            NpcEffect::TakeCoin { coin } => {
+                self.npc_take_coin(i, coin);
+            }
         }
     }
 
@@ -5764,7 +5780,7 @@ tagged!(Effect, "Effect" {
 });
 tagged!(NpcEffect, "NpcEffect" {
     0 => None, 1 => Strike { target, slot }, 2 => Arrow { target }, 3 => Wake { target }, 4 => Drink { ale },
-    5 => FreeNet { net },
+    5 => FreeNet { net }, 6 => TakeCoin { coin },
 });
 tagged!(ActionEvent, "ActionEvent" {
     0 => Hit { tick, target, source, hit },

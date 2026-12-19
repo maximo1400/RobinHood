@@ -898,6 +898,123 @@ fn guard_detection_times_match_game_formula() {
     }
 }
 
+#[test]
+fn only_an_arrow_impact_gets_the_arrow_bark() {
+    for ty in [nt::PURSE, nt::NET_LANDING, nt::SCRIPT_400, nt::ARROW_IMPACT] {
+        let Some((mut s, g, gs)) = lone_guard() else { return };
+        let pos = s.ahead(g, -40.0);
+        s.event(g, QueuedEvent::Noise { pos, ty, radius: 200.0 });
+        assert_eq!(s.sub(g), WONDERING_WATCHING);
+        let arrow = s.ai.radio_barks.iter().any(|b| b.sprite == gs && b.bark == BARK_ARROW);
+        assert_eq!(arrow, ty == nt::ARROW_IMPACT, "noise {ty}");
+    }
+}
+
+/// Use the open ground from lone_guard, with a real H01 soldier of the desired profile.
+fn coin_guard(takes: bool) -> Option<(Play, usize, usize)> {
+    let (mut s, orig, sp) = lone_guard()?;
+    let g = s.guards().into_iter().find(|&j| s.soldier_takes_money(s.sp(j)) == takes).unwrap();
+    let gs = s.sp(g);
+    let (pos, area, layer, dir) = (s.pos(orig), s.m(sp).area, s.m(sp).layer, s.m(sp).dir);
+    s.hold_others(&[g]);
+    s.free(g);
+    s.put(gs, pos, area, layer);
+    s.mover(gs).dir = dir;
+    s.post(g);
+    Some((s, g, gs))
+}
+
+#[test]
+fn purse_turns_a_guard_then_he_collects_the_scatter_without_returning_to_post() {
+    let Some((mut s, g, gs)) = coin_guard(true) else { return };
+    let at = s.ahead(g, 120.0);
+    let dir = s.m(gs).dir;
+    s.mover(gs).dir = (dir + 8) % 16;
+    let z = s.height(gs);
+    s.actions.stimuli.heard.push(Heard {
+        pos: at, z, radius: crate::actions::PURSE_RADIUS, source: NOBODY, kind: HeardKind::Purse, to: None,
+    });
+    s.step();
+    assert_eq!(s.sub(g), WONDERING_WATCHING);
+    assert_eq!(s.m(gs).dir, dir);
+    assert!(s.ai.radio_barks.is_empty());
+    let money = s.actions.npcs[&gs].money;
+    for d in [140.0, 120.0, 110.0, 100.0, 90.0] {
+        let p = s.ahead(g, d);
+        s.lay(Prop::Coin, p);
+    }
+    assert!(s.until(4, |s| s.sub(g) == MONEY_REACTIONTIME));
+    assert_eq!(s.ai.npcs[g].until - s.t, 30);
+    assert_eq!(s.ai.npcs[g].known.len(), 5);
+    s.run(30);
+    assert_eq!(s.sub(g), APPROACHING_MONEY);
+    assert!(s.until(200, |s| s.sub(g) == TAKING_MONEY));
+    assert_eq!(s.sprites[gs].anim, ids::SEARCH_BODY);
+    assert_eq!(s.actions.npcs[&gs].money, money);
+    let mut s = s.reloaded();
+    assert!(s.until(500, |s| {
+        assert_eq!(s.main(g), WONDERING);
+        s.actions.items.coins.is_empty()
+    }));
+    assert_eq!(s.actions.npcs[&gs].money, money + 50);
+    assert!(s.until(300, |s| s.sub(g) == ONPOST));
+}
+
+#[test]
+fn h01_guards_race_for_a_thrown_purse_and_only_credit_each_coin_once() {
+    let Some((mut s, g, gs)) = coin_guard(true) else { return };
+    let j = s.guards().into_iter().find(|&j| j != g && s.soldier_takes_money(s.sp(j))).unwrap();
+    let js = s.sp(j);
+    let h = s.named("RobinHood");
+    s.sprites[h].hidden = false;
+    s.stand(h);
+    s.ai.set_invisible(h, true);
+    let f = s.forward(g);
+    s.beside(h, gs, 120.0, back(f));
+    s.beside(js, gs, 16.0, left(f));
+    s.free(j);
+    s.post(j);
+    let money = |s: &Play| s.actions.npcs[&gs].money + s.actions.npcs[&js].money;
+    let before = money(&s);
+    let at = s.ahead(g, 140.0);
+    s.order_at(h, Order::ThrowPurse, at).unwrap();
+    let mut ran = false;
+    let mut took = [false; 2];
+    let mut approached = [false; 2];
+    s.until(600, |s| {
+        for (k, guard) in [g, j].into_iter().enumerate() {
+            approached[k] |= s.sub(guard) == APPROACHING_MONEY;
+            ran |= s.sub(guard) == RUNNING_FOR_MONEY;
+            took[k] |= s.sub(guard) == TAKING_MONEY;
+        }
+        assert!(!s.ai.radio_barks.iter().any(|b| b.bark == BARK_ARROW));
+        money(s) == before + 50
+    });
+    assert_eq!(approached, [true; 2]);
+    assert!(ran);
+    assert_eq!(took, [true; 2]);
+    assert_eq!(money(&s), before + 50);
+    assert!(s.actions.items.coins.is_empty());
+}
+
+#[test]
+fn coin_sight_and_refusal_follow_the_soldier_profile() {
+    let Some((mut s, g, gs)) = coin_guard(false) else { return };
+    s.actions.set_soldier_rank(gs, 1);
+    let behind = s.ahead(g, -100.0);
+    s.lay(Prop::Coin, behind);
+    s.run(8);
+    assert_eq!(s.sub(g), ONPOST);
+    let at = s.ahead(g, 100.0);
+    s.lay(Prop::Coin, at);
+    assert!(s.until(4, |s| s.sub(g) == MONEY_REACTIONTIME));
+    assert_eq!(s.ai.npcs[g].until - s.t, 60);
+    s.run(60);
+    assert!(s.ai.radio_barks.iter().any(|b| b.sprite == gs && b.bark == 41));
+    assert_eq!(s.main(g), DEFAULT);
+    assert_eq!(s.actions.items.coins.len(), 2);
+}
+
 /// Item stimuli (`Actions::stimuli.heard`, `FUN_00433830`): a purse landing in earshot makes a posted guard look
 /// at it for 50 ticks and no more; a whistle only turns the head of a soldier without curiosity, but a
 /// curious one goes and searches around the spot; a whistle beyond 400 px is not heard; an apple only

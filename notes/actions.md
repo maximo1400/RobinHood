@@ -960,7 +960,7 @@ All projectiles share the trajectory solver `FUN_004b4260`.
 **Purse** (item 4, order 124, `FUN_0049f080`) [bin]:
 - `FUN_00450b60(1, -50)` takes 50 from the campaign purse. Purse value `+0x168` = 5.
 - Landing `FUN_004b9220`: noise type 9; then 5 coins (`FUN_004a7e90`, type 8, vtable 0x678410), each toward a random 16th direction, `(rand() & 0x1f) + 10` px away, thrown with the solver (3.0, 0.1). Purse value −5 per coin.
-- Engine: `Actions::purse −= 50` and `stolen.push((usize::MAX, −50))`, synced to the script purse. The bag sprite is removed on landing **[inf]**. Coins lie (anim 197) until a guard picks one up (+10).
+- Engine: `Actions::purse −= 50` and `stolen.push((usize::MAX, −50))`, synced to the script purse. The bag sprite is removed on landing **[inf]**. Coins lie (anim 197) until collected. A willing guard uses anim 122, credits +10 at the key frame and checks remembered coins (see [guard reactions](ai.md#ale-coins-net-and-wasps)).
 
 **Save**: version 6. New: `Npc::{netted, apple_until, drunk}`, `Items` (pool, nets, wasps, nests, ales, coins), missile tags 4–6, effect tags 14–15, NPC effect tags 4–5, armed-order tags 14–17.
 

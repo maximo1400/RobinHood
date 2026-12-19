@@ -62,6 +62,7 @@ pub mod sub {
     pub const WASP_IN_ARMOUR: u8 = 0x24;
     pub const MONEY_REACTIONTIME: u8 = 0x29;
     pub const APPROACHING_MONEY: u8 = 0x2a;
+    pub const RUNNING_FOR_MONEY: u8 = 0x2b;
     pub const TAKING_MONEY: u8 = 0x2c;
     pub const ALE_REACTIONTIME: u8 = 0x35;
     pub const APPROACHING_ALE: u8 = 0x36;
@@ -249,8 +250,8 @@ pub const SHOT_OFFICER_TICKS: u64 = 60;
 pub const SHOT_RUN_TICKS: u64 = 200;
 /// `FUN_004139d0(pos, 0.3, 0)` [bin].
 pub const SHOT_GUESS_RATIO: f32 = 0.3;
-/// `SD_WHAT` (`0x4271c0`) [bin].
-pub const BARK_WHAT: u8 = 0x1c;
+/// `SD_ARROW` (`0x4271c0`) [bin].
+pub const BARK_ARROW: u8 = 0x1c;
 /// Largest `dx² + dy²` of a seek point in the preferred direction.
 pub const SEEK_DIR_SCORE: f32 = 65432.0;
 /// `0x43a81e`.
@@ -1069,7 +1070,7 @@ impl Ai {
         let bent = actor.is_some_and(|a| a.bent);
         if bent {
             half = archery::BENT_HALF_ANGLE;
-        } else if n.tracking {
+        } else if n.tracking || (MONEY_REACTIONTIME..=TAKING_MONEY).contains(&n.sub) {
             (half, range) = (HALF_ANGLE * TRACK_ANGLE, range * TRACK_RANGE);
         }
         let rider = actor.is_some_and(|a| a.rider);
@@ -1319,6 +1320,7 @@ impl Ai {
                 self.prune_known(scene, i);
                 self.perceive(scene, i, heroes, tick);
                 self.perceive_bodies(scene, i, bodies, tick);
+                self.perceive_items(scene, i, tick);
             }
             return;
         }
@@ -1586,6 +1588,10 @@ impl Ai {
         let searching = main == SEEKING && !self.is_officer(scene, i);
         let (state, s, wait, turn) = match ty {
             nt::NET_LANDING | nt::ARROW_IMPACT | nt::PURSE if main == DEFAULT => {
+                // Only noise 2 gets SD 28 (0x433d2c..0x433d3d) [bin].
+                if ty == nt::ARROW_IMPACT {
+                    self.emit_radio_bark(si, BARK_ARROW, radio::BARK_FLAGS_PLAIN);
+                }
                 (WONDERING, WONDERING_WATCHING, NOISE_LOOK_TICKS, true)
             }
             nt::SCRIPT_400 | nt::SCRIPT_500 if main == DEFAULT => {
@@ -1908,7 +1914,7 @@ impl Ai {
                 self.look_around_here(scene, i, quick, tick);
             }
         } else if tick >= until {
-            self.emit_radio_bark(si, BARK_WHAT, radio::BARK_FLAGS_PLAIN);
+            self.emit_radio_bark(si, BARK_ARROW, radio::BARK_FLAGS_PLAIN);
             if cur == ARROW_REACTIONTIME {
                 self.set(i, SEEKING, SEEKING_ARROW, tick + SHOT_RUN_TICKS);
                 self.go(scene, i, at, true);
@@ -2268,38 +2274,119 @@ impl Ai {
         self.set(i, ATTACKING, ATTACKING_REACTIONTIME, tick + 10);
     }
 
-    /// Ale and coins in sight (`EVENT-SEESOBJECT` 0xa) [bin], looked for every 4 ticks [inf].
+    /// Object sight (0x489b30) [bin]: test a point one unit above the ground, in front
+    /// and in 3D range, then the cone and clear ray. No human posture or lamp modifiers.
+    fn sees_item(&self, scene: &Scene, i: usize, pos: Vec2) -> bool {
+        let sp = &scene.sprites[self.npcs[i].sprite];
+        let view = self.view(scene, i);
+        if (view.eye[0] - pos.0).abs() > view.range {
+            return false;
+        }
+        let area = scene.nav.as_ref().and_then(|nav| nav.locate(pos, layer_of(sp)));
+        let mut target = self.lift_in(area, pos);
+        target[2] += 1.0;
+        let f = view.forward();
+        let dot = f.0 * (target[0] - view.eye[0]) + f.1 * (target[1] - view.eye[1]) * Y_STRETCH;
+        if dot < 0.0 || view.in_cone(target).is_none_or(|d| d.space_sq > view.range * view.range) {
+            return false;
+        }
+        let (enabled, carts) = self.sight_blockers(scene);
+        perception::line_of_sight(&self.prisms, enabled, &carts, view.eye, target)
+    }
+
+    /// EVENT-SEESOBJECT (0x42eaad) [bin]. Keep looking while collecting money. A
+    /// four-tick scan (0x4894d5) can see several coins before he turns to the first one.
     fn perceive_items(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        use crate::actions::items::SeenItem;
         let n = &self.npcs[i];
-        if !(tick + i as u64).is_multiple_of(4) || n.role != Role::Guard || n.main >= ATTACKING || n.body.is_some() {
+        if !(tick + i as u64).is_multiple_of(4) || n.role != Role::Guard || n.main >= ATTACKING || n.helpless() {
             return;
         }
-        let mut items = scene.seen_items().into_iter().map(|x| x.1);
-        if let Some(s) = items.find(|&s| !n.known.contains(&s) && self.visibility(scene, i, s) > 0.0) {
-            self.handle_event(scene, i, QueuedEvent::Item(s), false, tick);
+        let collecting = (MONEY_REACTIONTIME..=TAKING_MONEY).contains(&n.sub);
+        if n.body.is_some() && !collecting {
+            return;
+        }
+        let mut items = scene.seen_items();
+        items.retain(|&(kind, s, pos)| {
+            (!collecting || matches!(kind, SeenItem::Coin)) && !n.known.contains(&s) && self.sees_item(scene, i, pos)
+        });
+        for (kind, s, _) in items {
+            if self.allow(i, Some(s), event::SEESOBJECT) {
+                self.post(scene, i, QueuedEvent::Item(s), tick);
+            }
+            if kind == SeenItem::Ale {
+                break;
+            }
         }
     }
 
-    /// `FUN_00434710` [bin; the 20 ticks of a coin inf]: to the ale or coin `sprite`, unless he is busy with one of
-    /// its kind.
+    /// FUN_00434710 [bin]: store additional coins in the seen list (+0x198) while
+    /// reacting, approaching or picking one up. Only the first starts the timer.
     fn on_item(&mut self, scene: &mut Scene, i: usize, sprite: usize, tick: u64) {
         use crate::actions::items::SeenItem;
         let Some((kind, _, pos)) = scene.seen_items().into_iter().find(|x| x.1 == sprite) else { return };
-        let (busy, state, wait) = match kind {
-            SeenItem::Ale => (0x35..=0x38, ALE_REACTIONTIME, 60),
-            SeenItem::Coin => (0x29..=0x34, MONEY_REACTIONTIME, 20),
+        let n = &self.npcs[i];
+        let (state, wait) = match kind {
+            SeenItem::Ale if (0x35..=0x38).contains(&n.sub) => return,
+            SeenItem::Ale => (ALE_REACTIONTIME, 60),
+            SeenItem::Coin if (0x29..=0x34).contains(&n.sub) => {
+                if !n.known.contains(&sprite) {
+                    self.npcs[i].known.push(sprite);
+                }
+                return;
+            }
+            SeenItem::Coin => (MONEY_REACTIONTIME, if self.is_officer(scene, i) { 60 } else { 30 }),
         };
-        if busy.contains(&self.npcs[i].sub) {
-            return;
-        }
-        self.release_seek_sprite(self.npcs[i].sprite);
-        self.turn_to(scene, i, pos);
+        self.drop_task(scene, i, pos);
         let n = &mut self.npcs[i];
         (n.body, n.last_seen, n.head) = (Some(sprite), pos, 0.0);
         if !n.known.contains(&sprite) {
             n.known.push(sprite);
         }
         self.set(i, WONDERING, state, tick + wait);
+    }
+
+    /// 0x425b83..0x425bda and 0x4460f0 [bin]: seeing another collector makes him run.
+    /// Use the engine's all-around sight with the forward test beyond 50 px [inf].
+    fn sees_coin_rival(&self, scene: &Scene, i: usize) -> bool {
+        let me = self.pos(scene, i);
+        let f = self.view(scene, i).forward();
+        self.npcs.iter().enumerate().any(|(j, other)| {
+            if i == j || !(APPROACHING_MONEY..=TAKING_MONEY).contains(&other.sub)
+                || self.sheriff_side(scene, i) != self.sheriff_side(scene, j)
+            {
+                return false;
+            }
+            let p = self.pos(scene, j);
+            let front = f.0 * (p.0 - me.0) + f.1 * (p.1 - me.1) * Y_STRETCH;
+            (front >= 0.0 || dist(me, p) < 50.0) && self.patrol_sees(scene, i, j)
+        })
+    }
+
+    /// Nearest remembered coin, even behind him (0x445d40). The original adds 300
+    /// for another walk area. Placed props have no area, so locate it on his layer [inf].
+    fn next_coin(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        self.halt(scene, i);
+        let n = &self.npcs[i];
+        let me = self.pos(scene, i);
+        let mover = scene.sprites[n.sprite].motion.as_deref();
+        let area = mover.and_then(|m| m.area);
+        let score = |pos| {
+            let other = scene.nav.as_ref().and_then(|nav| nav.locate(pos, mover.map(|m| m.layer)));
+            dist(me, pos) + if other == area { 0.0 } else { 300.0 }
+        };
+        let next = scene.actions.items.coins.iter()
+            .filter(|c| !c.beggar_ignored && Some(c.sprite) != n.body && n.known.contains(&c.sprite))
+            .min_by(|a, b| score(a.pos).total_cmp(&score(b.pos)));
+        if let Some(c) = next {
+            let (sprite, pos) = (c.sprite, c.pos);
+            self.face_point(scene, i, pos);
+            let n = &mut self.npcs[i];
+            (n.body, n.last_seen) = (Some(sprite), pos);
+            self.set(i, WONDERING, MONEY_REACTIONTIME, tick + 1); // 0x425ef2..0x425f03
+        } else {
+            self.resume(scene, i);
+        }
     }
 
     /// State of the NPC on `sprite` after an item (net capture, release, wasp sting).
@@ -2363,7 +2450,42 @@ impl Ai {
         let timed_out = tick >= until;
         let arrived = !self.moving(scene, i);
         match cur {
-            ALE_REACTIONTIME | MONEY_REACTIONTIME => {
+            TAKING_MONEY => self.next_coin(scene, i, tick), // pickup animation finished
+            MONEY_REACTIONTIME if !timed_out => {}
+            MONEY_REACTIONTIME if !scene.soldier_takes_money(si) => {
+                // FUN_00438cb0(7, 0) -> profile +0x54 (0x425a0b, 0x438d80) [bin].
+                self.emit_radio_bark(si, 41, radio::BARK_FLAGS_PLAIN);
+                self.resume(scene, i);
+            }
+            MONEY_REACTIONTIME | APPROACHING_MONEY | RUNNING_FOR_MONEY => {
+                let Some((coin, at)) = obj.and_then(|o| Some((o, scene.item_pos(o)?))) else {
+                    self.next_coin(scene, i, tick);
+                    return true;
+                };
+                let d = dist(self.pos(scene, i), at);
+                if cur == MONEY_REACTIONTIME {
+                    self.leave_patrol(scene, i);
+                    self.set(i, WONDERING, APPROACHING_MONEY, tick + 5); // 0x425afc
+                    if d >= 25.0 && !self.go(scene, i, at, false) {
+                        self.resume(scene, i);
+                    }
+                } else if d <= 20.0 || arrived {
+                    // Walk to within 20 (0x425acc), accept arrival below 25 (0x425d06) [bin].
+                    self.turn_to(scene, i, at);
+                    if d < 25.0 && scene.npc_pick_up_coin(si, coin) {
+                        self.set(i, WONDERING, TAKING_MONEY, tick);
+                    } else {
+                        self.resume(scene, i);
+                    }
+                } else if cur == APPROACHING_MONEY && timed_out {
+                    if self.sees_coin_rival(scene, i) && self.go(scene, i, at, true) {
+                        self.set(i, WONDERING, RUNNING_FOR_MONEY, u64::MAX);
+                    } else {
+                        self.npcs[i].until = tick + 20; // 0x42bda2
+                    }
+                }
+            }
+            ALE_REACTIONTIME => {
                 if !timed_out {
                     return true;
                 }
@@ -2373,14 +2495,12 @@ impl Ai {
                 };
                 self.npcs[i].last_seen = at;
                 self.leave_patrol(scene, i);
-                let ale = cur == ALE_REACTIONTIME;
-                let next = if ale { APPROACHING_ALE } else { APPROACHING_MONEY };
-                self.set(i, WONDERING, next, u64::MAX);
+                self.set(i, WONDERING, APPROACHING_ALE, u64::MAX);
                 if !self.go(scene, i, at, false) && dist(self.pos(scene, i), at) > CONTACT {
                     self.resume(scene, i);
                 }
             }
-            APPROACHING_ALE | APPROACHING_MONEY => {
+            APPROACHING_ALE => {
                 let Some((o, at)) = obj.and_then(|o| Some((o, scene.item_pos(o)?))) else {
                     self.halt(scene, i);
                     self.set(i, WONDERING, ALE_AWAY, tick + 30);
@@ -2394,11 +2514,8 @@ impl Ai {
                     return true;
                 }
                 self.face_point(scene, i, at);
-                if cur == APPROACHING_ALE && scene.npc_drink(si, o) {
+                if scene.npc_drink(si, o) {
                     self.set(i, WONDERING, DRINKING_ALE, tick + 1);
-                } else if cur == APPROACHING_MONEY && scene.npc_take_coin(si, o) {
-                    self.forget_known(o);
-                    self.set(i, WONDERING, TAKING_MONEY, tick + 20);
                 } else {
                     self.resume(scene, i);
                 }
@@ -2412,7 +2529,7 @@ impl Ai {
                     self.resume(scene, i);
                 }
             }
-            DRINKING_ALE | ALE_AWAY | TAKING_MONEY => {
+            DRINKING_ALE | ALE_AWAY => {
                 if timed_out {
                     self.resume(scene, i);
                 }

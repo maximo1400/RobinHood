@@ -1187,6 +1187,16 @@ impl Scene {
         }
     }
 
+    /// Order 0x7e uses animation 0x7a and credits the coin on the key frame
+    /// (0x4a3f8a..0x4a3fd7) [bin]. A rival can reach it first.
+    pub fn npc_pick_up_coin(&mut self, i: usize, coin: usize) -> bool {
+        self.npc_queue(i, &[NpcAct {
+            anim: ids::SEARCH_BODY,
+            face: Some(coin),
+            effect: NpcEffect::TakeCoin { coin },
+        }])
+    }
+
     /// [bin]
     pub fn npc_take_coin(&mut self, i: usize, coin: usize) -> bool {
         let Some(k) = self.actions.items.coins.iter().position(|c| c.sprite == coin) else {

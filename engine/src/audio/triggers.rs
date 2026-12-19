@@ -93,8 +93,8 @@ pub mod npc_sit {
     pub const SD_WASPS: usize = 25;
     /// "Au secours! Sortez-moi d'ici!" — caught under a net (`0x4781fe`, order 133) **[obs]**.
     pub const SD_NETTED: usize = 26;
-    /// "Qu'est-ce ?" — suspicious / shadow (`0x4271c0`, `0x4272d5`, `0x433d36`) **[obs]**.
-    pub const SD_WHAT: usize = 28;
+    /// English voices include "Oh, an arrow!" — arrow impact / shot (`0x4271c0`, `0x4272d5`, `0x433d36`) **[obs]**.
+    pub const SD_ARROW: usize = crate::ai::BARK_ARROW as usize;
     /// "Ouille!" — hit while alive (`0x48ed57`, `flags = 0x02`) **[obs]**.
     pub const SD_OUCH: usize = 29;
     /// "Ahhhh..." — killed (`0x48ed57`, `flags = 0x02`) **[obs]**.
@@ -802,7 +802,12 @@ impl GameplayAudio {
                 sub::AWAKENING_SLEEPER => Some((npc_sit::SD_WAKE_BODY, 0)),
                 sub::ALE_REACTIONTIME => Some((npc_sit::SD_ALE_NOTICE, 0)),
                 sub::DRINKING_ALE => Some((npc_sit::SD_ALE_DRINK, 0)),
-                sub::MONEY_REACTIONTIME => Some((npc_sit::SD_GOLD, 0)),
+                // The first sighting asks what it is (0x4347c7). A queued coin goes straight
+                // back through 0x29 (0x425ef2), without repeating that question [bin].
+                sub::MONEY_REACTIONTIME if !(0x29..=0x34).contains(&prev.sub) => {
+                    Some((npc_sit::SD_WHAT_IS_IT, 0))
+                }
+                sub::APPROACHING_MONEY => Some((npc_sit::SD_GOLD, 0)),
                 sub::SEEKPOINT if prev.main != main_state::SEEKING => {
                     Some((npc_sit::SD_WHERE, 0))
                 }
@@ -813,14 +818,9 @@ impl GameplayAudio {
                     // `0x433aa4`: heard footsteps / whistle -> SD_WHO_GOES (47) [obs].
                     Some((npc_sit::SD_WHO_GOES, 0))
                 }
-                sub::LOOKING_SHADOW | sub::WONDERING_WATCHING
-                    if prev.main == main_state::DEFAULT =>
-                {
-                    // `0x4271c0`/`0x4272d5`/`0x433d36`: shadow / wondering -> SD_WHAT (28) [obs].
-                    Some((npc_sit::SD_WHAT, 0))
-                }
-                sub::SEEKING_JUST_WATCHING if prev.main == main_state::DEFAULT => {
-                    // `0x4347c7`/`0x43491f`: suspicious noise/object -> SD_WHAT_IS_IT (33) [obs].
+                // WONDERING_WATCHING is silent. The arrow-only branch at 0x433d2c
+                // emits SD 28 through radio_barks, while it still knows the noise type.
+                sub::LOOKING_SHADOW | sub::SEEKING_JUST_WATCHING if prev.main == main_state::DEFAULT => {
                     Some((npc_sit::SD_WHAT_IS_IT, 0))
                 }
                 sub::SEEKPOINT_IDENTIFYING_BEGGAR_1 => {
@@ -1662,7 +1662,9 @@ mod tests {
 
         scene.ai.npcs[guard_idx].main = main_state::WONDERING;
         scene.ai.npcs[guard_idx].sub = sub::WONDERING_WATCHING;
-        assert!(trig.step(&scene, 10, &[], &mut audio) >= 1, "suspicious bark should play");
+        assert_eq!(trig.step(&scene, 10, &[], &mut audio), 0, "watching alone is silent");
+        scene.ai.npcs[guard_idx].sub = sub::MONEY_REACTIONTIME;
+        assert!(trig.step(&scene, 11, &[], &mut audio) >= 1, "suspicious bark should play");
 
         scene.ai.npcs[guard_idx].main = main_state::SEEKING;
         scene.ai.npcs[guard_idx].sub = sub::SEEKPOINT;
@@ -1680,8 +1682,11 @@ mod tests {
         assert!(trig.step(&scene, 400, &[], &mut audio) >= 1, "ale bark should play");
 
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
-        scene.ai.npcs[guard_idx].sub = sub::MONEY_REACTIONTIME;
+        scene.ai.npcs[guard_idx].sub = sub::APPROACHING_MONEY;
         assert!(trig.step(&scene, 600, &[], &mut audio) >= 1, "coins bark should play");
+        let played = |sit| trig.npc_cooldowns.iter().any(|c| c.sprite == guard_sp && c.global_sit == sit);
+        assert!(played(npc_sit::SD_GOLD));
+        assert!(!played(npc_sit::SD_ARROW));
 
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         scene.ai.npcs[guard_idx].sub = sub::LOOKING_DEAD_BODY;
@@ -1802,7 +1807,7 @@ mod tests {
                 264,
                 &[
                     NativeArg::Handle(ArgKind::Actor, npc_h),
-                    NativeArg::Int(npc_sit::SD_WHAT as i32),
+                    NativeArg::Int(npc_sit::SD_ARROW as i32),
                     NativeArg::Int(1),
                 ],
             )
@@ -1810,7 +1815,7 @@ mod tests {
         trig.sync_forbidden_remarks(Some(&rt));
 
         assert!(
-            !trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_WHAT, pos, 0, false, 10),
+            !trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_ARROW, pos, 0, false, 10),
             "forbidden remark must not play"
         );
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
@@ -1824,7 +1829,7 @@ mod tests {
                 264,
                 &[
                     NativeArg::Handle(ArgKind::Actor, npc_h),
-                    NativeArg::Int(npc_sit::SD_WHAT as i32),
+                    NativeArg::Int(npc_sit::SD_ARROW as i32),
                     NativeArg::Int(0),
                 ],
             )
@@ -1832,7 +1837,7 @@ mod tests {
         trig.sync_forbidden_remarks(Some(&rt));
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         assert!(
-            trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_WHAT, pos, 0, false, 400),
+            trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_ARROW, pos, 0, false, 400),
             "clearing ForbidNPCRemark should allow the remark again"
         );
     }
@@ -2018,7 +2023,7 @@ mod tests {
 
         assert!(trig.try_play_bark(&mut audio, s1, npc_sit::SD_HALT, pos, 0, false, 10));
         assert!(!trig.try_play_bark(&mut audio, s2, npc_sit::SD_HALT, pos, 0, false, 100));
-        assert!(trig.try_play_bark(&mut audio, s2, npc_sit::SD_WHAT, pos, 0, false, 100));
+        assert!(trig.try_play_bark(&mut audio, s2, npc_sit::SD_ARROW, pos, 0, false, 100));
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         assert!(trig.try_play_bark(&mut audio, s2, npc_sit::SD_HALT, pos, 0, false, 210));
         assert!(trig.try_play_bark(
