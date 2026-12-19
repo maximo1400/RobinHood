@@ -209,15 +209,24 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - Door traversal `0x51abe0` (kinds 0/1/3/7/8): soldiers (type `0x14`) need `+0x8d == 0`, civilians (`4`) `+0x8e == 0`; a PC (`0xc`) passes unless `+0x8c` is set and he lacks skill `0x1c` or `+0x8f` is clear.
   - H01 patch-owned doors: 4 and 5 (Patch06), 6 (Patch04), 22 (Patch07) are kind 3/0 with `+0x8c..` = `[0, 1, 1, 0]` and an all-clear second set: heroes pass from the start, soldiers and civilians only once the cutaway is open. Doors 11–16 (drawbridge, patch 4 `mecanisme`) are `[1, 1, 1, 0]` → all-clear: shut until the bridge comes down.
   - H01 gate 22 (1739, 1009) links balcony 75 to room 69. PCs can pass at start. Entering ZP07Bas / ZP07Haut sends msg 7: ActivatePatch(7) cuts away the roof, activates gate 23 and disables 22.
+    **[obs]** The balcony endpoint (1727,1013) is already in `ZP07Bas_80000178`. The room is
+    concealed on load and visible by the time Robin stands there. The red-outlined opening on the
+    lower roof around (1771,1193) is a permanent STAT hole (flat 59, id 0), drawn in the backdrop.
+    No FARM door or TUPO/POUF patch covers that hole.
 - **Patch toggle** `FUN_0054fe10` (call `0x54fe3d`) **[obs]**: per owned door only `FUN_0051b660` = swap lock
   flags `+0x8c..8f` ↔ `+0x90..93`; never enables/disables a door.
 
 - **Door / padlock cursor** **[inf; pick obs]**: only doors with a drawn frame poly and an active
   trigger sector are hot,
-  hit-tested point-in-poly (`Scene::door_at`). The 120 poly-less kind-0 connectors (open doorways, bridges) show no
-  door icon. Locked = `!is_door_open_for_pc` (flag set of the current patch state).
+  hit-tested point-in-poly (`Scene::door_at`). The 120 poly-less kind-0 connectors (open doorways, bridges) have no trigger polygon. Locked = `!is_door_open_for_pc` (flag set of the current patch state).
   **[bin]** (`0x4cc970`, `0x4e34f0`): open `0x10e`, locked `0x10f` (grey door, red mark); with exactly one hero selected
   who has skill 0x1c, the lock picks `0x60` (`+0x8f` set) or `0x61` (cannot be picked). `0x110` / `0x111` are never returned here.
+  - **[eng]** `game::movement_pick` resolves hover and immediate/planned right-click orders together.
+    Door sectors take priority over the engine’s 40 px jump/ladder snap. For a nearby landing
+    competing with an open frameless passage adjoining the hero’s area, the closer threshold
+    wins within 12 map px. H01 from flat 81 at (1246,724) now picks gate 1 to flat 82
+    (door cursor `0x10e`, `0x4cca80` **[bin]**) instead of the descent at (1223,746.5).
+    A click on the landing still jumps. This proximity rule is specific to the engine.
 - **H01 drawbridge** [obs script; bin reach]:
   - The rope mechanism is BOOM slot 4: actor 99 `mecanisme_pont_levis_800001e9`, `Lincoln - Mecanisme_target`,
     flag `0x0002`.

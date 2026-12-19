@@ -1985,29 +1985,32 @@ impl<'tc, C> Session<'tc, C> {
                             } else {
                                 self.gameplay_audio.on_hero_move(&self.scene, who[0], false, tick);
                             }
-                        } else if let Some((area, landing, _)) = who.first().and_then(|&h| self.scene.crossing_at(h, p)) {
-                            let run = self.clicks.click(now_ms, x, y);
-                            if self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target: landing, run }) {
-                                return None;
-                            }
-                            if !self.move_group(&who, tick, |scene| scene.order_move_into(&who, area, landing, run)) {
-                                eprintln!("no path to {landing:?}");
-                            }
-                        } else if let Some(link) = self.scene.door_at(p) {
-                            let run = self.clicks.click(now_ms, x, y);
-                            if self.plan_each(&who, |hero| QuickCommand::Door { hero, link, run }) {
-                                return None;
-                            }
-                            if !self.move_group(&who, tick, |scene| scene.order_through_door(&who, link, run)) {
-                                eprintln!("door {link}: locked or no path");
-                            }
                         } else {
-                            let target = p;
                             let run = self.clicks.click(now_ms, x, y);
-                            if !self.plan_moves(&who, target, run)
-                                && !self.move_group(&who, tick, |scene| scene.order_move(&who, target, run))
-                            {
-                                eprintln!("no path to {target:?}");
+                            match game::movement_pick(&self.scene, who[0], p) {
+                                game::MovePick::Landing((area, landing, _)) => {
+                                    if self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target: landing, run }) {
+                                        return None;
+                                    }
+                                    if !self.move_group(&who, tick, |scene| scene.order_move_into(&who, area, landing, run)) {
+                                        eprintln!("no path to {landing:?}");
+                                    }
+                                }
+                                game::MovePick::Door(link) => {
+                                    if self.plan_each(&who, |hero| QuickCommand::Door { hero, link, run }) {
+                                        return None;
+                                    }
+                                    if !self.move_group(&who, tick, |scene| scene.order_through_door(&who, link, run)) {
+                                        eprintln!("door {link}: locked or no path");
+                                    }
+                                }
+                                game::MovePick::Ground => {
+                                    if !self.plan_moves(&who, p, run)
+                                        && !self.move_group(&who, tick, |scene| scene.order_move(&who, p, run))
+                                    {
+                                        eprintln!("no path to {p:?}");
+                                    }
+                                }
                             }
                         }
                     }

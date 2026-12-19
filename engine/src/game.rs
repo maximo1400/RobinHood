@@ -1701,6 +1701,50 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
 }
 
+/// Shared by the hover cursor and both immediate and planned right-click orders.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MovePick {
+    Door(usize),
+    Landing(crate::scene::Crossing),
+    Ground,
+}
+
+pub fn movement_pick(scene: &Scene, hero: usize, p: (f32, f32)) -> MovePick {
+    // An actual door sector (0x4cc6a0, 0x4cc970 [bin]) beats a nearby jump or ladder.
+    if let Some(li) = scene.door_at(p) {
+        return MovePick::Door(li);
+    }
+    let Some(landing @ (_, end, _)) = scene.crossing_at(hero, p) else {
+        return MovePick::Ground;
+    };
+    // [eng] A frameless passage can sit inside the 40 px landing radius (Lincoln gate 1).
+    // Prefer its threshold only from an adjoining area, and only closer than the landing.
+    if let Some(nav) = &scene.nav
+        && let Some(area) = scene.sprites[hero].motion.as_ref().and_then(|m| m.area)
+    {
+        let mut best = None;
+        let mut distance = (p.0 - end.0).hypot(p.1 - end.1).min(12.);
+        for &li in &nav.areas[area].links {
+            let l = &nav.links[li];
+            if l.kind != crate::nav::LinkKind::Door || !l.trigger_active || !nav.is_door_open_for_pc(li) {
+                continue;
+            }
+            let d = segment_distance(p, l.a.pos, l.b.pos);
+            if d < distance && nav.door_of_link(li)
+                .and_then(|i| scene.level.buildings.iter().flat_map(|b| &b.doors).nth(i))
+                .is_some_and(|door| door.poly.is_empty())
+            {
+                best = Some(li);
+                distance = d;
+            }
+        }
+        if let Some(li) = best {
+            return MovePick::Door(li);
+        }
+    }
+    MovePick::Landing(landing)
+}
+
 /// Zoomed out only, with nothing hit exactly at `p`: the nearest clickable thing within the minimum on-screen pick
 /// size, characters first at equal distance **[eng]**.
 pub fn near_pick(scene: &Scene, p: (f32, f32), tick: u64) -> Option<NearPick> {
@@ -2026,17 +2070,14 @@ pub fn context_cursor_with_modifier(
             return Cancel;
         }
     }
-    if let Some(h) = lead
-        && let Some((_, _, up)) = scene.crossing_at(h, p)
-    {
-        return if up { JumpUp } else { JumpDown };
-    }
     let Some(nav) = scene.nav.as_ref() else {
         return Default;
     };
-    if lead.is_some()
-        && let Some(i) = scene.door_at(p)
-    {
+    let pick = lead.map_or(MovePick::Ground, |h| movement_pick(scene, h, p));
+    if let MovePick::Landing((_, _, up)) = pick {
+        return if up { JumpUp } else { JumpDown };
+    }
+    if let MovePick::Door(i) = pick {
         // `FUN_004cc970` [bin]: the lock picks for exactly one selected hero with skill 0x1c.
         return match nav.is_door_open_for_pc(i) {
             true => Door,

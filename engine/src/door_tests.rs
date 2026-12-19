@@ -686,3 +686,25 @@ fn carried_body_changes_layer_with_john_on_a_ladder() {
     }
     panic!("John did not reach the top");
 }
+
+#[test]
+fn lincoln_hall_passage_beats_nearby_jump() {
+    use crate::game::{MovePick, context_cursor, movement_pick};
+    use crate::ui::{CursorKind, Hud};
+
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let h = s.start_hero().unwrap();
+    let li = s.nav.as_ref().unwrap().door_links[1].unwrap();
+    put(&mut s, h, li, 1);
+    let p = (1246., 724.);
+    assert_eq!(s.door_at(p), None, "frameless passage");
+    let (_, jump, up) = s.crossing_at(h, p).expect("nearby jump");
+    assert!(!up);
+    assert_eq!(movement_pick(&s, h, p), MovePick::Door(li));
+    assert!(matches!(movement_pick(&s, h, jump), MovePick::Landing(_)));
+    let hud = Hud::new(&gd, &crate::text::TextSystem::load(&gd).unwrap(), &s).unwrap();
+    assert_eq!(context_cursor(&s, &hud, &[h], None, p, 0), CursorKind::Door);
+    assert_eq!(s.order_through_door(&[h], li, false), 1);
+    assert!(s.sprites[h].motion.as_ref().unwrap().path.iter().any(|step| step.link == Some(li)));
+}

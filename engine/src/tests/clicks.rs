@@ -1320,3 +1320,21 @@ fn carried_body_drops_by_crouch_key_and_right_click() {
     }
     assert_eq!(tested, 2, "no carrier next to an enemy in the sampled missions");
 }
+
+#[test]
+fn planned_hall_crossing_targets_the_door() {
+    let Some((game, mut sys)) = TestGame::new() else { return };
+    let mut s = game.mission(&mut sys, "H01_Lin_VL");
+    play(&mut s, 1.);
+    let hero = s.scene.start_hero().unwrap();
+    s.sel.heroes = vec![hero];
+    let nav = s.scene.nav.as_ref().unwrap();
+    let link = nav.door_links[1].unwrap();
+    let m = s.scene.sprites[hero].motion.as_mut().unwrap();
+    m.pos = (1340., 688.);
+    m.layer = 6;
+    m.area = Some(nav.links[link].b.area);
+    let mut mouse = Mouse::new(&sys, (1280, 720));
+    let p = mouse.focus(&mut s, (1246., 724.));
+    mouse.order(&mut s, p, Right, Cursor::Door, QuickCommand::Door { hero, link, run: false });
+}
