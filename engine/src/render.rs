@@ -155,6 +155,7 @@ struct FrameKey {
     style: Style,
     tinted: bool,
     transparent_shadows: bool,
+    stronger_shadows: bool,
     lighting: bool,
     /// (x, y, layer, outline, outlines_enabled) of a masked placement; `None` when no mask applies.
     masked: Option<(i32, i32, u16, u16, bool)>,
@@ -409,6 +410,7 @@ pub struct SceneRenderer<'tc, C> {
     pub occlusion: bool,
     pub lighting: bool,
     pub transparent_shadows: bool,
+    pub stronger_shadows: bool,
     /// Readability aid **[eng]**: an enemy soldier mostly hidden behind scenery (FACE masks, or map
     /// elements drawn over him such as the 50 %-dithered animated tree canopies) gets a thick
     /// outline of his whole silhouette in his outline colour, drawn over everything. Game.exe
@@ -582,6 +584,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             occlusion: true,
             lighting: true,
             transparent_shadows: true,
+            stronger_shadows: false,
             occluded_outlines: false,
             bodies: HashMap::new(),
             rings: HashMap::new(),
@@ -753,7 +756,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             };
             rgba.extend_from_slice(&out);
             if any_shadow {
-                let s = if c == KEY_SHADOW { SHADOW_MOD } else { 255 };
+                let s = if c == KEY_SHADOW { if key.stronger_shadows { 133 } else { SHADOW_MOD } } else { 255 };
                 shadow.extend_from_slice(&[s, s, s, 255]);
             }
         }
@@ -862,6 +865,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 style: si.style,
                 tinted,
                 transparent_shadows,
+                stronger_shadows: self.stronger_shadows,
                 lighting: self.lighting,
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, si.outline, self.outlines)),
             };

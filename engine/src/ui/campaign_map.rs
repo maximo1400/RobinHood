@@ -229,8 +229,18 @@ pub fn draw_campaign_map<T: RenderTarget>(
         let (Some(s), Some(r)) = (slot(mk.location), mark_rect(sys, view, mk.location)) else { continue };
         let picked = pick == Some(mk.mission);
         ui.bttn(s.bttn, WidgetState::of(picked || r.contains(mouse.0, mouse.1), picked), r.x, r.y)?;
+        // Keep selection and hover visible even during the last-turn blink.
+        let hover = r.contains(mouse.0, mouse.1);
+        if picked || hover {
+            let pad = if picked { 4 } else { 2 };
+            let outline = FRect::new((r.x - pad) as f32, (r.y - pad) as f32, (r.w + 2 * pad) as f32, (r.h + 2 * pad) as f32);
+            ui.frame(outline, if picked { YELLOW } else { GOLD })?;
+            if picked {
+                ui.frame(FRect::new(outline.x - 1.0, outline.y - 1.0, outline.w + 2.0, outline.h + 2.0), GOLD)?;
+            }
+        }
         // Last turn on offer: the marker blinks.
-        if !mk.last_turn || blink {
+        if !mk.last_turn || blink || picked || hover {
             ui.pic(s.marker.0, ox + s.marker.1, oy + s.marker.2)?;
         }
         hits.push(Hit { rect: r.into(), action: MapHit::Mission(mk.mission) });

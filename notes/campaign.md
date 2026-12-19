@@ -442,3 +442,6 @@ Mission saves rewind the campaign (`FUN_00511340`). See [save format](save-forma
 
 - How the original wounds / captures band members after a defeat.
 - `BlazonBar` resource unused (coat-of-arms boxes are engine-drawn).
+
+The engine highlights offered locations on hover and gives the selected location a double gold
+frame. Hovered and selected markers remain visible during the last-turn blink [eng].
