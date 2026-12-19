@@ -122,7 +122,13 @@ of the 34 `.dat` tables:
   - All barks play on the mixer's dedicated `Comments` bus (`comments_volume`), using zoom-scaled bark radii (`240..640` px at `zoom = 1.0`, `FUN_005b2f30`) **[obs]**.
   - **Spotting / engaging**: soldiers `SD 4` (`0x4327ff`, `0x43dd37`), `SD 5` (`0x42ff40`), `SD 9` (`0x42f657`, `0x43e972`, `0x44bc28`), officer `SD 55` (`0x431b42`), VIP `VP 106` (`0x431b20`) **[obs]**; `VP 108` (`0x420d40` label) **[inf]**.
   - **Combat hit / death**: victim hit/die (`0x48ed08..0x48ed57`, `flags = 0x02`) → `SD 29/30`, `CV 84/85`, `VP 109/110`; attacker hit/down hero (`0x42dfe2..0x42e070`) → `SD 7/10`, `VP 111/113`; VIP weak-foe press (`0x43e961`) → `VP 112` **[obs]**.
-  - **Suspicion / search / alarm**: `SD 28` (`0x4271c0`, `0x433d36`), `SD 33` (`0x4347c7`, `0x43491f`), `SD 47` (`0x4339be`…), `SD 21` (`0x4444fb`), `SD 22` (`0x43ceca`), `SD 45` (`0x43d6e3`), `SD 46` (`0x413538`, `0x432097`), `SD 51` (`0x44a38f`), officer `SD 67` (`0x43bf61`), `CV 80` (`0x40cd8e`), `CV 82` (`0x40d4ee`), `CV 83` (`0x40c28b`…) **[obs]**.
+  - **Arrows and purses** [bin] `0x433d2c` tests noise type 2 before SD 28. Shot reactions also use
+    it (`0x4271c0`, `0x4272d5`). The shared watching state alone has no line. Seeing money asks
+    SD 33 (`0x4347c7`), then approaching it plays SD 40 (`0x425a77`). [obs] Local English transcription
+    of the E28, E33 and E40 groups (Whisper base.en) gives “Oh, an arrow!”, “What is it?”
+    and “Oh! Money!” for LN V00. SW E28 asks “Who's shooting at me?” and HL E40
+    says “Ah! Gold!” Shadow surprise uses SD 33 [eng].
+  - **Suspicion / search / alarm**: `SD 33` (`0x4347c7`, `0x43491f`), `SD 47` (`0x4339be`…), `SD 21` (`0x4444fb`), `SD 22` (`0x43ceca`), `SD 45` (`0x43d6e3`), `SD 46` (`0x413538`, `0x432097`), `SD 51` (`0x44a38f`), officer `SD 67` (`0x43bf61`), `CV 80` (`0x40cd8e`), `CV 82` (`0x40d4ee`), `CV 83` (`0x40c28b`…) **[obs]**.
   - **Bodies / items / traps**: `SD 0` (`0x4345b8`), `SD 1` (`0x4276ac`), `SD 2` (`0x4277ae`), `SD 27` (`0x4345b4`), `CV 78` (`0x40d863`), `CV 79` (`0x41950a`), `SD 34` (`0x4255cd`), `SD 35` (`0x425691`), `SD 36` (`0x434cf9`), `SD 40` (`0x425a77`), `SD 41` (`0x425b43`), `VP 115` (`0x425698`), `VP 119` (`0x425b39`), `SD 26` (`0x4781fe`), `CV 91` (`0x478212`, netted — NOT 83!), `SD 25` (`0x4a3ed9`), `CV 93`, `VP 118` (`0x4bcd0e`) **[obs]**; `CV 88` / `CV 96` (`0x420d40` labels) **[inf]**.
   - **NPC scoped cooldown table (`0x41955c` / `0x419570`, global list `0x6c07b8`, `FUN_00419970` / `FUN_00419b20`) [obs]**:
     - Scope bitmask: `0x01` same voice code, `0x02` all civilians, `0x04` all soldiers, `0x06` all NPCs, `0x08` same actor.

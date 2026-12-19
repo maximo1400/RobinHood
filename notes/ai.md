@@ -637,16 +637,11 @@ Seeing a human, `FUN_00489680` **[C]**:
 - **EVENT-APPLE 0x1c** **[C]**: soldier dispatcher `FUN_0042e450`. Unless flag `+0x268` is set, it stores the thrower's position at AI `+0xd0` and sets main state 2 (WONDERING).
   - Engine: `HeardKind::Apple` goes only to the guard hit; it blinds him (`(2, 0xed)`).
 - **Purse** **[C]** noise type 9 (radius 200).
-  - [C] Guards can mistake a purse for an arrow.
-    The hearing handler `FUN_00433830` treats noise types 1 (net landing `0x4b0a75`), 2 (arrow impact
-    `0x4b82c7`) and 9 (purse landing `0x4b941f`) in one branch: (2, 0x1d WONDERING-WATCHING), face
-    the noise, 50 ticks, speech `SD_WHAT` 28. The purse posts no arrow event: `EVENT-GET-ARROW` 0x20 is
-    only posted by a flying arrow that hits a human (`0x4a69d9`), and the purse is no `EVENT-APPLE`
-    hit either. The lure comes second: the 5 coins (object type 8) seen afterwards give (2, 0x29
-    MONEY-REACTIONTIME) → APPROACHING-MONEY → TAKING-MONEY. Engine trace (H02, AI on, purse 80 px
-    from an on-post guard): ONPOST → WONDERING-WATCHING (t+41) → MONEY-REACTIONTIME → APPROACHING →
-    TAKING, once per coin. No engine change.
-  - Engine: DEFAULT guards in earshot look for 50 ticks and go back to duty.
+  - [bin] `0x4b9200` returns sound 506. Landing (`0x4b9220`) posts noise 9 at `0x4b941f` and
+    scatters coins of type 8. In `FUN_00433830`, types 1 (net), 2 (arrow) and 9 share the turn
+    and 50-tick watch in (2, 0x1d) from DEFAULT. **Only type 2** passes the compare at
+    `0x433d2c` and plays SD 28 at `0x433d36`. The purse makes him look silently.
+    It supplies no target for a walk. The coins have to be seen or reported by the patrol.
 - **Whistle** **[C]** noise type 10 (radius 400).
   - Engine: by curiosity (`profile.cpf` `+0x56`).
 - **Stone dodge** (`0x4baa30`) **[C]**: armoured VIPs (`vfunc 0xf8`) or soldiers rolling `rand() % 100 < swordprofile +0x14` dodge catapult stones and receive `EVENT-APPLE` (`0x1c`, thrower pos) instead of damage (wired in `Scene::missile_landed`).
@@ -662,7 +657,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     - Reaching it: if gone → walk back, (2, 0x38 ALE-AWAY), timer 30. Otherwise element 0x8d → (2, 0x37 DRINKING-ALE).
     - After drinking or ALE-AWAY: the next seen ale, or resume.
   - Soldier accept 0x8d → order 0xa5 (anim 165). Dispatcher 0x4a3040 case 0xa5 clears the ale's active flag (consumed); at the end, drunk byte `+0x4c0` += profile u16 `+0x50`, capped at 100 **[C]**.
-  - Engine: guards see an ale (visibility > 0, checked every 4 ticks **[inf]**) → (2, 0x35), 60 ticks → walk → verify ground distance ≤ 40 px (`CONTACT`; if unreachable, resume) → `npc_drink` (anim 165, `NpcEffect::Drink` at the key frame) → (2, 0x37) → resume. Gone on arrival → (2, 0x38), 30 ticks. Drunk += profile `+0x50` (`Npc::ale_drunk`, capped at 100) **[C]**. Consumed/recycled prop sprites are cleared from `Npc::known` (`Ai::forget_known` / `prune_known`) so guards notice subsequent ales/coins reusing the same sprite. Speech lines not played.
+  - Engine: guards see an ale (object sight checked every 4 ticks) → (2, 0x35), 60 ticks → walk → verify ground distance ≤ 40 px (`CONTACT`; if unreachable, resume) → `npc_drink` (anim 165, `NpcEffect::Drink` at the key frame) → (2, 0x37) → resume. Gone on arrival → (2, 0x38), 30 ticks. Drunk += profile `+0x50` (`Npc::ale_drunk`, capped at 100) **[C]**. Consumed/recycled prop sprites are cleared from `Npc::known` (`Ai::forget_known` / `prune_known`) so guards notice subsequent ales/coins reusing the same sprite.
   - **Drunkenness effects (`+0x4c0`)** **[C]**:
     - Sight cone (`FUN_00486fa0`, `0x4877ed..0x487973`): 4-oscillator range & half-angle shrinkage/wobble (wired in `Ai::view`).
     - Ranged skill (`vfunc +0x128` = `0x4a5ba0`, called at `0x42af45`, `0x431d2c`, `0x47be5d`): `effective_skill = floor(skill · (1 − 0.01 · drunk))`, lengthening aim time and reducing hit chance (`0x47be5d` feeds `FUN_004500c0`; wired in `Scene::arrow_scatter` via `Scene::ranged_skill`). The engine's extra drunk reload is gone (the skill already includes the drink).
@@ -671,8 +666,30 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
       - Soldier order `6` (`WALK`) plays anim `0x8f` (`143`, 22 frames / 22 ticks, present on 56/57 soldier `.rhs` files) when alert/weapon-ready `[+0xa2c] != 0`, and checks `drunk > 0` at `0x4a34de` (alert) and `0x4a3565` (calm) to call `0x4a4a40` (slower turn throttle).
       - Path stagger `0x4a44d0` (vtable `+0x98`, `0x67808c`, loop `0x4a4597..0x4a4911`) skips crossings (`[cur+0x10] == 0x13`) and runs `pass = 0; pass < drunk; pass += stride` (`stride = 30` walking, `60` running) with `scale = max(drunk, 30) * (0.01 walk | 0.003 run)`. On each segment it tries up to 3 times to insert `mid + dir_offset(rand & 15, (rand & 15) * seg_len * scale * 0.03)` validated against walk-area containment (`0x4f9170`) and clear segment (`0x4f6c20`).
       - Engine: `Ai::stagger_drunk_path` applies this fractal midpoint stagger in `Ai::go_to` when `drunk > 0` **[C]**; `step_actions` swaps walking drunk guards to anim `143` (`ids::DRUNK_WALK`) when present in `.rhs` (with a pre-step restore in `Ai::step` so `Mover::step` advances frames smoothly without resetting) **[inf: anim 143 played whenever `drunk > 0` & walking]**.
-- **Coins** (object type 8) and the **purse** (type 7) **[C]**: → (2, 0x29 MONEY-REACTIONTIME). Pick-up is case 0x7e: purse = value × 10, coin = 10.
-  - Engine: coins only (the landing purse turns into its 5 coins). (2, 0x29), 20 ticks **[inf]** → (2, 0x2a APPROACHING-MONEY) walk → verify ground distance ≤ 40 px (`CONTACT`; else resume) → `npc_take_coin` (+10 money, clears sprite from `known`) → (2, 0x2c TAKING-MONEY), 20 ticks → resume **[inf: timers, no pick-up anim]**.
+- **Coins** (object type 8) and purses (type 7) **[bin]**
+  - Object vision (`0x4894d5..0x489525`, `0x489b30`) samples every fourth tick and reuses
+    the last value between samples. It skips +0xfc (alms), tests ground z + 1 against 3D range
+    and the forward half-plane, then checks cone and LOS (`0x489eb0`). Kind 2 contributes
+    four times the distance score. A guard already wondering or searching responds to positive input
+    (`0x4887df`, jump table `0x48883c`). The engine still takes any positive sighting on the
+    four-tick scan in DEFAULT too **[eng]**.
+  - `EVENT-SEESOBJECT` in main 0..3 passes through the patrol (`0x42eaad..0x42eac1`).
+    `0x4347c7..0x434892` asks SD 33, faces and tracks the object (view mode 6), and sets
+    (2, 0x29) for 30 ticks, 60 for rank 1. Further sightings go on a list (`0x434762`).
+  - At timeout (`0x4259fd`) the usual profile check is `FUN_00438cb0(7,0)` → +0x54 nonzero
+    (`0x438d75`, loaded at `0x56aaa7`). Refusal plays SD 41 or VP 119. Acceptance plays
+    SD 40 (`0x425a77`) and starts (2, 0x2a) with reach 20. After 5 ticks, then every 20
+    (`0x425afc`, `0x42bda2`), a visible rival in 0x2a..0x34 makes him run (0x2b,
+    `0x425b83..0x425bda`, `0x4460f0`). The engine approximates this test with forward
+    visibility or a nearby rival and a clear ray **[inf]**. Arrival needs an active object
+    closer than 25 (`0x425c7b..0x425d32`). Order 0x7e plays anim 122, removes the coin and
+    credits 10 at its key frame (`0x4a3f8a..0x4a3fd7`). The engine saves that pending effect as
+    `NpcEffect::TakeCoin` (tag 6).
+  - `0x445d40` selects the nearest remembered coin with a 300 penalty across walk areas.
+    `0x425ec9..0x425f03` goes back to 0x29 with a one-tick timer. The engine uses `Npc::known`
+    to retain sightings across turns and pickups. It infers the prop's area on the observer's layer
+    and resumes duty when the list empties **[eng]**. The brawl, further watching and
+    looting states (`0x2d..0x34`) are unimplemented.
 - **Net** **[C]**: a caught soldier gets AI message 0x1d EVENT-NET → (2, 0x3a WONDERING-UNDER-NET), view mode 0 (off, `0x410bde`); base AI pre-filter (`0x4109b7`) drops all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1e` (`EVENT-NET-AWAY`). Comrades free him through (3, 0x6f SEEKING-NET), (3, 0x70 SEEKING-TAKING-NET; no timer, orders 4 × 122 then 169, see `actions.md`), then `EVENT-NET-AWAY` 0x1e (`0x42d930` → view mode 1, `(2, 0x1e WONDERING-LOOKING-1)`, timer 30).
   - **Rescue trigger** [bin]: a netted human is noticed like a body. `FUN_0044a750` (body
     reaction) tests the body's net counter `human+0x23c` (incremented per catch by `FUN_004b0e50`

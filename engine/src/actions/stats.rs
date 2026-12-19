@@ -192,6 +192,7 @@ pub struct SoldierStats {
     pub tier: u32,
     pub wasp_stings: u16,
     pub flags: u8,
+    pub takes_money: bool,
     pub ale_drunk: u16,
     pub curiosity: u16,
     pub sword: u32,
@@ -279,7 +280,8 @@ impl Stats {
             r.skip(4)?; // class code +0x44
             let wasp_stings = r.u16()?; // +0x42 (FUN_0056a7d0)
             let flags = r.u8()?; // +0x5c (bit 1 = vfunc 0xf4 rider, bit 3 = vfunc 0xf8 armoured)
-            r.skip(2 + 2)?; // +0x54, +0x52
+            let takes_money = r.u16()? != 0; // +0x54 (0x56aaa7, 0x438d80) [bin]
+            r.skip(2)?; // +0x52
             let ale_drunk = r.u16()?; // +0x50 (FUN_0056a7d0)
             let curiosity = r.u16()?; // +0x56 (FUN_00438cb0)
             let sword = r.u32()?; // +0x48 (byte 36)
@@ -289,7 +291,7 @@ impl Stats {
             r.skip(4 + 4)?; // u32 +0x80, u32 +0x84
             soldiers.push(SoldierStats {
                 health, intel, quick_skill, ranged_skill, melee_skill, endurance, tier,
-                wasp_stings, flags, ale_drunk, curiosity, sword, ranged, ko_period,
+                wasp_stings, flags, takes_money, ale_drunk, curiosity, sword, ranged, ko_period,
             });
         }
         let civilian_kind = crate::formats::profile::Profiles::parse(d)
