@@ -691,7 +691,7 @@ impl Scene {
         door_user(&self.actions, &self.ai, i)
     }
 
-    fn caps_of(&self, i: usize) -> crate::nav::Caps {
+    pub(crate) fn caps_of(&self, i: usize) -> crate::nav::Caps {
         self.actions
             .heroes
             .get(&i)

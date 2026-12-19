@@ -113,11 +113,14 @@ door (`FUN_0051b2a0`, `0x51b2c8..0x51b370`): `u8 type(0..7)`, `u8 active(+0x08)`
 `u16 n` × {`u16 areaIdx`, `u16 skipped`, then area vfunc+0x10: `u8 type(1..3)`, `poly`, `u16 m`, m × door (stops), `u16`}.
 
 ### TUPO / POUF (background patches) [obs layout]
-`u16 n` × {element; `u8`; `u32 frames` [if ≠0: `u16,u16`]; `u8 animated, u8, u8`; `s16 x,y`; `u16,u16`; `u8 invert, u8`;
-`u16 n×(u16,u16)` cells enabled (NOT walk (layer, area) pairs: 479 exceed STAT counts; meaning open); `u16 n×u16` sight obstacles enabled; poly(0x44), poly(0x42);
-the same two lists for the "off" state; 4 polys (0x44,0x42,0x184,0x84); `u8,u8`; `u16 n×u16` door indices; `u16`}.
-These are state-switching backdrop overlays (open/closed gates) that enable or disable walk cells **[inf]**. The `.rhm` `POUF` uses the same serializer
-(mission-specific patches).
+`u16 n` × {element, `u8`, `u32 frames` [if ≠0: `u16,u16`], three `u8` animation flags (148/149/150),
+`s16 x,y` (patch point), `u16,u16`, `u8 repeatable, u8 bake`,
+`u16 n×(u16,u16)` FACE (layer, mask index), `u16 n×u16` WOAW sight obstacles, poly(0x44), poly(0x42),
+the same two lists for the active state, 4 polys (0x44,0x42,0x184,0x84), `u8,u8`, `u16 n×u16` FARM door indices, `u16`}.
+The .rhm POUF chunk uses the same serializer. Patches start inactive. Switching swaps the associated
+door lock sets (`0x54fe10` → `0x51b660`) and changes the active masks and obstacles (`0x54fe50`)
+**[bin]**. See [world objects](world-objects.md) for animation timing and [rendering](rendering.md)
+for the inferred draw order of door facades.
 
 ### LOUD (sound sources) [obs]
 `u16 n` × {`u32 soundId`, `u8`, `u8 type` [type==2: `u16 min,max,count` timing], `u8 shape` [0: `u16 r0, u16 r1, u8`,

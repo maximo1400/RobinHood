@@ -158,9 +158,12 @@ lit doorways): almost all have modes = 4 (night) **[inf: purpose]**.
     viewport is smaller than the map (centering cleanly when larger) so map corners and edges can be scrolled
     toward the center of the view.
   - `draw_accessible_overlay(canvas, scene, cam, selected)` draws walkable `STAT` areas tinted by live
-    BFS reachability for the lead selected hero (respecting `Caps` and `link.enabled`, cyan/emerald reachable
-    vs muted amber unreachable, red hole outlines), the corner pathing graph (`waypoints`/`adj`), and
-    color-coded transitions (`nav.links`: green open doors, red locked doors, cyan lifts/ladders, gold jumps).
+    BFS reachability for the lead selected hero (cyan/emerald reachable, muted amber unreachable,
+    red hole outlines). Both the search and link colours use the planner’s `NavMesh::is_link_open` and
+    `Caps::allows`, including PC locks and picking skill (`0x51abe0` **[bin]**). Search also checks
+    `Caps::can_enter` in each direction. Door links are green when usable, red when blocked. H01
+    gate 20 stays red after the west tower opens because StartUp locks it with #186. The floor in
+    front stays green. #191 only affects mouse picking. Lifts/ladders are cyan and jumps gold **[eng]**.
 - `bin/rhshots.rs`: before/after/outline screenshots (`rhshots OUT MISSION[@X,Y]...`).
 
 ## Far zoom and readability from afar [eng]
@@ -325,6 +328,21 @@ reversed:
   - Before the fix, area 19 (the tower room) was 100 % hidden, with the patch active as well as
     inactive. After it, the room is hidden ≥ 95 % while the patch is inactive (correct: closed
     tower) and on average 25 % (parapet) once the cutaway is open.
+
+### Nottingham prison doors
+
+- **[obs]** The daylight prison entrance (e.g. H12 and S01) is gate 82 at (574,2229).
+  The iron door belongs to TUPO 7 (`prison02`), the wood to TUPO 6 (`prison02_porte`, gate 83).
+  The latter is a separate door inside the prison. H02 uses the same geometry at night. Cutting
+  away 7 exposes 6. Each needs its own activation and animation state.
+- **[bin]** `0x4a9f4c..0x4aa00c` initializes element depth +0xf8 to a large sentinel and takes
+  the minimum y of the supplied polyline. Neither prison patch has such a line. The original
+  fallback order for these elements is unresolved.
+- **[inf]** The engine used the RHS anchor for the exterior (y=2012), placing it behind the
+  cell door (2180) and even the interior torch. For a single-group facade owning doors without
+  an element depth line, `sprite_infos` uses the TUPO/POUF point y as a minimum draw depth.
+  This puts the wall at 2203, between the cell door and the street-side approach at 2241.
+  Sprite indices and save ordering stay unchanged.
 
 ### Sherwood treehouse draw order
 - [obs] Feet-y order plus per-layer FACE masks hide ground actors (area 2) under the deck (area 3, layer 2). Deck actors draw above trunk and ground. Rope bridge: area 6, layer 4. Ladder: area 1.

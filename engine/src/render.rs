@@ -140,6 +140,8 @@ enum Style {
 #[derive(Debug, Clone, Copy)]
 struct SpriteInfo {
     style: Style,
+    /// Lower bound for the draw order of a facade with no depth line.
+    min_depth: i32,
     layer: u16,
     /// Outline colour for the silhouette option (`+0x94`).
     outline: u16,
@@ -820,7 +822,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 continue;
             }
             if let Some(item) = visible_sprite(i) {
-                sc.sorted.push((scene.sprites[i].sort_y_at(tick), item));
+                let depth = scene.sprites[i].sort_y_at(tick).max(self.info[i].min_depth);
+                sc.sorted.push((depth, item));
             }
         }
         sc.sorted[n_baked..].sort_unstable_by_key(|(depth, item)| (*depth, item.0));
@@ -1093,7 +1096,7 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
             .map(|e| e.flags[0])
             .unwrap_or(1)
     };
-    scene
+    let mut infos: Vec<_> = scene
         .sprites
         .iter()
         .enumerate()
@@ -1133,9 +1136,21 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
                     (Style::Character, a.map_or(0, |a| a.layer), outline)
                 }
             };
-            SpriteInfo { style, layer, outline, enemy }
+            SpriteInfo { style, layer, outline, enemy, min_depth: i32::MIN }
         })
-        .collect()
+        .collect();
+    // [inf] Closed facades must cover their interior props. For a single-group door
+    // patch with no depth line (0x4a9f4c [bin]), sort at least as far forward as
+    // its TUPO/POUF point. Nottingham prison02: anchor y=2012, cell door 2180,
+    // patch point 2203, street 2241. Keep the original sprite indices for saves.
+    for (patch, state) in lv.patches.iter().chain(&scene.mission.patches).zip(&scene.world.patches.patches) {
+        if !state.multi_group && !patch.doors.is_empty() && patch.element.poly.is_empty()
+            && let Some(i) = state.sprite
+        {
+            infos[i].min_depth = i32::from(patch.pos.1);
+        }
+    }
+    infos
 }
 
 const LAYER_COLORS: [(u8, u8, u8); 14] = [
@@ -1477,12 +1492,7 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
             if s.hidden {
                 return None;
             }
-            let caps = scene
-                .actions
-                .heroes
-                .get(&h)
-                .and_then(|hh| hh.stats.as_ref())
-                .map_or(Caps::ALL, |st| Caps::from_skills(&st.skills));
+            let caps = scene.caps_of(h);
             let area = if let Some(m) = s.motion.as_deref() {
                 m.area.or_else(|| nav.resolve(m.pos, Some(m.layer), 32).map(|r| r.0))
             } else {
@@ -1492,7 +1502,9 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         })
         .unwrap_or((Caps::ALL, None));
 
-    // BFS over `nav.links` respecting `link.enabled`, `caps.allows`, and one-way `start_ok`.
+    // Match the planner, including the live lock flags (0x51abe0 [bin]) and picking skill.
+    // #191 only switches the mouse trigger. It does not block a route.
+    let usable = |li| nav.is_link_open(li, caps.user) && caps.allows(nav.links[li].kind);
     let reachable = if let Some(start) = start_area {
         let mut vis = vec![false; nav.areas.len()];
         let mut q = VecDeque::new();
@@ -1501,14 +1513,14 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         while let Some(area) = q.pop_front() {
             for &li in &nav.areas[area].links {
                 let link = &nav.links[li];
-                if !link.enabled || !caps.allows(link.kind) {
+                if !usable(li) {
                     continue;
                 }
-                if link.a.area == area && link.start_ok[0] && !vis[link.b.area] {
+                if link.a.area == area && caps.can_enter(link, 0) && !vis[link.b.area] {
                     vis[link.b.area] = true;
                     q.push_back(link.b.area);
                 }
-                if link.b.area == area && link.start_ok[1] && !vis[link.a.area] {
+                if link.b.area == area && caps.can_enter(link, 1) && !vis[link.a.area] {
                     vis[link.a.area] = true;
                     q.push_back(link.a.area);
                 }
@@ -1531,17 +1543,17 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
     });
     draw_walk_areas(canvas, areas, vw, vh)?;
 
-    for link in &nav.links {
+    for (li, link) in nav.links.iter().enumerate() {
         let pa = cam.to_screen(link.a.pos.0, link.a.pos.1);
         let pb = cam.to_screen(link.b.pos.0, link.b.pos.1);
         let pm = link.door.map(|d| cam.to_screen(d.0, d.1));
         if !on_screen(pa, 24.0) && !on_screen(pb, 24.0) && pm.is_none_or(|m| !on_screen(m, 24.0)) {
             continue;
         }
-        let usable = link.enabled && caps.allows(link.kind);
+        let usable = usable(li);
         let col = match link.kind {
             LinkKind::Door | LinkKind::BuildingDoor => {
-                if link.enabled {
+                if usable {
                     Color::RGBA(72, 240, 96, 235)
                 } else {
                     Color::RGBA(245, 64, 64, 235)
@@ -1881,6 +1893,57 @@ mod tests {
             }
         }
         assert!(checked > 1000, "{checked} spans");
+    }
+
+    #[test]
+    fn prison_facade_covers_cell_door_until_cutaway() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut scene = Scene::load(&gd, "H12_Not_MP").unwrap();
+        let cell = scene.world.patches.patches[6].sprite.unwrap();
+        assert_eq!(scene.sprites[cell].label, "Nottingham - prison02_porte");
+        let cam = Camera::centered_on((566., 2166.), (24, 24), 1.);
+        let mut canvas = Canvas::from_surface(Surface::new(24, 24, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut renderer = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+        let mut pixels = |scene: &mut Scene, hide_cell| {
+            scene.sprites[cell].hidden = hide_cell;
+            renderer.draw(&mut canvas, scene, &cam, 0, DrawOptions::default()).unwrap();
+            read_canvas_rgba(&mut canvas).2
+        };
+        assert_eq!(pixels(&mut scene, false), pixels(&mut scene, true), "iron outer door covers wood");
+        assert_eq!(scene.activate_patch(7, 1), Some(true));
+        assert_ne!(pixels(&mut scene, false), pixels(&mut scene, true), "cell door revealed");
+    }
+
+    #[test]
+    fn walk_overlay_follows_live_door_locks() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let h = s.start_hero().unwrap();
+        let mut canvas = Canvas::from_surface(Surface::new(64, 64, PixelFormat::RGBA32).unwrap()).unwrap();
+        let mut redder_than_green = |s: &Scene, point| {
+            canvas.set_draw_color(Color::RGB(0, 0, 0));
+            canvas.clear();
+            let cam = Camera::centered_on(point, (64, 64), 1.);
+            draw_accessible_overlay(&mut canvas, s, &cam, &[h]).unwrap();
+            let px = read_canvas_rgba(&mut canvas).2;
+            let i = (32 * 64 + 32) * 4;
+            px[i] > px[i + 1]
+        };
+        // H01 StartUp #186 locks gate 20. #191 controls only the frame trigger.
+        for locked in [true, false] {
+            s.world.patches.set_gate_flag(20, 0, locked, s.nav.as_mut());
+            assert_eq!(redder_than_green(&s, (518., 1359.)), locked);
+        }
+        // Stand on the courtyard side of the drawbridge. Flat 37 is unreachable
+        // until at least one of the three courtyard links is unlocked.
+        let nav = s.nav.as_ref().unwrap();
+        let end = nav.links[nav.door_links[11].unwrap()].b;
+        s.sprites[h].motion.as_mut().unwrap().area = Some(end.area);
+        assert!(redder_than_green(&s, (1113., 1874.)));
+        s.world.patches.set_gate_flag(11, 0, false, s.nav.as_mut());
+        assert!(!redder_than_green(&s, (1113., 1874.)));
     }
 
     #[test]

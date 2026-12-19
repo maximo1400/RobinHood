@@ -636,10 +636,17 @@ fn h01_gates_at_start_and_balcony_door() {
     let path = nav.find_path(a, (1727.0, 1013.0), b, (1754.0, 1005.0)).expect("the room behind the balcony");
     assert!(path.iter().any(|p| p.link == Some(l22)));
 
-    let (inside, layer) = m.zone("ZP07Bas_80000178");
-    m.place(m.robin(), inside, layer);
+    let wall = p7.sprite.unwrap();
+    assert!(!m.scene.sprites[wall].hidden, "closed facade on load");
+    // [obs] The red outline below is a permanent STAT hole on the roof (flat 59).
+    let roof = nav.areas.iter().find(|a| a.flat == 59).unwrap();
+    assert!(roof.holes.iter().any(|h| h.contains(&(1796., 1176.))));
+    assert!(!roof.contains((1771., 1193.)));
+    // The balcony end shown in the report is already inside ZP07Bas.
+    m.place(m.robin(), (1727., 1013.), 4);
     m.run(4);
     assert!(m.scene.is_patch_active(7));
+    assert!(m.scene.sprites[wall].hidden, "script has cut away the facade");
     assert_eq!(m.scene.world.patches.door_flags[22], [false; 4], "alternate flags");
     assert!(m.scene.is_gate_open(23) && !m.scene.is_gate_open(22));
 }
