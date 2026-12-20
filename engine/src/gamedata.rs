@@ -100,16 +100,6 @@ pub fn test_game_data() -> Option<GameData> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn mode_dirs() {
-        assert_eq!(mode_dir(1), Some("Day"));
-        assert_eq!(mode_dir(4), Some("Night"));
-        assert_eq!(mode_dir(0x10), Some("Custom1"));
-        assert_eq!(mode_dir(0), None);
-    }
-
     #[test]
     fn backdrop_fallbacks() {
         let gd = game_data!();

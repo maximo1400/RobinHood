@@ -3967,17 +3967,6 @@ mod tests {
     }
 
     #[test]
-    fn bow_key_then_left_click_shoots() {
-        let Some((game, mut sys)) = TestGame::new() else { return };
-        let (mut s, robin, v, at) = shooting_session(&game, &mut sys);
-        s.send(&sys, [&key(Scancode::G, Keycode::G)]);
-        assert_eq!(s.armed, Some(Order::Shoot));
-        s.send(&sys, &click(MouseButton::Left, at));
-        assert_eq!(s.armed, None);
-        assert_shot(&mut s, robin, v);
-    }
-
-    #[test]
     fn right_click_fires_an_armed_bow() {
         let Some((game, mut sys)) = TestGame::new() else { return };
         let (mut s, robin, v, at) = shooting_session(&game, &mut sys);

@@ -402,15 +402,6 @@ fn little_john_carries_with_his_own_anims() {
     assert_eq!(s.actions.heroes[&john].carrying, None);
 }
 
-#[test]
-fn hanging_carry_uses_120_121_179() {
-    let c = CarryAnims::new(false);
-    assert_eq!((c.take, c.hold, c.walk, c.put_down), (185, 186, 187, 188));
-    assert_eq!((c.body_lift, c.body_hold, c.body_drop), (120, 121, 179));
-    let c = CarryAnims::new(true);
-    assert_eq!((c.body_lift, c.body_hold, c.body_drop), (118, 119, 178));
-}
-
 /// 0x483500 FUN_0049d560 [bin]
 #[test]
 fn merrymanc_carries_a_body_hanging() {

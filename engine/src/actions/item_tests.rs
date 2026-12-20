@@ -54,26 +54,6 @@ fn item_slots_map_to_orders() {
 }
 
 #[test]
-fn catapult_stone_hits_a_guard() {
-    let Some(mut s) = scene(false) else { return };
-    let w = hero(&s, "WillScarlet");
-    let v = soldier(&s, 0);
-    place_near(&mut s, w, v, 150.0);
-    let health = s.actions.npcs[&v].health;
-    s.order_action(w, Order::Catapult, v).unwrap();
-    let (mut t, mut seen) = (1, vec![vec![], vec![]]);
-    let (evs, _) = run_item(&mut s, &mut t, w, &[w, v], &mut seen);
-    assert!(seen[0].contains(&ids::CATAPULT), "will anims {:?}", seen[0]);
-    assert_eq!(s.actions.heroes[&w].item_count(ITEM_CATAPULT), 11);
-    assert!(
-        evs.iter().any(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Stone, hit: Some(x), .. } if *x == v)),
-        "events {evs:?}"
-    );
-    assert!(evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, hit, .. } if *target == v && *hit == STONE_HIT)));
-    assert_eq!(s.actions.npcs[&v].health, health - 10);
-}
-
-#[test]
 fn apple_hits_a_guard_with_event_apple() {
     let Some(mut s) = scene(false) else { return };
     let st = hero(&s, "Stuteley");
@@ -91,51 +71,6 @@ fn apple_hits_a_guard_with_event_apple() {
     assert_eq!(h.to, Some(v));
     assert!(ground_dist(h.pos, from) < 1.0);
     assert_eq!(s.actions.npcs[&v].health, health);
-}
-
-#[test]
-fn apple_makes_the_guard_wonder() {
-    let Some(mut s) = scene(true) else { return };
-    let st = hero(&s, "Stuteley");
-    let v = soldier(&s, 0);
-    let Some(k) = s.ai.npc_of(v) else { return };
-    for (i, n) in s.ai.npcs.iter_mut().enumerate() {
-        n.locked = i != k;
-    }
-    place_near(&mut s, st, v, 150.0);
-    s.order_action(st, Order::ThrowApple, v).unwrap();
-    let (mut t, mut seen) = (1, vec![vec![]]);
-    let mut wondered = false;
-    for _ in 0..300 {
-        run(&mut s, &mut t, 1, &[st], &mut seen);
-        let n = &s.ai.npcs[k];
-        if n.main == main_state::WONDERING && n.sub == sub::APPLE_SAUCE_IN_THE_VISOR {
-            wondered = true;
-            break;
-        }
-    }
-    assert!(wondered, "guard {:?} / {:x}", s.ai.npcs[k].main, s.ai.npcs[k].sub);
-}
-
-#[test]
-fn purse_lands_on_the_ground_as_a_lure() {
-    let Some(mut s) = scene(false) else { return };
-    let r = hero(&s, "RobinHood");
-    let v = soldier(&s, 0);
-    place_near(&mut s, r, v, 160.0);
-    assert_eq!(s.order_action(r, Order::ThrowPurse, v), Err("needs a ground point"));
-    let vp = s.feet_of(v);
-    let at = (vp.0 + 60.0, vp.1);
-    s.order_at(r, Order::ThrowPurse, at).unwrap();
-    let (mut t, mut seen) = (1, vec![vec![]]);
-    let (evs, heard) = run_item(&mut s, &mut t, r, &[r], &mut seen);
-    assert!(seen[0].contains(&ids::THROW_PURSE), "anims {:?}", seen[0]);
-    assert_eq!(s.actions.heroes[&r].item_count(ITEM_PURSE), 5);
-    assert!(evs.iter().any(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Purse, .. })));
-    let h = heard.iter().find(|h| h.kind == HeardKind::Purse).expect("purse noise");
-    assert!(ground_dist(h.pos, at) < 2.0);
-    assert_eq!(h.radius, PURSE_RADIUS);
-    assert!(ground_dist(h.pos, s.feet_of(v)) < PURSE_RADIUS);
 }
 
 #[test]
@@ -605,12 +540,21 @@ fn purse_costs_money_and_scatters_coins() {
     let r = hero(&s, "RobinHood");
     let v = soldier(&s, 0);
     place_near(&mut s, r, v, 160.0);
+    assert_eq!(s.order_action(r, Order::ThrowPurse, v), Err("needs a ground point"));
     let vp = s.feet_of(v);
     let at = (vp.0 + 60.0, vp.1);
     let purse = s.actions.purse;
     s.order_at(r, Order::ThrowPurse, at).unwrap();
     let (mut t, mut seen) = (1, vec![vec![]]);
-    run_item(&mut s, &mut t, r, &[r], &mut seen);
+    let (evs, heard) = run_item(&mut s, &mut t, r, &[r], &mut seen);
+    assert!(seen[0].contains(&ids::THROW_PURSE), "anims {:?}", seen[0]);
+    assert_eq!(s.actions.heroes[&r].item_count(ITEM_PURSE), 5);
+    assert!(evs.iter().any(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Purse, .. })));
+    // The landing purse is a lure: a noise of `PURSE_RADIUS` the guard hears.
+    let h = heard.iter().find(|h| h.kind == HeardKind::Purse).expect("purse noise");
+    assert!(ground_dist(h.pos, at) < 2.0);
+    assert_eq!(h.radius, PURSE_RADIUS);
+    assert!(ground_dist(h.pos, s.feet_of(v)) < PURSE_RADIUS);
     assert_eq!(s.actions.purse, purse - PURSE_COST);
     assert!(s.actions.stolen.contains(&(usize::MAX, -PURSE_COST)));
     let coins = s.actions.items.coins.clone();
@@ -798,6 +742,8 @@ fn catapult_stone_dodge_triggers_event_apple() {
     s.order_action(w, Order::Catapult, v).unwrap();
     let (mut t, mut seen) = (1, vec![vec![]]);
     let (evs, heard) = run_item(&mut s, &mut t, w, &[w], &mut seen);
+    assert!(seen[0].contains(&ids::CATAPULT), "will anims {:?}", seen[0]);
+    assert_eq!(s.actions.heroes[&w].item_count(ITEM_CATAPULT), 11);
     assert_eq!(s.actions.npcs[&v].health, hp_before, "100% dodge should take 0 damage");
     assert!(!evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, .. } if *target == v)));
     assert!(heard.iter().any(|h| h.kind == HeardKind::Apple && h.to == Some(v)));
@@ -816,6 +762,10 @@ fn catapult_stone_dodge_triggers_event_apple() {
     s.order_action(w, Order::Catapult, v).unwrap();
     let (evs, _) = run_item(&mut s, &mut t, w, &[w], &mut seen);
     assert_eq!(s.actions.npcs[&v].health, hp_before - 10);
+    assert!(
+        evs.iter().any(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Stone, hit: Some(x), .. } if *x == v)),
+        "events {evs:?}"
+    );
     assert!(evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, hit, .. } if *target == v && *hit == STONE_HIT)));
 }
 

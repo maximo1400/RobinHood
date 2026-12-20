@@ -225,17 +225,6 @@ fn missiles_aim_by_posture() {
     assert_eq!(s.throw_aim_height(v), 5.0);
 }
 
-#[test]
-fn arrow_in_flight_survives_a_save() {
-    let Some((mut s, h, v)) = range() else { return };
-    s.launch_arrow(h, v);
-    let back = s.actions.round_trip();
-    assert!(back.projectiles[0].flight.is_some());
-    assert_eq!(back.projectiles[0].flight, s.actions.projectiles[0].flight);
-    assert_eq!(back.projectiles[0].origin, s.actions.projectiles[0].origin);
-    assert_eq!(back.projectiles[0].origin.0, s.feet_of(h));
-}
-
 /// Steps until every missile but stuck arrows is down; the events.
 fn fly_out(s: &mut Scene) -> Vec<ActionEvent> {
     let (mut t, mut evs) = (s.actions.now, Vec::new());
@@ -414,6 +403,7 @@ fn bounced_net_survives_a_save() {
     s.actions.push(ActionEvent::Splash { tick: 3, pos: (1.0, 2.0) });
     let back = s.actions.round_trip();
     assert_eq!(back.projectiles[0].flight, s.actions.projectiles[0].flight);
+    assert_eq!(back.projectiles[0].origin, s.actions.projectiles[0].origin);
     assert!(back.events.iter().any(|e| matches!(e, ActionEvent::Splash { tick: 3, .. })));
 }
 

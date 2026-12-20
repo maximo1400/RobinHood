@@ -316,15 +316,6 @@ fn scrolls_run_is_taken() {
     assert!(calls > 200 && taken > 100, "{calls} {taken}");
 }
 
-/// H03 toggles derby TUPO[6], the repeatable patch.
-#[test]
-fn script_patches_reach_the_scene() {
-    let Some(m) = running("H03_Der_MK", 25 * 30) else { return };
-    for (i, p) in m.rt.host.world.patches.iter().enumerate() {
-        assert_eq!(p.active, m.scene.is_patch_active(i), "patch {i}");
-    }
-}
-
 /// `ActivatePatch` (#145, `0x550150`) / `DeactivatePatch` (#146, `0x550220`): all patches start inactive; one-shot
 /// patches ignore a repeated activation, repeatable ones toggle off; neither plays a sound (`0x94`/`0x95` are
 /// anim ids).

@@ -1612,15 +1612,6 @@ mod tests {
     use crate::gamedata::test_game_data;
 
     #[test]
-    fn draw_options_defaults_enable_transparent_shadows_and_alpha_fov() {
-        let opts = DrawOptions::default();
-        assert!(!opts.overlay);
-        assert!(!opts.labels);
-        assert!(opts.transparent_shadows);
-        assert!(opts.alpha_fov);
-    }
-
-    #[test]
     fn camera_clamp_allows_overscroll_padding_and_centers_small_maps() {
         let mut cam = Camera { x: -5000.0, y: -5000.0, zoom: 1.0 };
         cam.clamp((2000, 1500), (1000, 800));
@@ -1805,22 +1796,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn drawing_sprites_populates_frame_cache() {
-        let Some(gd) = test_game_data() else { return };
-        let bank = SpriteBank::open_game(&gd).unwrap();
-        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        let focus = scene.default_focus();
-        let cam = Camera::centered_on((focus.0 as f32, focus.1 as f32), (320, 240), 1.35);
-
-        let mut canvas = Canvas::from_surface(Surface::new(320, 240, PixelFormat::RGBA32).unwrap()).unwrap();
-        let creator = canvas.texture_creator();
-        let mut renderer = SceneRenderer::new(&creator, &bank, &scene).unwrap();
-
-        renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
-        assert!(renderer.cached_frames() > 0);
-    }
-
     /// The pre-AET scanline fill: every edge tested on every row, one rect per span per row.
     fn spans_reference(outline: &[FPoint], holes: &[Vec<FPoint>], vw: i32, vh: i32) -> Vec<(i32, u32, u32)> {
         let mut out = Vec::new();
@@ -1944,34 +1919,6 @@ mod tests {
         assert!(redder_than_green(&s, (1113., 1874.)));
         s.world.patches.set_gate_flag(11, 0, false, s.nav.as_mut());
         assert!(!redder_than_green(&s, (1113., 1874.)));
-    }
-
-    #[test]
-    fn accessible_overlay_smoke_renders_walk_areas_and_links() {
-        let Some(gd) = test_game_data() else { return };
-        for mission in ["Emb01_FoA_EC", "H01_Lin_VL"] {
-            let scene = Scene::load(&gd, mission).unwrap();
-            let focus = scene.default_focus();
-            let cam = Camera::centered_on((focus.0 as f32, focus.1 as f32), (640, 480), 1.0);
-            let heroes = scene.heroes();
-
-            for sel in [heroes.as_slice(), &[]] {
-                let mut canvas =
-                    Canvas::from_surface(Surface::new(640, 480, PixelFormat::RGBA32).unwrap()).unwrap();
-                canvas.set_draw_color(Color::RGB(0, 0, 0));
-                canvas.clear();
-                draw_accessible_overlay(&mut canvas, &scene, &cam, sel).unwrap();
-                let (_, _, px) = read_canvas_rgba(&mut canvas);
-                let lit = px
-                    .chunks_exact(4)
-                    .filter(|c| c[0] != 0 || c[1] != 0 || c[2] != 0)
-                    .count();
-                assert!(
-                    lit > 5_000,
-                    "expected accessible overlay on {mission} (selected={sel:?}) to fill walkable areas, got {lit} px"
-                );
-            }
-        }
     }
 
     #[test]

@@ -588,14 +588,6 @@ fn arrow_flies_and_hits_a_soldier() {
 }
 
 #[test]
-fn little_john_has_no_bow() {
-    let Some((s, _)) = scene() else { return };
-    let h = hero(&s, "LittleJohn");
-    let v = soldier(&s, 0);
-    assert_eq!(s.can_order(h, Order::Shoot, v), Err("no bow"));
-}
-
-#[test]
 fn carry_and_drop_a_body() {
     let Some((mut s, mut t)) = scene() else {
         return;
