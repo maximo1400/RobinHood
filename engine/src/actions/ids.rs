@@ -152,5 +152,3 @@ pub const NETTED: u16 = 133;
 pub const DRINK_ALE: u16 = 165;
 /// Flail at a wasp: element 0x89 → order 0xa6, queued `profile +0x42` times [bin].
 pub const STUNG: u16 = 166;
-/// 0x4a3040 0x4a34de 0x4a3565
-pub const DRUNK_WALK: u16 = 143;

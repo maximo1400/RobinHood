@@ -1334,18 +1334,6 @@ impl Ai {
     pub fn step(&mut self, scene: &mut Scene, tick: u64) {
         self.events.clear();
         self.radio_barks.clear();
-        // Drunk walkers get their plain walk back for `Mover::step`, so that the cycle goes on; `step_actions` swaps
-        // the drunk one in again.
-        for m in scene.sprites.iter_mut().filter_map(|s| s.motion.as_deref_mut()) {
-            if m.anim == crate::actions::ids::DRUNK_WALK
-                && m.is_moving()
-                && !m.running
-                && m.climb.transit.is_none()
-                && m.climb.shaft.is_none()
-            {
-                m.anim = crate::anim::ids::WALK;
-            }
-        }
         if !self.enabled || scene.nav.is_none() {
             return;
         }

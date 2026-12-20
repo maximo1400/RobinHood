@@ -16,6 +16,7 @@ Usage:
     rhanim.py ids [DIR]                              which anim ids exist in which Characters/*.rhs
 """
 import argparse
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -26,49 +27,15 @@ from rhsprites import SpriteBank, contact_sheet, read_rhs, write_png_rgba  # noq
 TABLE_SIZE = 0x11B  # 283
 TICK_MS = 40
 
-# anim id -> (name, confidence, evidence). confidence: "binary" = from Game.exe code paths,
-# "data" = from mission/script usage, "visual" = from looking at the frames (tools/rhanim.py sheet).
-NAMES = {
-    0: ("idle_rest", "binary+visual", "FUN_00464b20 case 0 plays 0 then switches the order to 1 (and 1 back to 0); weapon planted"),
-    1: ("idle_rest_2", "binary+visual", "alternates with 0 (FUN_00464b20 case 1)"),
-    2: ("rest_to_ready", "visual", "weapon lifted from the ground; ends in posture 1"),
-    3: ("stand", "data+visual", "most common initial action of SCOT/TOTO/OILE/BORG (2,500+ actors); weapon ready, loops"),
-    4: ("ready_to_rest", "visual", "weapon put down"),
-    5: ("walk_start", "binary+visual", "2 frames, move mode 5 (FUN_005b86b0); ends in posture 1"),
-    6: ("walk", "binary", "RecordMove style 0/2 -> 6 (0x5740b0); 22 frames, 4 px/tick"),
-    7: ("walk_2", "visual", "12-frame walk cycle, 5 px/tick; purpose unknown (FUN_00464b20 case 7 moves with order speed)"),
-    8: ("walk_stop", "binary+visual", "2 frames, mode 5, ends in posture 1"),
-    9: ("run_start", "binary+visual", "2 frames, mode 5"),
-    10: ("run", "binary", "RecordMove style 1/3 -> 10 (0x5740b0); 16 frames, 7 px/tick"),
-    11: ("run_stop", "visual", "mode 5, ends in posture 1"),
-    12: ("run_stop_2", "visual", "mode 5, ends in posture 1"),
-    13: ("crouch_down", "binary+visual", "FUN_00464b20 case 0xd sets posture 10 when done"),
-    14: ("crouch_idle", "data+visual", "initial action of 6 SCOT heroes; PCs only"),
-    15: ("crouch_walk_start", "binary+visual", "mode 5, posture 10"),
-    16: ("crouch_walk", "visual", "sneaking cycle, 14 frames"),
-    17: ("crouch_walk_stop", "binary+visual", "posture 10"),
-    18: ("stand_up", "binary+visual", "case 0x12: posture 1 when done"),
-    19: ("ladder_mount", "binary+visual", "case 0x13: posture 5 (climbing); only climbing heroes have 19..24"),
-    20: ("climb_up", "binary+visual", "action 0x12a plays anim 0x14 in mode 2 (frame per tick)"),
-    21: ("climb_down", "binary+visual", "action 0x12b plays anim 0x15 in mode 2"),
-    22: ("ladder_exit_top", "binary+visual", "case 0x16: posture 10 or 1"),
-    23: ("ladder_exit_bottom", "binary+visual", "case 0x17: posture 1"),
-    24: ("ladder_mount_top", "binary+visual", "case 0x18: posture 5"),
-    35: ("guard_loop", "binary+visual", "played in mode 2 by action 0x128; shield/weapon raised"),
-    38: ("guard_loop_2", "binary+visual", "played in mode 2 by action 0x129"),
-    40: ("hit_stagger", "visual", ""),
-    41: ("fall_forward", "visual", "collapses face down"),
-    44: ("fall_backward", "visual", "knocked onto the back"),
-    45: ("lying_dead", "data+visual", "1 frame; initial action of 11 actors"),
-    47: ("lying_face_down", "data+visual", "1 frame; initial action of 57 actors"),
-    48: ("lying_on_back", "data+visual", "1 frame"),
-    49: ("get_up", "visual", "from lying on the back"),
-    118: ("carried_body", "visual", "body over a shoulder (118..121, 178, 179 similar)"),
-    133: ("lying_unconscious", "visual", "lying, small loop (breathing)"),
-    158: ("kneel_down", "visual", "scripts play 158..160 (RecordPlayAnim*)"),
-    159: ("kneeling", "data+visual", "initial action of 94 actors"),
-    160: ("kneel_stand_up", "visual", ""),
-}
+def load_names():
+    """anim id -> (name, confidence, evidence), from the table in notes/anim-ids.md. "binary" = from Game.exe code
+    paths, "data" = from mission/script usage or sprite data, "visual" = from looking at the frames."""
+    text = (Path(__file__).resolve().parent.parent / "notes" / "anim-ids.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| (\d+) \| (.+?) \| (\S+) \| (.*) \|$", text, re.M)
+    return {int(i): (name, conf, evidence) for i, name, conf, evidence in rows}
+
+
+NAMES = load_names()
 
 
 def anim_table(obj):

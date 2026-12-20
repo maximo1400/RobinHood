@@ -79,4 +79,4 @@ object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 
 - `notes/ui-text-audio.md` — SRES, .red, fonts, .fxg, .cfg
 
 ## Open questions
-See [open items](notes/open-items.md) for one list of what is missing or approximate. BORG `path2`, TUPO cell pairs, unidentified animations, FACE flag bit 2 and uncertain native purposes remain open. See [scripts](notes/scripts.md), [animation](notes/animation.md), [rendering](notes/rendering.md) and individual “not modelled” notes.
+See [open items](notes/open-items.md) for one list of what is missing or approximate. See [scripts](notes/scripts.md), [animation](notes/animation.md), [rendering](notes/rendering.md) and individual “not modelled” notes.

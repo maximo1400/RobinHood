@@ -253,12 +253,15 @@ fn h12_archer_starts_lying_and_wakes_without_a_fall() {
     }
     assert_eq!(s.npc_state(body), Some(NpcState::Active));
     assert_eq!(s.sprites[body].anim, ids::GET_UP);
-    assert_eq!((s.ai.npcs[k].main, s.ai.npcs[k].sub), (1, 0xb));
+    // Unconscious (0, 2) comes round through SLEEPING-AWAKENING (`0x42d5b6`), then looks round before going back
+    // on post.
+    assert_eq!((s.ai.npcs[k].main, s.ai.npcs[k].sub), (0, 4));
     assert!(s.drain_action_events().contains(&ActionEvent::WokeUp { target: body, tick: 300 }));
-    for t in 301..=400 {
+    for t in 301..=1_500 {
         s.step(t);
     }
     assert!(!s.ai.is_locked(body));
+    assert_eq!((s.ai.npcs[k].main, s.ai.npcs[k].sub), (1, 0xb));
     assert_eq!(s.sprites[body].anim, anim::ids::STAND);
 }
 

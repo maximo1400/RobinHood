@@ -16,6 +16,8 @@ notes; keep this list in sync when an item is closed or found.
 - `TestPCActionTable253/255` skills / items check (`FUN_0049d4f0`): any PC passes. → [script-runtime](script-runtime.md)
 - 17 script natives remain stubs (22, 23, 25, 104–108, 136, 141, 153, 154, 157, 176, 190, 225, 238); no shipped
   script calls them. → [script-runtime](script-runtime.md#native-coverage)
+- Soldier weapon-ready stance: the `+0xa2c` walk / run set (143, 144, 146..151) and raising / lowering the weapon
+  (141, 142, 233). The situations that raise it are not traced. → [animation](animation.md#soldier-weapon-ready-stance-bin)
 - A placed walker replans from the new spot instead of walking on along its old waypoints (deliberate). → [script-runtime](script-runtime.md)
 
 ## Approximate (inferred values)
@@ -28,5 +30,4 @@ notes; keep this list in sync when an item is closed or found.
 ## Format / data questions
 - `menu.fxg` widget sounds: which widget event plays which of the two samples of a group (the engine picks
   at random). → [audio](audio.md)
-- BORG `path2`, TUPO cell pairs, FACE flag bit 2, unidentified animations, `.fxg` group type 0/1, 20 native
-  purposes, menu strings location. → [NOTES](../NOTES.md)
+- Animation ids 145, 156, 216, 245, 268 and 269, and the use of a few visually named ones. → [anim-ids](anim-ids.md)

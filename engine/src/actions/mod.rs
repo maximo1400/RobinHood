@@ -4390,7 +4390,7 @@ impl Scene {
         }
         match s.anim {
             anim::ids::RUN => Some(true),
-            anim::ids::WALK | ids::CROUCH_WALK | ids::DRUNK_WALK => Some(false),
+            anim::ids::WALK | ids::CROUCH_WALK => Some(false),
             _ => None,
         }
     }
@@ -5597,13 +5597,9 @@ impl Scene {
         self.step_items(tick);
         self.step_shields(tick);
         let mut recovering = Vec::new();
-        let mut drunk = Vec::new();
         for (&i, n) in &self.actions.npcs {
             if n.recover_at.is_some_and(|at| tick >= at) {
                 recovering.push(i);
-            }
-            if n.drunk != 0 {
-                drunk.push(i);
             }
         }
         for i in recovering {
@@ -5652,37 +5648,6 @@ impl Scene {
                     }
                 }
                 continue;
-            }
-        }
-        // 0x4a34de 0x4a3565
-        for i in drunk {
-            if self.npc_busy(i) {
-                continue;
-            }
-            let Some(s) = self.sprites.get_mut(i) else {
-                continue;
-            };
-            let Some(m) = s.motion.as_deref_mut() else {
-                continue;
-            };
-            if !m.is_moving()
-                || m.running
-                || m.climb.transit.is_some()
-                || m.climb.shaft.is_some()
-                || m.anim != anim::ids::WALK
-            {
-                continue;
-            }
-            let obj = &s.rhs.objects[s.object];
-            if let Some(g) = obj.anim_table().group(obj, ids::DRUNK_WALK, m.dir) {
-                let nf = obj.groups[g].frames.len();
-                if nf > 0 {
-                    m.frame %= nf;
-                }
-                m.anim = ids::DRUNK_WALK;
-                m.group = g;
-                s.anim = ids::DRUNK_WALK;
-                s.group = g;
             }
         }
     }

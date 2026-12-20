@@ -613,12 +613,12 @@ Seeing a human, `FUN_00489680` **[C]**:
       RESERVE-OVERVIEW, timer 20. The strike itself is not chosen there.
     - The swordfight decision `FUN_0043db20` (from 0x9c / 0xa9 and others): quits (0xa3) when the opponent is gone,
       faces him, may switch to a closer opponent, rolls twice against `+0x24` to do nothing, may back off
-      (0xad / 0xac), and finally, **if the opponent's posture `+0x144` is 7..11** (crouched variants) and he is not
+      (0xad / 0xac), and finally, **if the opponent's posture `+0x144` is 7..11** (sword stance) and he is not
       in a hit reaction, picks a strike with `FUN_00485240(0)` and posts it (substate 0xa1, priority 2).
     - The strikes of a fighter in the sword stance (order 54) come from the human tick `FUN_0047dc00`: turn taking
       (`+0x288/+0x289/+0x28a`), chooser strike for soldiers, then a low strike 59/60 and a duck 61/62 (see
       `notes/actions.md` §6, "Attack turn").
-    - `FUN_00424d50` case 0x9e (TIMER): a soldier that is itself crouched (`+0x144` = 10) posts element 0x36 to
+    - `FUN_00424d50` case 0x9e (TIMER): a soldier that is holding a parry (`+0x144` = 10, set by anim 76) posts element 0x36 to
       itself before going to 0xa0. In `FUN_00472070`, element 0x36 queues order 78 for a posture-10/11 fighter
       **[meaning of 78 not decoded; 0x35 queues 320, 77, 79 for the others]**.
   - **Ranged** (`rhs` starts with archer / crossbow, or — set in `actions::attach` from the NPC's own actor —
@@ -724,9 +724,11 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     - Ranged skill (`vfunc +0x128` = `0x4a5ba0`, called at `0x42af45`, `0x431d2c`, `0x47be5d`): `effective_skill = floor(skill · (1 − 0.01 · drunk))`, lengthening aim time and reducing hit chance (`0x47be5d` feeds `FUN_004500c0`; wired in `Scene::arrow_scatter` via `Scene::ranged_skill`). The engine's extra drunk reload is gone (the skill already includes the drink).
     - Melee strikes (`vfunc +0x158` = `0x4701a0`; `FUN_00485240` `0x485373`/`0x4853bd`, `FUN_00485590` `0x4855f4`): rejects strike slots `0..=6` when `drunk > [80, 50, 0, 20, 20, 0, 0, 80, 80][slot]`, bypasses skill cap on wide sweeps 7/8 and adds `+500` score when `drunk > 0` (wired in `Ai::chase`).
     - Walk anim & lateral stagger (`0x4a3040` order `6` at `0x4a348a`; `0x4a44d0` loop `0x4a4597..0x4a4911`) **[C]**:
-      - Soldier order `6` (`WALK`) plays anim `0x8f` (`143`, 22 frames / 22 ticks, present on 56/57 soldier `.rhs` files) when alert/weapon-ready `[+0xa2c] != 0`, and checks `drunk > 0` at `0x4a34de` (alert) and `0x4a3565` (calm) to call `0x4a4a40` (slower turn throttle).
+      - Soldier order `6` (`WALK`) plays anim 143 only while the weapon-ready flag `+0xa2c` is set, drunk or not; a calm
+        drunk soldier walks with anim 6. `drunk > 0` only swaps the turn step for `0x4a4a40`, a slower one (`0x4a34de`
+        ready, `0x4a3565` calm) **[bin]**. See the ready stance in [animation](animation.md).
       - Path stagger `0x4a44d0` (vtable `+0x98`, `0x67808c`, loop `0x4a4597..0x4a4911`) skips crossings (`[cur+0x10] == 0x13`) and runs `pass = 0; pass < drunk; pass += stride` (`stride = 30` walking, `60` running) with `scale = max(drunk, 30) * (0.01 walk | 0.003 run)`. On each segment it tries up to 3 times to insert `mid + dir_offset(rand & 15, (rand & 15) * seg_len * scale * 0.03)` validated against walk-area containment (`0x4f9170`) and clear segment (`0x4f6c20`).
-      - Engine: `Ai::stagger_drunk_path` applies this fractal midpoint stagger in `Ai::go_to` when `drunk > 0` **[C]**; `step_actions` swaps walking drunk guards to anim `143` (`ids::DRUNK_WALK`) when present in `.rhs` (with a pre-step restore in `Ai::step` so `Mover::step` advances frames smoothly without resetting) **[inf: anim 143 played whenever `drunk > 0` & walking]**.
+      - Engine: `Ai::stagger_drunk_path` applies this fractal midpoint stagger in `Ai::go_to` when `drunk > 0` **[C]**. Drunk guards keep the normal walk.
 - **Coins** (object type 8) and purses (type 7) **[bin]**
   - Object vision (`0x4894d5..0x489525`, `0x489b30`) samples every fourth tick and reuses
     the last value between samples. It skips +0xfc (alms), tests ground z + 1 against 3D range

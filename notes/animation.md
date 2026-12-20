@@ -51,7 +51,7 @@ Play modes of `FUN_005b7820` (third argument of `FUN_005b8050`, set up by `FUN_0
   **`sprite+0x184 = table[anim] + facing(sprite+0xd8)`**. If `table[anim] == 0xFFFF` the game logs
   "Trying to play non-existing animation %i of sprite %s".
 - Orders (`RHorder`) carry the action at `+0x24`. `FUN_00475bd0` dispatches on it: ids `0x28..0x145` use a byte jump
-  table at 0x4787f4, and ids < 0x28 or unknown go to `FUN_00464b20`. Most cases call `FUN_005b8050(order, action, 0, 0)`
+  table at 0x47881c, and ids < 0x28 or unknown go to `FUN_00464b20`. Most cases call `FUN_005b8050(order, action, 0, 0)`
   with the action id itself.
 - Script natives RecordPlayAnim/Loop/Freeze (#49–51) pass anim ids straight through. The ids 3, 54, 158–160, 206, 210,
   211, 216, 250, 269 and 270 seen in scripts are therefore `.rhs` anim ids. The NOTES claim "anim_id 0..45" was
@@ -67,7 +67,8 @@ climbing (19, 21, 24). That posture reading is **[inf]**: the values match the v
 GetPosture codes (0, 2, 4..16, 666) are a different encoding.
 Ladder actions 0x12a and 0x12b play anims 0x14 and 0x15 in mode 2. Actions 0x128 and 0x129 play 0x23 and 0x26.
 
-[Animation IDs](anim-ids.md) labels 108 names by confidence (binary, data, visual or inferred). The other 162 have availability and timing only.
+[Animation IDs](anim-ids.md) names every id of `Characters/*.rhs` except 145, 156, 216, 245, 268 and 269, each with a
+confidence (binary, data, visual or inferred). `tools/rhanim.py` reads that table.
 
 - 0–12, 34–41, 44, 45, 47–51, 127, 215, 268–270: nearly all humans.
 - 13–18, 42, 43, 46, 81–84, 126, 134–139, 248: the 10 PC heroes.
@@ -163,12 +164,15 @@ Full addresses in `notes/actions.md`.
 |---|---|---|
 | 13 / 14 / 16 / 18 | crouch down / crouched idle / sneak walk / stand up | binary+visual |
 | 40, 41 | standing hit (alive) / standing hit, killed (`FUN_004748f0`) | binary+visual |
-| 42, 43, 46 | lying or other posture: hit / killed / knocked down | binary |
+| 42, 43, 46 | crouched (sprite posture 10, PCs): hit / killed / knocked flat | binary |
 | 44, 49 | knocked down (KO), get up (`FUN_00474ad0`, `FUN_00483d90`) | binary+visual |
-| 104, 105, 107, 110 | crouched: hit / killed / knocked down / get up | binary |
+| 104, 105, 107, 110 | sword stance (`human+0x144` 7–11, 15): hit / killed / knocked down / get up | binary |
+| 106, 108, 109 / 113, 115, 116 | sword / bow stance lying: face down, on back, dead (as 47, 48, 45) | binary+visual |
+| 52–58, 76–79 | sword stance: enter, leave, idle, forward, back, sidesteps; parry raise, hold, lower, jump | binary+visual |
 | 111, 112, 114, 117 | bow stance: hit / killed / knocked down / get up | binary |
 | 85, 86, 93, 94 | bow draw / put away / shoot / shoot crouched (arrow at the key frame) | binary+visual |
-| 87–92 | bow aim and hold | inferred |
+| 87–92 | bow stretch, relax, aim hold, raise, lower, raised hold | binary |
+| 272–281 | the same bow set while cloaked (same dispatcher cases as 85–94) | binary |
 | 95 | flying arrow (`ACCESSORIES_Arrow.rhs`, 16 dirs × 9 pitch frames) | binary+visual |
 | 101, 102 | take a body / leave it (`RecordTakeCorpse`/`RecordLeaveCorpse`) | binary+visual |
 | 118, 119, 178 | body lifted / on the shoulder / put down to lying (played by the carried one) | visual |
@@ -190,9 +194,22 @@ Full addresses in `notes/actions.md`.
 Little John lacks 118/119/178, so he cannot be carried. The earlier guess that 118 is "carried_body" from the
 carrier's side was wrong: these are the victim's frames, drawn at the carrier's feet.
 
+## Soldier weapon-ready stance [bin]
+Soldiers keep a flag `+0xa2c` (weapon ready). Order 141 (element 0x83) sets it, orders 142 / 233 (elements 0x84 /
+0x85) clear it. While it is set the soldier dispatcher `0x4a3040` plays another animation for the plain move orders:
+
+| order | 5 | 6 walk | 7 stairs | 8 | 9 | 10 run | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|
+| anim | 144 | 143 | 151 | 146 | 149 | 150 | 147 | 148 |
+
+Element 0x83 is posted on a stand order while a second flag `+0xa2d` is set, and by `FUN_004a5230` (callers: the
+object reaction `0x434710`, `0x444440`, `0x45ccc0`); `0x410620` clears both flags. **[unk]** which situations set
+them in play. **The engine does not model the stance**: guards keep 6 / 10.
+
 ## Open questions
-- Names of the unidentified anim ids. `FUN_00475bd0`'s 0x11e-entry jump table (0x4787f4) and the AI state machine
-  (RHartificialintelligence) would give the rest. Use `rhanim.py sheet` to look at the frames.
+- Ids 145, 156, 216, 245, 268 and 269, and the use of those marked "unknown" in [anim-ids](anim-ids.md). The order
+  dispatchers: `FUN_00475bd0` (byte table 0x47881c, ids 0x28..0x145), `FUN_00464b20` (below that), PC `0x496510`
+  (byte table 0x49af28, ids from 0xe), soldier `0x4a3040` (byte table 0x4a43dc, ids from 0x33).
 - Real patrol behaviour (pauses at waypoints, waypoint scripts, `path2`) and walk vs run choice per soldier.
 - Skill ids behind the SCOT flag bits (profile.cpf PC numeric fields).
 - When "Robin des villes" (RobinTown) is used instead of RobinHood (the team composition per campaign chapter).
