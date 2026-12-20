@@ -327,6 +327,8 @@ enum Target {
     Slider(usize),
     Toggle(usize),
     Row(usize),
+    /// The name being typed.
+    Field,
 }
 
 struct Btn {
@@ -367,6 +369,8 @@ struct Layout {
     toggles: Vec<(usize, RectI)>,
     /// The visible rows of the list, with their index.
     rows: Vec<(usize, RectI)>,
+    /// The name box of a [`Modal`].
+    field: Option<RectI>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -418,7 +422,9 @@ pub struct Menu {
     /// Button held or slider dragged.
     pressed: Option<Target>,
     /// Sounds to play after the current event.
-    sounds: Vec<u32>,
+    sounds: Vec<MenuSfx>,
+    /// The held slider has played its sound: a widget plays once per state (`0x5d5790`) **[bin]**.
+    drag_sounded: bool,
 }
 
 impl Menu {
@@ -551,8 +557,8 @@ impl Menu {
         let action = self.event(event, sys);
         let sounds = std::mem::take(&mut self.sounds);
         if let Some(audio) = audio {
-            for id in sounds {
-                let _ = audio.play_menu_sfx(id);
+            for (group, child) in sounds {
+                let _ = audio.play_menu_sfx(group, child);
             }
         }
         action
@@ -573,7 +579,6 @@ impl Menu {
                 if let Some(name) = self.modal.as_mut().and_then(Modal::name) {
                     let room = MAX_PROFILE_NAME_LEN.saturating_sub(name.chars().count());
                     name.extend(text.chars().filter(|ch| !ch.is_control()).take(room));
-                    self.sounds.push(SFX_HOVER);
                 }
             }
             Event::KeyDown { keycode, scancode, keymod, repeat: false, .. } => {
@@ -606,8 +611,8 @@ impl Menu {
                 }
                 let prev = self.hover;
                 self.hover = self.hit_test(sys);
-                if self.hover.is_some() && self.hover != prev {
-                    self.sounds.push(SFX_HOVER);
+                if let Some(target) = self.hover.filter(|_| self.hover != prev) {
+                    self.sounds.extend(self.hover_sound(target, sys));
                 }
             }
             Event::MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. } => {
@@ -631,7 +636,7 @@ impl Menu {
                     hit @ Target::Button(i) => self.pressed = self.layout(sys).buttons[i].enabled.then_some(hit),
                     hit @ Target::Slider(i) => {
                         self.pressed = Some(hit);
-                        self.sounds.push(SFX_MISSION_SLIDER);
+                        self.drag_sounded = false;
                         return self.drag_slider(i, sys);
                     }
                     Target::Toggle(i) => return self.flip(i),
@@ -639,23 +644,34 @@ impl Menu {
                         let (list, ..) = self.list()?;
                         self.lists[list].selected = idx;
                         if list == KEYS {
+                            self.sounds.push(SFX_LIST_PICK);
                             self.listen();
                             return None;
                         }
-                        self.sounds.push(SFX_MISSION_SLIDER);
-                        match list {
-                            SLOTS if clicks >= 2 && self.save_load_mode == SaveLoadMode::Load => return self.trigger(UseSlot),
-                            PROFILES if clicks >= 2 => return self.trigger(UseProfile),
-                            _ => {}
-                        }
+                        let used = match list {
+                            SLOTS if clicks >= 2 && self.save_load_mode == SaveLoadMode::Load => Some(UseSlot),
+                            PROFILES if clicks >= 2 => Some(UseProfile),
+                            _ => None,
+                        };
+                        let Some(used) = used else {
+                            self.sounds.push(SFX_LIST_PICK);
+                            return None;
+                        };
+                        let action = self.trigger(used);
+                        self.sounds = vec![SFX_LIST_USE];
+                        return action;
                     }
+                    Target::Field => {}
                 }
             }
             Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
                 self.mouse_pos = (x, y);
                 self.hover = self.hit_test(sys);
                 match self.pressed.take()? {
-                    Target::Slider(_) => return Some(UiAction::UpdateSettings(self.settings)),
+                    Target::Slider(_) => {
+                        self.sounds.push(SFX_SLIDER_RELEASE);
+                        return Some(UiAction::UpdateSettings(self.settings));
+                    }
                     hit @ Target::Button(i) if self.hover == Some(hit) => {
                         let button = self.layout(sys).buttons.swap_remove(i);
                         return button.enabled.then(|| self.trigger(button.action)).flatten();
@@ -692,6 +708,7 @@ impl Menu {
             Keycode::Left | Keycode::Right if matches!(self.hover, Some(Target::Slider(_))) => {
                 let Some(Target::Slider(i)) = self.hover else { return None };
                 let up = key == Keycode::Right;
+                let before = self.settings;
                 match VOLUMES.get(i) {
                     Some(volume) => {
                         let v = volume.2(&mut self.settings);
@@ -703,7 +720,9 @@ impl Menu {
                         *f = if up { (*f + 1).min(MAX_COMMENTS_FREQUENCY) } else { f.saturating_sub(1) };
                     }
                 }
-                self.sounds.push(SFX_HOVER);
+                if self.settings != before {
+                    self.sounds.push(SFX_SLIDER_MOVE);
+                }
                 return Some(UiAction::UpdateSettings(self.settings));
             }
             Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right => {
@@ -734,7 +753,7 @@ impl Menu {
                 };
                 if let Some(&(target, _)) = next {
                     self.hover = Some(target);
-                    self.sounds.push(SFX_HOVER);
+                    self.sounds.extend(self.hover_sound(target, sys));
                 }
             }
             _ => {}
@@ -748,9 +767,14 @@ impl Menu {
         let r = *self.layout(sys).sliders.get(i)?;
         let span = (r.w as f32 - PAD * 2.0).max(1.0);
         let v = ((self.mouse_pos.0 - (r.x as f32 + PAD)) / span).clamp(0.0, 1.0);
+        let before = self.settings;
         match VOLUMES.get(i) {
             Some(volume) => *volume.2(&mut self.settings) = v,
             None => self.settings.comments_frequency = (v * MAX_COMMENTS_FREQUENCY as f32).round() as u8,
+        }
+        if self.settings != before && !self.drag_sounded {
+            self.drag_sounded = true;
+            self.sounds.push(SFX_SLIDER_MOVE);
         }
         Some(UiAction::UpdateSettings(self.settings))
     }
@@ -763,13 +787,11 @@ impl Menu {
     fn listen(&mut self) {
         self.shortcuts_listening = Some(self.lists[KEYS].selected);
         self.shortcuts_status = Some("Press a key to bind (Esc to cancel)".into());
-        self.sounds.push(SFX_CLICK);
     }
 
     fn bind_shortcut(&mut self, slot: usize, key: Scancode, sys: &TextSystem) {
         self.shortcuts_listening = None;
         self.shortcuts_status = None;
-        self.sounds.push(SFX_CLICK);
         if key == Scancode::Escape {
             return;
         }
@@ -779,7 +801,7 @@ impl Menu {
                 self.shortcuts_status = cleared_slot.and_then(BindAction::from_slot).map(|act| {
                     format!("{}: {}", label(sys, act.text_index(), "action"), label(sys, 233, "Empty!"))
                 });
-                self.sounds = vec![SFX_CONFIRM];
+                self.sounds.push(SFX_LIST_USE);
             }
             RebindOutcome::Reserved => self.shortcuts_status = Some(label(sys, 234, "Reserved!").into()),
             RebindOutcome::Unsupported => self.shortcuts_status = Some("Key not supported".into()),
@@ -797,7 +819,6 @@ impl Menu {
             (_, Some(name)) if name.chars().count() < MAX_PROFILE_NAME_LEN => name.push(typed_char(key, keymod)?),
             _ => return None,
         }
-        self.sounds.push(SFX_HOVER);
         None
     }
 
@@ -807,13 +828,13 @@ impl Menu {
         match (self.screen, key) {
             (Pause, Keycode::Escape) => return self.trigger(Do(UiAction::ResumeGame)),
             (Options, Keycode::Escape) => {
-                self.sounds.push(SFX_CONFIRM);
+                self.sounds.push(SFX_BUTTON_CLICK);
                 return self.cancel_options();
             }
             (Cheats, Keycode::Escape) => return self.trigger(Go(Options)),
             (MissionSelect, Keycode::Escape) => {
                 self.screen = Main;
-                self.sounds.push(SFX_CONFIRM);
+                self.sounds.push(SFX_BUTTON_CLICK);
             }
             (MissionSelect, Keycode::Return) => return self.trigger(StartSelectedMission),
             (SaveLoad, Keycode::Escape) => return self.trigger(LeaveSaves),
@@ -824,7 +845,10 @@ impl Menu {
             (Credits, Keycode::Up) => self.scroll_credits(-CREDITS_STEP),
             (Credits, Keycode::Down) => self.scroll_credits(CREDITS_STEP),
             (Shortcuts, Keycode::Escape) => return self.trigger(CancelShortcuts),
-            (Shortcuts, _) if enter => self.listen(),
+            (Shortcuts, _) if enter => {
+                self.sounds.push(SFX_LIST_PICK);
+                self.listen();
+            }
             (_, Keycode::Up | Keycode::Down) => {
                 let (list, len, visible) = self.list()?;
                 let List { selected, scroll } = &mut self.lists[list];
@@ -832,7 +856,7 @@ impl Menu {
                 if next < len {
                     *selected = next;
                     *scroll = (*scroll).min(next).max((next + 1).saturating_sub(visible));
-                    self.sounds.push(SFX_HOVER);
+                    self.sounds.push(SFX_LIST_PICK);
                 }
             }
             _ => {}
@@ -866,11 +890,9 @@ impl Menu {
             && self.selected_slot().occupied();
         self.sounds.extend(match action {
             UseSlot if self.save_load_mode == SaveLoadMode::Load && self.selected_slot().header.is_none() => None,
-            UseSlot if overwrite => Some(SFX_CLICK),
-            Scroll(_) => Some(SFX_HOVER),
-            Open(_) | Set(_) | Ask(_) | RunCheat(_) | OpenSaves(_) | CancelOptions | NewProfileDifficulty(_) | No
-            | ShortcutPreset(_) | Unbind | CancelShortcuts => Some(SFX_CLICK),
-            _ => Some(SFX_CONFIRM),
+            // List scrolling sends codes 0xd / 0xc, which no widget maps to a sound.
+            Scroll(_) => None,
+            _ => Some(SFX_BUTTON_CLICK),
         });
         match action {
             Open(screen) | Go(screen) => self.open(screen),
@@ -894,7 +916,8 @@ impl Menu {
             Tab(i) => {
                 self.options_tab = i;
                 self.pressed = None;
-                self.hover = None;
+                // The tab under the pointer keeps the hover (it does not sound again); the controls below change.
+                self.hover = self.hover.filter(|&t| matches!(t, Target::Button(b) if b < TABS));
             }
             OkOptions => {
                 self.saved_settings = self.settings;
@@ -989,6 +1012,27 @@ impl Menu {
             .or_else(|| l.sliders.iter().position(hit).map(Target::Slider))
             .or_else(|| l.toggles.iter().find(|(_, r)| hit(r)).map(|&(i, _)| Target::Toggle(i)))
             .or_else(|| l.rows.iter().find(|(_, r)| hit(r)).map(|&(i, _)| Target::Row(i)))
+            .or_else(|| l.field.filter(hit).map(|_| Target::Field))
+    }
+
+    /// The sound of the pointer or keyboard coming on `target`. A disabled button and the list's scroll arrows are
+    /// silent.
+    fn hover_sound(&self, target: Target, sys: &TextSystem) -> Option<MenuSfx> {
+        match target {
+            Target::Button(i) => {
+                let button = self.layout(sys).buttons.into_iter().nth(i)?;
+                (button.enabled && !matches!(button.action, Scroll(_))).then_some(SFX_BUTTON_HOVER)
+            }
+            Target::Toggle(_) => Some(SFX_BUTTON_HOVER),
+            Target::Slider(_) => Some(SFX_SLIDER_MOVE),
+            Target::Row(_) => Some(SFX_LIST_PICK),
+            Target::Field => Some(SFX_FIELD_HOVER),
+        }
+    }
+
+    /// The name box of the modal `m`.
+    fn name_field(m: RectI) -> RectI {
+        RectI::new(m.x + 28, m.y + 84, m.w - 56, 36)
     }
 
     fn view(&self) -> RectI {
@@ -1045,6 +1089,7 @@ impl Menu {
             let (w, h) = modal.size();
             let m = self.view().centre(w, h);
             let asks_name = !self.pending_confirm();
+            l.field = asks_name.then(|| Self::name_field(m));
             if let Modal::NewProfile { difficulty, .. } = modal {
                 let cells = across(centred(m, 3, RectI::new(0, m.y + 166, 126, 34), 12), 12);
                 l.buttons.extend(cells.zip([Difficulty::Easy, Difficulty::Medium, Difficulty::Hard]).map(|(r, d)| {
@@ -1473,7 +1518,7 @@ impl Menu {
             let title = if is_new { label(sys, 30, "New player") } else { label(sys, 7, "Rename") };
             ui.centered(sys.font("MissionTitle"), title, m.at(0, 14).with_h(34))?;
             ui.text(body, label(sys, 61, "Name"), m.x + 28, m.y + 60)?;
-            let field = RectI::new(m.x + 28, m.y + 84, m.w - 56, 36);
+            let field = Self::name_field(m);
             ui.panel(field, (16, 13, 9, 245), (246, 212, 98, 240))?;
             let caret = if (tick / 12).is_multiple_of(2) { "_" } else { "" };
             let shown = if name.is_empty() { label(sys, 62, "Anonymous") } else { name };
@@ -1825,6 +1870,40 @@ mod tests {
         assert!(menu.pressed.is_none());
         menu.modal = Some(Modal::DeleteProfile(1));
         assert!(menu.is_capturing_input());
+    }
+
+    #[test]
+    fn menu_widgets_sound_on_hover_and_release_not_on_press() {
+        let Some((sys, mut menu)) = menu(MenuScreen::Main, (1024, 768)) else { return };
+        menu.open(MenuScreen::Options);
+        let sounds = |menu: &mut Menu, event: Event| {
+            menu.event(&event, &sys);
+            std::mem::take(&mut menu.sounds)
+        };
+        let at = |r: RectI, dx: i32| ((r.x + dx) as f32, (r.y + r.h / 2) as f32);
+        let motion = |(x, y)| Event::MouseMotion {
+            timestamp: 0, window_id: 0, which: 0, mousestate: sdl3::mouse::MouseState::from_sdl_state(0), x, y,
+            xrel: 0.0, yrel: 0.0,
+        };
+        let down = |(x, y)| Event::MouseButtonDown {
+            timestamp: 0, window_id: 0, which: 0, mouse_btn: MouseButton::Left, clicks: 1, x, y,
+        };
+        let up = |(x, y)| Event::MouseButtonUp {
+            timestamp: 0, window_id: 0, which: 0, mouse_btn: MouseButton::Left, clicks: 1, x, y,
+        };
+        let layout = menu.layout(&sys);
+        let button = at(layout.buttons[TAB_SOUND].rect, 10);
+        assert_eq!(sounds(&mut menu, motion(button)), [SFX_BUTTON_HOVER]);
+        assert_eq!(sounds(&mut menu, down(button)), []);
+        assert_eq!(sounds(&mut menu, up(button)), [SFX_BUTTON_CLICK]);
+        assert_eq!(sounds(&mut menu, motion(button)), []);
+        // A drag changes the value many times and sounds once.
+        let slider = layout.sliders[0];
+        assert_eq!(sounds(&mut menu, motion(at(slider, 20))), [SFX_SLIDER_MOVE]);
+        assert_eq!(sounds(&mut menu, down(at(slider, 20))), [SFX_SLIDER_MOVE]);
+        assert_eq!(sounds(&mut menu, motion(at(slider, 100))), []);
+        assert_eq!(sounds(&mut menu, motion(at(slider, 200))), []);
+        assert_eq!(sounds(&mut menu, up(at(slider, 200))), [SFX_SLIDER_RELEASE]);
     }
 
     #[test]

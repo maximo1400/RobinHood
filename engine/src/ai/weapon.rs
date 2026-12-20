@@ -61,7 +61,9 @@ impl Npc {
         }
         let s = &mut scene.sprites[i];
         let Some(m) = s.motion.as_deref_mut() else { return };
-        if m.climb.transit.is_some() || m.climb.shaft.is_some() || m.climb.pick.is_some() {
+        if m.anim == crate::actions::ids::CHARGE && m.is_moving()
+            || m.climb.transit.is_some() || m.climb.shaft.is_some() || m.climb.pick.is_some()
+        {
             return;
         }
         let obj = &s.rhs.objects[s.object];

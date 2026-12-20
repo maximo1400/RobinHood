@@ -10,6 +10,7 @@
 
 pub mod ambush;
 pub mod archery;
+mod charge;
 pub mod dispatch;
 pub mod filter;
 pub mod flee;
@@ -121,6 +122,11 @@ pub mod sub {
     pub const ATTACKING_REACTIONTIME: u8 = 0x99;
     pub const RUNNING_TO_ENEMY: u8 = 0x9b;
     pub const SWORDFIGHT: u8 = 0xa0;
+    /// The mounted knights' charge, see `ai::charge`.
+    pub const RIDER_APPROACHING: u8 = 0xd0;
+    pub const RIDER_PASSING: u8 = 0xd1;
+    pub const RIDER_GETTING_DISTANCE: u8 = 0xd2;
+    pub const RIDER_RETURNING: u8 = 0xd3;
     pub const GOT_HIT: u8 = 0xa9;
     pub const BOW_SHOOTING: u8 = 0xb0;
     pub const BOW_LOADING: u8 = 0xb1;
@@ -454,6 +460,8 @@ pub struct Npc {
     pub attentive: bool,
     /// Requested stance (+0xa2d). The mover carries the actual stance (+0xa2c).
     pub weapon_wanted: bool,
+    /// A charging rider's still unstruck victims (`+0x20c`).
+    pub victims: Vec<usize>,
 }
 
 impl View {
@@ -2725,7 +2733,10 @@ impl Ai {
     pub fn on_enter_swordfight(&mut self, scene: &mut Scene, sprite: usize, h: usize) {
         let Some(i) = self.npc_of(sprite) else { return };
         let n = &self.npcs[i];
-        if n.locked || n.main == NONE || n.sub == SCRIPT_DRIVEN || n.role != Role::Guard {
+        if n.locked || n.main == NONE || n.sub == SCRIPT_DRIVEN || n.role != Role::Guard
+            // A charging rider rides on.
+            || (RIDER_APPROACHING..=RIDER_RETURNING).contains(&n.sub)
+        {
             return;
         }
         let hp = scene.feet_of(h);
@@ -3162,14 +3173,17 @@ impl Ai {
                     return;
                 }
                 if let Some(b) = beggar.filter(|_| d <= 120.0) {
-                    self.turn_to(scene, i, scene.feet_of(b));
-                    self.set(i, SEEKING, SEEKPOINT_IDENTIFYING_BEGGAR_1, tick + identify_ticks(scene, b));
+                    self.begin_identify(scene, i, b, tick);
                 } else {
                     self.npcs[i].body = None;
                     self.advance_seek(scene, i, tick);
                 }
             }
             SEEKPOINT_IDENTIFYING_BEGGAR_1 if timed_out => {
+                // He straightens up first.
+                if scene.npc_stoop(si, false) {
+                    return;
+                }
                 self.npcs[i].body = None;
                 // A disguised hero looked at for long enough is seen through (state 0x51) [inf].
                 if let Some(h) = body.filter(|&b| scene.is_disguised(b) && !scene.hero_down(b)) {
@@ -3228,7 +3242,8 @@ impl Ai {
                     self.start_seek_search_with_flags(scene, i, at, BODY_SEARCH_RADIUS, SEEK_FLAG_LOOK_DIRECTED, tick);
                     return;
                 }
-                if timed_out {
+                // `0x432f9d`: a rider charges instead of closing on foot.
+                if timed_out && !self.start_charge(scene, i, heroes, tick) {
                     self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
                     self.npcs[i].next_repath = 0;
                     self.chase(scene, i, heroes, tick);
@@ -3244,6 +3259,9 @@ impl Ai {
             | ARCHER_RETIRE_TURN
             | ARCHER_RUN_ON_PATH
             | ARCHER_FINAL_SPRINT => self.chase(scene, i, heroes, tick),
+            RIDER_APPROACHING | RIDER_PASSING | RIDER_GETTING_DISTANCE | RIDER_RETURNING => {
+                self.behave_charge(scene, i, heroes, tick)
+            }
             PROTECTING_WITH_SHIELD
             | ADVANCING_WITH_SHIELD
             | BOW_RUNNING_BEHIND_SHIELD_BEARER
@@ -3950,6 +3968,16 @@ impl Ai {
         self.seek_queue.remove(&si);
     }
 
+    /// He faces `beggar` and looks at him for a while (`0x4280cb`), bent over unless it is a disguised hero, who
+    /// gets element 0x1d instead (`0x428098`) [bin].
+    fn begin_identify(&mut self, scene: &mut Scene, i: usize, beggar: usize, tick: u64) {
+        self.turn_to(scene, i, scene.feet_of(beggar));
+        if !scene.is_disguised(beggar) {
+            _ = scene.npc_stoop(self.npcs[i].sprite, true);
+        }
+        self.set(i, SEEKING, SEEKPOINT_IDENTIFYING_BEGGAR_1, tick + identify_ticks(scene, beggar));
+    }
+
     /// Next stop of a search (`FUN_0043d530`) [bin]: first the queued beggars (`0x43d593..0x43d6ae`), then the next
     /// point nobody holds, with its availability as chance. A stop without a path is skipped
     /// (`EVENT-COULDNT-REACHPOINT`, `0x42cdc8`).
@@ -3966,9 +3994,7 @@ impl Ai {
             let n = &mut self.npcs[i];
             (n.body, n.last_seen, n.head) = (Some(beggar), bp, 0.0);
             if dist(self.pos(scene, i), bp) <= 50.0 {
-                self.turn_to(scene, i, bp);
-                let until = tick + identify_ticks(scene, beggar);
-                self.set(i, SEEKING, SEEKPOINT_IDENTIFYING_BEGGAR_1, until);
+                self.begin_identify(scene, i, beggar, tick);
                 return;
             }
             if self.go_to(scene, i, bp, layer_of(&scene.sprites[beggar]), false) {
@@ -4089,6 +4115,13 @@ impl Ai {
         }
         self.halt(scene, i);
         self.face(scene, i, dir);
+        let Npc { sprite, actor, .. } = self.npcs[i];
+        if !indoors
+            && dist(self.pos(scene, i), home) <= 4.0
+            && let Some(action) = scene.actors.get(actor).map(|a| a.action)
+        {
+            scene.npc_take_pose(sprite, action);
+        }
         (self.npcs[i].sub, self.npcs[i].until) = (ONPOST, u64::MAX);
     }
 
@@ -4305,13 +4338,18 @@ impl Ai {
     /// False if he is already there.
     fn follow(&mut self, scene: &mut Scene, i: usize, path: Vec<PathPoint>, to: Vec2, run: bool) -> bool {
         self.npcs[i].goal = Some(to);
-        let s = &mut scene.sprites[self.npcs[i].sprite];
+        let si = self.npcs[i].sprite;
+        let bowed = scene.npc_bowed(si);
+        let s = &mut scene.sprites[si];
         let obj = &s.rhs.objects[s.object];
         let Some(m) = s.motion.as_deref_mut() else { return false };
         if !m.follow(path, run, obj, obj.anim_table()) {
             return false;
         }
         (s.anim, s.anim_hold) = (m.anim, false);
+        if bowed {
+            scene.npc_straighten(si);
+        }
         true
     }
 

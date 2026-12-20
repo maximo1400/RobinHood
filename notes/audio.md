@@ -35,19 +35,25 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
 - **Group types** (`FUN_005ae380`) **[bin]**: type 0 plays the child the caller names (ground material,
   `< 9`, `0x5ae56d`), type 1 a random one (above), type 2 is the sample itself.
 - **`menu.fxg`** is 4 type-0 groups of 2 samples (2 → `fx_0003`/`0004`, 11 → `0012`/`0013`, 20 → `0021`/`0022`,
-  42 → `0043`/`0044`). The original does not choose at random: each widget class maps its event code to a
-  child (`0x5d5790(event, state, force)` → `0x5a9170((group << 16) | child)`) **[bin]**:
+  42 → `0043`/`0044`). The original does not choose at random: each widget class picks a group (`0x5d56c0`) and maps
+  its event codes to a child (`0x5d5790(event, state, force)` → `0x5a9170((group << 16) | child)`) **[bin]**:
 
-  | Group | Widget constructor | event code → child |
-  |---|---|---|
-  | 2 | `0x5d1bf0`, `0x5d49b0` | 0 → 1, 2 → 0 |
-  | 42 | `0x5d25c0` | 0 → 1, 2 → 0 |
-  | 11 | `0x5d3cb0` | 0 → 1, 0x10 → 1, 2 → 0 |
-  | 20 | `0x5ccc00` | 0xe → 1, 0xf → 1, 2 → 0, 9 → 0 |
+  | Group | Widget (constructors) | child 1 (second sample) | child 0 (first sample) |
+  |---|---|---|---|
+  | 2 | button / switch (`0x5d1bf0`, `0x5d49b0`, `0x50b640`'s) | 0 hover | 2 click |
+  | 11 | volume slider (`0x5d3cb0`, five in `RHMenuSound`) | 0 hover, 0x10 value changed | 2 release |
+  | 20 | list (`0x5ccc00`, `0x5303a6`) | 0xe row under the pointer, 0xf row selected | 2 row used, 9 key bound |
+  | 42 | name entry (`0x5d25c0`) | 0 hover | 2 |
 
-  Code 0 comes from a handler taking an on/off flag (`0x5d2370`), code 2 from one without arguments
-  (`0x5d1de0`); 0xd / 0xc are list scrolling and 0xe a selection change (`0x532ec1..0x533565`). Which mouse
-  event is 0 and which is 2 is **[unk]**, so `play_menu_sfx` picks one of the two samples at random **[eng]**.
+  - Button state machine (`0x5d2000`, state `+0x7c`: 0 idle, 1 hover, 2 held outside, 3 held inside): hover (`0x5d2120`)
+    sends 0, release inside (`0x5d21f0`, event flags `+0xa` & 9) sends 2; pressing and dragging send nothing. Keyboard
+    focus (`0x5d2370`) sends 0 and keyboard activation (`0x5d1de0`) 2. A disabled widget (`+4` = 0) is silent.
+  - `0x5d5790` plays once per widget state unless forced, so a slider drag sounds once for all its value changes;
+    the list forces every message (`0x5d066f`).
+  - Code 0 is not in the list's map and its scroll codes 0xd / 0xc (`0x532ec1..0x533707`) are in no map: scrolling
+    is silent. The name entry's typing code 1 (`0x5d331d`) and 3 / 8 are unmapped too: typing is silent.
+  - Engine (`ui/assets.rs` `SFX_*`, `ui/menu.rs`): the same group and child per event. Keyboard accelerators click
+    like the button they stand for, and a right-click unbind clicks **[eng]**.
 - **`LOUD` (`engine/src/formats/loud.rs`)**:
   - Parsed from `Level::raw_chunk("LOUD")` across all 9 `.rhp` files.
   - Every `sound_id` maps to `DATA/Sounds/snd_{sound_id:03}.wav` (`72/72` unique IDs present) **[data]**.

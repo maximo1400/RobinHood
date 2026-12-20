@@ -10,6 +10,4 @@ notes; keep this list in sync when an item is closed or found.
 - Remaining `[inf]` tags across the notes. In actions, movement, world-objects, rendering, ai and script-runtime they are now only original paths that have not been traced: the AI melee slot pick, the get-up on the next order, quick-action carrying checks, the cursors, the disguise and listen exits, shield details, the hop arc and the alert-path start waypoint. Engine-only choices there are tagged `[eng]`. Also see hud-menus.md and levels.md.
 
 ## Format / data questions
-- `menu.fxg` widget sounds: which widget event plays which of the two samples of a group (the engine picks
-  at random). → [audio](audio.md)
-- Animation ids 145, 156, 216, 245, 268 and 269, and the use of a few visually named ones. → [anim-ids](anim-ids.md)
+- Use of the anim ids named only from how they look: 97-99, 120 / 121 / 179, 184, 215, 228, 231. → [anim-ids](anim-ids.md)

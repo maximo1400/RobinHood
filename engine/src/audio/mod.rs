@@ -401,9 +401,9 @@ impl Audio {
         self.play_named_sfx(&filename, pos, 1.0)
     }
 
-    pub fn play_menu_sfx(&mut self, id: u32) -> Result<Option<VoiceId>> {
-        let r = self.next_rand();
-        let Some(sample) = self.fxg_menu.pick_sample(id, r) else {
+    /// Play sample `child` of a `menu.fxg` group: the groups are type 0, so the widget names the child.
+    pub fn play_menu_sfx(&mut self, group: u32, child: usize) -> Result<Option<VoiceId>> {
+        let Some(sample) = self.fxg_menu.child(group, child) else {
             return Ok(None);
         };
         let path = self.gd.require(&["DATA", "Sounds", "Menu", &sample.filename()])?;
@@ -1129,7 +1129,7 @@ mod tests {
 
         audio.play_music("Sherwood").unwrap();
         audio.play_music_with_crossfade("The_Last_Dance", 0.25, true).unwrap();
-        audio.play_menu_sfx(2).unwrap();
+        assert!(audio.play_menu_sfx(2, 1).unwrap().is_some());
 
         let mission = Mission::parse(&gd.read(&["DATA", "Levels", "Sherwood.rhm"]).unwrap()).unwrap();
         let level = Level::parse(&gd.read(&["DATA", "Levels", &format!("{}.rhp", mission.level)]).unwrap()).unwrap();

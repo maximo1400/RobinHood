@@ -287,7 +287,11 @@ impl Mover {
         let target = self.path[self.next].pos;
         let mut mode2 = false;
         let mut fixed = None;
-        let base = if self.weapon_ready && matches!(self.anim, 144 | 147 | 149) && !self.last_tick(obj) {
+        // A charge keeps its own gallop until the AI ends it (`0x48162b`).
+        let charging = self.running && self.anim == crate::actions::ids::CHARGE;
+        let base = if charging {
+            self.anim
+        } else if self.weapon_ready && matches!(self.anim, 144 | 147 | 149) && !self.last_tick(obj) {
             self.anim
         } else if self.weapon_ready && self.anim == 144 && self.running && table.has(149) {
             149

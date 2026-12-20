@@ -67,7 +67,7 @@ climbing (19, 21, 24). That posture reading is **[inf]**: the values match the v
 GetPosture codes (0, 2, 4..16, 666) are a different encoding.
 Ladder actions 0x12a and 0x12b play anims 0x14 and 0x15 in mode 2. Actions 0x128 and 0x129 play 0x23 and 0x26.
 
-[Animation IDs](anim-ids.md) names every id of `Characters/*.rhs` except 145, 156, 216, 245, 268 and 269, each with a
+[Animation IDs](anim-ids.md) names every id of `Characters/*.rhs`, each with a
 confidence (binary, data, visual or inferred). `tools/rhanim.py` reads that table.
 
 - 0–12, 34–41, 44, 45, 47–51, 127, 215, 268–270: nearly all humans.
@@ -253,9 +253,10 @@ actions check stance on entry. The engine has no general three-mask order planne
 usually changes facing instantly and it stops on the destination before playing the stop pose.
 
 ## Open questions
-- Ids 156, 216, 245, 268 and 269, and the use of those marked "unknown" in [anim-ids](anim-ids.md). The order
-  dispatchers: `FUN_00475bd0` (byte table 0x47881c, ids 0x28..0x145), `FUN_00464b20` (below that), PC `0x496510`
-  (byte table 0x49af28, ids from 0xe), soldier `0x4a3040` (byte table 0x4a43dc, ids from 0x33).
+- The use of the ids still marked "unknown" in [anim-ids](anim-ids.md): 97-99 (the PC jump cases), 120, 121, 179 (carried
+  man hanging), 184 (staff plant), 215, 228, 231. The order dispatchers: `FUN_00475bd0` (byte table 0x47881c, ids
+  0x28..0x145), `FUN_00464b20` (below that), PC `0x496510` (byte table 0x49af28, ids from 0xe), soldier `0x4a3040` (byte
+  table 0x4a43dc, ids from 0x33).
 - Real patrol behaviour (pauses at waypoints, waypoint scripts, `path2`) and walk vs run choice per soldier.
 - Skill ids behind the SCOT flag bits (profile.cpf PC numeric fields).
 - When "Robin des villes" (RobinTown) is used instead of RobinHood (the team composition per campaign chapter).

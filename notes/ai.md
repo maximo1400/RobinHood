@@ -1506,6 +1506,43 @@ CALL-YOU-JUST-WAIT, APPLE-CHASE-NEAR, DOOR-COMBAT, GALOPP-LOOP-END, SEES-SHADOW,
 ADVERSARY-WEAK, AFTER-COMBAT-INJURY, CALL-CLEAN-UP-AFTER-BRAWL, MYTALK-1, MYTALK-2, MYTALK-3, CALL-YOURTALK-1,
 CALL-YOURTALK-2, 0x40 CALL-YOURTALK-3, GOOD-STRIKE, LETHAL-STRIKE, ENEMY-NEAR, MYTALK-0, CALL-YOURTALK-0, STOP
 
+## Mounted knights' charge (`engine/src/ai/charge.rs`) [bin]
+
+`Knight01..03` (`vfunc +0xf4`, `Npc::rider`) charge instead of closing on foot. Substates (names in `ai/names.rs`):
+`0xcf APPROACHING-BLINDLY`, `0xd0 APPROACHING`, `0xd1 PASSING`, `0xd2 GETTING-DISTANCE`, `0xd3 RETURNING`.
+
+- **Entry** (`FUN_00432f80` `0x432f9d`, `FUN_00430300`, `0x42e686`, `0x42f692`, state `0xd0` event `0x34`): `FUN_0044b940` tries
+  his man (alive, not `0x12`), then each other opponent, with `FUN_0044bc70`. Engine: `Ai::start_charge`, from the end
+  of `ATTACKING_REACTIONTIME` and from every decision below.
+- **The pass** (`0x44bc70`): ground vector `D = target - me` with `y × 1.7434`. The man must be ahead (`F · D >= 0`) and
+  more than 40 px away. The pass point `V` is the tangent point of the 40 px circle around him on the `(D.y, -D.x)` side
+  (length `d·cos θ`, `sin θ = 40 / d`), back in screen space. The ride ends at `me + V + 80 · V / |V|`. A straight, free
+  line to it (`0x4f9170`) and no comrade standing and awake in the 80 × 65 rectangle at its end (`0x44b870`: living,
+  same layer, same side) are required. `|V| < 80` is "close": state `0xd1` and flag `0xc001` (order 290), else `0xd0` and
+  `0x4001` (run to the end, re-tested on the way).
+- **The charge** (`FUN_00481150`, order 290): on its first tick (`+0x148`) the standing humans of any side with line of
+  sight in the box `-20..180` along the facing and `-20..80` to the right (`dir + 4`) are listed (`+0x20c`,
+  `FUN_00483070`: no friend or foe test). The movement animation is **156** (one cycle: 31 ticks, 155 px, the run has 32 ticks
+  and 160 px). Each tick a listed man inside the quad `(-min(5·frame, 50)..0 along, 0..60 right)` (15 px further ahead on
+  the last frame) is struck once by element 0x27 with strike slot 9 (knock-down) and unlisted. At the last frame the
+  order becomes 10 (run) for the rest of the path.
+- **After** (`0xd2`, `FUN_0044c850`): the straight ride on, 500 px, 10 px shorter until the line is free, headings `dir, dir+1, dir-1`;
+  there he turns to the man's point (`0xd3`, `FUN_00412d60`) and `FUN_0044ca90` decides again (no opponent: `0xcf`, walk to the
+  point, then `(2, 0x1e)`).
+- Engine: `Npc::victims` (save version 48); the turn takes 10 ticks and the approach is re-tested every tick **[inf]**; `0xcf`
+  is not modelled (a chase that loses his man is the ordinary search). `Scene::ride_down` lands the strike whatever the
+  reach; the `RIDER_*` states are ignored by `on_enter_swordfight`.
+
+## Bowing and kneeling men, and the stoop at a beggar [bin]
+
+- **Posture 0x18 / 8**: mission start action 270 (bow, posture 0x18, anim 270) or 159 (kneel, posture 8) (`0x414550`). A move order
+  in posture 24 queues 269 first (`0x475750`); back at his post (`FUN_00411a00`, `0x412240` flag `0x20`) he turns and plays 268
+  (element 0x90) or 158 (element 0x7a), which end in 270 / 159. Engine: `Scene::npc_straighten` (the walk waits for 269,
+  as for the parapet step 208), `Scene::npc_take_pose` from `Ai::go_to_post`.
+- **Stoop** (elements 0x8a / 0x8b → orders 153 / 154, idle 152): a soldier inspecting a real beggar (`SEEKPOINT-IDENTIFYING-BEGGAR-1`,
+  `0x4280f7`) bends down, and stands up when the look is over (`0x42a1f2`); a disguised hero gets element 0x1d instead.
+  Engine: `Ai::begin_identify`, `Scene::npc_stoop`.
+
 ## Open questions
 
 - Whether noises reach a man during `SLEEPING-AWAKENING` (the engine delivers them).

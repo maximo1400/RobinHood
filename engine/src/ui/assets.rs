@@ -41,11 +41,22 @@ pub const CUR_DEFAULT: u32 = 0x11;
 pub const CUR_WALK: u32 = 0x3a;
 pub const CUR_HOVER_UI: u32 = 0x5d;
 
-// menu.fxg sound indices (confirmed in Game.exe menu handlers)
-pub const SFX_CLICK: u32 = 2;
-pub const SFX_CONFIRM: u32 = 11;
-pub const SFX_MISSION_SLIDER: u32 = 20;
-pub const SFX_HOVER: u32 = 42;
+/// A `menu.fxg` sound: group and child (`0x5a9170((group << 16) | child)`).
+pub type MenuSfx = (u32, usize);
+
+// Each widget class picks its group (`0x5d56c0`) and maps its event codes to a child (`0x5d5790`): 0 hover, 2 click
+// or release, 0x10 slider value changed, 0xe / 0xf row under the pointer / selected, 9 key bound **[bin]**.
+/// Buttons and switches (`0x5d1bf0`).
+pub const SFX_BUTTON_HOVER: MenuSfx = (2, 1);
+pub const SFX_BUTTON_CLICK: MenuSfx = (2, 0);
+/// Volume sliders (`0x5d3cb0`): the pointer comes on it, or the value changes.
+pub const SFX_SLIDER_MOVE: MenuSfx = (11, 1);
+pub const SFX_SLIDER_RELEASE: MenuSfx = (11, 0);
+/// Lists (`0x5ccc00`): the pointer comes on a row or a row is selected; a row is used.
+pub const SFX_LIST_PICK: MenuSfx = (20, 1);
+pub const SFX_LIST_USE: MenuSfx = (20, 0);
+/// Name entry (`0x5d25c0`): typing is silent.
+pub const SFX_FIELD_HOVER: MenuSfx = (42, 1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RectI {

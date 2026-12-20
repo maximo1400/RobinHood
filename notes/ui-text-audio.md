@@ -166,8 +166,6 @@ See [key bindings](keys.md) for slot order and controls.
 ## Open questions
 - RDO/TOGL slot limits; BTTN slot meanings; CUR field a/d.
 - SBFONT fields 0x2e/0x36/0x3a exact meaning (font loader not located).
-- `menu.fxg` widget event codes: which events are codes 0 / 2 (and 0xe / 0xf / 9 for group 20), see
-  [audio](audio.md).
 - Keyset action order (find the code that consumes RHKeyConfig+0 keys).
 - `.red` loader address.
 - `Data/Configuration/profile.cpf` (30 KB) not examined.

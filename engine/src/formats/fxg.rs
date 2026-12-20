@@ -82,6 +82,17 @@ impl FxgBank {
         self.by_id.is_empty()
     }
 
+    /// Child `index` of group `id`, when it is a sample: how a caller reads a type-0 group (`0x5ae56d`).
+    pub fn child(&self, id: u32, index: usize) -> Option<&FxgSample> {
+        match self.by_id.get(&id)? {
+            FxgNode::Group(g) => match g.children.get(index)? {
+                FxgNode::Sample(s) => Some(s),
+                FxgNode::Group(_) => None,
+            },
+            FxgNode::Sample(_) => None,
+        }
+    }
+
     /// Pick a sample for `id` (direct sample, or random child if `id` is a group).
     pub fn pick_sample(&self, id: u32, mut rng_u64: u64) -> Option<&FxgSample> {
         let mut cur = self.by_id.get(&id)?;
@@ -205,7 +216,10 @@ mod tests {
         assert_eq!(menu.len(), 12);
         assert_eq!(menu.all_groups().len(), 4);
         assert_eq!(menu.all_samples().len(), 8);
-        assert_eq!(menu.pick_sample(2, 0).unwrap().filename(), "fx_0003.wav");
-        assert_eq!(menu.pick_sample(2, 1).unwrap().filename(), "fx_0004.wav");
+        // The groups the widget classes name, each with a click (child 0) and a hover (child 1) sample.
+        for (group, first) in [(2, "fx_0003.wav"), (11, "fx_0012.wav"), (20, "fx_0021.wav"), (42, "fx_0043.wav")] {
+            assert_eq!(menu.child(group, 0).unwrap().filename(), first);
+            assert!(menu.child(group, 1).is_some() && menu.child(group, 2).is_none());
+        }
     }
 }
