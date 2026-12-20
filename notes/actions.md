@@ -1148,7 +1148,7 @@ Tags: [bin] from Game.exe, [data] from game files, [inf] engine choice.
 
 **Jump from the hands** [bin] (`FUN_0049dbc0`, posture 0x10): threshold 100 instead of 60. Up (Δh ≥ 100): 131, 26 (to 60 below the landing), 27, 18. Otherwise a hop: 132, 32 along the arc, 33. Δh < 100 in the up branch from the hands is unreachable code there (it would be 129 then 25).
 
-**Leg-up ledges** [bin + data]: `FUN_0051e800` flags a PPPP jump end (`+0x39`) lying more than 40 above the other when either zone flag (`+0x9c`) is set; `0x51b870` lets a skill-0x16 PC onto a flagged end only from posture 0x10. In the shipped data [data]: Croisement02 (Emb05/07/09, S03, Tac02/06/19/21) link 0, a ledge 54 higher with no other way up; Nottingham link 83 (S01, H02/07/09/12), 129 higher, no other way up; link 103 (138 higher) and Derby links 47/48 (110 higher, S04/H03/Str02) whose high areas also have other routes.
+**Leg-up ledges** [bin + data]: `FUN_0051e800` flags a PPPP jump end (`+0x39`) lying more than 40 above the other when either zone flag (`+0x9c`) is set; `0x51b870` lets a skill-0x16 PC onto a flagged end only from posture 0x10. In the shipped data [data]: Croisement02 (Emb05/07/09, S03, Tac02/06/19/21) link 0, a ledge 54 higher with no other way up; Nottingham PPPP jump 7 (S01, H02/07/09/12), 129 higher, with another way up via the wall when the gates are open. See [movement](movement.md) for the gate and jump checks. Nottingham also has a 138-unit ledge and Derby has two 110-unit ledges (S04/H03/Str02).
 
 **Engine** [inf unless noted]:
 - `Order::LegUp` (tag 21, `on_self`: armed by the slot, fired by any map click) → `Scene::order_legup`: stance 180 → 182 loop; again → 181. `slot_order`: item 10 → `Order::LegUp`.

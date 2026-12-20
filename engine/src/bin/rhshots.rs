@@ -3,6 +3,10 @@
 //! `rhshots OUT_DIR MISSION[@X,Y]... [--data DIR] [--zoom Z] [--size WxH] [--time S] [--hd PACK_ROOT]`
 //! (`@X,Y` = view centre; `--hd` also writes `<mission>_hd.png` with the HD backgrounds pack).
 //!
+//! `--walk-from X,Y` runs the mission to --time, places Robin (or the starting hero) and draws the Tab
+//! overlay. Add `--cursor X,Y` to show the context cursor or `--unlock` to clear door locks.
+//! `--patch N` opens a cutaway.
+//!
 //! For each mission it finds the character whose sprite loses the most pixels to FACE masks,
 //! centres the view on it and writes `<mission>_before.png` (occlusion, tint and shadow blend off,
 //! the round-2 look), `<mission>_after.png` and `<mission>_outline.png` (silhouette option on).
@@ -23,14 +27,25 @@ use sdl3::surface::Surface;
 use png::write_png;
 use std::path::PathBuf;
 
+fn coords(s: &str) -> Result<(f32, f32)> {
+    let (x, y) = s.split_once(',').context("expected X,Y")?;
+    Ok((x.parse()?, y.parse()?))
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut data, mut zoom, mut size, mut time) = (PathBuf::from("../game"), 2.0f32, (960u32, 600u32), 1.3f64);
     let mut pos = Vec::new();
+    let (mut walk, mut cursor, mut patch) = (None, None, None);
+    let mut unlock = false;
     let mut hd: Option<PathBuf> = None;
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
         match a.as_str() {
+            "--walk-from" => walk = Some(coords(&val()?)?),
+            "--cursor" => cursor = Some(coords(&val()?)?),
+            "--unlock" => unlock = true,
+            "--patch" => patch = Some(val()?.parse::<usize>()?),
             "--data" => data = val()?.into(),
             "--zoom" => zoom = val()?.parse()?,
             "--time" => time = val()?.parse()?,
@@ -50,17 +65,49 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(&out)?;
     let gd = GameData::new(data)?;
     let bank = SpriteBank::open_game(&gd)?;
+    let sys = cursor.map(|_| rhviewer::text::TextSystem::load(&gd)).transpose()?;
     let tick = (time / TICK_SECONDS) as u64;
     for arg in &pos {
         // MISSION or MISSION@X,Y (explicit view centre).
         let (m, at) = match arg.split_once('@') {
-            Some((m, xy)) => {
-                let (x, y) = xy.split_once(',').context("MISSION@X,Y")?;
-                (m, Some((x.parse::<f32>()?, y.parse::<f32>()?)))
-            }
+            Some((m, xy)) => (m, Some(coords(xy)?)),
             None => (arg.as_str(), None),
         };
-        let scene = Scene::load(&gd, m)?;
+        let mut scene = Scene::load(&gd, m)?;
+        if walk.is_some() && let Some(mut rt) = rhviewer::script::ScriptRuntime::load(&gd, &scene)? {
+            rt.start(&scene);
+            rt.apply(&mut scene);
+            for t in 1..=tick {
+                rt.step_scene(&mut scene, t);
+                rt.tick(&mut scene);
+                rt.apply(&mut scene);
+            }
+        }
+        if unlock {
+            scene.world.patches.unlock_all(scene.nav.as_mut());
+        }
+        if let Some(i) = patch {
+            scene.activate_patch(i, 0).context("unknown patch")?;
+        }
+        let mut selected = Vec::new();
+        if walk.is_some() || cursor.is_some() {
+            let h = scene.heroes().into_iter().find(|&i| scene.sprites[i].label.starts_with("RobinHood"))
+                .or_else(|| scene.start_hero()).context("no hero")?;
+            selected.push(h);
+            if let Some(p) = walk {
+                let nav = scene.nav.as_ref().context("no navmesh")?;
+                let (a, pos) = nav.resolve(p, None, 16).context("off mesh")?;
+                let sp = &mut scene.sprites[h];
+                let anchor = sp.object().anchor;
+                let motion = sp.motion.as_mut().context("no mover")?;
+                (motion.area, motion.layer, motion.pos) = (Some(a), nav.areas[a].layer, pos);
+                motion.path.clear();
+                motion.next = 0;
+                sp.pos = motion.feet();
+                sp.sort_y = sp.pos.1;
+                sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
+            }
+        }
         let masks: Vec<Option<DecodedMask>> = scene.level.masks.iter().map(|m| DecodedMask::new(m).ok()).collect();
         // Most-occluded character at this tick.
         let mut best: Option<(usize, (i32, i32), String)> = None;
@@ -134,6 +181,18 @@ fn main() -> Result<()> {
                 }
             }
             r.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default())?;
+            if walk.is_some() {
+                rhviewer::render::draw_accessible_overlay(&mut canvas, &scene, &cam, &selected)?;
+            }
+            if let (Some(p), Some(sys)) = (cursor, sys.as_ref()) {
+                use rhviewer::ui::{Hud, Ui, UiTextures};
+                let hud = Hud::new(&gd, sys, &scene)?;
+                let kind = rhviewer::game::context_cursor(&scene, &hud, &selected, None, p, tick);
+                let at = cam.to_screen(p.0, p.1);
+                eprintln!("  cursor at {p:?}: {kind:?} ({:#x})", kind.cur_id());
+                let mut ui = Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys };
+                ui.cursor(kind.cur_id(), at.x as i32, at.y as i32, tick)?;
+            }
             let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
             write_png(&out.join(match at { Some((x, y)) => format!("{m}_{x}_{y}_{suffix}.png"), None => format!("{m}_{suffix}.png") }), &shot)?;
         }

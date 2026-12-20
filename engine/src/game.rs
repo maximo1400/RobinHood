@@ -1709,21 +1709,20 @@ pub enum MovePick {
     Ground,
 }
 
-pub fn movement_pick(scene: &Scene, hero: usize, p: (f32, f32)) -> MovePick {
+pub fn movement_pick(scene: &Scene, selected: &[usize], p: (f32, f32)) -> MovePick {
+    let Some(&hero) = selected.first() else { return MovePick::Ground };
     // An actual door sector (0x4cc6a0, 0x4cc970 [bin]) beats a nearby jump or ladder.
     if let Some(li) = scene.door_at(p) {
         return MovePick::Door(li);
     }
-    let Some(landing @ (_, end, _)) = scene.crossing_at(hero, p) else {
-        return MovePick::Ground;
-    };
-    // [eng] A frameless passage can sit inside the 40 px landing radius (Lincoln gate 1).
+    let landing = scene.group_crossing_at(selected, p);
+    // [eng] A frameless passage can overlap a jump zone (Lincoln gate 1).
     // Prefer its threshold only from an adjoining area, and only closer than the landing.
     if let Some(nav) = &scene.nav
         && let Some(area) = scene.sprites[hero].motion.as_ref().and_then(|m| m.area)
     {
         let mut best = None;
-        let mut distance = (p.0 - end.0).hypot(p.1 - end.1).min(12.);
+        let mut distance = landing.map_or(12., |(_, end, _)| (p.0 - end.0).hypot(p.1 - end.1).min(12.));
         for &li in &nav.areas[area].links {
             let l = &nav.links[li];
             if l.kind != crate::nav::LinkKind::Door || !l.trigger_active || !nav.is_door_open_for_pc(li) {
@@ -1738,11 +1737,11 @@ pub fn movement_pick(scene: &Scene, hero: usize, p: (f32, f32)) -> MovePick {
                 distance = d;
             }
         }
-        if let Some(li) = best {
+        if let Some(li) = best && (landing.is_some() || nav.in_jump_zone(p)) {
             return MovePick::Door(li);
         }
     }
-    MovePick::Landing(landing)
+    landing.map_or(MovePick::Ground, MovePick::Landing)
 }
 
 /// Zoomed out only, with nothing hit exactly at `p`: the nearest clickable thing within the minimum on-screen pick
@@ -2073,7 +2072,7 @@ pub fn context_cursor_with_modifier(
     let Some(nav) = scene.nav.as_ref() else {
         return Default;
     };
-    let pick = lead.map_or(MovePick::Ground, |h| movement_pick(scene, h, p));
+    let pick = movement_pick(scene, selected, p);
     if let MovePick::Landing((_, _, up)) = pick {
         return if up { JumpUp } else { JumpDown };
     }

@@ -11,12 +11,12 @@ fn caps(s: &Scene, h: usize) -> Caps {
     Caps::from_skills(&s.actions.heroes[&h].stats.as_ref().unwrap().skills)
 }
 
-fn legup_ledge(s: &Scene, jumper: usize) -> Option<(Link, usize)> {
+fn legup_ledge(s: &Scene) -> Option<(Link, usize)> {
     let nav = s.nav.as_ref()?;
     nav.links.iter().find_map(|l| {
         let side = (0..2).find(|&k| matches!(l.kind, LinkKind::Jump { .. }) && l.legup[k])?;
-        let (lo, hi) = if side == 0 { (l.a, l.b) } else { (l.b, l.a) };
-        nav.find_path_caps(lo.area, lo.pos, hi.area, hi.pos, caps(s, jumper)).is_none().then(|| (l.clone(), side))
+        // The raw map allows a detour via the wall. StartUp locks that route.
+        Some((l.clone(), side))
     })
 }
 
@@ -53,7 +53,7 @@ fn setup_in(mission: &str) -> Option<Setup> {
     s.ai.enabled = false;
     let john = hero_named(&s, "LittleJohn").expect("Little John in the team");
     let robin = hero_named(&s, "RobinHood").expect("Robin in the team");
-    let (ledge, side) = legup_ledge(&s, robin).expect("a ledge that needs a leg-up");
+    let (ledge, side) = legup_ledge(&s).expect("a ledge that needs a leg-up");
     let lo = if side == 0 { ledge.a } else { ledge.b };
     let nav = s.nav.as_ref().unwrap();
     let foot = nav.areas[lo.area].nearest_free(lo.pos, nav.half, 16).unwrap();
@@ -84,13 +84,15 @@ fn mount(x: &mut Setup) {
 fn legup_ledge_is_closed_without_little_john() {
     let Some(s) = Scene::test_load(MISSION) else { return };
     let robin = hero_named(&s, "RobinHood").unwrap();
-    let (l, side) = legup_ledge(&s, robin).expect("nottingham has a ledge that needs a leg-up");
+    let (l, side) = legup_ledge(&s).expect("nottingham has a ledge that needs a leg-up");
     let (lo, hi) = if side == 0 { (l.a, l.b) } else { (l.b, l.a) };
     let nav = s.nav.as_ref().unwrap();
     assert!(!l.start_ok[side] && l.start_ok[1 - side], "only the jump up is closed: {:?}", l.start_ok);
     let up = l.heights.1 as i32 - l.heights.0 as i32;
     assert!(if side == 0 { up } else { -up } > 100, "a big jump up: {:?}", l.heights);
-    assert!(nav.find_path_caps(lo.area, lo.pos, hi.area, hi.pos, caps(&s, robin).with_legup(true)).is_some());
+    let path = |boost| nav.find_path_caps(lo.area, lo.pos, hi.area, hi.pos, caps(&s, robin).with_legup(boost)).unwrap();
+    assert!(path(false).iter().filter_map(|p| p.link).all(|li| !nav.links[li].legup[side]));
+    assert_eq!(path(true).iter().filter_map(|p| p.link).count(), 1);
     assert!(nav.find_path_caps(hi.area, hi.pos, lo.area, lo.pos, caps(&s, robin)).is_some());
     // Guards never jump.
     assert!(nav.find_path_caps(lo.area, lo.pos, hi.area, hi.pos, Caps::NPC.with_legup(true)).is_none());

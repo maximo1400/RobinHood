@@ -1237,7 +1237,7 @@ impl<'tc, C> Session<'tc, C> {
             && self.scene.bonus_at_tick(p, tick).is_none()
             && self.scene.door_at(p).is_none()
             && self.scene.locked_door_frame_at(p).is_none()
-            && !self.sel.heroes.first().is_some_and(|&h| self.scene.crossing_at(h, p).is_some())
+            && game::movement_pick(&self.scene, &self.sel.heroes, p) == game::MovePick::Ground
     }
 
     fn lower_active_shield(&mut self, h: usize) -> bool {
@@ -1987,7 +1987,7 @@ impl<'tc, C> Session<'tc, C> {
                             }
                         } else {
                             let run = self.clicks.click(now_ms, x, y);
-                            match game::movement_pick(&self.scene, who[0], p) {
+                            match game::movement_pick(&self.scene, &who, p) {
                                 game::MovePick::Landing((area, landing, _)) => {
                                     if self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target: landing, run }) {
                                         return None;

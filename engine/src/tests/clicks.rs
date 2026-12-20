@@ -1338,3 +1338,23 @@ fn planned_hall_crossing_targets_the_door() {
     let p = mouse.focus(&mut s, (1246., 724.));
     mouse.order(&mut s, p, Right, Cursor::Door, QuickCommand::Door { hero, link, run: false });
 }
+
+#[test]
+fn planned_rampart_move_uses_the_same_jump_zone_as_hover() {
+    let Some((game, mut sys)) = TestGame::new() else { return };
+    let mut s = game.mission(&mut sys, "S01_Not_VL");
+    play(&mut s, 1.);
+    let hero = s.scene.heroes().into_iter().find(|&i| s.scene.sprites[i].label.starts_with("RobinHood")).unwrap();
+    s.sel.heroes = vec![hero];
+    let mut mouse = Mouse::new(&sys, (1280, 720));
+    let p = mouse.focus(&mut s, (982., 1537.));
+    let target = s.to_map(p.0, p.1);
+    mouse.order(&mut s, p, Right, Cursor::Default, QuickCommand::Move { hero, target, run: false });
+
+    let nav = s.scene.nav.as_ref().unwrap();
+    let area = nav.flat[115].unwrap();
+    let m = s.scene.sprites[hero].motion.as_mut().unwrap();
+    (m.pos, m.area, m.layer) = ((1001., 1527.), nav.flat[77], 1);
+    let p = mouse.focus(&mut s, (1094., 1482.));
+    mouse.order(&mut s, p, Right, Cursor::JumpUp, QuickCommand::MoveInto { hero, area, target: (1094., 1482.5), run: false });
+}

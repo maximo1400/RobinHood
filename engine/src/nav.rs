@@ -92,7 +92,7 @@ pub struct Link {
     pub door: Option<Vec2>,
     pub oneway: bool,
     pub start_ok: [bool; 2],
-    /// FUN_0051e800 0x51b870 [bin + inf: which end the test reads, see `add_jumps`]
+    /// FUN_0051e800 0x51b870 0x51e7ea [bin]
     pub legup: [bool; 2],
     /// FUN_00467a50
     pub stop: u8,
@@ -174,10 +174,20 @@ pub struct PathPoint {
 }
 
 #[derive(Debug, Clone)]
+struct JumpZone {
+    poly: Vec<Point>,
+    flat: u16,
+    restricted: bool,
+    // Link, take-off side and cursor direction for jumps landing here.
+    jumps: Vec<(usize, usize, bool)>,
+}
+
+#[derive(Debug, Clone)]
 pub struct NavMesh {
     pub areas: Vec<NavArea>,
     pub links: Vec<Link>,
     pub door_links: Vec<Option<usize>>,
+    jump_zones: Vec<JumpZone>,
     pub flat: Vec<Option<usize>>,
     pub size: Vec2,
     pub half: Vec2,
@@ -726,7 +736,10 @@ impl NavMesh {
                 }
             }
         }
-        let mut mesh = NavMesh { areas, links: Vec::new(), door_links: Vec::new(), flat, size, half, walks: WalkCache::default(), shortcuts: Vec::new() };
+        let mut mesh = NavMesh {
+            areas, links: Vec::new(), jump_zones: Vec::new(), door_links: Vec::new(), flat, size, half,
+            walks: WalkCache::default(), shortcuts: Vec::new(),
+        };
         // A building record's doors all lead into the building itself (`FUN_0057e710` passes the building to
         // `FUN_0051b2a0`), never onto a STAT walk area.
         let mut building_index = 0;
@@ -961,35 +974,68 @@ impl NavMesh {
             && link.door_flags[3]
     }
 
-    /// The jump up onto a flagged end needs a leg-up ([`Link::legup`]); the drop down from it is free.
-    /// FUN_004fb510 FUN_0051e230 FUN_0051b6e0 FUN_0049dbc0 FUN_0051e800 [bin] 0x51b870 [inf: the direction
-    /// argument of `0x51b870` was not traced to a caller]
+    pub(crate) fn in_jump_zone(&self, p: Vec2) -> bool {
+        self.jump_zones.iter().any(|z| crate::formats::level::point_in_poly(&z.poly, p.0, p.1))
+    }
+
+    /// 0x4e2150 → 0x51e8e0 [bin]. A jump zone offers only jumps from the PC's
+    /// current area. Rank them by squared distances to take-off and landing.
+    /// 0x51e7d6..0x51e7ea calls 0x51b870 with (check_posture=0, allow_boost=1).
+    /// The hint is shown even before mounting. Only traversal requires the hands.
+    pub(crate) fn jump_at(&self, area: usize, feet: Vec2, p: Vec2) -> Option<(LinkEnd, bool)> {
+        let d2 = |a: Vec2, b: Vec2| (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2);
+        self.jump_zones.iter()
+            .filter(|z| crate::formats::level::point_in_poly(&z.poly, p.0, p.1))
+            .flat_map(|z| &z.jumps)
+            .filter_map(|&(li, side, up)| {
+                let l = &self.links[li];
+                let (from, to) = if side == 0 { (l.a, l.b) } else { (l.b, l.a) };
+                (from.area == area && l.enabled && (l.start_ok[side] || l.legup[side]))
+                    .then(|| (d2(feet, from.pos) + d2(p, to.pos), to, up))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, end, up)| (end, up))
+    }
+
     fn add_jumps(&mut self, data: &[u8]) -> Result<()> {
         let mut r = Reader::new(data);
-        let zones = r.list(|r| {
-            read_poly(r)?;
-            let area = r.u16()?;
+        self.jump_zones = r.list(|r| {
+            let poly = read_poly(r)?;
+            let flat = r.u16()?;
             r.u16()?;
-            Ok((area, r.u8()?))
+            Ok(JumpZone { poly, flat, restricted: r.u8()? != 0, jumps: Vec::new() })
         })?;
-        let end = |r: &mut Reader| -> Result<(Vec2, i16, u16)> {
+        let end = |r: &mut Reader| -> Result<(Vec2, i16, i16, usize)> {
             let (x0, y0, h0) = (r.s16()?, r.s16()?, r.s16()?);
             let (x1, y1, h1) = (r.s16()?, r.s16()?, r.s16()?);
-            let zone = r.u16()?;
-            Ok((((x0 as f32 + x1 as f32) / 2.0, (y0 as f32 + y1 as f32) / 2.0), ((h0 as i32 + h1 as i32) / 2) as i16, zone))
+            let zone = r.u16()? as usize;
+            let pos = ((x0 as f32 + x1 as f32) / 2.0, (y0 as f32 + y1 as f32) / 2.0);
+            Ok((pos, ((h0 as i32 + h1 as i32) / 2) as i16, h0, zone))
         };
-        let jumps = r.list(|r| Ok((end(r)?, end(r)?, r.u8()?)))?;
+        let mut jumps = r.list(|r| Ok((end(r)?, end(r)?, r.u8()?)))?;
         r.expect_end("PPPP")?;
-        for ((pa, ha, za), (pb, hb, zb), kind) in jumps {
-            let near = |p: Vec2| self.resolve(p, None, 12).map(|x| x.0);
-            let (Some(aa), Some(ba)) = (near(pa), near(pb)) else { continue };
+        // [eng] Append previously omitted links so existing saved path indices stay stable.
+        let near = |p| self.resolve(p, None, 12).map(|x| x.0);
+        jumps.sort_by_cached_key(|(a, b, _)| !matches!((near(a.0), near(b.0)), (Some(x), Some(y)) if x != y));
+        for ((pa, ha, za, to_b), (pb, hb, zb, to_a), kind) in jumps {
+            // 0x4fb69c..0x4fb6e6 [bin]: an end references the OTHER end's zone.
+            // Screen coordinates alone put both ends of Nottingham jump 8 on flat 107.
+            let a = self.jump_zones.get(to_a).context("bad jump zone A")?;
+            let b = self.jump_zones.get(to_b).context("bad jump zone B")?;
+            let area = |z: &JumpZone, p| self.flat.get(z.flat as usize).copied().flatten()
+                .or_else(|| self.resolve(p, None, 12).map(|x| x.0));
+            let (Some(aa), Some(ba)) = (area(a, pa), area(b, pb)) else { continue };
             if aa == ba {
                 continue;
             }
-            let flag = |z: u16| zones.get(z as usize).is_some_and(|z| z.1 != 0);
-            let restricted = flag(za) || flag(zb);
-            let legup = [restricted && hb - ha > 40, restricted && ha - hb > 40];
+            // 0x51e845..0x51e877 [bin] uses the first sample, not the midpoint.
+            let restricted = a.restricted || b.restricted;
+            let rise = i32::from(zb) - i32::from(za);
+            let legup = [restricted && rise > 40, restricted && rise < -40];
             let start_ok = [!legup[0], !legup[1]];
+            let li = self.links.len();
+            self.jump_zones[to_b].jumps.push((li, 0, rise >= 0));
+            self.jump_zones[to_a].jumps.push((li, 1, rise <= 0));
             self.links.push(Link {
                 kind: LinkKind::Jump { kind },
                 a: LinkEnd { area: aa, pos: pa },

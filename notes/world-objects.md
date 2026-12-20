@@ -222,11 +222,11 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   **[bin]** (`0x4cc970`, `0x4e34f0`): open `0x10e`, locked `0x10f` (grey door, red mark); with exactly one hero selected
   who has skill 0x1c, the lock picks `0x60` (`+0x8f` set) or `0x61` (cannot be picked). `0x110` / `0x111` are never returned here.
   - **[eng]** `game::movement_pick` resolves hover and immediate/planned right-click orders together.
-    Door sectors take priority over the engine’s 40 px jump/ladder snap. For a nearby landing
+    Door sectors take priority over jump zones and the 40 px ladder snap. For a nearby landing
     competing with an open frameless passage adjoining the hero’s area, the closer threshold
     wins within 12 map px. H01 from flat 81 at (1246,724) now picks gate 1 to flat 82
     (door cursor `0x10e`, `0x4cca80` **[bin]**) instead of the descent at (1223,746.5).
-    A click on the landing still jumps. This proximity rule is specific to the engine.
+    From take-off flat 88 the landing still offers a jump. This proximity rule is specific to the engine.
 - **H01 drawbridge** [obs script; bin reach]:
   - The rope mechanism is BOOM slot 4: actor 99 `mecanisme_pont_levis_800001e9`, `Lincoln - Mecanisme_target`,
     flag `0x0002`.

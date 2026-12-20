@@ -1855,3 +1855,50 @@ fn placed_dead_soldiers_neither_score_nor_count_as_spared() {
     assert_eq!((stats.enemies_killed, stats.mission_score), (0, 0));
     assert_eq!((stats.total_enemies, stats.lives_spared, m.rt.counters.total_enemies), (alive, alive, alive));
 }
+
+/// S01 "First Companions" by day and H02 by night use the same two overlapping
+/// PPPP landings. StartUp locks the route through gate 76 (S01 #186, #187).
+#[test]
+fn nottingham_castle_ledge_has_a_boost_and_an_unlock_detour() {
+    use crate::game::{MovePick, movement_pick};
+    for name in ["S01_Not_VL", "H02_Not_EC"] {
+        let Some(mut m) = running(name, 20) else { return };
+        let robin = m.robin();
+        m.place(robin, (671., 1520.), 2);
+        let s = &mut m.scene;
+        let n = s.nav.as_ref().unwrap();
+        let (foot, ledge, wall) = (n.flat[88].unwrap(), n.flat[107].unwrap(), n.flat[104].unwrap());
+        let goal = (669., 1390.);
+        assert_eq!(s.sprites[robin].motion.as_ref().unwrap().area, Some(foot));
+        assert_eq!(movement_pick(s, &[robin], (655., 1398.)), MovePick::Landing((ledge, goal, true)));
+        assert!(!s.can_walk_to(robin, ledge, goal));
+        let boosted = n.find_path_caps(foot, (671., 1520.), ledge, goal, s.caps_of(robin).with_legup(true)).unwrap();
+        let links: Vec<_> = boosted.iter().filter_map(|p| p.link).collect();
+        assert_eq!(links.len(), 1);
+        assert_eq!(n.links[links[0]].legup, [false, true]);
+        if name == "S01_Not_VL" {
+            assert!(s.heroes().iter().all(|&h| !s.sprites[h].label.starts_with("LittleJohn")));
+            assert!(!n.is_link_open(n.door_links[76].unwrap(), Caps::ALL.user));
+        }
+
+        // UNLOCK opens the portcullis. It must not grant the leg-up ability.
+        s.world.patches.unlock_all(s.nav.as_mut());
+        s.ai.enabled = false;
+        assert_eq!(s.order_move_into(&[robin], ledge, goal, false), 1);
+        let n = s.nav.as_ref().unwrap();
+        let path = &s.sprites[robin].motion.as_ref().unwrap().path;
+        let mut steps = path.iter().filter_map(|p| p.link);
+        assert!(steps.clone().any(|li| matches!(n.door_of_link(li), Some(65..=67))));
+        assert!(!steps.clone().any(|li| li == links[0]));
+        let last = &n.links[steps.next_back().unwrap()];
+        assert_eq!((last.b.area, last.a.area), (wall, ledge));
+        for t in 21..=3020 {
+            s.step(t);
+            if !s.sprites[robin].motion.as_ref().unwrap().is_moving() {
+                break;
+            }
+        }
+        let mover = s.sprites[robin].motion.as_ref().unwrap();
+        assert_eq!(mover.area, Some(ledge), "{name} stopped at {:?}", mover.pos);
+    }
+}
