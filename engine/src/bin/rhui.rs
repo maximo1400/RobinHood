@@ -4,6 +4,8 @@
 //! `cargo run --release --bin rhui [-- --data ../game --out-dir ../extracted/round5 --day H01_Lin_VL --night H05_Lin_EC]`
 
 use anyhow::{Context, Result, bail};
+use rhviewer::campaign::Campaign;
+use rhviewer::ui::campaign_map::{draw_campaign_map, mark_rect};
 use rhviewer::formats::bank::SpriteBank;
 use rhviewer::gamedata::{GameData, mode_dir};
 use rhviewer::render::{Camera, DrawOptions, SceneRenderer};
@@ -167,6 +169,29 @@ fn main() -> Result<()> {
 
         menu.draw(&mut ui, 0)?;
         let path = out_dir.join(file);
+        save_canvas_png(&canvas, &path)?;
+        println!("wrote {}", path.display());
+    }
+
+    // Stage both city and forest offers on the same map, during the blink's off phase.
+    let mut campaign = Campaign::load(&gd, 1)?;
+    campaign.offer.clear();
+    for town in [7, 1, 3] {
+        if let Some(i) = campaign.missions.iter().position(|m| m.location_id == town) {
+            campaign.offer.push(i);
+        }
+    }
+    let size = (1024, 768);
+    for (pick, hover, name) in [(7, 1, "city"), (1, 7, "forest")] {
+        let mission = campaign.map_marks().into_iter().find(|m| m.location == pick).context("missing map mission")?.mission;
+        let mouse = mark_rect(&sys, size, hover).context("missing map location")?.mid();
+        let surf = Surface::new(size.0 as u32, size.1 as u32, PixelFormat::ABGR8888)?;
+        let mut canvas = Canvas::from_surface(surf)?;
+        let tc = canvas.texture_creator();
+        let mut tex = UiTextures::new(&tc);
+        let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys };
+        draw_campaign_map(&mut ui, &campaign, Some(mission), true, Some(false), mouse, 12)?;
+        let path = out_dir.join(format!("ui_campaign_{name}.png"));
         save_canvas_png(&canvas, &path)?;
         println!("wrote {}", path.display());
     }
