@@ -4130,9 +4130,15 @@ impl Ai {
             let (s, until) = match c {
                 Cmd::Wait(t) | Cmd::Bend(t) => (ONPOST, tick + u64::from(t)),
                 Cmd::CheckFor(..) | Cmd::CheckForSync(..) => (ONPOST, tick + 25), // a short pause [inf]
+                // Ops 0xb / 0xc (`0x4103c9`, `0x41040f`): the look `FUN_0043d890` mode 0 / 1 (element 0x87 /
+                // 0x88, anim 203 / 202), then (DEFAULT, INMACRO-WAITING-FOR-DONE): the program goes on at
+                // its DONE [bin]. Without the anim, the old 25-tick look.
                 Cmd::LookLeft | Cmd::LookRight => {
-                    n.head = if c == Cmd::LookLeft { -LOOK_SIDE } else { LOOK_SIDE };
-                    (ONPOST_LOOKING_SIDEWARDS, tick + 25)
+                    let left = c == Cmd::LookLeft;
+                    let (sprite, alert) = (n.sprite, n.main >= SEEKING);
+                    n.head = if left { -LOOK_SIDE } else { LOOK_SIDE };
+                    let until = if scene.npc_glance(sprite, left, alert) { 0 } else { tick + 25 };
+                    (ONPOST_LOOKING_SIDEWARDS, until)
                 }
                 Cmd::Post => {
                     (n.posted, n.home, n.goal) = (true, (here, facing(&scene.sprites[n.sprite])), None);

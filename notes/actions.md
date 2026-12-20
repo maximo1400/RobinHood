@@ -1307,7 +1307,7 @@ shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5
   Engine: `Scene::ambush_posture` (134 / 136 while not crouched) → visibility 0 in `Ai::visibility`. H01 and other
   missions start Robin in 134, so he is unseen until he moves.
 
-- **Engine** **[inf]** (the player-side trigger was not found): a crouched, free hero idling on a `BUSH`
+- **Engine** **[eng]** (no player-side trigger exists: no order case sets 134..137 for a PC, see above): a crouched, free hero idling on a `BUSH`
   spot dives in (135, then 136). A new move order keeps the pose (`Mover::follow`) and `Mover::step` first
   plays 137 on the spot (`bush::exit_before_move`), then walks. Poses set by the mission (not crouched)
   walk off directly as before. The state is the anim, so nothing is saved. AI side: `notes/ai.md`

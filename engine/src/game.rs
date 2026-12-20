@@ -1592,7 +1592,8 @@ pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
     !states.is_empty() && states.iter().all(|&d| d)
 }
 
-/// A standing guard menaces the downed hero (PC `+0x5e8`, `0x42adaf` / `0x434e7b`) [bin; engine mapping inf].
+/// A standing guard menaces the downed hero (PC `+0x5e8`, set at `0x42adaf` entering (5, 0xd9), cleared at `0x434e7b`
+/// leaving main state 5, whose only substate is 0xd9) [bin].
 pub fn hero_held(scene: &Scene, h: usize) -> bool {
     scene.actions.heroes.get(&h).is_some_and(|x| x.down())
         && scene.ai.npcs.iter().any(|n| {

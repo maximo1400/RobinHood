@@ -4774,3 +4774,29 @@ fn soldier_checks_the_place_of_dispatch_even_if_his_officer_has_left() {
     assert!(dist(s.pos(m), at) < s.ai.range);
     assert_eq!(s.main(o), DEFAULT);
 }
+
+/// Waypoint ops 0xb / 0xc (`0x4103c9`, `0x41040f`): the look `FUN_0043d890` (anim 203 left / 202 right) in
+/// (DEFAULT, INMACRO-WAITING-FOR-DONE); the program goes on at its DONE, not after a fixed pause.
+#[test]
+fn waypoint_look_plays_the_glance_and_waits_for_its_end() {
+    for (cmd, anim) in [(Cmd::LookLeft, 203), (Cmd::LookRight, 202)] {
+        let Some((mut s, g, gs)) = lone_guard() else { return };
+        s.run(2);
+        if !s.sprites[gs].object().anim_table().has(anim) {
+            continue;
+        }
+        s.npc(g).prog = VecDeque::from([cmd, Cmd::Wait(500)]);
+        let t = s.t;
+        s.ai(|ai, s| ai.run_program(s, g, t));
+        assert_eq!(s.sprites[gs].anim, anim, "{cmd:?}");
+        assert_eq!(s.sub(g), ONPOST_LOOKING_SIDEWARDS);
+        let mut looked = 0;
+        let ended = s.until(400, |s| {
+            looked += u32::from(s.sprites[gs].anim == anim);
+            s.sub(g) == ONPOST
+        });
+        assert!(ended && looked > 1, "{cmd:?}: look {looked} ticks");
+        assert_ne!(s.sprites[gs].anim, anim, "{cmd:?}: the Wait starts after the glance");
+        assert!(s.npc(g).prog.is_empty(), "{cmd:?}");
+    }
+}

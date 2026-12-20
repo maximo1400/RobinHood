@@ -1,7 +1,7 @@
 # Guard and civilian AI
 
-Tags: **[C]** confirmed in Game.exe code, **[D]** checked on the shipped data, **[I]** inferred or
-an engine stand-in.
+Tags: **[C]** / **[bin]** confirmed in Game.exe code, **[D]** checked on the shipped data, **[eng]** engine-only
+choice, **[I]** / **[inf]** inferred or an engine stand-in for undecoded Game.exe behaviour.
 
 ## RAIL patrol paths
 
@@ -39,8 +39,16 @@ an engine stand-in.
   each; 285 probabilistic options; cond 1 ×217, cond 2 ×298. Path users: soldier `path` 2686,
   soldier `path2` 1466 (311 valid indices), civilians 465.
 - `path2` is the alert path, see [alert route](#alert-route-path2) **[bin]**.
-- Engine stand-ins **[I]**: turns are instant (game turns over several ticks);
-  `CheckFor*` = 25-tick pause; LookLeft/Right last 25 ticks; patrol squad commands: see Patrols;
+- LookLeft / LookRight **[C]**: ops 0xb / 0xc (`0x4103c9`, `0x41040f`) call the look vfunc `+4` = `FUN_0043d890`
+  with mode 0 / 1 (element 0x87 / 0x88: anim 203 / 202 calm, 205 / 204 alert) and set (DEFAULT,
+  INMACRO-WAITING-FOR-DONE 0x10); the program goes on at the look's DONE (12 ticks for H01's guard). Engine:
+  `Scene::npc_glance` in `ONPOST_LOOKING_SIDEWARDS`, a 25-tick look only without the anim
+  (`ai::tests::waypoint_look_plays_the_glance_and_waits_for_its_end`).
+- Engine stand-ins **[I]**: turns are instant (op 3 Face, `FUN_00412f70`, posts element 0x1a, or 0x1c fast,
+  and waits for its DONE in INMACRO-WAITING-FOR-DONE; the element turns 1/16 or 2/16 a tick, `0x55f0f0` /
+  `0x55f140`; the anim it plays was not traced, so the engine keeps the instant turn);
+  `CheckFor*` = 25-tick pause (`FUN_00439080`, soldier AI vfunc `+0x40`, synchronises with the other man's
+  post within a 3000-tick window, `0x439394`; not decoded further); patrol squad commands: see Patrols;
   NPCs start by walking to the nearest waypoint of their path; an unreachable waypoint is handled
   as reached where the NPC stands (the game posts `EVENT-COULDNT-REACHPOINT` 4).
 
@@ -263,8 +271,8 @@ Seeing a human, `FUN_00489680` **[C]**:
   `3,0xc,0xd,0x11,0x12` → z + 2 (no head offset, unlike the eye's lying case); `0x10` → z + 85;
   `0x13` → 40 px ahead (`0x42200000`) at z + 45; other postures leave the feet point. The
   `0x6777d8` / `0x677bac` / `0x677fa8` tables previously checked are secondary (this-adjusting)
-  vtables, not the primary ones. Engine: `TARGET_HEIGHT` 45 / `TARGET_CROUCHED` 25 (were 30 / 18
-  **[inf]**); lying targets are not scored by this path in the engine. For a lying body
+  vtables, not the primary ones. Engine: `TARGET_HEIGHT` 45 / `TARGET_CROUCHED` 25 (replacing the
+  earlier guesses 30 / 18); lying targets are not scored by this path in the engine. For a lying body
   `FUN_00478e50` gives the head's screen point lifted by z + 5 on both y and z.
 - `sight_area` is set on 1,337 characters, all of WOAW obstacles with flag b0 = 1 **[D]**. How
   the engine finds it for moving people: "The ground under a person".
@@ -580,13 +588,14 @@ Seeing a human, `FUN_00489680` **[C]**:
       events. An id computed at run time (table / arithmetic) is not excluded **[unk]**.
     - **Handlers [bin]**: both AI routers that call the event entry `FUN_00410620` ignore 0xc. Soldier
       (`FUN_00424bc0`, thunks in vtables `0x67752c` / `0x677fcc`; also officers, archers,
-      crossbowmen, riders, shield bearers and Merry men, which share the soldier AI **[inf]**): byte table
+      crossbowmen, riders, shield bearers and Merry men, which share the soldier AI **[bin]**: its constructor
+      `0x424540` has one caller, the BORG class constructor `FUN_004a1bc0` at `0x4a1c3b`): byte table
       `0x424cfc` → `FUN_0042e450`, whose table `0x42ee64` sends 0xc to the default `0x42ee09`
       (return). The only trace is `FUN_00438f80` (called for every event before the switch) storing
       stimulus rank 7 in AI `+0x14`, the word the hearing gate `FUN_00438cb0(0xf)` compares with
       `+0x10`; each later event rewrites it first, so it has no visible effect **[inf]**. The other
-      router (`FUN_0040bfd0`, thunks `0x40eb70` / `0x471550`; the non-soldier AI, class not pinned
-      down **[unk]**) maps
+      router (`FUN_0040bfd0`, thunks `0x40eb70` / `0x471550`; the non-soldier AI, built by `0x40bf20` from the
+      OILE civilian constructor `FUN_0046ffe0` at `0x47007c` **[bin]**) maps
       0xc to `FUN_0040d150`, whose table `0x40d3d8` only handles 0, 2, 9, 0x16, 0x46: 0xc → return 0.
     - **Scripts [obs]**: of 249 `FilterAIEvent` handlers in the 39 shipped `.scb`, only S03 FoB
       `Hunter01` tests code 11, falling through into the same block as 8 / 13 / 33 / 34
@@ -630,7 +639,7 @@ Seeing a human, `FUN_00489680` **[C]**:
   - **Ranged** (`rhs` starts with archer / crossbow, or — set in `actions::attach` from the NPC's own actor —
     a soldier type whose profile has a ranged record (`Stats::soldier_ranged > 0`), which adds `MerryManBow`
     (record 1, 250 px): Debut's freed hidden archers and Tac21's allies used to stand idle on post
-    **[inf: every Archer*/Crossbowman* type has a record and no melee type does]**):
+    **[D: profile.cpf section 4 u32 `+0x4c` is 3 for all 7 Archer* records, 4 for all 7 Crossbowman*, 2 for MerryManBow and 0 for the other 54]**):
     - 70..400 px: BOW_LOADING 0xb1 / BOW_AIMING 0xb2 / BOW_SHOOTING 0xb0 (85 → 93 + arrow → 86), with a
       40-tick reload;
     - closer than 70: ARCHER_RETIRE 0xb5, which backs off once, then turns to face the target (`BOW_AIMING`) and shoots or engages in melee.
@@ -818,7 +827,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
 - **Melee turn-taking `+0x28a` (`FUN_0047ebc0`, `FUN_0047ea20`, `FUN_0047dc00`, `FUN_0047f420`, `FUN_00481d93`)** **[C]**:
   - `FUN_0047ebc0` (called at `0x47ceda` and `0x47d2da` on opponent-list changes) computes `my_skill = vfunc +0x124` (PC `0x48f9b0` = section 3 `+0x38`; soldier `0x4a1cc0` = difficulty-scaled section 4 `+0x3e`, `0x438710`: `×0.5` Easy / `×1.0` Normal / `×2.0` Hard capped at 100) vs `opp_skill_sum = FUN_0047ea20` (sum of `vfunc +0x124` over active melee opponents): `50` when equal (`0x47ebdc`), else `(my_skill * 100) / (my_skill + opp_skill_sum)` (`0x47ec04`).
   - `FUN_0047dc00` (`0x47de78..0x47deac`) hands the turn over when `rand() % 100 <= +0x28a` or `FUN_0047f420` (`dist > my_reach[2] && dist <= opp_reach[2]`). There is no fixed 60-tick timeout in `Game.exe`; turn ownership returns when the opponent hands it back (`0x47de9d` / `0x4765d6`), becomes exhausted (`0x481d93`), or drops out of combat (`0x47d4c0`).
-  - Replaced `TURN_HANDOVER = 50` and `TURN_TIMEOUT = 60` in `Ai::chase` with `sword::turn_handover_chance` (`100 - turn_skill_share`, the opponent's skill share so rookie guards yield rather than stun-locking while elites press harder, since `Ai::chase` gates real damaging strikes rather than `FUN_0047dc00`'s harmless low-strike loop **[I]**), exhaustion turn-reclaim (`scene.is_exhausted(h)`), reach asymmetry (`FUN_0047f420`), and opponent-skill-driven idle stance beats (`TURN_BEAT_TICKS = 12` **[I]**).
+  - Replaced `TURN_HANDOVER = 50` and `TURN_TIMEOUT = 60` in `Ai::chase` with `sword::turn_handover_chance` (`100 - turn_skill_share`, the opponent's skill share so rookie guards yield rather than stun-locking while elites press harder, since `Ai::chase` gates real damaging strikes rather than `FUN_0047dc00`'s harmless low-strike loop **[eng]**), exhaustion turn-reclaim (`scene.is_exhausted(h)`), reach asymmetry (`FUN_0047f420`), and opponent-skill-driven idle stance beats (`TURN_BEAT_TICKS = 12` **[eng]**).
   - Note: `FUN_0047df57` (`type & 0xf == 0xc`) is actually a **PC** check (unselected PCs not in `DAT_006c0a88+0x49f8` call `FUN_00485240(0)`), whereas soldiers (`type & 0x1f == 0x14`) use `FUN_0043db20` / `FUN_00442190` for special strikes **[C]**.
 
 ## `RHSeekPoint` searches, `EVENT-ADVERSARY-WEAK`, difficulty
@@ -870,7 +879,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - An empty route ends the search: `vfunc 0(0)`, then bark `0x2d` (`FUN_00418c40(0x2d, 0)` = global remark 45
     `SD_RETURN_POST`, priority Low) when `(flags & 0x18) == 0` (`0x43d6ca..0x43d6ee`) **[C]**. Engine:
     `AiEvent::SearchNothingFound` → `audio::triggers` (`npc_sit::SD_RETURN_POST`).
-  - Engine-only choices **[inf]**:
+  - Engine-only choices **[eng]**:
     - A level point the guard cannot path to is skipped.
     - An unreachable search spot is looked at from where the guard stands.
     - Aborting a search, disabling a searcher (dead, KO, tied, carried, hidden), or script-locking it into
@@ -882,8 +891,8 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - The route (`SeekStep`), the per-point `busy` / `taken` state and the related AI fields
     (`invisible`, `turn_wait`) are saved.
   - These saves fixed the rhsmoke mismatches:
-    - Emb02 / H04: a soldier in `3/73` reloaded as `1/9` because the body-search state was dropped **[inf]**.
-    - H07: a civilian's meter diverged after the reload because unsaved AI state changed later ticks **[inf]**.
+    - Emb02 / H04: a soldier in `3/73` reloaded as `1/9` because the body-search state was dropped **[eng]**.
+    - H07: a civilian's meter diverged after the reload because unsaved AI state changed later ticks **[eng]**.
   - The rhsmoke run of 2026-12-06 is clean: 78 runs (seeds 1 and 2), 0 mismatches **[obs]**.
 - **`EVENT-ADVERSARY-WEAK` (`0x38`)** **[C]**:
   - `FUN_00481d40` posts it to the opponents when a fighter starts panting at fatigue 100.
@@ -945,7 +954,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   - Missing comrade `0x43cec0` (end of `0x81`): bark `0x16`, report kind 3 from the guard's own spot;
     rank 0 runs, rank 1 calls the group (`0x40`), else a search around himself, radius 400 (200 with
     profile `+0x5c & 0x10`), flags `0x42`. Engine: `DETECTED_CHARLY` → `missing_comrade_search` (the
-    engine's earlier `call_help` stays **[inf]**).
+    engine's earlier `call_help` stays **[eng]**).
   - Also `0x43a080` (kind 5) and combat tactic 0xc of `FUN_004303e0` **[not wired]**.
 - **`FUN_0043c960` runner**: no run if another rank-0 soldier is already in `0x5b..0x62`, `0x6a..0x6c`,
   `0x79`, `0x7a` and `FUN_0048a130` holds (engine: any such soldier **[inf]**). Otherwise the nearest
@@ -976,7 +985,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   `Ai::radio_bark_ended` (`main.rs` sets `Ai::bark_end_feedback`), so with audio `0x60` ends on the
   bark end or 150 ticks like the original; headless runs keep the fixed 30 ticks **[eng]**. A bark
   that cannot start (out of range) is reported as ended at once **[unk: original]**.
-- **[bin]**: 0x7a → 0x60 plays the bark (flags 0x102, timer 150) and ends on its end (event 0x3b) or the timer, sending 0x29 to the officer; the officer's 0x61 / 0x68 turn (element 0x1a) and point (element 0x77 = anim **206**, `FUN_0048d1b0`) and act on its DONE; 0x64 (gather) has no time limit. Engine: `Scene::npc_point` (`radio::POINT_ANIM`), ended on the anim; report 30 ticks stands in for the bark **[inf]**;
+- **[bin]**: 0x7a → 0x60 plays the bark (flags 0x102, timer 150) and ends on its end (event 0x3b) or the timer, sending 0x29 to the officer; the officer's 0x61 / 0x68 turn (element 0x1a) and point (element 0x77 = anim **206**, `FUN_0048d1b0`) and act on its DONE; 0x64 (gather) has no time limit. Engine: `Scene::npc_point` (`radio::POINT_ANIM`), ended on the anim; report 30 ticks stands in for the bark when there is no audio **[eng]**;
   a group that does not gather in 400 ticks is instructed anyway; barks: see *Radio barks* above.
 
 ### Search variants **[C]**
@@ -1007,10 +1016,10 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   1 → visible again → `FUN_00438aa0` and 2; 2 → 0 once out of range. `FUN_00438aa0`: side = sign of
   cross(bush − guard, heading); alone → `(3, 0x4e CHECKING-AMBUSH-POINT)` with the look anim (element
   `0x86`, `FUN_0043d890`), on DONE back to `0x49`; several uncovered → `0x4c`/`0x4d`, timer 3.
-- **[bin]**: `FUN_00608400` is point-in-AABB; the box (`FUN_005215f0`) is the bush ±(100, 57.358) (100 ground px), and the guard's area and layer must equal the bush's. The look `FUN_0043d890` plays element 0x87 (anim 205 alert / 203 calm) for mode 0 or 0x88 (204 / 202) for mode 1, ending on its DONE. Engine: `ambush::in_bush_box`, `Scene::npc_glance`; a bush with no area (−1) checks the layer only **[inf]**.
+- **[bin]**: `FUN_00608400` is point-in-AABB; the box (`FUN_005215f0`) is the bush ±(100, 57.358) (100 ground px), and the guard's area and layer must equal the bush's. The look `FUN_0043d890` plays element 0x87 (anim 205 alert / 203 calm) for mode 0 or 0x88 (204 / 202) for mode 1, ending on its DONE. Engine: `ambush::in_bush_box`, `Scene::npc_glance`; a bush with area −1 gets the level's default area `+0x4184` (`FUN_005215f0` `0x521681..0x5216c7`), so only a man off every walk area checks it **[bin]**; none of the 250 shipped bushes has area −1 [data].
 - **Hidden hero**: a mission-start pose 134 / 136 is posture 0x15 / 0x16 (`FUN_004a1450`), which
   `FUN_00489680` never sees [bin] (`Scene::ambush_posture`, `notes/actions.md`). The engine's own
-  crouch-dive (not in Game.exe) keeps the **[inf]** rule: a hero in pose 134–136 on a `BUSH` spot
+  crouch-dive (not in Game.exe) keeps the **[eng]** rule: a hero in pose 134–136 on a `BUSH` spot
   (`Scene::bush_hidden`) has visibility 0, except to a guard fighting him within 60 px or checking that bush
   (`0x4e`) within 120 px. `0x4bcec0` is the wasp, not a flush-out, so the original has no reveal at all; ordinary crouching behind/inside foliage relies on `WOAW_SIGHT` prisms (`25 < z_top <= 45`) vs `TARGET_CROUCHED = 25` (`0x478960`, `0x4f0230`), with `TOUCH2 = 20 px` (`0x4898ee`) bypassing LOS at point-blank range **[bin]**.
 
@@ -1105,7 +1114,7 @@ human `+0x90c`, AI `+0x228` = human `+0x910`) [bin].
   `FUN_004474e0` finds a bearer. Code 0xe: `FUN_00447490` pairs (archer `+0x228` ↔ bearer `+0x90c`), target = the
   bearer's; `FUN_00447640`: point = bearer anchor − 30 px (`0x41f00000`) along its facing, walk-area checked; within
   `DAT+0x4cc0` of the target → (4, 0xb9), run, bark 0x36; else unpair → code 0xa (shoot).
-- Engine choices **[inf]**: shield capability = anim 170 and not ranged (the parsed sword data has no non-zero
+- Engine choices **[eng]**: shield capability = anim 170 and not ranged (the parsed sword data has no non-zero
   byte at `+0x17` — `extra[1]` is 0 in every profile [obs]); `FUN_00447070` is tried every 4 ticks in
   RUNNING_TO_ENEMY / SWORDFIGHT; bow stance read from the hero anim (85 / 93 / 86 / 111 / 114 / 117, not crouched);
   rotation sides of `FUN_005fc880`; a member that leaves splits the line; 0xbc without any target breaks the line;

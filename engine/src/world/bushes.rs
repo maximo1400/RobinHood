@@ -4,7 +4,7 @@ use crate::anim;
 use crate::formats::level::point_in_poly;
 use crate::formats::mission::{ArcheryPath, ArcheryPoint, BushRecord, Mission};
 
-/// Radius of a `BUSH` hiding spot, y stretched by `1 / ISO_Y` [inf].
+/// Radius of a `BUSH` hiding spot, y stretched by `1 / ISO_Y`, for the engine's own crouch-dive [eng].
 pub const BUSH_RADIUS: f32 = 28.0;
 
 const Y_STRETCH: f32 = 1.0 / anim::ISO_Y;
