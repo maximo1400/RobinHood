@@ -2117,6 +2117,34 @@ fn seek_intel_soldier_inspects_visible_beggar() {
     }
 }
 
+/// `FUN_0048c620` (`0x49aa51`, end of 246): a searching intel `>= 30` soldier gets a hero whose disguise has just
+/// set in queued at once, before his next 4-tick beggar scan; an older disguise is left to that scan.
+#[test]
+fn new_disguise_is_queued_on_searching_soldiers_at_once() {
+    use crate::actions::disguise::{DisguisePhase, DisguiseState};
+    let Some(mut s) = load("H12_Not_MP") else { return };
+    (s.ai.enabled, s.ai.perception) = (true, true);
+    let Some(g) = s.guards().into_iter().find(|&i| s.soldier_intel(s.sp(i)) >= SEEK_INTEL_BEGGAR_MIN) else { return };
+    let gs = s.sp(g);
+    let h = s.heroes()[0];
+    s.set_blipped(gs, false);
+    let at = s.feet_of(gs);
+    let near = spot_near(&s, at, 60.0);
+    let layer = s.m(gs).layer;
+    s.put(h, near, None, layer);
+    s.mover(gs).dir = dir_from_vector(near.0 - at.0, near.1 - at.1);
+    s.npc(g).head = 0.0;
+    for (since, queued) in [(8, false), (9, true)] {
+        s.ai.seek_beggars.clear();
+        s.ai.npcs[g].known.clear();
+        s.ai.set(g, SEEKING, SEEKPOINT_WATCHING, u64::MAX);
+        s.actions.disguise.heroes.insert(h, DisguiseState { phase: DisguisePhase::Held, since, after: None });
+        s.ai(|ai, s| ai.register_new_disguises(s, 10));
+        let got = s.ai.seek_beggars.get(&gs).is_some_and(|q| q.contains(&h));
+        assert_eq!(got, queued, "since {since}");
+    }
+}
+
 /// A walkable spot about `d` px from `at`.
 fn spot_near(s: &Scene, at: Vec2, d: f32) -> Vec2 {
     let nav = s.nav.as_ref().unwrap();

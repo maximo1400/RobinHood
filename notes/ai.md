@@ -877,7 +877,9 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - When `intel >= 30` (`> 0x1d`) and `[esi+0x351] == 0`, `FUN_0043a220` clears the soldier's own seen-list #5
     (`+0x608`, beggars) and registers every actor passing `(type & 7) == 4` and `FUN_00485990` (civilian beggar
     `kind == 4` via `0x470ca0`, or PC in beggar-disguise posture `0x14`) via `FUN_0048c700(this, actor, 5)`.
-    `0x48c660` also notifies searching (`0x49..=0x51`) soldiers with `intel >= 30` when a nearby actor begs.
+    `0x48c660` is in `FUN_0048c620`, run when a PC's disguise sets in (end of 246, `0x49aa51`): every soldier with
+    `intel >= 30` searching (`0x49..=0x51`) gets him on list 5 at once, at any distance (the list's meter is
+    sight-gated). Engine: `Ai::register_new_disguises`.
   - `FUN_0043d530` drains the soldier's queued beggars (`[esi+0x78]`) before the next seek point: walking up in
     `(3, 0x4f SEEKPOINT_APPROACHING_BEGGAR)` then inspecting in `(3, 0x50 SEEKPOINT_IDENTIFYING_BEGGAR_1)`
     (`0x427ed8..0x4280d0`: bark `0x30`, timer `50` ticks for real beggars / `100` for disguised PCs).

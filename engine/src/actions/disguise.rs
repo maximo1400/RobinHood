@@ -3,7 +3,8 @@
 //!   FUN_0048c620 FUN_0048c700
 //! Detection — FUN_004dce20 FUN_00485990 0x427ed8..0x4280d0 0x4271cd
 //! Idle and sight — [inf] FUN_00488f60 0x494ab7 0x49ab05 FUN_004a0670 0x48912f..0x48917c
-//! Listening — FUN_004e0bf0 [unk] FUN_004a05f0 FUN_004bc3d0
+//! Listening — FUN_004e0bf0 FUN_004a05f0 FUN_004bc3d0; first-tick byte +0x148 (0x49b4e0, 0x49ac34)
+//! Stance item mode — HUD events 0x16 / 0x17 (0x5460c0, FUN_004dcfd0, FUN_0049d680) FUN_004dce20 [bin]
 
 use super::*;
 use crate::save::codec::{Bin, BinReader, BinWriter, record, tagged};
@@ -120,6 +121,43 @@ impl Scene {
 
     pub fn hero_transitioning(&self, h: usize) -> bool {
         self.disguise_changing(h) || self.is_spying(h) || self.legup_transitioning(h)
+    }
+
+    /// The stance item a hero keeps armed (HUD events 0x16 / 0x17) [bin]: the PC dispatcher posts
+    /// `FUN_005492a0(0x16, pc, item)` when 246 (item 18), 251 (item 15) or 180 (item 10) ends and
+    /// 0x17 when 247, 253 or 181 / 249 ends (`0x49aa07`, `0x49ab5c`, `0x497f64`; `0x49aab6`,
+    /// `0x49abed`, `0x497ff0`, `0x499118`). 0x16 sets the HUD mode `+0xa2` for a selected PC
+    /// (`0x5462e2`, `0x4dcfd0`) or the PC's own mode `+0x500` (`FUN_0049d680`) otherwise; 0x17
+    /// clears it. The mode is therefore exactly "inside the stance" and is derived here, not saved.
+    pub fn item_stance(&self, h: usize) -> Option<Order> {
+        if let Some(d) = self.actions.disguise.heroes.get(&h) {
+            return (d.phase != DisguisePhase::On).then_some(Order::Disguise);
+        }
+        if let Some(s) = self.actions.disguise.spies.get(&h) {
+            return (s.phase != SpyPhase::Down).then_some(Order::Spy);
+        }
+        match self.legup_of(h) {
+            Some(legup::LegUp::Base { phase, .. }) if phase != legup::BasePhase::Raise => Some(Order::LegUp),
+            _ => None,
+        }
+    }
+
+    /// Item-mode cancel `FUN_004dce20` (by the PC's mode `+0x500`) [bin]: 18 in posture 0x14 →
+    /// element 0x62 (247), 15 with `+0x144 == 0x11` (listening) → element 100 (253), 10 in posture
+    /// 0xe / 0xf → element 0x5e (181, or the rider gets off first). Returns whether it acted.
+    pub fn cancel_item_stance(&mut self, h: usize) -> bool {
+        let held = match self.item_stance(h) {
+            Some(Order::Disguise) => self.is_disguised(h),
+            Some(Order::Spy) => self.actions.disguise.spies.get(&h).is_some_and(|s| s.phase == SpyPhase::Listen),
+            Some(Order::LegUp) => !self.legup_transitioning(h),
+            _ => false,
+        };
+        held && match self.item_stance(h) {
+            Some(Order::Disguise) => self.order_disguise(h).is_ok(),
+            Some(Order::Spy) => self.order_spy(h).is_ok(),
+            Some(Order::LegUp) => self.order_legup(h).is_ok(),
+            _ => false,
+        }
     }
 
     /// Heroes whose listen scan fired since the last call (drained by the script runtime).
