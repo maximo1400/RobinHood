@@ -3841,6 +3841,18 @@ impl Ai {
         self.go_to(scene, i, to, None, run)
     }
 
+    /// The NPC drawn by `sprite` plans a walk to `to` as on any non-attack errand (tests outside this module).
+    #[cfg(test)]
+    pub(crate) fn walk_for_test(scene: &mut Scene, sprite: usize, to: Vec2) -> bool {
+        let mut ai = std::mem::take(&mut scene.ai);
+        let ok = ai.npc_of(sprite).is_some_and(|i| {
+            ai.npcs[i].main = DEFAULT;
+            ai.go(scene, i, to, false)
+        });
+        scene.ai = ai;
+        ok
+    }
+
     /// [`Self::go`] to a point of `to_layer`, if known.
     fn go_to(&mut self, scene: &mut Scene, i: usize, to: Vec2, to_layer: Option<u16>, run: bool) -> bool {
         self.go_into(scene, i, to, to_layer, None, run)
@@ -3862,9 +3874,13 @@ impl Ai {
         let user = crate::scene::door_user(&scene.actions, self, si);
         let Some(mut path) = plan(nav, m, to, to_layer, house, user) else { return false };
         if self.npcs[i].main != ATTACKING {
-            // #224 unpacks bits 0..3 (0x4ec97a). 0x4ecb96..0x4ecbd0
-            // selects bit 1 for soldiers (0x14), bit 2 for civilians (4) [bin].
-            let mask = if self.npcs[i].role == Role::Civilian { 4 } else { 2 };
+            // #224 unpacks its kind bits 0..3 (`0x4ec97a`); the planner keeps a zone only for the walker's element type
+            // (`0x4ecb96..0x4ecbd0`): bit 0 PC (0xc), bit 1 soldier (0x14), bit 2 civilian (4) [bin].
+            let mask = match scene.actors.get(self.npcs[i].actor).map(|a| a.kind) {
+                Some(crate::formats::actors::ActorKind::Pc) => 1,
+                Some(crate::formats::actors::ActorKind::Civilian) => 4,
+                _ => 2,
+            };
             avoid_repulsive_points(nav, &mut path, &scene.repulsive_points, mask);
         }
         self.stagger_drunk_path(nav, &mut path, drunkenness(scene, si), run);
@@ -4040,7 +4056,7 @@ fn leg_free(nav: &NavMesh, area: &NavArea, a: Vec2, via: Vec2, b: Vec2) -> bool 
     area.point_free(via, nav.half) && area.segment_free(a, via, nav.half) && area.segment_free(via, b, nav.half)
 }
 
-/// Leads a path around the scripts' repulsive zones (#224 / #227).
+/// Leads a path around the scripts' repulsive zones (#224 / #227) whose kind bits include `mask` (the walker's type).
 fn avoid_repulsive_points(nav: &NavMesh, path: &mut Vec<PathPoint>, zones: &[(Vec2, f32, f32, i32)], mask: i32) {
     if zones.is_empty() {
         return;

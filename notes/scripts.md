@@ -503,7 +503,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 ### Engine integration
   - `RecordAction` (#59): all shipped order ids `0..=20` are handled in `engine/src/script/player.rs`.
   - `#263 LinkTargetToPatch`: `ScriptRuntime::targets_activated` activates linked patches and elements when the linked `BOOM` target fires.
-  - `#224`/`#227` Repulsive points: `ScriptRuntime::apply_world_ops` syncs `Scene::repulsive_points`, and `Ai::avoid_repulsive_points` steers non-attacking NPCs around active zones.
+  - `#224`/`#227` Repulsive points: `ScriptRuntime::apply_world_ops` syncs `Scene::repulsive_points`, and `Ai::avoid_repulsive_points` steers non-attacking NPCs around active zones whose kind bits match the walker: `0x4ec910` unpacks kind bits 0..3 to `+0x35..+0x38`; the planner (`0x4ecb50`, from `0x5614ff`) keeps a zone only for the walker's element type: bit 0 PC (0xc), bit 1 soldier (0x14), bit 2 civilian (4), bit 3 type 0 **[bin]**. A trap's `SetTrap` points are kind 1 (PCs only), so guards walk over a covered pit and fall; after `ejectage` the point is kind 6. Heroes do not yet apply repulsive points (open).
   - `#264 ForbidNPCRemark`: `GameplayAudio::sync_forbidden_remarks` blocks matching non-hero remarks.
 
 ### VM questions

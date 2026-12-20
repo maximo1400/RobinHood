@@ -149,8 +149,9 @@ pub enum TargetEvent {
 #[derive(Debug, Clone, Default)]
 pub struct TargetSystem {
     pub targets: Vec<TargetItem>,
-    /// `(hero_sprite_idx, target_idx, kind)` of an in-flight walk-to-interact order.
-    pub pending: Option<(usize, usize, TargetInteractKind)>,
+    /// `(hero_sprite_idx, target_idx, kind)` of the in-flight walk-to-interact orders, at most one per hero:
+    /// each PC owns its walk and use elements (`0x4b26a0`) [bin].
+    pub pending: Vec<(usize, usize, TargetInteractKind)>,
     pub events: Vec<TargetEvent>,
     /// Walk point `(area, point)` per target (`Scene::target_approaches`, static level data).
     pub approach: Vec<Option<(usize, (f32, f32))>>,
@@ -210,7 +211,7 @@ impl TargetSystem {
         }
         Self {
             targets,
-            pending: None,
+            pending: Vec::new(),
             events: Vec::new(),
             approach: Vec::new(),
         }
@@ -360,65 +361,46 @@ impl TargetSystem {
         if !self.targets.get(target).is_some_and(|t| t.active) {
             return false;
         }
-        self.pending = Some((hero, target, kind));
+        self.cancel_pending(Some(hero));
+        self.pending.push((hero, target, kind));
         true
     }
 
     /// Cancel any pending walk-to-interact order for `hero` (or all if `None`).
     pub fn cancel_pending(&mut self, hero: Option<usize>) {
-        if hero.is_none() || self.pending.is_some_and(|(h, _, _)| Some(h) == hero) {
-            self.pending = None;
-        }
+        self.pending.retain(|&(h, ..)| hero.is_some_and(|x| x != h));
     }
 
     /// Advance pending hero walk-to-interact orders; emits [`TargetEvent::Interact`] on arrival.
     pub fn step(&mut self, sprites: &mut [Sprite]) {
-        let Some((hero, target_idx, kind)) = self.pending else {
-            return;
-        };
-        let Some(t) = self.targets.get(target_idx) else {
-            self.pending = None;
-            return;
-        };
-        if !t.active {
-            self.pending = None;
-            return;
-        }
-        if let Some(si) = t.sprite
-            && sprites.get(si).is_none_or(|sp| sp.hidden)
-        {
-            self.pending = None;
-            return;
-        }
-        let Some(hs) = sprites.get(hero) else {
-            self.pending = None;
-            return;
-        };
-        // Hidden inside a building door on the way: keep the order while he still walks [eng].
-        if hs.hidden && !hs.motion.as_deref().is_some_and(|m| m.is_moving()) {
-            self.pending = None;
-            return;
-        }
-        let (hx, hy, moving, crouched) = hs
-            .motion
-            .as_deref()
-            .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false, false), |m| {
-                (m.pos.0, m.pos.1, m.is_moving(), m.crouched)
-            });
-        let dist = match self.approach.get(target_idx).copied().flatten() {
-            Some((_, q)) => (q.0 - hx).hypot(q.1 - hy),
-            None => target_distance(t, (hx, hy)),
-        };
-        if dist <= target_reach(crouched) {
-            self.pending = None;
-            self.events.push(TargetEvent::Interact {
-                target: target_idx,
-                hero,
-                kind,
-            });
-        } else if !moving {
-            self.pending = None;
-        }
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.retain(|&(hero, target_idx, kind)| {
+            let Some(t) = self.targets.get(target_idx).filter(|t| t.active) else { return false };
+            if t.sprite.is_some_and(|si| sprites.get(si).is_none_or(|sp| sp.hidden)) {
+                return false;
+            }
+            let Some(hs) = sprites.get(hero) else { return false };
+            let (hx, hy, moving, crouched) = hs
+                .motion
+                .as_deref()
+                .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false, false), |m| {
+                    (m.pos.0, m.pos.1, m.is_moving(), m.crouched)
+                });
+            // Hidden inside a building door on the way: keep the order while he still walks [eng].
+            if hs.hidden {
+                return moving;
+            }
+            let dist = match self.approach.get(target_idx).copied().flatten() {
+                Some((_, q)) => (q.0 - hx).hypot(q.1 - hy),
+                None => target_distance(t, (hx, hy)),
+            };
+            if dist <= target_reach(crouched) {
+                self.events.push(TargetEvent::Interact { target: target_idx, hero, kind });
+                return false;
+            }
+            moving
+        });
+        self.pending = pending;
     }
 
     /// An arrow hit fires [`TargetEvent::Arrow`] on an active shootable target.
@@ -548,7 +530,7 @@ mod tests {
                 script: Some("TestTarget_00000001".into()),
                 active: true,
             }],
-            pending: None,
+            pending: Vec::new(),
             events: Vec::new(),
             approach: Vec::new(),
         }

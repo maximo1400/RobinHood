@@ -33,7 +33,7 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// nets, soldiers' arrows; 30 noise heights; 31 net taker, `Finish` / `PickUp`; 32 queued AI events; 33 attention
 /// ranks, queued shots, arrow origin and hits; 34 header CRC32 (payload unchanged); 35 patrol groups, relayed
 /// marks, stride; 36 `aimed_tick`, `bent`; 37 campaign in payload; 38 sword opponents; 39 examined bodies.
-/// 40 concurrent scroll orders.
+/// 40 concurrent scroll and target orders (one per hero).
 pub const SAVE_VERSION: u16 = 40;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
@@ -670,7 +670,8 @@ fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
     w.vec(wo.bonuses.pending_action_effects(), |w, e| w.put(e));
 
     w.vec(&wo.targets.targets, |w, t| t.save(w));
-    w.put(&wo.targets.pending);
+    w.put(&wo.targets.pending.first().copied());
+    w.since(40, |w| w.vec(wo.targets.pending.get(1..).unwrap_or_default(), |w, p| w.put(p)));
     w.put(&wo.targets.events);
 
     // Beggars (v11): payments per beggar (`+0x704`), NPC-held scrolls and the take-scroll order.
@@ -700,7 +701,11 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
     wo.bonuses.restore_pending_action_effects(r.get()?);
 
     load_each(r, &mut wo.targets.targets, "target", "scene")?;
-    wo.targets.pending = r.get()?;
+    let first: Option<(usize, usize, crate::world::TargetInteractKind)> = r.get()?;
+    wo.targets.pending = first.into_iter().collect();
+    if let Some(rest) = r.since(40, |r| r.get::<Vec<(usize, usize, crate::world::TargetInteractKind)>>())? {
+        wo.targets.pending.extend(rest);
+    }
     wo.targets.events = r.get()?;
 
     let paid: Vec<usize> = r.get()?;

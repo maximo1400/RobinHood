@@ -74,7 +74,12 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
   Waits: Timer (ticks), DisplayPopupText (until the popup is closed), Speak/SpeakPC
   (75 ticks), Move / MoveAndFace / MoveNear / SeekActor* / EnterBuilding (until arrival; walk 4 px/tick,
   run 7 px/tick, straight line), ScrollCameraTo / MoveCameraTo (until the camera arrives;
-  20 px/tick, 10 px/tick per speed unit), PlayAnim / PlayAnimFreeze (one pass of the animation).
+  20 px/tick, 10 px/tick per speed unit), PlayAnim / PlayAnimFreeze on a character (one pass of the animation).
+  PlayAnim on a BOOM target completes at once (`0x4bc33f..0x4bc362`: SetAnimation, then vfunc+0xc(0,1)) **[bin]**,
+  so EmbTut's chariot crash timers run from the anim start. Sequences recorded by a zone event in
+  `update_zones` are launched and ticked in the same tick (pit `EnterZone` → Timer 3 → PlayAnimFreeze 215).
+  `InflictPain` (#102, `0x577500`): characters only (`[esi+4] & 3 == 0`); `WorldOp::Pain` → `Scene::on_hit`
+  with KO 100 or 0 **[bin]**.
   Everything else is instant. H01 PostInitialize: popup 0 → popup 1 → popup 2 → camera jump to the main PC.
 - **A player order ends the hero's sequence steps**: `ScriptRuntime::player_ordered(sprite)` (called from
   `Session::plan_each` for every direct order) drops that hero's actor steps still to come (Move, MoveAndFace,
@@ -159,8 +164,9 @@ patch on/off, door state and cart positions back, so the query natives see the s
   31 `hidden_pc*` / `BeamMe*` classes (Emb/Tac bush exits), H01 archers (previous 141 → msg 2), H10 `OffBEP01`.
 - **Carts**: `Record{Start,Stop,Active,Deactivate}MobileElement(i)` (#67/#68/#72/#73) index the cart
   list `engine+0x497c` (`FUN_005783b0`: order types 0x9c..0x9f) [O], not the actor list. The player
-  sets the cart entity's `active`; the runtime pushes it into `Scene::set_cart_active` (an inactive
-  cart holds still, stays drawn **[I]**). Shipped scripts only use Deactivate → Timer 255 → Activate.
+  sets the cart entity's `active` (Start/Stop) or `removed` (Deactivate/Activate); the runtime hides the cart's
+  sprites while removed and calls `Scene::set_cart_active(active && !removed)` (`0x4af210`, `0x4ab600` **[bin]**,
+  see world-objects.md §2). Shipped scripts use Deactivate → Timer → Activate (EmbTut: Timer 174).
   #84 `IsActorCart` = entity kind Cart.
 - **Scrolls**: on pickup (`ScrollEvent::Collected`) the runtime calls the scroll class's
   `IsTaken(hero)` (`FUN_004ba4e0`) [O]: state 3 while it runs, sound 0xc0; non-zero return → state 2,

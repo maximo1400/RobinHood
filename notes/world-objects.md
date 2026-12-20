@@ -25,6 +25,10 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   `SCROLL_PICKUP_REACH = 48.0` ground px; on arrival, `ScrollEvent::Collected` runs the scroll class's
   `IsTaken(hero)` handler, whose popup text is displayed through the regular UI popup flow.
   The handler's non-zero return hides a consumable scroll; zero leaves it available to read again.
+  Pickup is click-only (`0x4b26a0`: element 0x15 walk, then 0x54 take) **[bin]**: standing on a scroll never
+  opens it, and the camera plays no part. Every hero keeps its own order (`ScrollSystem::pending` /
+  `TargetSystem::pending` hold one `(hero, …)` entry per hero, save v40): before, one global slot meant a second
+  hero's order silently dropped the first, leaving that hero standing on the scroll unread (EmbTut playtest).
   The sprite remains at its original floating height throughout.
 - **Script natives involved** (for `script/host.rs` & `script/runtime.rs` wiring):
   - `#192 GetSelfObject`, `#193 GetScrollStatus`, `#194 SetScrollStatus` (`0..=3`, anim `190 + status`)
@@ -42,6 +46,13 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   Each `chariot0N_cart` object has 1 group of 15 wheel-rolling frames (the art is pre-oriented to its road) **[obs]**.
 - **`RAIL` movement**: Cart `RAIL` paths use binary opcode `0x81 <f32>` (speed in px/tick: `5.0` in `Emb01`/`Emb04`/`Tac18`, `6.0` in the other 7 missions, and `0.0` at the final off-map exit waypoint) followed by `0x82 <f32>` (`8.0`) and trailing `u16` (`1` or `2`) **[obs+inf]**.
   `Cart::step` follows the `RAIL` polyline at the `0x81` speed, computes `facing` (`0..15`) via `dir_from_vector`, animates wheels while moving, holds frame 0 when stopped, and translates both `base_poly` and nested `WOAW` `SightObstacle`s by `delta = pos - initial_pos` **[obs+inf]**.
+- **Script orders** **[bin]**: cart order handler `0x4af210` (vtable `0x6785c4`) switches on order type: 0x9c
+  Start (`+0xa8 = 0`), 0x9d Stop (`+0xa8 = 1`), 0x9e Activate / 0x9f Deactivate (`0x4af1d0(1/0)`: `+0x12`, the
+  visible flag, on the cart and every element of its `+0xb0` list). The cart tick `0x4ab600` runs only while
+  `+0x12 != 0 && +0xa8 == 0`, so a deactivated cart is hidden **and** frozen. The loader sets `+0xa8 = 1` only
+  when `pos_a` is present (`+0x1f1`; never in shipped data), so carts start rolling. Engine: `Cart::active`
+  (Start/Stop) and `removed` (Deactivate/Activate); hidden carts are skipped by `cart_at`. EmbTut: the horses
+  are deactivated at tick 0 and reappear driving away at tick 174 while the BOOM `chariot05` b1–b4 crash.
 - **Hero hiding / riding**: `CartSystem` exposes `cart_at`, `board_cart`, and `disembark_cart` (hiding the rider's sprite and moving their feet with `cart.pos`). Note: shipped `TING` records have `pos_a = None`, `pos_b = None`, and `chariot0N_cart` has no mount/hide animation groups **[obs]**.
 - **Script natives involved**:
   - `#3 GetActor` (carts follow `SKRO` in the actor list), `#84 IsActorCart` (`type & 3 == 2`)
@@ -246,6 +257,11 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 
 - **BOOM map-file targets** **[obs]**: anchored at `pos − anchor` like characters (Emb `chariot05` wreck lands on
   the road at origin (0,378); drawbridge rope/mechanism targets hang from their frames).
+- **Pick filter** **[bin]**: `0x4bb240` asks `sub_4baeb0(selected PC)` (can this PC interact) before the pixel test
+  `0x5b9e30`, so a target with no interaction flags is never picked. EmbTut stacks the flagless `rocher_b2`
+  (BOOM 13, the falling boulder animation) on the kickable `rocher_b1` (BOOM 8, flags 0x10); `target_at` skips
+  `flags == 0` targets, so Little John's click reaches b1 (`ActivatedByLever`: b1 hidden, b2 anim 160, then
+  `tuage(loc 46)` → `InflictPain(a, 10, 1)` KOs the soldiers below).
 - **Mechanism / rope (`0x0002`, `ActivatedBySword`)** **[inf]**: hero order switch `FUN_00464b20` plays each order id
   as its animation (`FUN_005b86b0(order, path, id, …)`); 0x70 has no own case (default `LAB_00466c6a`). The engine
   plays anim 112 once on interaction (`Scene::play_hero_action`, `TargetInteractKind::hero_action`); only Robin's
