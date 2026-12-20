@@ -3,8 +3,8 @@
 Clean-room loader and bark selector for `DATA/Sounds/Exclamations/actor*.dat`,
 `actors.res`, and `2047/data/Sounds/Exclamations/**/*.wav` (`engine/src/audio/barks.rs`).
 
-Confidence tags: **[obs]** observed in `Game.exe`, **[data]** verified byte-exact across all
-34 `.dat` files and 1,362 `.wav` files, **[inf]** inferred or clean-room design.
+Confidence tags: **[bin]** / **[obs]** observed in `Game.exe`, **[data]** verified byte-exact across all
+34 `.dat` files and 1,362 `.wav` files, **[eng]** clean-room engine design.
 
 ## 1. Binary `NEUF` `.dat` format [obs] [data]
 
@@ -34,7 +34,7 @@ field `code`, `actor<CODE>.dat`):
 
 | Category | Prefix | Files | `.dat` size | Situations | Variants/slot | Total refs in `WAVE` pool | `actors.res` IDs | Global ID range (`Game.exe` `0x420d40`) |
 |---|---|---|---|---|---|---|---|---|
-| `Pc` | `PC` | 9 | 360 B | 32 (`E00..E31`) | 1–5 | 54 | `2000000..=2000008` | `0..31` (PC-local) **[inf]** |
+| `Pc` | `PC` | 9 | 360 B | 32 (`E00..E31`) | 1–5 | 54 | `2000000..=2000008` | `0..31` (PC-local, `0x49bfd0` → `0x5a8b70`) **[bin]** |
 | `Vip` | `VP` | 7 | 204 B | 14 (`E00..E13`) | 1–9 | 33 | `2000009..=2000015` | `106..119` **[obs]** |
 | `Soldier` | `SD` | 10 | 680 B | 78 (`E00..E77`) | 1–3 | 88 | `2000016..=2000025` | `0..77` **[obs]** |
 | `Civilian` | `CV` | 8 | 240 B | 28 (`E00..E27`) | 1 | 28 | `2000026..=2000033` | `78..105` **[obs]** |
@@ -120,7 +120,7 @@ of the 34 `.dat` tables:
     - `freq >= 9`: + `E11` (`32/32`)
 - **Decoded NPC trigger sites (`FUN_00418c40`, all 115 callers verified) & live wiring (`GameplayAudio`)**:
   - All barks play on the mixer's dedicated `Comments` bus (`comments_volume`), using zoom-scaled bark radii (`240..640` px at `zoom = 1.0`, `FUN_005b2f30`) **[obs]**.
-  - **Spotting / engaging**: soldiers `SD 4` (`0x4327ff`, `0x43dd37`), `SD 5` (`0x42ff40`), `SD 9` (`0x42f657`, `0x43e972`, `0x44bc28`), officer `SD 55` (`0x431b42`), VIP `VP 106` (`0x431b20`) **[obs]**; `VP 108` (`0x420d40` label) **[inf]**.
+  - **Spotting / engaging**: soldiers `SD 4` (`0x4327ff`, `0x43dd37`), `SD 5` (`0x42ff40`), `SD 9` (`0x42f657`, `0x43e972`, `0x44bc28`), officer `SD 55` (`0x431b42`), VIP `VP 106` (`0x431b20`) **[obs]**; `VP 108` (`VP_CRUSH`, `0x6c` at `0x42ff30..0x42ff40` in `FUN_0042fe00` when an armoured `vfunc +0xf8` speaker enters `(4, 0xa0)` SWORDFIGHT, else `SD 5`) **[bin]**.
   - **Combat hit / death**: victim hit/die (`0x48ed08..0x48ed57`, `flags = 0x02`) → `SD 29/30`, `CV 84/85`, `VP 109/110`; attacker hit/down hero (`0x42dfe2..0x42e070`) → `SD 7/10`, `VP 111/113`; VIP weak-foe press (`0x43e961`) → `VP 112` **[obs]**.
   - **Arrows and purses** [bin] `0x433d2c` tests noise type 2 before SD 28. Shot reactions also use
     it (`0x4271c0`, `0x4272d5`). The shared watching state alone has no line. Seeing money asks
@@ -129,7 +129,7 @@ of the 34 `.dat` tables:
     and “Oh! Money!” for LN V00. SW E28 asks “Who's shooting at me?” and HL E40
     says “Ah! Gold!” Shadow surprise uses SD 33 [eng].
   - **Suspicion / search / alarm**: `SD 33` (`0x4347c7`, `0x43491f`), `SD 47` (`0x4339be`…), `SD 21` (`0x4444fb`), `SD 22` (`0x43ceca`), `SD 45` (`0x43d6e3`), `SD 46` (`0x413538`, `0x432097`), `SD 51` (`0x44a38f`), officer `SD 67` (`0x43bf61`), `CV 80` (`0x40cd8e`), `CV 82` (`0x40d4ee`), `CV 83` (`0x40c28b`…) **[obs]**.
-  - **Bodies / items / traps**: `SD 0` (`0x4345b8`), `SD 1` (`0x4276ac`), `SD 2` (`0x4277ae`), `SD 27` (`0x4345b4`), `CV 78` (`0x40d863`), `CV 79` (`0x41950a`), `SD 34` (`0x4255cd`), `SD 35` (`0x425691`), `SD 36` (`0x434cf9`), `SD 40` (`0x425a77`), `SD 41` (`0x425b43`), `VP 115` (`0x425698`), `VP 119` (`0x425b39`), `SD 26` (`0x4781fe`), `CV 91` (`0x478212`, netted — NOT 83!), `SD 25` (`0x4a3ed9`), `CV 93`, `VP 118` (`0x4bcd0e`) **[obs]**; `CV 88` / `CV 96` (`0x420d40` labels) **[inf]**.
+  - **Bodies / items / traps**: `SD 0` (`0x4345b8`), `SD 1` (`0x4276ac`), `SD 2` (`0x4277ae`), `SD 27` (`0x4345b4`), `CV 78` (`0x40d863`), `CV 79` (`0x41950a`), `SD 34` (`0x4255cd`), `SD 35` (`0x425691`), `SD 36` (`0x434cf9`), `SD 40` (`0x425a77`), `SD 41` (`0x425b43`), `VP 115` (`0x425698`), `VP 119` (`0x425b39`), `SD 26` (`0x4781fe`), `CV 91` (`0x478212`, netted — NOT 83!), `SD 25` (`0x4a3ed9`), `CV 93`, `VP 118` (`0x4bcd0e`) **[obs]**; `CV 88` (`0x58`) / `CV 96` (`0x60`) exist only in the `0x420d40` debug-name table and are never passed by any of the 115 callers of `FUN_00418c40` (civilians do not run ale/coin reactions; engine stays silent) **[bin]**.
   - **NPC scoped cooldown table (`0x41955c` / `0x419570`, global list `0x6c07b8`, `FUN_00419970` / `FUN_00419b20`) [obs]**:
     - Scope bitmask: `0x01` same voice code, `0x02` all civilians, `0x04` all soldiers, `0x06` all NPCs, `0x08` same actor.
     - `SD 29` (`SD_OUCH`): `10` ticks, scope `0x01`.
@@ -144,4 +144,3 @@ of the 34 `.dat` tables:
 ## 6. Open questions
 
 - Script-only PC situations (`E09`, `E17`, `E18`, `E26..E31`, where `E27..E31` are `PCRH`-only): confirm which mission `.s` scripts call `RecordSpeakPC` with them.
-- Civilian ale/gold (`CV 88`, `CV 96`) and VIP engage (`VP 108`) exact runtime caller conditions beyond the `0x420d40` label table.
