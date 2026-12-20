@@ -78,7 +78,29 @@ struct Wrapped {
     lines: Rc<[String]>,
 }
 
+/// Transient display state, independent of the mission clock (0x5f14ec, 0x5f4790).
+struct CursorAnimation {
+    id: u32,
+    frame: usize,
+    changed: Instant,
+}
+
+impl CursorAnimation {
+    fn step(&mut self, id: u32, delay: u16, frames: usize, now: Instant) -> usize {
+        if id != self.id {
+            self.id = id;
+            self.frame = 0;
+            self.changed = now;
+        } else if now.duration_since(self.changed).as_millis() > 25 * u128::from(delay) {
+            self.frame = (self.frame + 1) % frames.max(1);
+            self.changed = now;
+        }
+        self.frame
+    }
+}
+
 pub struct UiTextures<'tc, C> {
+    cursor: CursorAnimation,
     creator: &'tc TextureCreator<C>,
     profile: Option<Profile>,
     wrapped: std::collections::VecDeque<Wrapped>,
@@ -94,7 +116,8 @@ impl<'tc, C> UiTextures<'tc, C> {
         let profile = (std::env::var("RH_UI_PROFILE").as_deref() == Ok("1")).then(|| Profile {
             since: Instant::now(), samples: Vec::new(), copies: 0, created: 0,
         });
-        Self { creator, profile, wrapped: Default::default(), cache: HashMap::new(), scaled_fonts: HashMap::new(), layer: None }
+        let cursor = CursorAnimation { id: CUR_DEFAULT, frame: 0, changed: Instant::now() };
+        Self { creator, profile, cursor, wrapped: Default::default(), cache: HashMap::new(), scaled_fonts: HashMap::new(), layer: None }
     }
 
     fn scaled_font(&mut self, font: &BitmapFont, scale: f32) -> Rc<BitmapFont> {
@@ -327,7 +350,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
 
     /// One line centred in `r`.
     pub fn centered(&mut self, font: &BitmapFont, text: &str, r: RectI) -> Result<()> {
-        self.centered_at(font, text, r, r.y + (r.h - font.height as i32) / 2)
+        self.centered_at(font, text, r, r.y + font.center_offset(r.h))
     }
 
     /// One line centred across `r` with its top at `y`.
@@ -657,9 +680,10 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         self.image_at(SLID_OPTIONS, knob_slot, knob, x, r.y + (r.h - knob.height as i32) / 2)
     }
 
-    /// Cursor `id` pointing at `(mx, my)`, animated by `tick`.
-    pub fn cursor(&mut self, id: u32, mx: i32, my: i32, tick: u64) -> Result<()> {
+    /// Cursor `id` pointing at `(mx, my)`. The animation uses elapsed milliseconds.
+    pub fn cursor(&mut self, id: u32, mx: i32, my: i32, _tick: u64) -> Result<()> {
         if matches!(id, dagger::CUR_FINISH | dagger::CUR_FINISH_NO_KEY) {
+            self.tex.cursor.id = id;
             let (w, h) = (dagger::WIDTH, dagger::HEIGHT);
             self.tex.count_draws(1);
             let t = self.tex.get(Key::Res(id, 0), PixelFormat::RGBA32, w, h, || Ok(dagger::pixels(id == dagger::CUR_FINISH)))?;
@@ -667,7 +691,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
             return Ok(self.canvas.copy(&t.tex, None, FRect::from(dst))?);
         }
         let Some(cur) = self.sys.cursor(id).or_else(|| self.sys.cursor(CUR_DEFAULT)) else { return Ok(()) };
-        let step = tick.checked_div(cur.meta.delay.into()).map_or(0, |t| t as usize % cur.frames.len().max(1));
+        let step = self.tex.cursor.step(cur.id, cur.meta.delay, cur.frames.len(), Instant::now());
         let Some(img) = cur.frames.get(step) else { return Ok(()) };
         self.image_at(cur.id, step as u8, img, mx - cur.meta.hot_x as i32, my - cur.meta.hot_y as i32)
     }
@@ -853,4 +877,19 @@ pub fn headless<R>(
     let out = draw(&mut Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys }).unwrap();
     let rgba = read_canvas_rgba(&canvas).unwrap().2;
     (out, rgba)
+}
+
+#[test]
+fn cursor_uses_strict_millisecond_delay_and_resets_on_change() {
+    let start = Instant::now();
+    let mut anim = CursorAnimation { id: 1, frame: 0, changed: start };
+    let mut at = |id, ms| anim.step(id, 2, 3, start + std::time::Duration::from_millis(ms));
+    assert_eq!(at(1, 50), 0);
+    assert_eq!(at(1, 51), 1);
+    assert_eq!(at(1, 500), 2); // one step, even after a stall
+    assert_eq!(at(1, 551), 0);
+    assert_eq!(at(1, 602), 1);
+    assert_eq!(at(2, 700), 0);
+    assert_eq!(at(2, 750), 0);
+    assert_eq!(at(2, 751), 1);
 }

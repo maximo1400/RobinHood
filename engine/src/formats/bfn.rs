@@ -32,6 +32,7 @@ pub struct BitmapFont {
     pub style: u32,
     pub height: u32,
     pub unk: u32,
+    /// Height used for vertical centring (file +0x3a, getter 0x616f40).
     pub baseline: u32,
     pub spacing: i32,
     pub strip_width: u32,
@@ -153,6 +154,11 @@ impl BitmapFont {
     /// Horizontal advance in pixels for character `ch` (falling back to `'?'`).
     pub fn advance(&self, ch: char) -> i32 {
         self.glyph(ch).map_or(0, |g| self.advance_of(g))
+    }
+
+    /// Vertical centring flag 0x10 (0x6146b8..0x614738). A tight box keeps its top.
+    pub fn center_offset(&self, box_height: i32) -> i32 {
+        if box_height > self.height as i32 { (box_height - self.baseline as i32) / 2 } else { 0 }
     }
 
     /// Measure a single line (without wrapping) in pixels.
@@ -346,6 +352,9 @@ mod tests {
                     let f = BitmapFont::parse(&data).unwrap_or_else(|e| panic!("{}: {e:#}", p.display()));
                     assert!(f.glyph_count() >= 161, "{}", p.display());
                     assert_eq!(f.strip_rgba.len(), (f.strip_width * f.height * 4) as usize);
+                    assert_eq!(f.center_offset(f.height as i32), 0);
+                    assert_eq!(f.center_offset(f.height as i32 - 1), 0);
+                    assert_eq!(f.center_offset(40), (40 - f.baseline as i32) / 2);
                     bfn_count += 1;
                 }
                 "tfn" => {
