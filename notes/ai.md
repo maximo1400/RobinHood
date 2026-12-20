@@ -771,7 +771,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     (+0x748, unclaimed +0x749). `0x446a70` sorts visible victims by distance. Claim before walking
     (0x33, `0x425fbe`) to 20 px. Within 100 px search (0x34, element 0x55), transferring the
     entire purse (`0x48d690`). Bark 0x2b on a gain or 0x2c otherwise (`0x42619b..0x4261d6`),
-    then try the next. Save v43 records rivals, claims and pending punch and loot effects
+    then try the next. Save v45 records rivals, claims and pending punch and loot effects
     (tags 8 and 9) **[eng]**.
 - **Net** **[C]**: a caught soldier gets AI message 0x1d EVENT-NET → (2, 0x3a WONDERING-UNDER-NET), view mode 0 (off, `0x410bde`); base AI pre-filter (`0x4109b7`) drops all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1e` (`EVENT-NET-AWAY`). Comrades free him through (3, 0x6f SEEKING-NET), (3, 0x70 SEEKING-TAKING-NET; no timer, orders 4 × 122 then 169, see `actions.md`), then `EVENT-NET-AWAY` 0x1e (`0x42d930` → view mode 1, `(2, 0x1e WONDERING-LOOKING-1)`, timer 30).
   - **Rescue trigger** [bin]: a netted human is noticed like a body. `FUN_0044a750` (body
@@ -1196,7 +1196,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 - **[bin]** The dispatched soldier remembers his officer's position (+0x174, `0x428883`, `0x429216`).
   He returns there even if the officer has moved on (`0x435625`). Every 20 ticks in 0x5e, if the
   officer is outside 0x58 / 0x69 / 0x82, go to duty within sight *range of that spot* (no ray test).
-  On arrival report only in 0x58 / 0x69 (`0x4288e3..0x428a11`). Save v43 keeps the position and
+  On arrival report only in 0x58 / 0x69 (`0x4288e3..0x428a11`). Save v45 keeps the position and
   the missing soldier's identity in the report chain.
 - Every noise (`actions::Noise::z`, `Heard::z`, script `MakeNoise`
   via `Scene::height_at`, save v30) now carries its source height `z` and `perception::hear` compares
@@ -1214,7 +1214,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 - **[bin]** Civilians inside flee (`0x41b423`). The stagger is on **exit** after an encounter.
   Smaller side first (heroes on ties, `0x41b42c`), delays 10, 20, … ticks. The other side follows
   at `10 × (smaller count + 2 + index)` (`0x41b7b2`, `0x41ba5f`, `0x41bc85..0x41bcc3`).
-  Extra men get random opponents. The engine saves the queue in v43 and moves each participant
+  Extra men get random opponents. The engine saves the queue in v45 and moves each participant
   to the doorway when due **[eng]**. No corresponding stagger found in the door traversal
   handlers at `0x51abe0` and `0x51b2a0` **[inf]**.
 - **[bin]** An officer inside (area flag 0x2000) needs a door at +0x1d0 (`0x43b8a0..0x43b904`).
