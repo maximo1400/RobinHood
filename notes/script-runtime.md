@@ -35,7 +35,7 @@ Sectors with fewer than 3 points are rejected with a warning.
 ### Others [O]
 - `GetPatch` (#5, `FUN_00571700`): level `+0x40a4`; `GetGate` (#4, `FUN_005716a0`): level `+0x4084`;
   `GetPath` (#9, `FUN_00571780`): `0x6c0b9c+8` (RAIL). The runtime assumes TUPO then POUF for
-  patches and FARM doors in building order for gates **[I]**.
+  patches and FARM doors in building order for gates **[I: the loader's fill order of `+0x40a4` / `+0x4084` was not traced]**.
 - `IsPatchActive` (#144) returns the patch's first byte; `ActivatePatch` (#145, `FUN_00570e30`) calls
   `FUN_00550150` and clears `0x6c0fa8+0x48d0`. `FUN_00550150`: an inactive patch switches on
   (`0x5501d1`); an active one switches off only when repeatable (`[patch+1] == 0`, loader
@@ -99,7 +99,7 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
 - `EndSequence` (#31, `FUN_00571020`): level reset to 0, the sequence is launched with
   `FUN_0058a3d0(0x6c0560, 0, seq)`; empty sequences are an error. Several sequences can run at once.
 - RecordTimer values are ticks (25 = 1 s; shipped values 1–255, most common 25/100/50).
-- Playback **[I]**: all steps of a level start together; the next level starts when all are done.
+- Playback **[I: the sequence player `FUN_0058a3d0` was not traced]**: all steps of a level start together; the next level starts when all are done.
   Waits: Timer (ticks), DisplayPopupText (until the popup is closed), Speak/SpeakPC
   (75 ticks), Move / MoveAndFace / MoveNear / SeekActor* / EnterBuilding (until arrival; walk 4 px/tick,
   run 7 px/tick, straight line), ScrollCameraTo / MoveCameraTo (until the camera arrives;
@@ -119,7 +119,7 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
   sequence was not traced]**.
   - [bin: script] Sherwood’s `ChooseRandomPCInScriptZone` picks idle PCs only (IsActorPC, GetAction == 0, no HasAnyActionSelected). Work routines walk out, animate and return. Deployment sends PCs away without a chosen mission.
 
-- Handing NPCs back to the AI **[I]**: `UnlockAI` (#135) and `RecordUnlockAI` (#53) clear the engine's
+- Handing NPCs back to the AI **[eng]**: `UnlockAI` (#135) and `RecordUnlockAI` (#53) clear the engine's
   script hold (`Entity::scripted`, the last anim) as well as `ai_locked`, unless a scripted move is still
   running (`Entity::release_to_ai`). After each tick, `release_idle_npcs` also frees soldiers / civilians that
   are not AI-locked and whose scripted move ended and whose play-once anim finished; looping / frozen anims stay
@@ -130,7 +130,7 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
 ## Events
 - EnterZone / ExitZone (1 param: the actor; context actor = it): fired on transitions of the set of
   present characters inside a script sector that has a script class (bound by the sector name, e.g.
-  `ZP06Sud_80000170`). Initial contents after startup do not fire **[I]**.
+  `ZP06Sud_80000170`). Initial contents after startup do not fire **[I: the zone tracker's first pass was not traced]**.
   Characters hidden inside a building (`climb.inside`) are in no sector (`ScriptRuntime::in_building`):
   H07's tower interior (building 56) lies under `DIalogMarianne`, and msg 22 used to fire while Robin
   was still walking through it **[inf: Game.exe puts the actor on the door's inner point `+0x18`, off
@@ -143,9 +143,9 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
   `Waypoint.script`. `ScriptRuntime::reach_point(path, wp, actor)` runs on patrol arrival.
 - Scripted movement delegates to scene movers for heroes and NPCs.
 
-## Text ids [I]
-`DisplayPopupText(n)` and `RecordDisplayPopupText(n)` use mission hint indices (H01 → RHLevelHA, initial 0, 1, 2). [I] Hint picture supplies the portrait. The original popup builder `FUN_0053a0b0` → `FUN_0053a4c0` remains untraced. See [text](text-ui.md).
-`AddObjective(text, primary)` / `CompleteObjective(text)` index the `.red` objectives list **[I]**.
+## Text ids [I: the popup builder is untraced]
+`DisplayPopupText(n)` and `RecordDisplayPopupText(n)` use mission hint indices (H01 → RHLevelHA, initial 0, 1, 2). [I: as above] Hint picture supplies the portrait. The original popup builder `FUN_0053a0b0` → `FUN_0053a4c0` remains untraced. See [text](text-ui.md).
+`AddObjective(text, primary)` / `CompleteObjective(text)` index the `.red` objectives list **[I: matches the shipped texts; the objective natives were not traced]**.
 
 ## World objects
 Natives that change scene objects queue a `host::WorldOp`; `ScriptRuntime::apply_world_ops` applies
@@ -219,8 +219,9 @@ patch on/off, door state and cart positions back, so the query natives see the s
   **[bin]**: after the argument checks both call `0x486f50`, which is `ret 8`. The engine keeps only the checks (it
   used to halt the NPC and turn him; the three shipped calls, H01, S02 and S03, pass 1 tick). `SwitchToAlertPath` (#220, soldiers,
   `FUN_0044cae0`) → `Ai::switch_to_alert_path`: the BORG alert route `path2`, once and for good, from its nearest
-  waypoint **[bin]** ([ai](ai.md#alert-route-path2); the starting waypoint **[I]**: `FUN_00550f60` resets the route
-  cursor to waypoint 0, forward; whether the duty function then walks to the nearest point is not decoded).
+  waypoint **[bin]** ([ai](ai.md#alert-route-path2); `FUN_00550f60` resets the route cursor to waypoint 0, forward,
+  and the duty function `FUN_00411a00` then enters at the nearest point, one further when he is within 10 px or the
+  next leg points back, `0x411b06..0x411e4a`, `Ai::reentry`).
 - `IsActorRider` (#221): soldiers whose vfunc +0xf4 is true; modelled as profile class `SDRD` **[bin + data]**: the vfunc
   is `0x4a5680`, profile `+0x5c` bit 1, which is set on exactly the 7 `SDRD` records of section 4.
 - `GetAttitude` (#128, `FUN_00575f00`): humans; 1 iff vfunc +0x130 returns 1: enemy soldiers (BORG not
@@ -287,7 +288,7 @@ patch on/off, door state and cart positions back, so the query natives see the s
   (`+0x44 == 0`) of his profile (`FUN_00456ce0(+0x5fc)`): the reinforcement `FUN_004e2390` (game
   message kind 2 code `0x28`) could still replace him (details in `script::host::PcTest::NotOut`)
   [bin]. Engine: no reinforcements, so only "alive" (on the map, not dead) [eng]; #255 `0x57a6d0` any PC with `+0x4e8`
-  (alive) [inf: on the map, not dead]. None tests `CharacterAvailable` (H10 duel fix).
+  (alive) [eng: on the map, not dead]. None tests `CharacterAvailable` (H10 duel fix).
 - **`Finalize(arg)`** (`FUN_00404480`) [bin]: from the end tally `FUN_004c6ef0`, `Finalize(0)` on a won
   mission (`+0x4a52`, `0x4c7036`), `Finalize(1)` on a lost one (`+0x4a54`, `0x4c70c5`). **[eng]**
   `ScriptRuntime::finalize` (once), called on a script defeat and from `GameFlow::finish_mission`.
