@@ -2,8 +2,8 @@
 
 Rust and SDL3 replace FMOD 3 (`fmod.dll`).
 
-Confidence tags: **[obs]** observed in `Game.exe` imports / strings, **[data]** verified across
-all shipped files, **[inf]** inferred or chosen clean-room design.
+Confidence tags: **[bin]** / **[obs]** observed in `Game.exe` code / imports / strings, **[data]** verified across
+all shipped files, **[eng]** clean-room engine design.
 
 ## 1. Shipped audio inventory [data]
 
@@ -58,13 +58,13 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
   - Parsed from `Level::raw_chunk("LOUD")` across all 9 `.rhp` files.
   - Every `sound_id` maps to `DATA/Sounds/snd_{sound_id:03}.wav` (`72/72` unique IDs present) **[data]**.
   - `active`: `true` when enabled on level load, `false` when script-triggered (`PlaySoundSource`).
-  - `kind`: `0` Triggered, `1` Looping, `2` Periodic `(min_ticks, max_ticks, count)`. Note: `(0, 0, 0)` occurs twice (`leicester`, `lincoln`) and is treated as continuous looping to prevent tick-rate retriggering **[inf]**.
+  - `kind`: `0` Triggered, `1` Looping, `2` Periodic `(min_ticks, max_ticks, count)`. Note: `(0, 0, 0)` occurs twice (`leicester` #8 `snd_020.wav`, `lincoln` #6 `snd_044.wav`): `FUN_005b3f30` stores `count + 1 = 1` at `+0x48` (`0x5b3fb0`), `0x5a9471..0x5a94a2` holds countdown `+0x4a` while playing (`0x5a71f0`), and `0x5a7220` (`0x5a724f..0x5a72a0`) re-arms `+0x4a = 0` on completion (`0x5a97b3`) so it restarts on the next update — continuous back-to-back playback, never tick-rate retriggering **[bin]**; the engine plays `(0, 0, 0)` as a seamless loop **[eng]**.
   - `shape == 1`: global (non-positional) ambient. `shape == 0`: positional point or polyline (`points`), `min_radius` (40..120 px), `max_radius` (250..2500 px), `volume` (5..100 %).
   - `modes`: ANDed with `Mission::mode` (lighting bitmask).
 
-## 3. Mixer, decoder, sound options, and 2D positional model [obs] [inf]
+## 3. Mixer, decoder, sound options, and 2D positional model [bin] [eng]
 
-- **Decoder (`engine/src/audio/decode.rs`) [inf]**: sniffs `OggS` (decoded via `lewton` in pure Rust) vs `RIFF`/`WAVE` (PCM 8/16/24/32-bit, IEEE float 32/64-bit, `WAVE_FORMAT_EXTENSIBLE`, IMA ADPCM `0x0011`, MS ADPCM `0x0002`).
+- **Decoder (`engine/src/audio/decode.rs`) [eng]**: sniffs `OggS` (decoded via `lewton` in pure Rust) vs `RIFF`/`WAVE` (PCM 8/16/24/32-bit, IEEE float 32/64-bit, `WAVE_FORMAT_EXTENSIBLE`, IMA ADPCM `0x0011`, MS ADPCM `0x0002`).
 - **Sound options (`RHSoundConfig` `0x5b2120`–`0x5b2305`, `RHSoundManager::ApplyVolumes` `0x5a7660`, `RHMenuSound` `0x541680`–`0x543787`) [obs]**:
   - Stored at `profile+0x44` as five 10-step (`0..=9`) `u16` values (UI strings `Level.res TEXT 0xf443b[56..60]`):
     - `+0x00` Music volume (default `9`)
@@ -74,7 +74,7 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
     - `+0x08` Comments frequency (default `5`, `[60]`, PC bark tier filter `0..=9` at `0x49c029`; see `notes/barks.md`)
   - Each volume step maps linearly via `val / 9.0` (`* 0.11111111f`). Dialogue ducking (`ApplyVolumes(duck)` `0x5a7660`, `0x5a76f7..0x5a7714`) multiplies the FX (`+0x148`, from profile `+0x48` low), Music (`+0x14c`, profile `+0x44` low) and Comments (`+0x144`, profile `+0x48` high) gains by `0.3`; the Dialogue gain (`+0x154`, profile `+0x44` high) is never ducked. The new gains are written at once (dirty flags `+0x27c/+0x27d`, no ramp). The duck flag `+0x279` is set by `FUN_005a99b0` and cleared by `FUN_005a99c0`, whose only callers are the `RHMenuDialogue` ctor `FUN_0052a6e0` and dtor `FUN_0052a830`: ducking lasts the whole dialogue menu, not each voice; a sound-system reinit (`FUN_005a9260`) re-applies it **[bin]**. Engine: `Mixer::dialogue_duck` / `DIALOGUE_DUCK_GAIN`, `Audio::set_dialogue_ducking`, driven each frame from `Session::dialogue_menu_open`.
   - Persisted in `settings.cfg` v3 (`engine/src/save/settings.rs`) and exposed in the Options menu (`engine/src/ui/menu.rs`).
-- **Mixer (`engine/src/audio/mixer.rs`) [inf]**: pure-Rust 44,100 Hz stereo `f32` mixer feeding a single SDL3 `AudioStreamWithCallback` (`sdl3::audio`) with four independent gain buses (`sfx_volume`, `music_volume`, `dialogue_volume`, `comments_volume`) scaled by `master_volume`.
+- **Mixer (`engine/src/audio/mixer.rs`) [eng]**: pure-Rust 44,100 Hz (matching `FSOUND_Init(0xac44, ...)` at `0x5a6d65` **[bin]**) stereo `f32` mixer feeding a single SDL3 `AudioStreamWithCallback` (`sdl3::audio`) with four independent gain buses (`sfx_volume`, `music_volume`, `dialogue_volume`, `comments_volume`) scaled by `master_volume`.
   - Resampling via fractional linear interpolation (`src_rate / 44100`).
   - Music tracks using Ogg Vorbis stream incrementally packet-by-packet (`StreamingOgg`) with seamless looping and linear fade-in/fade-out crossfades (default 1.5 s).
   - Soft-knee master limiter above `0.90` keeps dense mixes inside `[-1.0, 1.0]`.
@@ -136,7 +136,7 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
   - Periodic timing: when the sound ends `0x5a7220` re-arms the countdown `+0x4a` with
     `min + rand()/32767 · (count + 1) · (max − min) / (count + 1)` (`0x5a724f`; `count` cancels out, so it has no
     effect), and the per-update loop `0x5a9420` decrements it only while the sound is not playing, playing it at 0
-    (`0x5a7110`). Units: sound-manager updates (one per 40 ms game frame **[inf]**).
+    (`0x5a7110`). Units: sound-manager updates, one per 40 ms game frame (main loop `FUN_0050f710` calls `0x5a9420` at `0x50ff3e`, paced to `0x28` ms via `GetTickCount` at `0x50f994` and `0x510114..0x510124`; the only other caller `0x5a7d0b` runs on unpausing) **[bin]**.
   - Deafness: `+0x16 − distance` (`0x5b3c20` via `FUN_005b3c40`) feeds NPC hearing deafness `FUN_0048a830`; 0 on
     every shipped source [data].
   - Engine (`audio/mod.rs` `source_gain_pan`, `formats::loud::altitude_gain`): outer-volume floor, altitude
