@@ -18,8 +18,14 @@ count x { char tag[4]; u32 id; body }
 [optional] (count+1) x u32 : file offsets of each entry, last = offset of the table itself
 ```
 The trailing table is present in Level.res and actors.res and absent in DEFAULT.RES [data].
-`0x5fd726` reads the count. The loop exits immediately after entry `count` (`0x5fd88a..0x5fd8a8`)
-without consulting the table [bin]. An external tool may use it for random access [inf].
+All three archives (`Default.res` `0x40ab1c`, `Level.res` `0x40ac25`, `actors.res` `0x40ad2e`) load
+through `FUN_005fd5c0` → `FUN_005fd710`: `0x5fd726` reads `count` and the loop exits immediately
+after entry `count` (`0x5fd88a..0x5fd8a8`) without reading past it, and every `SBFile::Seek`
+(`0x5f5370`) in `SBResourceManager` (`0x5fd000..0x602000`) either seeks (`SEEK_SET`) to an
+in-memory `+0x54` tree offset recorded by `SBFile::Tell` (`0x5f5440`) on initial load (`0x5fda12`,
+`0x5fddf3`, `0x5fe132`, `0x5ff4d2`, `0x5ff862`, `0x5ffbf2`, `0x5fff82`) or skips clamped string
+tails (`SEEK_CUR`, `0x5fe572`, `0x5feb6c`). Nothing in `Game.exe` or any other shipped binary
+reads the trailing table [bin] (any unshipped authoring tool that wrote it is not present).
 Game.exe's deferred reads use a separate in-memory index (below).
 
 Bodies (every one starts with `u32 flags`) [obs]:
