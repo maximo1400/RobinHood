@@ -1,30 +1,15 @@
-//! F11 console [bin], notes/hud-menus.md §7. game+0x10 (FUN_0045ad00), locked +0x5b6.
-//! FUN_00460600 selects retail +0x5d8 (FUN_0045b900). Developer +0x5b8 (FUN_0045b620)
-//! requires an unknown phrase (FUN_0045c1a0), so only retail commands are reachable.
-//! FUN_005138b0 requires hovering Kneel (hud+0x1f7c, +0x7c = 5 or 8, 0x5138da).
-//! Modal input FUN_0045bc80, history +0x8b stride 0x84, completion FUN_0045c3d0.
-//! Escape closes [eng]. FUN_0045c360 splits on single spaces. FUN_0045c1a0 runs the first
-//! matching prefix and closes on mission end (game+0x4a52..0x4a54) or WIN (+0x684).
+//! Cheat codes, run from Options → Cheats [eng]. The retail game types them into the F11 console
+//! [bin] (notes/hud-menus.md §7: game+0x10 FUN_0045ad00, retail table +0x5d8 FUN_0045b900, handlers
+//! FUN_0045c1a0); the engine has no console, only the Options screen. FUN_0045c360 splits on single
+//! spaces. A run closes on mission end (game+0x4a52..0x4a54) or WIN (+0x684).
 
-use super::paint::Ui;
 use crate::campaign::Campaign;
 use crate::scene::Scene;
 use crate::script::host::Outcome;
 use crate::script::runtime::ScriptRuntime;
 use crate::script::world::EntityKind;
 use crate::world::bonuses::SHIELD_BONUS_KIND;
-use anyhow::Result;
-use sdl3::keyboard::Keycode;
-use sdl3::render::{FPoint, FRect, RenderTarget};
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Prompt printed when the console opens (`0x6b0550`, `0x51391a`).
-const PROMPT: &str = "Enter Code:";
-/// History ring size (`+0x5b4` wraps at 10, `0x45be9f`).
-const HISTORY: usize = 10;
-/// Lines kept on screen **[eng]**.
-const SCROLLBACK: usize = 12;
 
 /// The retail codes in registration order (`FUN_0045b900`, `0x45b2e0..0x45b3e0`; `0x6abdec`, `0x6ac6f0`,
 /// `0x6abde4`, ...), each with the developer command it shares its handler with, then the engine's own.
@@ -184,13 +169,13 @@ pub fn set_pam(on: bool) {
 pub struct CheatResult {
     pub cheat: Option<Cheat>,
     pub lines: Vec<String>,
-    /// Close the console (`+0x684` set by `WIN`).
+    /// The mission was won (`+0x684` set by `WIN`, which closed the retail console).
     pub close: bool,
     /// The campaign changed (to be saved).
     pub campaign_changed: bool,
 }
 
-/// Run one console line on the game (`FUN_0045c1a0` with the retail table).
+/// Run one cheat line on the game (`FUN_0045c1a0` with the retail table).
 pub fn execute(line: &str, ctx: &mut CheatCtx<'_>) -> CheatResult {
     let words = tokenize(line);
     let mut r = CheatResult { cheat: lookup(&words), ..Default::default() };
@@ -319,198 +304,6 @@ fn unblip_all(ctx: &mut CheatCtx<'_>) {
         if ctx.scene.is_blipped(i) {
             ctx.scene.set_blipped(i, false);
         }
-    }
-}
-
-/// A key as the console handler sees it (`FUN_0045bc80` codes).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConsoleKey {
-    Char(char),
-    Backspace,
-    Delete,
-    Left,
-    Right,
-    Up,
-    Down,
-    Tab,
-    Enter,
-    Escape,
-}
-
-impl ConsoleKey {
-    pub fn from_keycode(k: Keycode) -> Option<ConsoleKey> {
-        Some(match k {
-            Keycode::Backspace => ConsoleKey::Backspace,
-            Keycode::Delete => ConsoleKey::Delete,
-            Keycode::Left => ConsoleKey::Left,
-            Keycode::Right => ConsoleKey::Right,
-            Keycode::Up => ConsoleKey::Up,
-            Keycode::Down => ConsoleKey::Down,
-            Keycode::Tab => ConsoleKey::Tab,
-            Keycode::Return | Keycode::KpEnter => ConsoleKey::Enter,
-            Keycode::Escape => ConsoleKey::Escape,
-            Keycode::Space => ConsoleKey::Char(' '),
-            k => {
-                let c = u32::try_from(k.to_ll()).ok().and_then(char::from_u32)?;
-                ConsoleKey::Char(Some(c).filter(|&c| c.is_ascii_alphanumeric() || "-+.,_".contains(c))?)
-            }
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConsoleInput {
-    None,
-    Execute(String),
-    Closed,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct Console {
-    open: bool,
-    /// Input line (`+0x4`, upper case) and cursor (`+0x88`).
-    pub input: String,
-    pub cursor: usize,
-    history: Vec<String>,
-    /// History slot (`+0x5b4`).
-    hist: usize,
-    /// Tab completion prefix (`+0x5f8`) while `+0x67c` is clear.
-    completing: Option<String>,
-    complete_idx: usize,
-    pub lines: VecDeque<String>,
-}
-
-impl Console {
-    pub fn new() -> Console {
-        Console { history: vec![String::new(); HISTORY], ..Default::default() }
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    /// `FUN_005138b0`: clear, prompt, open.
-    pub fn open(&mut self) {
-        self.open = true;
-        self.lines.clear();
-        self.input.clear();
-        self.cursor = 0;
-        self.completing = None;
-        self.print(PROMPT);
-    }
-
-    pub fn close(&mut self) {
-        self.open = false;
-    }
-
-    pub fn print(&mut self, line: &str) {
-        self.lines.push_back(line.to_string());
-        while self.lines.len() > SCROLLBACK {
-            self.lines.pop_front();
-        }
-    }
-
-    fn set_input(&mut self, s: String) {
-        self.cursor = s.len();
-        self.input = s;
-    }
-
-    /// `FUN_0045bc80`.
-    pub fn key(&mut self, k: ConsoleKey) -> ConsoleInput {
-        if !self.open {
-            return ConsoleInput::None;
-        }
-        if k != ConsoleKey::Tab {
-            self.completing = None;
-        }
-        match k {
-            ConsoleKey::Char(c) => {
-                self.input.insert(self.cursor, c.to_ascii_uppercase());
-                self.cursor += 1;
-            }
-            ConsoleKey::Backspace => {
-                if self.cursor > 0 {
-                    self.cursor -= 1;
-                    self.input.remove(self.cursor);
-                }
-            }
-            ConsoleKey::Delete => {
-                if self.cursor < self.input.len() {
-                    self.input.remove(self.cursor);
-                }
-            }
-            ConsoleKey::Left => self.cursor = self.cursor.saturating_sub(1),
-            ConsoleKey::Right => self.cursor = (self.cursor + 1).min(self.input.len()),
-            ConsoleKey::Up => {
-                self.hist = (self.hist + HISTORY - 1) % HISTORY;
-                self.set_input(self.history[self.hist].clone());
-            }
-            ConsoleKey::Down => {
-                self.hist = (self.hist + 1) % HISTORY;
-                self.set_input(self.history[self.hist].clone());
-            }
-            ConsoleKey::Tab => {
-                // `FUN_0045c3d0` **[inf: cycles the codes starting with the typed prefix]**.
-                let prefix = self.completing.get_or_insert_with(|| self.input.clone()).clone();
-                let mut matches: Vec<&CheatInfo> = CHEAT_INFO.iter().filter(|i| i.code.starts_with(&prefix)).collect();
-                matches.sort_by_key(|i| i.cheat);
-                if !matches.is_empty() {
-                    self.set_input(matches[self.complete_idx % matches.len()].code.to_string());
-                    self.complete_idx += 1;
-                }
-            }
-            ConsoleKey::Enter => {
-                if self.input.is_empty() {
-                    self.open = false;
-                    return ConsoleInput::Closed;
-                }
-                let line = std::mem::take(&mut self.input);
-                self.cursor = 0;
-                self.history[self.hist] = line.clone();
-                self.hist = (self.hist + 1) % HISTORY;
-                self.complete_idx = 0;
-                return ConsoleInput::Execute(line);
-            }
-            ConsoleKey::Escape => {
-                self.open = false;
-                return ConsoleInput::Closed;
-            }
-        }
-        ConsoleInput::None
-    }
-
-    pub fn show(&mut self, r: &CheatResult) {
-        for l in &r.lines {
-            self.print(l);
-        }
-        if r.close {
-            self.open = false;
-        }
-    }
-
-    /// Draw the window: white text on black (`SetBkColor(0)`, `SetTextColor(0xffffff)`, fixed
-    /// "Lucida Sans Console", `FUN_005edae0`), the input line at the bottom with its cursor
-    /// (`FUN_005ed740`). Position and size are **[eng]**; SDL's 8×8 debug font at 2× stands in for
-    /// the GDI font.
-    pub fn draw<T: RenderTarget>(&self, ui: &mut Ui<T>) -> Result<()> {
-        if !self.open {
-            return Ok(());
-        }
-        const SCALE: f32 = 2.0;
-        const LINE: f32 = 9.0;
-        let window = FRect::new(8.0, 8.0, ui.view().0 as f32 / SCALE - 16.0, (SCROLLBACK + 1) as f32 * LINE + 8.0);
-        let (sx, sy) = ui.canvas.scale();
-        ui.canvas.set_scale(SCALE, SCALE)?;
-        ui.panel(window, (0, 0, 0, 230), (160, 160, 160, 255))?;
-        ui.canvas.set_draw_color((255, 255, 255));
-        // The lines end above the input line.
-        let rows = std::iter::once(&self.input).chain(self.lines.iter().rev());
-        for (row, line) in (0..=SCROLLBACK).rev().zip(rows) {
-            ui.canvas.draw_debug_text(line, FPoint::new(12.0, 12.0 + row as f32 * LINE))?;
-        }
-        let y = 20.0 + SCROLLBACK as f32 * LINE;
-        ui.fill(FRect::new(12.0 + 8.0 * self.cursor as f32, y, 7.0, 1.0), (255, 255, 255, 255))?;
-        Ok(ui.canvas.set_scale(sx, sy)?)
     }
 }
 

@@ -3,7 +3,7 @@
 
 use super::UiAction;
 use super::assets::*;
-use super::console::CHEAT_INFO;
+use super::cheats::CHEAT_INFO;
 use super::paint::{Rgba, Ui};
 use crate::audio::Audio;
 use crate::formats::backdrop::{Image565, load_images};
@@ -34,7 +34,7 @@ pub enum MenuScreen {
     Movies,
     Credits,
     Shortcuts,
-    /// Every console code as a button, in a mission only **[eng]**.
+    /// Every cheat code as a button, in a mission only **[eng]**.
     Cheats,
 }
 
@@ -404,7 +404,7 @@ pub struct Menu {
     shortcuts_status: Option<String>,
     start_backdrop: Option<Image565>,
     /// State of the toggle codes, set by the game each frame.
-    pub cheat_toggles: Vec<(super::console::Cheat, bool)>,
+    pub cheat_toggles: Vec<(super::cheats::Cheat, bool)>,
     /// What the last code answered.
     pub cheat_status: Vec<String>,
     pub mouse_pos: (f32, f32),
@@ -1151,7 +1151,7 @@ impl Menu {
                                 .help("Customize individual key bindings on top of any key set."),
                             btn(control(4), "Cheats...", Go(MenuScreen::Cheats))
                                 .enabled(self.return_screen == MenuScreen::Pause)
-                                .help("Every cheat code as a button (only during a mission). The F11 console still works."),
+                                .help("Every cheat code as a button (only during a mission)."),
                         ]);
                     }
                 }
@@ -1333,7 +1333,7 @@ impl Menu {
                     let x = b.rect.x + CHEAT_BTN_W + 14;
                     ui.text(font, &fit_line(font, &text, p.x + p.w - 50 - x), x, b.rect.y + 9)?;
                 }
-                let hint = "Click a cheat to use it now. F11 over the Kneel button opens the code console.";
+                let hint = "Click a cheat to use it now.";
                 let status = self.cheat_status.join("  ");
                 draw_foot(ui, if status.is_empty() { hint } else { &status }, p, 120)?;
             }
@@ -1759,7 +1759,7 @@ fn mission_entry(stem: String, sys: &TextSystem) -> MissionEntry {
 mod tests {
     use super::*;
     use crate::save::SaveHeader;
-    use crate::ui::console::Cheat;
+    use crate::ui::cheats::Cheat;
 
     fn menu(screen: MenuScreen, view: (u32, u32)) -> Option<(TextSystem, Menu)> {
         let gd = crate::gamedata::test_game_data()?;
@@ -2030,7 +2030,7 @@ mod tests {
         assert_eq!(menu.settings, before);
     }
 
-    /// The Cheats button opens, only in a mission, a screen with one button per console code.
+    /// The Cheats button opens, only in a mission, a screen with one button per cheat code.
     #[test]
     fn options_cheats_screen_lists_every_code() {
         let Some((sys, mut main)) = menu(MenuScreen::Main, (1024, 768)) else { return };

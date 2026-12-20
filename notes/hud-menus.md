@@ -202,9 +202,12 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - Exact original per-pixel coordinates inside `DEFAULT.RES` dialogs (`0x538a8a` slider bounds, `0x492300` portrait spacing, `0x50e500` minimap inset) were approximated cleanly around image dimensions rather than duplicating every absolute retail offset at fixed `1024×768`, so the layout scales across `1024×768` and `1280×720` **[inf]**.
 - Multiple custom player profiles (`MenuScreen::Profiles`, `save/paths.rs::ProfileStore` + `profiles/Profile_%03i/`), Show movies (`MenuScreen::Movies`), scrolling Credits (`MenuScreen::Credits`), Shortcuts key rebinding (`MenuScreen::Shortcuts`, `settings.toml` v4), campaign progress (`campaign.toml`), mission save/load slots (`MenuScreen::SaveLoad` + `.rhsav` / `.campaign.toml` sidecars), Bink movie playback (`video::Cinematic`), and all Options sliders/checkboxes are live.
 
-## 7. Cheat Console (`F11`, `ui/console.rs`)
+## 7. Cheat Console (`F11` in Game.exe; engine: Options → Cheats, `ui/cheats.rs`)
 
 Decoded from `Game.exe`. Tags: **[bin]** read in the binary, **[inf]** inferred, **[eng]** engine choice.
+
+**Engine:** there is no console. The codes run only from Options → Cheats (below); `F11` does nothing. The console
+description is kept as a record of the original **[eng]**.
 
 - **Object and tables** **[bin]**: the console lives at `game+0x10` (`FUN_0045ad00` builds it). It holds two command
   tables of `{word count, words, help, handler}`: the developer table (`+0x5b8`, 66 commands from `FUN_0045b620`, e.g. `HELP`,
@@ -221,21 +224,18 @@ Decoded from `Game.exe`. Tags: **[bin]** read in the binary, **[inf]** inferred,
   (`+5`). The guide's "make sure one of your characters is standing" is therefore what keeps the Kneel button enabled
   **[inf]**. Unlocked, the console opens anywhere. On opening it clears the window (`0x5ef390`), prints `"Enter Code:"`
   (`0x6b0550`) when locked, and runs a **modal** key loop (`0x51393b..0x51395c`), so the game is frozen while it is open.
-  Engine: `Session::console_event` requires `Hud::kneel_hovered()` and a selected hero (the engine's Kneel button is
-  always enabled) **[inf]**. The simulation and camera scrolling stop while the console is open.
 - **Keys (`FUN_0045bc80`)** **[bin]**: printable characters are upper-cased (`toupper`) and inserted at the cursor;
   Backspace, Delete, Left and Right edit the line. Up and Down walk a 10-line history ring (`+0x8b`, stride `0x84`, index
   `+0x5b4`). Tab completes (`FUN_0045c3d0`; the engine cycles the retail codes starting with the typed prefix, **[inf]**).
   Enter on an empty line closes the console. Otherwise Enter stores the line in the history and runs it. Afterwards the
   console also closes when the mission has ended (`game+0x4a52..0x4a54`) or the command set `+0x684` (only `WIN`). The
-  original ignores Escape; the engine closes the console with it **[eng]**.
+  original ignores Escape.
 - **Dispatch (`FUN_0045c1a0`, tokenizer `FUN_0045c360`)** **[bin]**: the line is split on single spaces (two spaces make
   an empty word). The first entry whose words all match is called with `(argc, argv)`. An unknown line prints nothing.
   Output goes to the console window (`FUN_005edae0` / `FUN_005ede40`).
 - **Look** **[bin + eng]**: GDI text, white (`0xffffff`) on black (`SetBkColor(0)`), in the console's fixed font ("Lucida
   Sans Console" `0x6bba10`). Output lines scroll up; the input line is drawn with a cursor bar (`FUN_005ed740`). No
-  `DEFAULT.RES` resource is used. The engine draws a translucent black box at the top of the screen: 12 scrollback lines
-  plus the input line, in SDL's 8×8 debug font at 2× **[eng]**.
+  `DEFAULT.RES` resource is used.
 - **Retail codes** (shared handler = the developer command name; every effect **[bin]** unless marked). No code toggles
   except `PAM` and `EINSTEIN`.
 
@@ -246,14 +246,14 @@ Decoded from `Game.exe`. Tags: **[bin]** read in the binary, **[inf]** inferred,
 | `CASH [arg]` | `EZB` `0x45f0c0` | `FUN_00450b60(1, n)`: band money and mission "money raised" `+n`. `n` = **1000**; `HUNDRED` 100, `THOUSAND` 1000, `TENTHOUSAND` 10000, `HUNDREDTHOUSAND` 100000, else `%u`. `CENT`, shown in the help, is not recognised and adds 0 | `Money !`; with no argument also `Try also the following :` and four `CASH …` lines |
 | `IMMUNITY` | `HIGHLANDER` `0x45d840` | Sets `+0x496 = 1` on every PC (`game+0x4ccc`); never cleared. `+0x496` skips KO damage (`0x471e54`) and keeps health (`0x482203`). It is saved with the character (`0x479b84`) | `Friends invulnerable` |
 | `MERRYMAN` | `KOLKOZ` `0x4600b0` | `FUN_004524b0(0xffff)` on the campaign: a lost member returns (odd `rand`) or a random merry man joins (`Campaign::recruit`). Only the campaign band changes; nobody appears in the mission | `New member !` |
-| `PAM` | `PAMELA ANDERSON` `0x45dce0` | Toggles `DAT_006c07de`, saved by the AI serializer (`0x4148b0`). The soldier swordfight decision `FUN_0043db20` returns at `0x43e329`: no back-off and no strike choice. Engine: guards in `SWORDFIGHT` never pick a strike (`Ai::stupid_melee`). Being a process global it lasts across missions until toggled again; the engine keeps it in `ui::console::pam()` and seeds each new mission's `Ai::stupid_melee` from it, and a loaded mission save sets it (R35, review R33 L3) | `Pamela Anderson`, then `Soldiers are stupid !` / `smart !` |
+| `PAM` | `PAMELA ANDERSON` `0x45dce0` | Toggles `DAT_006c07de`, saved by the AI serializer (`0x4148b0`). The soldier swordfight decision `FUN_0043db20` returns at `0x43e329`: no back-off and no strike choice. Engine: guards in `SWORDFIGHT` never pick a strike (`Ai::stupid_melee`). Being a process global it lasts across missions until toggled again; the engine keeps it in `ui::cheats::pam()` and seeds each new mission's `Ai::stupid_melee` from it, and a loaded mission save sets it (R35, review R33 L3) | `Pamela Anderson`, then `Soldiers are stupid !` / `smart !` |
 | `UNBLIP` | `UBIQUITY` `0x4600e0` | Every blipped (`+8`) human NPC (`type & 0xf == 4`: soldiers and civilians) gets vfunc `+0x34` (UnBlip): their full sprites show, not the blip silhouettes (`notes/world-objects.md`) | `Unblip !` |
 | `WINNER` | `WIN` `0x45cda0` | Does nothing in Sherwood (mission location `+0x3c == 8`). Otherwise: `+0x684 = 1` (closes the console). Money: `+= (stat+0x0c on characters − stat+0x04 raised) + stat+0x08 coffers`, i.e. all the money still in the level. Story missions also get their rescue: S01 Stuteley + "Paysan A/B/C", S02 Will, S03 Little John, S04 Tuck, S05 Marian, H07 "Paysan A/B/C". The "Paysan" are the merry men **[inf]**. Each live (`+0x12 != 0`) element of `game+0x48dc` with `type & 0xf == 3` and subtype `0x12` (`BONUS_Shield`, the coats of arms) adds its `+0xae` value to campaign value 3 (`0x45d4eb..0x45d538`, `FUN_00450b60(3, sum)`) **[bin]**; engine: the uncollected static shield bonuses not already won by `WinBlazon` add to `Campaign::blazons`. Ends with `FUN_004e3220(1)` = victory | `Mission won !` |
 | `BINGO` | `FULLHOUSE` `0x45f050` | Every PC (`FUN_0057aa20`): all 3 action slots set to **999** (`FUN_0049f640`) | `Ammunition !` |
 
 - **The printed guide's `timeless` ("Stop time") does not exist** in Game.exe 1.1 (build 80557): no such string, in any
   case or encoding. Its place in the retail table (2nd) holds `EINSTEIN`.
-- **Engine extras** **[eng]** (`ENGINE_CODES`, matched after the retail table, also Tab-completed):
+- **Engine extras** **[eng]** (matched after the retail table):
 
 | Code | Effect | Console text |
 |---|---|---|
@@ -261,11 +261,11 @@ Decoded from `Game.exe`. Tags: **[bin]** read in the binary, **[inf]** inferred,
 | `UNLOCK` | `PatchSystem::unlock_all`: clears every lock flag (`+0x8c..+0x8f`) of every `FARM` gate/door through `set_gate_flag` (which re-activates the nav door), clears the alternate flags a patch toggle would swap in, and any stray locked nav door. A script may lock a door again later | `N locked doors opened !` |
 
 - **Options → Cheats** **[eng]** (`MenuScreen::Cheats`): from the in-mission Options, `Cheats...` lists every code
-  (`ui::console::CHEAT_INFO`) as a button with a short description; toggles (`PAM`, `EINSTEIN`, `TIMELESS`) show
-  `ON` / `OFF` (`console::toggle_state`). A click emits `UiAction::RunCheat(code)`, which `main.rs` runs on the paused
-  mission through the same `Session::run_cheat` as the console; the console's answer is shown at the foot of the
+  (`ui::cheats::CHEAT_INFO`) as a button with a short description; toggles (`PAM`, `EINSTEIN`, `TIMELESS`) show
+  `ON` / `OFF` (`cheats::toggle_state`). A click emits `UiAction::RunCheat(code)`, which `main.rs` runs on the paused
+  mission through `Session::run_cheat` (`cheats::execute`); the code's answer is shown at the foot of the
   scroll, and `WINNER` resumes the game so the victory plays. Cheats apply at once (Options' Cancel does not undo them).
-  OK / Escape go back to Options with its unconfirmed edits kept. `F11` still opens the console.
+  OK / Escape go back to Options with its unconfirmed edits kept.
 - **Save/load** **[bin]**: `PAM` (`DAT_006c07de`) and `IMMUNITY` (`+0x496`) are saved by the original. Engine `.rhsav`
   v16 saves `Ai::stupid_melee` after the radio state and `Actions::invulnerable` after the disguises. Clovers, money,
   recruits and ammunition are ordinary saved state. `EINSTEIN` is a display toggle and is not saved.

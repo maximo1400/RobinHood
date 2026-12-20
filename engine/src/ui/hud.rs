@@ -907,12 +907,6 @@ impl Hud {
         })
     }
 
-    /// The pointer is over the Kneel button, where the retail console opens on `F11` (`0x5138da`:
-    /// `hud+0x1ff8` = hover state 5 / 8) [bin].
-    pub fn kneel_hovered(&self) -> bool {
-        self.hovered == Some(Target::Button(HudBtnId::Crouch))
-    }
-
     fn minimap_click_action(&self, mx: f32, my: f32) -> Option<UiAction> {
         let inner = minimap_inner_rect(Some(self.minimap_rect()).filter(|r| r.w > 0)?);
         let u = ((mx - inner.x as f32) / inner.w as f32).clamp(0.0, 1.0);

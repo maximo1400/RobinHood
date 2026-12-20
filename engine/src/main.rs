@@ -29,7 +29,7 @@ use rhviewer::script::host::{Outcome, UiEvent};
 use rhviewer::text::{Popup, TextSystem, mission_to_red_code};
 use rhviewer::ui::assets::menu_text;
 use rhviewer::ui::campaign_map::{self, MapHit, TeamHit};
-use rhviewer::ui::console::{self, Console, ConsoleInput, ConsoleKey};
+use rhviewer::ui::cheats;
 use rhviewer::ui::dialogue as dialogue_menu;
 use rhviewer::ui::leave_prompt;
 use rhviewer::ui::loading::{self, LoadingScreen};
@@ -384,8 +384,6 @@ struct Session<'tc, C> {
     pending_lucky_notices: VecDeque<String>,
     /// `(hero_sprite, pos)` queued for PC bark `E19` (`0x13`, `FUN_004a05a0` `0x4a05c8`).
     pending_clover_barks: Vec<(usize, (f32, f32))>,
-    /// Cheat console (`F11` over the Kneel button, `ui::console`); modal: the mission is frozen.
-    console: Console,
     /// Smooth zoom in progress **[eng]**: the zoom eases toward this goal ([`Session::step_zoom`]).
     zoom_goal: Option<ZoomGoal>,
     wide_zoom: bool,
@@ -434,7 +432,7 @@ impl<'tc, C> Session<'tc, C> {
         let mut scene = load_scene(gd, mission, team.as_deref())?;
         scene.actions.auto_continue_melee = settings.auto_continue_melee;
         // `PAM` is a process global (`DAT_006c07de`): it outlives the mission (review R33 L3).
-        scene.ai.stupid_melee = rhviewer::ui::console::pam();
+        scene.ai.stupid_melee = rhviewer::ui::cheats::pam();
         let diff = flow
             .filter(|f| f.in_campaign)
             .and_then(|f| f.campaign.as_ref())
@@ -478,7 +476,7 @@ impl<'tc, C> Session<'tc, C> {
         let mut script = if args.no_script { None } else { ScriptRuntime::load(gd, &scene)? };
         let st = decoded.restore(&mut scene, script.as_mut())?;
         // The AI serializer restores the `PAM` global with the save (`0x4148b0`).
-        rhviewer::ui::console::set_pam(scene.ai.stupid_melee);
+        rhviewer::ui::cheats::set_pam(scene.ai.stupid_melee);
         scene.actions.auto_continue_melee = settings.auto_continue_melee;
         let session = Self::finish_load(
             args, gd, bank, creator, sys, view, settings, scene, script, decoded.team.clone(),
@@ -594,7 +592,6 @@ impl<'tc, C> Session<'tc, C> {
             known_lucky,
             pending_lucky_notices: VecDeque::new(),
             pending_clover_barks: Vec::new(),
-            console: Console::new(),
             zoom_goal: None,
             wide_zoom: settings.wide_zoom,
             ui_scale: settings.ui_scale.factor(view),
@@ -1340,45 +1337,11 @@ impl<'tc, C> Session<'tc, C> {
         self.go_behind_house_held = false;
     }
 
-    /// Cheat console input (`FUN_005138b0` / `FUN_0045bc80`): `F11` with the pointer over the
-    /// Kneel button and a character selected opens it; while open it takes every key. Returns
-    /// `true` when the event was the console's.
-    fn console_event(&mut self, ev: &Event, flow: &mut GameFlow, dbg: &mut Debug) -> bool {
-        let Event::KeyDown { keycode: Some(k), .. } = *ev else {
-            if !self.console.is_open() {
-                return false;
-            }
-            // The original's console runs a modal key loop: nothing else gets input while it is
-            // open. Mouse buttons, wheel and motion are swallowed (window events still pass so the
-            // view can resize), and a press begun before it opened is dropped **[bin: modal loop;
-            // eng: the press reset]**.
-            if matches!(ev, Event::Window { .. }) {
-                return false;
-            }
-            self.cancel_play_input();
-            return true;
-        };
-        if !self.console.is_open() {
-            if k == Keycode::F11 && !self.popup_open() && self.hud.kneel_hovered() && !self.sel.heroes.is_empty() {
-                self.cancel_play_input();
-                self.console.open();
-                return true;
-            }
-            return false;
-        }
-        let Some(key) = ConsoleKey::from_keycode(k) else { return true };
-        if let ConsoleInput::Execute(line) = self.console.key(key) {
-            let r = self.run_cheat(&line, flow, dbg);
-            self.console.show(&r);
-        }
-        true
-    }
-
-    fn run_cheat(&mut self, line: &str, flow: &mut GameFlow, dbg: &mut Debug) -> console::CheatResult {
+    fn run_cheat(&mut self, line: &str, flow: &mut GameFlow, dbg: &mut Debug) -> cheats::CheatResult {
         let in_hq = flow.in_hq();
         let mission = flow.mission.clone();
         let campaign = if flow.in_campaign { flow.campaign.as_mut() } else { None };
-        let mut ctx = console::CheatCtx {
+        let mut ctx = cheats::CheatCtx {
             scene: &mut self.scene,
             script: self.script.as_mut(),
             campaign,
@@ -1386,17 +1349,17 @@ impl<'tc, C> Session<'tc, C> {
             in_hq,
             obstacles: &mut dbg.opts.overlay,
         };
-        let r = console::execute(line, &mut ctx);
+        let r = cheats::execute(line, &mut ctx);
         if r.campaign_changed {
             flow.campaign_dirty = true;
         }
         r
     }
 
-    fn cheat_toggles(&self, dbg: &Debug) -> Vec<(console::Cheat, bool)> {
-        console::CHEAT_INFO
+    fn cheat_toggles(&self, dbg: &Debug) -> Vec<(cheats::Cheat, bool)> {
+        cheats::CHEAT_INFO
             .iter()
-            .filter_map(|i| console::toggle_state(i.cheat, &self.scene, dbg.opts.overlay).map(|on| (i.cheat, on)))
+            .filter_map(|i| cheats::toggle_state(i.cheat, &self.scene, dbg.opts.overlay).map(|on| (i.cheat, on)))
             .collect()
     }
 
@@ -2452,8 +2415,7 @@ impl<'tc, C> Session<'tc, C> {
         }
         let (w, h) = ui.canvas.output_size()?;
         self.hud.set_view_size(w, h);
-        self.hud.draw(ui, &self.cam, ui_tick)?;
-        self.console.draw(ui)
+        self.hud.draw(ui, &self.cam, ui_tick)
     }
 }
 
@@ -2671,7 +2633,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             match ev {
                 Event::Quit { .. } => break 'main,
                 Event::KeyDown { keycode: Some(Keycode::F12), repeat: false, .. }
-                    if !session.as_ref().is_some_and(|s| s.popup_open() || s.console.is_open())
+                    if !session.as_ref().is_some_and(|s| s.popup_open())
                         && !(matches!(flow.state, State::Menu | State::Paused) && menu.is_capturing_input()) =>
                 {
                     dbg.keys = !dbg.keys;
@@ -2698,7 +2660,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         pending.push(flow.on_ui(&UiAction::LoadSlot(SaveSlot::Quicksave)));
                     } else if let Some(a) = menu.handle_event(&ev, &sys, audio.as_mut()) {
                         if let UiAction::RunCheat(code) = &a {
-                            // Options → Cheats [eng]: the console's code, run on the paused mission.
+                            // Options → Cheats [eng]: the code, run on the paused mission.
                             if let Some(s) = session.as_mut()
                                 && flow.state == State::Paused
                             {
@@ -3065,7 +3027,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             s.shift_held = ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift);
             s.ctrl_held = ks.is_scancode_pressed(Scancode::LCtrl) || ks.is_scancode_pressed(Scancode::RCtrl);
             s.step_zoom(view, dt as f32);
-            if !s.popup_open() && !s.console.is_open() {
+            if !s.popup_open() {
                 let fast = if s.shift_held { 3.0 } else { 1.0 };
                 let step = 700.0 * fast * dt as f32 / s.cam.zoom;
                 // Arrows / keypad scroll as a fallback only while not bound to another action.
@@ -4201,55 +4163,6 @@ mod tests {
         assert_eq!(flow.campaign.as_ref().unwrap().difficulty, 2);
     }
 
-    /// Review R33 H1 / M1: in Sherwood the open cheat console takes every key before the `M` map
-    /// shortcut (so `MERRYMAN` can be typed), and it swallows mouse input like the original's modal
-    /// loop.
-    #[test]
-    fn console_takes_hq_keys_and_blocks_the_mouse() {
-        let Some((game, mut sys)) = TestGame::new() else { return };
-        let mut flow = in_sherwood(Campaign::load(&game.gd, 1).unwrap());
-        let mut s = game.load(&mut sys, rhviewer::campaign::HQ_FILE, &MenuSettings::default(), Some(&flow));
-        let mut dbg = Debug::default();
-        let band0 = flow.campaign.as_ref().unwrap().band.len();
-        s.console.open();
-        let keys = [
-            (Scancode::M, Keycode::M),
-            (Scancode::E, Keycode::E),
-            (Scancode::R, Keycode::R),
-            (Scancode::R, Keycode::R),
-            (Scancode::Y, Keycode::Y),
-            (Scancode::M, Keycode::M),
-            (Scancode::A, Keycode::A),
-            (Scancode::N, Keycode::N),
-        ];
-        for (sc, k) in keys {
-            assert!(playing_shortcut(Some(&mut s), &key(sc, k), &mut flow, &mut dbg));
-        }
-        assert_eq!(flow.state, State::Playing, "M must not open the campaign map under the console");
-        assert_eq!(s.console.input, "MERRYMAN");
-        assert!(playing_shortcut(Some(&mut s), &key(Scancode::Return, Keycode::Return), &mut flow, &mut dbg));
-        assert_eq!(flow.campaign.as_ref().unwrap().band.len(), band0 + 1, "MERRYMAN recruited");
-
-        s.sel.press = Some((1.0, 1.0, 1.0, 1.0));
-        for btn in [MouseButton::Left, MouseButton::Right] {
-            for ev in click(btn, (640.0, 700.0)) {
-                assert!(playing_shortcut(Some(&mut s), &ev, &mut flow, &mut dbg));
-            }
-        }
-        let wheel = Event::MouseWheel { timestamp: 0, window_id: 0, which: 0, x: 0.0, y: 1.0, direction: sdl3::mouse::MouseWheelDirection::Normal, mouse_x: 640.0, mouse_y: 360.0, integer_x: 0, integer_y: 1 };
-        assert!(playing_shortcut(Some(&mut s), &wheel, &mut flow, &mut dbg));
-        assert!(s.sel.press.is_none() && !s.ui_press);
-
-        assert!(playing_shortcut(Some(&mut s), &key(Scancode::Return, Keycode::Return), &mut flow, &mut dbg));
-        assert!(!s.console.is_open());
-        assert!(!playing_shortcut(Some(&mut s), &click(MouseButton::Left, (640.0, 360.0))[0], &mut flow, &mut dbg));
-        if let Some(rt) = s.script.as_mut() {
-            rt.close_popup();
-        }
-        assert!(playing_shortcut(Some(&mut s), &key(Scancode::M, Keycode::M), &mut flow, &mut dbg));
-        assert_ne!(flow.state, State::Playing);
-    }
-
     #[test]
     fn dialogue_menu_end_skip_and_voice_end_advance() {
         use rhvm::{NativeArg, NativeHost};
@@ -4948,14 +4861,10 @@ mod tests {
     }
 }
 
-/// `State::Playing` input that comes before [`Session::handle_event`]: the cheat console first
-/// (it is modal and takes every key, so typing `MERRYMAN` in Sherwood never reaches the `M` map
-/// shortcut), then the HQ `M` key that opens the campaign map. Returns `true` when consumed.
+/// `State::Playing` input that comes before [`Session::handle_event`]: the HQ `M` key that opens the
+/// campaign map. Returns `true` when consumed.
 fn playing_shortcut<C>(session: Option<&mut Session<'_, C>>, ev: &Event, flow: &mut GameFlow, dbg: &mut Debug) -> bool {
     let Some(s) = session else { return false };
-    if s.console_event(ev, flow, dbg) {
-        return true;
-    }
     if flow.in_hq()
         && !s.popup_open()
         && !dbg.keys

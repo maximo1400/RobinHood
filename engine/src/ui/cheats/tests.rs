@@ -35,41 +35,6 @@ fn cash_and_goodluck_arguments_follow_the_handlers() {
     assert_eq!(scan_u("abc"), None);
 }
 
-#[test]
-fn keys_edit_history_and_close() {
-    let mut c = Console::new();
-    assert_eq!(c.key(ConsoleKey::Char('a')), ConsoleInput::None, "closed console ignores keys");
-    c.open();
-    assert_eq!(c.lines.back().map(String::as_str), Some(PROMPT));
-    for ch in "cahs".chars() {
-        c.key(ConsoleKey::Char(ch));
-    }
-    c.key(ConsoleKey::Backspace);
-    c.key(ConsoleKey::Backspace);
-    c.key(ConsoleKey::Char('s'));
-    c.key(ConsoleKey::Char('h'));
-    assert_eq!(c.input, "CASH");
-    c.key(ConsoleKey::Left);
-    c.key(ConsoleKey::Delete);
-    assert_eq!(c.input, "CAS");
-    c.key(ConsoleKey::Char('H'));
-    assert_eq!(c.key(ConsoleKey::Enter), ConsoleInput::Execute("CASH".into()));
-    assert!(c.is_open(), "the console stays open after a code");
-    c.key(ConsoleKey::Up);
-    assert_eq!(c.input, "CASH", "history");
-    c.key(ConsoleKey::Down);
-    assert_eq!(c.input, "");
-    c.key(ConsoleKey::Char('u'));
-    c.key(ConsoleKey::Tab);
-    assert_eq!(c.input, "UNBLIP");
-    c.input.clear();
-    c.cursor = 0;
-    assert_eq!(c.key(ConsoleKey::Enter), ConsoleInput::Closed, "Enter on an empty line closes");
-    assert!(!c.is_open());
-    assert_eq!(ConsoleKey::from_keycode(Keycode::G), Some(ConsoleKey::Char('g')));
-    assert_eq!(ConsoleKey::from_keycode(Keycode::F11), None);
-}
-
 struct Game {
     stem: &'static str,
     scene: Scene,
