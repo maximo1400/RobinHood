@@ -14,7 +14,8 @@
 //!
 //! For each mission it finds the character whose sprite loses the most pixels to FACE masks,
 //! centres the view on it and writes `<mission>_before.png` (occlusion, tint and shadow blend off,
-//! the round-2 look), `<mission>_after.png` and `<mission>_outline.png` (silhouette option on).
+//! the round-2 look), `<mission>_after.png` and `<mission>_strong.png` (stronger shadows),
+//! plus `<mission>_outline.png` (silhouette option on).
 
 #[path = "support/png.rs"]
 mod png;
@@ -199,7 +200,7 @@ fn main() -> Result<()> {
             chars.len()
         );
         let cam = Camera::centered_on(focus, size, zoom);
-        let mut variants = vec![("before", false, false), ("after", true, false), ("outline", true, true)];
+        let mut variants = vec![("before", false, false), ("after", true, false), ("strong", true, false), ("outline", true, true)];
         if hd.is_some() {
             variants.push(("hd", true, false));
         }
@@ -210,6 +211,7 @@ fn main() -> Result<()> {
             let mut r = SceneRenderer::new(&creator, &bank, &scene)?;
             r.occlusion = on;
             r.lighting = on;
+            r.stronger_shadows = suffix == "strong";
             r.outlines = outline;
             r.occluded_outlines = outline;
             if suffix == "hd" {

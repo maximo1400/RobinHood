@@ -153,6 +153,7 @@ pub struct MenuSettings {
     /// How often heroes bark, `0..=9` (`RHSoundConfig+0x08`) **[obs]**.
     pub comments_frequency: u8,
     pub transparent_shadows: bool,
+    pub stronger_shadows: bool,
     pub alpha_fov: bool,
     /// Animate the scenery (`RHGraphicConfig+0x00`) **[obs]**.
     pub background_animations: bool,
@@ -186,6 +187,7 @@ impl Default for MenuSettings {
             comments_volume: 0.90,
             comments_frequency: DEFAULT_COMMENTS_FREQUENCY,
             transparent_shadows: true,
+            stronger_shadows: false,
             alpha_fov: true,
             background_animations: true,
             effect_animations: true,
@@ -218,12 +220,13 @@ const VOLUMES: [OptionRow<f32>; 4] = [
 ];
 const FREQUENCY_HELP: &str = "How often heroes speak comments: 0 = silent, 5 = combat/status, 9 = all clicks and orders.";
 /// The Graphics switches, then those of the Game tab.
-const GRAPHICS_TOGGLES: usize = 6;
-const TOGGLES: [OptionRow<bool>; 7] = [
+const GRAPHICS_TOGGLES: usize = 7;
+const TOGGLES: [OptionRow<bool>; 8] = [
     OptionRow(
         48, "Transparent shadows", |s| &mut s.transparent_shadows,
         "Shadows darken the ground under them. Off: shadows are drawn solid.",
     ),
+    OptionRow(NO_TEXT, "Stronger shadows", |s| &mut s.stronger_shadows, "Increase the contrast of transparent shadows."),
     OptionRow(
         47, "Alpha field of vision", |s| &mut s.alpha_fov,
         "Enemy vision cones are filled see-through. Off: only their outlines are drawn.",

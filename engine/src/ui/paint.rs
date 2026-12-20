@@ -52,6 +52,10 @@ const STRIP_H: usize = 1024;
 enum Key {
     /// Resource id and slot (or frame).
     Res(u32, u8),
+    /// Soft golden silhouette aura around resource `(id, slot)`, padded by `pad` pixels.
+    Glow(u32, u8, u8),
+    /// Warm highlight mask matching the opaque silhouette of resource `(id, slot)`.
+    Shine(u32, u8),
     Image(String),
     /// Font name and strip size; `true` = its drop shadow.
     Font(String, u32, u32, bool),
@@ -79,6 +83,8 @@ pub struct UiTextures<'tc, C> {
     profile: Option<Profile>,
     wrapped: std::collections::VecDeque<Wrapped>,
     cache: HashMap<Key, Tex<'tc>>,
+    /// Cached scaled bitmap fonts keyed by `(font.name, scale_pct)` ([`Ui::popup`]) **[eng]**.
+    scaled_fonts: HashMap<(String, u16), Rc<BitmapFont>>,
     /// Off-screen layer of the scaled UI ([`Ui::scaled`]).
     layer: Option<((u32, u32), bool, Texture<'tc>)>,
 }
@@ -88,7 +94,16 @@ impl<'tc, C> UiTextures<'tc, C> {
         let profile = (std::env::var("RH_UI_PROFILE").as_deref() == Ok("1")).then(|| Profile {
             since: Instant::now(), samples: Vec::new(), copies: 0, created: 0,
         });
-        Self { creator, profile, wrapped: Default::default(), cache: HashMap::new(), layer: None }
+        Self { creator, profile, wrapped: Default::default(), cache: HashMap::new(), scaled_fonts: HashMap::new(), layer: None }
+    }
+
+    fn scaled_font(&mut self, font: &BitmapFont, scale: f32) -> Rc<BitmapFont> {
+        let pct = (scale * 100.0).round() as u16;
+        Rc::clone(
+            self.scaled_fonts
+                .entry((font.name.clone(), pct))
+                .or_insert_with(|| Rc::new(font.scaled(scale))),
+        )
     }
 
     fn count_draws(&mut self, n: usize) {
@@ -124,7 +139,7 @@ impl<'tc, C> UiTextures<'tc, C> {
         })
     }
 
-    fn res(&mut self, id: u32, slot: u8, img: &ResImage) -> Result<&Tex<'tc>> {
+    fn res(&mut self, id: u32, slot: u8, img: &ResImage) -> Result<&mut Tex<'tc>> {
         let tex = self.get(Key::Res(id, slot), PixelFormat::RGBA32, img.width.into(), img.height.into(), || {
             let mut rgba = img.decode_rgba()?;
             if slot & RAW == 0 {
@@ -132,6 +147,41 @@ impl<'tc, C> UiTextures<'tc, C> {
             }
             Ok(rgba)
         })?;
+        Ok(tex)
+    }
+
+    fn glow(&mut self, id: u32, slot: u8, img: &ResImage, pad: u8) -> Result<&mut Tex<'tc>> {
+        let p = u32::from(pad);
+        let (w, h) = (u32::from(img.width), u32::from(img.height));
+        let tex = self.get(Key::Glow(id, slot, pad), PixelFormat::RGBA32, w + 2 * p, h + 2 * p, || {
+            let mut rgba = img.decode_rgba()?;
+            clean_green(&mut rgba);
+            Ok(silhouette_glow(&rgba, w as i32, h as i32, i32::from(pad)))
+        })?;
+        tex.tex.set_scale_mode(ScaleMode::Linear);
+        Ok(tex)
+    }
+
+    fn shine(&mut self, id: u32, slot: u8, img: &ResImage) -> Result<&mut Tex<'tc>> {
+        let (w, h) = (u32::from(img.width), u32::from(img.height));
+        let tex = self.get(Key::Shine(id, slot), PixelFormat::RGBA32, w, h, || {
+            let mut rgba = img.decode_rgba()?;
+            clean_green(&mut rgba);
+            for px in rgba.as_chunks_mut::<4>().0 {
+                if px[3] > 0 {
+                    // Weight by luminance so dark ink outlines stay sharp while bright walls and
+                    // roofs gleam under additive blending.
+                    let luma = (u32::from(px[0]) * 3 + u32::from(px[1]) * 5 + u32::from(px[2]) * 2) / 10;
+                    let weight = (luma.saturating_sub(36) * 255 / 219).min(255);
+                    px[0] = 255;
+                    px[1] = 212;
+                    px[2] = 72;
+                    px[3] = ((u32::from(px[3]) * weight) / 255) as u8;
+                }
+            }
+            Ok(rgba)
+        })?;
+        tex.tex.set_blend_mode(BlendMode::Add);
         Ok(tex)
     }
 
@@ -152,6 +202,47 @@ fn clean_green(rgba: &mut [u8]) {
             px[3] = 0;
         }
     }
+}
+
+/// Build a soft golden aura `(w + 2*pad) × (h + 2*pad)` around the opaque silhouette of `rgba` **[eng]**.
+fn silhouette_glow(rgba: &[u8], w: i32, h: i32, pad: i32) -> Vec<u8> {
+    let (ow, oh) = (w + 2 * pad, h + 2 * pad);
+    let opaque = |x: i32, y: i32| {
+        x >= 0 && y >= 0 && x < w && y < h && rgba[((y * w + x) * 4 + 3) as usize] > 48
+    };
+    let mut d2 = vec![i32::MAX; (ow * oh) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            if !opaque(x, y) {
+                continue;
+            }
+            let edge = !opaque(x - 1, y) || !opaque(x + 1, y) || !opaque(x, y - 1) || !opaque(x, y + 1);
+            if !edge {
+                d2[((y + pad) * ow + x + pad) as usize] = 0;
+                continue;
+            }
+            for dy in -pad..=pad {
+                for dx in -pad..=pad {
+                    let dist2 = dx * dx + dy * dy;
+                    if dist2 <= pad * pad {
+                        let i = ((y + dy + pad) * ow + (x + dx + pad)) as usize;
+                        d2[i] = d2[i].min(dist2);
+                    }
+                }
+            }
+        }
+    }
+    let pf = pad.max(1) as f32;
+    let mut out = vec![0u8; (ow * oh * 4) as usize];
+    for (i, &dist2) in d2.iter().enumerate() {
+        if dist2 == i32::MAX {
+            continue;
+        }
+        let t = (1.0 - (dist2 as f32).sqrt() / pf).clamp(0.0, 1.0);
+        let a = (t * t * 235.0).round() as u8;
+        out[i * 4..i * 4 + 4].copy_from_slice(&[255, 218, 76, a]);
+    }
+    out
 }
 
 pub struct Ui<'a, 'tc, T: RenderTarget> {
@@ -229,8 +320,8 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         self.glyphs(font, text, x, y, false)
     }
 
-    fn shadowed(&mut self, font: &BitmapFont, text: &str, x: i32, y: i32) -> Result<i32> {
-        self.glyphs(font, text, x + 1, y + 1, true)?;
+    fn shadowed(&mut self, font: &BitmapFont, text: &str, x: i32, y: i32, offset: i32) -> Result<i32> {
+        self.glyphs(font, text, x + offset, y + offset, true)?;
         self.text(font, text, x, y)
     }
 
@@ -308,6 +399,66 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         self.sys.pic(id).map_or(Ok(()), |img| self.image_at(id, 0, img, x, y))
     }
 
+    /// Picture `id` drawn smoothly into `dst` (linear filtering when scaled).
+    pub fn pic_scaled(&mut self, id: u32, dst: impl Into<FRect>) -> Result<()> {
+        let Some(img) = self.sys.pic(id) else { return Ok(()) };
+        self.tex.count_draws(1);
+        let dst = dst.into();
+        let t = self.tex.res(id, 0, img)?;
+        let scaled = (dst.w - t.w as f32).abs() > 0.5 || (dst.h - t.h as f32).abs() > 0.5;
+        if scaled {
+            t.tex.set_scale_mode(ScaleMode::Linear);
+        }
+        let res = self.canvas.copy(&t.tex, None, dst);
+        if scaled {
+            t.tex.set_scale_mode(ScaleMode::Nearest);
+        }
+        Ok(res?)
+    }
+
+    /// Soft golden aura behind picture `id` drawn into `dst`, padded by `pad` px around `dst`.
+    pub fn pic_glow(&mut self, id: u32, dst: impl Into<FRect>, pad: u8, alpha: u8) -> Result<()> {
+        let Some(img) = self.sys.pic(id) else { return Ok(()) };
+        self.tex.count_draws(1);
+        let dst = dst.into();
+        let p = f32::from(pad);
+        let out = FRect::new(dst.x - p, dst.y - p, dst.w + 2.0 * p, dst.h + 2.0 * p);
+        let t = self.tex.glow(id, 0, img, pad)?;
+        t.tex.set_alpha_mod(alpha);
+        let res = self.canvas.copy(&t.tex, None, out);
+        t.tex.set_alpha_mod(255);
+        Ok(res?)
+    }
+
+    /// Soft golden aura behind button `id` in `state` at `(x, y)`.
+    pub fn bttn_glow(&mut self, id: u32, state: WidgetState, x: i32, y: i32, pad: u8, alpha: u8) -> Result<()> {
+        let Some((slot, img)) = self.sys.default_res.get(id).and_then(|e| slot_for_bttn(e, state)) else {
+            return Ok(());
+        };
+        self.tex.count_draws(1);
+        let p = i32::from(pad);
+        let dst = RectI::new(x - p, y - p, i32::from(img.width) + 2 * p, i32::from(img.height) + 2 * p);
+        let t = self.tex.glow(id, slot, img, pad)?;
+        t.tex.set_alpha_mod(alpha);
+        let res = self.canvas.copy(&t.tex, None, FRect::from(dst));
+        t.tex.set_alpha_mod(255);
+        Ok(res?)
+    }
+
+    /// Warm translucent sheen over the opaque pixels of button `id` in `state` at `(x, y)`.
+    pub fn bttn_shine(&mut self, id: u32, state: WidgetState, x: i32, y: i32, alpha: u8) -> Result<()> {
+        let Some((slot, img)) = self.sys.default_res.get(id).and_then(|e| slot_for_bttn(e, state)) else {
+            return Ok(());
+        };
+        self.tex.count_draws(1);
+        let dst = RectI::new(x, y, i32::from(img.width), i32::from(img.height));
+        let t = self.tex.shine(id, slot, img)?;
+        t.tex.set_alpha_mod(alpha);
+        let res = self.canvas.copy(&t.tex, None, FRect::from(dst));
+        t.tex.set_alpha_mod(255);
+        Ok(res?)
+    }
+
     /// Frame `frame` of the strip `id`.
     pub fn picc(&mut self, id: u32, frame: usize, x: i32, y: i32) -> Result<()> {
         self.sys.picc_frame(id, frame).map_or(Ok(()), |img| self.image_at(id, frame as u8, img, x, y))
@@ -336,10 +487,69 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         self.three_slices(id, slot, img, r, 20, false)
     }
 
+    /// A button stretched over `r`, using linear filtering when scaled by a non-integer factor.
+    pub fn bttn_scaled(&mut self, id: u32, state: WidgetState, r: RectI) -> Result<()> {
+        let Some((slot, img)) = self.sys.default_res.get(id).and_then(|e| slot_for_bttn(e, state)) else { return Ok(()) };
+        let (iw, ih) = (i32::from(img.width), i32::from(img.height));
+        let smooth = r.w != iw || r.h != ih;
+        let integer = iw > 0 && ih > 0 && r.w % iw == 0 && r.h % ih == 0;
+        self.image_filtered(id, slot, img, r, smooth && !integer)
+    }
+
+    /// Image `slot` of resource `id` over `dst`, optionally with linear filtering.
+    fn image_filtered(&mut self, id: u32, slot: u8, img: &ResImage, dst: impl Into<FRect>, linear: bool) -> Result<()> {
+        self.tex.count_draws(1);
+        let t = self.tex.res(id, slot, img)?;
+        if linear {
+            t.tex.set_scale_mode(ScaleMode::Linear);
+        }
+        let res = self.canvas.copy(&t.tex, None, dst.into());
+        if linear {
+            t.tex.set_scale_mode(ScaleMode::Nearest);
+        }
+        Ok(res?)
+    }
+
     /// The parchment `PIC 0xa2`, stretched downwards between its rolled ends.
     pub fn parchment(&mut self, x: i32, y: i32, h: i32) -> Result<()> {
         let Some(img) = self.sys.pic(PIC_WIDE_SCROLL) else { return Ok(()) };
         self.three_slices(PIC_WIDE_SCROLL, 0, img, RectI::new(x, y, img.width.into(), h.max(96)), 40, true)
+    }
+
+    /// The parchment `PIC 0xa2` scaled by `scale` across `r`, preserving rolled end proportions **[eng]**.
+    fn parchment_scaled(&mut self, r: RectI, scale: f32) -> Result<()> {
+        if (scale - 1.0).abs() < 0.01 {
+            return self.parchment(r.x, r.y, r.h);
+        }
+        let Some(img) = self.sys.pic(PIC_WIDE_SCROLL) else { return Ok(()) };
+        let cap_src = 40;
+        let cap_dst = ((cap_src as f32 * scale).round() as i32).min(r.h / 2);
+        let linear = scale.fract() != 0.0;
+        self.tex.count_draws(3);
+        let t = self.tex.res(PIC_WIDE_SCROLL, 0, img)?;
+        if linear {
+            t.tex.set_scale_mode(ScaleMode::Linear);
+        }
+        let mid_src = (t.h - 2 * cap_src).max(1);
+        let mid_dst = (r.h - 2 * cap_dst).max(0);
+        let slices = [
+            (RectI::new(0, 0, t.w, cap_src), RectI::new(r.x, r.y, r.w, cap_dst)),
+            (RectI::new(0, cap_src, t.w, mid_src), RectI::new(r.x, r.y + cap_dst, r.w, mid_dst)),
+            (RectI::new(0, t.h - cap_src, t.w, cap_src), RectI::new(r.x, r.y + r.h - cap_dst, r.w, cap_dst)),
+        ];
+        let mut res = Ok(());
+        for (src, dst) in slices {
+            if dst.h > 0
+                && let Err(e) = self.canvas.copy(&t.tex, FRect::from(src), FRect::from(dst))
+            {
+                res = Err(e);
+                break;
+            }
+        }
+        if linear {
+            t.tex.set_scale_mode(ScaleMode::Nearest);
+        }
+        Ok(res?)
     }
 
     /// An image whose ends of `cap` pixels keep their size while the middle is stretched.
@@ -473,13 +683,14 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         self.image(badge.id, 0, img, FRect::new(x, y, w, h))
     }
 
-    /// Popup `p` on a parchment, with `extra_bottom` pixels left free under its text; returns the
-    /// box, `None` without a text.
+    /// Popup `p` on a parchment, with `extra_bottom` pixels (at 1x) left free under its text;
+    /// scales cleanly with the logical UI size (`popup_scale`) and returns the drawn box, or
+    /// `None` without a text **[eng]**.
     pub fn popup(&mut self, p: &Popup, extra_bottom: i32) -> Result<Option<RectI>> {
         const PAD: i32 = 42;
         const GAP: i32 = 3;
         let sys = self.sys;
-        let (font, head) = (sys.font("PopupScroll"), sys.font("Debrief"));
+        let (base_font, base_head) = (sys.font("PopupScroll"), sys.font("Debrief"));
         let resolved = sys.resolve_popup_entry(p);
         let Some(text) = resolved.text else { return Ok(None) };
         let portrait = resolved.portrait_id.and_then(|id| Some((id, sys.portrait_frame(id, p.portrait_frame)?)));
@@ -488,24 +699,55 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         if pw > 120 {
             (pw, ph) = (110, (ph as f32 * (110.0 / pw as f32)).round() as i32);
         }
-        let text_dx = if pw > 0 { pw + 14 } else { 0 };
-        let w = sys.pic(PIC_WIDE_SCROLL).map_or(496, |im| im.width as i32);
-        let text_w = (w - PAD * 2 - text_dx).max(120);
-        let head_h = if p.speaker.is_some() { head.height as i32 + 6 } else { 0 };
-        let lines = self.wrap(font, &text, text_w, None);
-        let body_h = block_height(font, lines.len(), GAP);
-        let h = (head_h + body_h).max(ph) + PAD * 2 + extra_bottom.max(0);
-        let r = RectI::new(((self.view().0 - w) / 2).max(8), 18, w, h);
+        let base_w = sys.pic(PIC_WIDE_SCROLL).map_or(496, |im| im.width as i32);
+        let base_text_dx = if pw > 0 { pw + 14 } else { 0 };
+        let base_text_w = (base_w - PAD * 2 - base_text_dx).max(120);
+        let base_head_h = if p.speaker.is_some() { base_head.height as i32 + 6 } else { 0 };
+        let base_lines = self.wrap(base_font, &text, base_text_w, None);
+        let base_h = (base_head_h + block_height(base_font, base_lines.len(), GAP)).max(ph) + PAD * 2 + extra_bottom.max(0);
 
-        self.parchment(r.x, r.y, r.h)?;
+        let view = self.view();
+        let scale = popup_scale_for(view, base_w, base_h);
+        let sc = |v: i32| (v as f32 * scale).round() as i32;
+        let pad = sc(PAD);
+        let gap = sc(GAP).max(1);
+        let (spw, sph) = (sc(pw), sc(ph));
+        let text_dx = if spw > 0 { spw + sc(14) } else { 0 };
+        let w = sc(base_w);
+        let text_w = (w - pad * 2 - text_dx).max(120);
+        let scaled_fonts = ((scale - 1.0).abs() >= 0.01).then(|| {
+            (self.tex.scaled_font(base_font, scale), self.tex.scaled_font(base_head, scale))
+        });
+        let font: &BitmapFont = scaled_fonts.as_ref().map_or(base_font, |f| f.0.as_ref());
+        let head: &BitmapFont = scaled_fonts.as_ref().map_or(base_head, |f| f.1.as_ref());
+        let head_h = if p.speaker.is_some() { head.height as i32 + sc(6) } else { 0 };
+        let lines = self.wrap(font, &text, text_w, None);
+        let body_h = block_height(font, lines.len(), gap);
+        let h = (head_h + body_h).max(sph) + pad * 2 + sc(extra_bottom.max(0));
+        let x = ((view.0 - w) / 2).max(8);
+        // Clear the top-right HUD button strip (W - 369 .. W, y = 4..64) when enlarged on mid-width windows.
+        let y = if scale > 1.0 && x + w > view.0 - 375 && view.1 - 66 - h >= 92 { 66 } else { 18 };
+        let r = RectI::new(x, y, w, h);
+
+        self.parchment_scaled(r, scale)?;
         if let Some((id, im)) = portrait {
-            self.image(id, p.portrait_frame as u8 | RAW, im, RectI::new(r.x + PAD, r.y + PAD, pw, ph))?;
+            let linear = (scale - 1.0).abs() >= 0.01 && scale.fract() != 0.0;
+            self.image_filtered(id, p.portrait_frame as u8 | RAW, im, RectI::new(r.x + pad, r.y + pad, spw, sph), linear)?;
         }
-        let (x, y) = (r.x + PAD + text_dx, r.y + PAD);
+        let (tx, ty) = (r.x + pad + text_dx, r.y + pad);
+        let shadow_off = if scale >= 1.9 { 2 } else { 1 };
         if let Some(speaker) = &p.speaker {
-            self.shadowed(head, &format!("{speaker}:"), x, y)?;
+            self.shadowed(head, &format!("{speaker}:"), tx, ty, shadow_off)?;
         }
-        self.wrapped_with(font, &lines, RectI::new(x, y + head_h, text_w, r.h - PAD), GAP, Self::shadowed)?;
+        let line_h = font.height as i32;
+        let text_area = RectI::new(tx, ty + head_h, text_w, r.h - pad);
+        for (line, ly) in lines
+            .iter()
+            .zip((text_area.y..).step_by((line_h + gap) as usize))
+            .take_while(|(_, ly)| ly + line_h <= text_area.y + text_area.h)
+        {
+            self.shadowed(font, line, text_area.x, ly, shadow_off)?;
+        }
         Ok(Some(r))
     }
 
@@ -567,6 +809,22 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         copied?;
         out.expect("SDL invokes the draw closure on success")
     }
+}
+
+/// Clean scale step for in-mission scroll popups in a logical UI of size `view` **[eng]**:
+/// reuses [`super::menu::UiScale`]'s clean step ladder (`1.0`, `1.25`, `1.5`, `2.0`) so the
+/// 496 px parchment and its bitmap text grow crisply with larger windows without crowding the HUD.
+pub fn popup_scale(view: (i32, i32)) -> f32 {
+    popup_scale_for(view, 496, 300)
+}
+
+fn popup_scale_for(view: (i32, i32), base_w: i32, base_h: i32) -> f32 {
+    let (w, h) = (view.0 as f32, view.1 as f32);
+    let avail_h = (h - 110.0).max(0.0);
+    [2.0f32, 1.5, 1.25]
+        .into_iter()
+        .find(|&s| base_w as f32 * s <= w * 0.50 && base_h as f32 * s <= avail_h && 300.0 * s <= h * 0.56)
+        .unwrap_or(1.0)
 }
 
 /// Write what `canvas` shows to a PNG file; returns its size and RGBA pixels.

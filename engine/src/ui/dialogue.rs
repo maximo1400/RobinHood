@@ -46,11 +46,21 @@ pub const BUTTON_ROW_RESERVE: i32 = BUTTON_H + 4;
 pub type Labels = [(usize, &'static str); 2];
 pub const LABELS: Labels = [(338, "Skip to next line"), (339, "End of dialogue")];
 
+/// Scale factor of `popup` relative to the 496 px base scroll (`PIC 0xa2`) **[eng]**.
+fn popup_scale_of(popup: RectI) -> f32 {
+    (popup.w as f32 / 496.0).max(1.0)
+}
+
 /// The first button ("skip", "yes") and the second one ("end", "no") in the bottom padding of `popup`.
 pub fn button_rects(popup: RectI) -> [RectI; 2] {
-    let x = popup.x + (popup.w - BUTTON_W * 2 - BUTTON_GAP) / 2;
-    let y = popup.y + popup.h - 78;
-    [0, 1].map(|i| RectI::new(x + i * (BUTTON_W + BUTTON_GAP), y, BUTTON_W, BUTTON_H))
+    let s = popup_scale_of(popup);
+    let bw = (BUTTON_W as f32 * s).round() as i32;
+    let bh = (BUTTON_H as f32 * s).round() as i32;
+    let gap = (BUTTON_GAP as f32 * s).round() as i32;
+    let bottom = (78.0 * s).round() as i32;
+    let x = popup.x + (popup.w - bw * 2 - gap) / 2;
+    let y = popup.y + popup.h - bottom;
+    [0, 1].map(|i| RectI::new(x + i * (bw + gap), y, bw, bh))
 }
 
 /// Index of the button at `(x, y)`.
@@ -61,7 +71,7 @@ pub fn hit(popup: RectI, x: f32, y: f32) -> Option<usize> {
 pub fn draw<T: RenderTarget>(ui: &mut Ui<T>, popup: RectI, labels: &Labels, hover: Option<usize>, pressed: bool) -> Result<()> {
     let rects = button_rects(popup);
     for (i, r) in rects.into_iter().enumerate() {
-        ui.bttn(0x91 + i as u32, WidgetState::of(hover == Some(i), pressed), r.x, r.y)?;
+        ui.bttn_scaled(0x91 + i as u32, WidgetState::of(hover == Some(i), pressed), r)?;
     }
     let Some(i) = hover else { return Ok(()) };
     ui.tooltip_above(super::assets::menu_text_or(ui.sys, labels[i].0, labels[i].1), rects[i])
@@ -119,5 +129,42 @@ mod tests {
         for id in [0x91, 0x92, 0x119] {
             assert!(sys.default_res.get(id).is_some(), "BTTN {id:#x}");
         }
+    }
+
+    #[test]
+    fn scaled_popup_and_dialogue_hitboxes_match_across_resolutions() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut sys = TextSystem::load(&gd).unwrap();
+        assert!(sys.set_mission("H01_Lin_VL"));
+        let sample = crate::text::Popup {
+            text_id: 0,
+            speaker: Some("Robin Hood".into()),
+            ..crate::text::Popup::default()
+        };
+
+        let mut widths = Vec::new();
+        for (vw, vh, want_scale) in [(800u32, 600u32, 1.0f32), (1280, 720, 1.25), (1920, 1080, 1.5), (2560, 1440, 2.0)] {
+            assert_eq!(super::super::paint::popup_scale((vw as i32, vh as i32)), want_scale, "{vw}x{vh}");
+            let ((popup_box, rects), _) = super::super::paint::headless(&sys, (vw, vh), |ui| {
+                let b = ui.popup(&sample, BUTTON_ROW_RESERVE)?.expect("popup drawn");
+                draw(ui, b, &LABELS, Some(0), false)?;
+                Ok((b, button_rects(b)))
+            });
+            assert_eq!(popup_box.w, (496.0 * want_scale).round() as i32, "{vw}x{vh}");
+            assert!(popup_box.x >= 0 && popup_box.x + popup_box.w <= vw as i32, "{vw}x{vh}: {popup_box:?}");
+            assert!(popup_box.y >= 0 && popup_box.y + popup_box.h <= vh as i32, "{vw}x{vh}: {popup_box:?}");
+            let [a, b] = rects;
+            assert_eq!(a.w, (BUTTON_W as f32 * want_scale).round() as i32, "{vw}x{vh}");
+            assert_eq!(a.h, (BUTTON_H as f32 * want_scale).round() as i32, "{vw}x{vh}");
+            assert!(a.y >= popup_box.y && a.y + a.h <= popup_box.y + popup_box.h, "{vw}x{vh}");
+            assert_eq!(hit(popup_box, a.mid().0, a.mid().1), Some(0));
+            assert_eq!(hit(popup_box, b.mid().0, b.mid().1), Some(1));
+            assert_eq!(hit(popup_box, a.x as f32, a.y as f32), Some(0));
+            assert_eq!(hit(popup_box, (b.x + b.w - 1) as f32, (b.y + b.h - 1) as f32), Some(1));
+            assert_eq!(hit(popup_box, (a.x - 2) as f32, a.mid().1), None);
+            assert_eq!(hit(popup_box, popup_box.x as f32 + 4.0, popup_box.y as f32 + 4.0), None);
+            widths.push(popup_box.w);
+        }
+        assert!(widths[0] < widths[1] && widths[1] < widths[2] && widths[2] < widths[3], "{widths:?}");
     }
 }

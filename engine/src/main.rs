@@ -508,6 +508,7 @@ impl<'tc, C> Session<'tc, C> {
         renderer.outlines = settings.display_outlines;
         renderer.occluded_outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
+        renderer.stronger_shadows = settings.stronger_shadows;
         if settings.hd_backgrounds {
             eprintln!("{}", renderer.set_hd_backgrounds(true, None));
         }
@@ -964,6 +965,7 @@ impl<'tc, C> Session<'tc, C> {
         self.renderer.outlines = s.display_outlines;
         self.renderer.occluded_outlines = s.display_outlines;
         self.renderer.transparent_shadows = s.transparent_shadows;
+        self.renderer.stronger_shadows = s.stronger_shadows;
         if s.hd_backgrounds != self.renderer.hd_requested() {
             eprintln!("{}", self.renderer.set_hd_backgrounds(s.hd_backgrounds, None));
         }
@@ -4298,22 +4300,26 @@ mod tests {
 
         let mut settings = MenuSettings::default();
         settings.transparent_shadows = false;
+        settings.stronger_shadows = true;
         settings.alpha_fov = false;
         settings.display_outlines = true;
         settings.auto_continue_melee = false;
 
         let mut s = game.load(&mut sys, "H01_Lin_VL", &settings, None);
         assert!(!s.renderer.transparent_shadows);
+        assert!(s.renderer.stronger_shadows);
         assert!(!s.alpha_fov);
         assert!(s.renderer.outlines);
         assert!(!s.scene.actions.auto_continue_melee);
 
         settings.transparent_shadows = true;
+        settings.stronger_shadows = false;
         settings.alpha_fov = true;
         settings.display_outlines = false;
         settings.auto_continue_melee = true;
         s.apply_graphics_settings(&settings);
         assert!(s.renderer.transparent_shadows);
+        assert!(!s.renderer.stronger_shadows);
         assert!(s.alpha_fov);
         assert!(!s.renderer.outlines);
         assert!(s.scene.actions.auto_continue_melee);
