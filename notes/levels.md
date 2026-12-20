@@ -223,7 +223,7 @@ Per class, after the header:
   (vbase+0x4a6; the **alert route**, -1 none, see [ai](ai.md#alert-route-path2) **[bin]**) · `u8 hasName [str16 script]`.
 - **BOOM** [obs]: `s16 x, y, z` (z<0: none) · `u32 dir` · `u32 anim` (FUN_005b76e0 with dir) · `s16 sight_area,
   s16 area, u16 layer` · `str16 rhs, str16 object` (sprite; rhs may be in Characters/ e.g. `TG_BowTarget` or
-  Animations/ e.g. `Trapcr01`) · `u32 target_flags` (`+0x168`: `0x0001` arrow, `0x0002` lever/mechanism, `0x0004` handle/search, `0x0008` armoured handle, `0x0010` kick skill `0x09`, `0x0020` stone, `0x0040` apple, `0x0080` heal, `0x0100` skill `0x17`, `0x0200` listenable, `0x0400` take target; verified `0x4baf50..0x4bafea` & `0x4bb903`) · `4 × u16` · `poly`
+  Animations/ e.g. `Trapcr01`) · `u32 target_flags` (`+0x168`: `0x0001` arrow, `0x0002` lever/mechanism, `0x0004` handle/search, `0x0008` named-hero handle, `0x0010` kick skill `0x09`, `0x0020` stone, `0x0040` apple, `0x0080` heal, `0x0100` skill `0x17`, `0x0200` listenable, `0x0400` take target; verified `0x4baf50..0x4bafea` & `0x4bb903`) · `4 × u16` · `poly`
   (min y → +0xf8 depth line) · `u8 flag` (+0xa8) · `u8 hasName [str16 script]`.
 
 SCOT hero [obs]: `s16 x, s16 y, u32 dir (0..15 = one of the 16 sprite facings), u32 action, u16 sight_area, u16 area (-1 = default),

@@ -126,7 +126,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - `0x0001`: shootable arrow target (hay bales, bullseyes, H07 `Target_concours_01..03`) → `ActivatedByArrow`
   - `0x0002`: lever / drawbridge / portcullis mechanism (action `0x70`) → all 23 shipped `.scb` scripts implement `ActivatedBySword`
   - `0x0004`: handle / search target (action `0x6f`) → shipped `.scb` scripts implement `ActivatedByHand`
-  - `0x0008`: armoured handle (`vfunc +0xf8`, action `0x71`)
+  - `0x0008`: named-hero handle (PC `vfunc +0xf8` = `0x48f9e0`, profile `+0x35`: every hero but the merry men; action `0x71`, cursor `0x67`). No shipped level uses it [bin, data]
   - `0x0010`: kick / push rock or log (checks PC skill `0x09` — Little John / MerryManC; action `0x6e`) → all 31 shipped `.scb` scripts implement `ActivatedByLever`
   - `0x0020`: stone (`ActivatedByStone`), `0x0040`: apple (`ActivatedByApple`), `0x0080`: heal (`ActivatedByHeal`), `0x0100`: skill `0x17` (Robin / Marian; action `0x55`), `0x0200`: listenable (`0x4bc3d0`, `ActivatedByListenable`), `0x0400`: take target (action `0x74`, toggled from `0x0004` via `xor 0x404` by `#247 TransformHandleTargetToTakeTarget`, `0x57b450..0x57b4cb`).
   - **Pick test (R43) [bin]**: the target cursor test `0x4bb240` needs `[target+0x12]` (active), at most one

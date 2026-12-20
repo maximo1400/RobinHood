@@ -105,13 +105,19 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
   over a character out of range, the hero walks into range first (`notes/actions.md`, walk-to-range indication)
 - `BOOM` targets **[bin]**: `RHElementTarget` vtable `0x6789a4`: `+0x18` = `0x4bb240` (hit test; mode 3,
   the default pointer, accepts the flags of `FUN_004baeb0(pc)` = `0x406`, `| 0x100` with skill `0x17`, `| 0x10`
-  with skill 9, `| 8` armoured, and only with `[game+0x4a00] <= 1` PCs selected), `+0x1c` = `0x4bb320` → cursor
-  `FUN_004baff0`: skill-`0x17` target `CUR 0x70`; kick (`0x10` + skill 9) `0x112` (boot), `0xb6` (fist) when
-  `vfunc+0xf8` holds; lever / mechanism (`0x2`) `0xc5` (sword: the drawbridge and portcullis ropes are cut,
-  `ActivatedBySword`); handle / search (`0x4`) `0xc6` (cog wheel); take (`0x400`) `0x5b` (hand); armoured handle
-  (`0x8`) `0x67`; none → `FUN_00463d90`. Engine: `CursorKind::{TargetSkill, TargetKick, TargetMechanism,
-  TargetHandle}` via `game::target_cursor` (the armoured variants are not modelled: the engine has no
-  armoured PCs).
+  with skill 9, `| 8` for a named hero, and only with `[game+0x4a00] <= 1` PCs selected), `+0x1c` = `0x4bb320` →
+  cursor `FUN_004baff0`: skill-`0x17` target `CUR 0x70`; kick (`0x10` + skill 9) `0x112` (boot), or `0xb6` (an
+  orange fist on a pole, the same art as the meat item cursor) when `vfunc+0xf8` holds (`0x4bb034..0x4bb042`:
+  `0x112 - 0x5c`); lever / mechanism (`0x2`) `0xc5` (sword: the drawbridge and portcullis ropes are cut,
+  `ActivatedBySword`); handle / search (`0x4`) `0xc6` (cog wheel); take (`0x400`) `0x5b` (hand); named-hero
+  handle (`0x8`) `0x67`; none → `FUN_00463d90`. On a PC, `vfunc+0xf8` (vtable `0x677dfc`) is `0x48f9e0`, which returns
+  profile `+0x35`, the named-hero byte. That byte is set for Robin, RobinTown, Little John, Tuck, Stuteley, Will and
+  Marian, not for the merry men (`Scene::named_hero`). On a soldier the same slot is `0x4a5690`, armour, hence the
+  old "armoured" label [bin]. So Little John gets the fist and MerryManC the boot. No shipped `BOOM` has flag
+  `0x8` (all `.rhm` targets: flags `0`, `1`, `2`, `4`, `0x10`, `0x44`, `0x61`, `0x80`), and the only native that
+  changes flags, #247, xors `0x404` [data, bin]. The handle cursor is still wired for a mod level. Engine:
+  `CursorKind::{TargetSkill, TargetKick, TargetPush, TargetMechanism, TargetHandle, GiveMoney}` via
+  `game::target_cursor(kind, named)`.
 
   The engine's older labels `AttackRed = 0xc5` and `Run = 0x112` share this art **[unk: whether Game.exe uses
   them for that]**. The pick is pixel-exact on the drawn frame, plus the far-zoom item slack below zoom 1

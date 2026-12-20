@@ -64,8 +64,10 @@ pub enum CursorKind {
     /// `BOOM` targets in order of priority (`RHElementTarget::vfunc+0x1c` `0x4bb320` → `FUN_004baff0`,
     /// `target+0x168` flags) [bin]: for skill `0x17`,
     TargetSkill,
-    /// to kick (`CUR 0xb6`, a fist, when armoured: `vfunc+0xf8`),
+    /// to kick (`CUR 0x112`, a boot) for a hero who is not named (MerryManC),
     TargetKick,
+    /// the same for a named hero (PC `vfunc+0xf8`: Little John): `CUR 0xb6`, a fist,
+    TargetPush,
     /// lever, drawbridge or portcullis (the scripts answer `ActivatedBySword`),
     TargetMechanism,
     /// handle or search; a take target keeps [`Self::Interact`].
@@ -82,6 +84,7 @@ impl CursorKind {
             Self::Walk => CUR_WALK,
             // A boot; Game.exe's own run cursor was not traced [unk].
             Self::Run | Self::TargetKick => 0x112,
+            Self::TargetPush => 0xb6,
             Self::Blocked => 0x3b,
             Self::Attack => 0xc4,
             Self::AttackRed | Self::TargetMechanism => 0xc5,

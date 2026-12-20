@@ -4,9 +4,6 @@ One place for what the engine still does not do, or does only approximately. Det
 notes; keep this list in sync when an item is closed or found.
 
 ## Gameplay not modelled
-- Armoured-handle target cursors (no armoured PCs in the engine). → [hud-menus](hud-menus.md)
-- 17 script natives remain stubs (22, 23, 25, 104–108, 136, 141, 153, 154, 157, 176, 190, 225, 238); no shipped
-  script calls them. → [script-runtime](script-runtime.md#native-coverage)
 - Soldier weapon-ready stance: the `+0xa2c` walk / run set (143, 144, 146..151) and raising / lowering the weapon
   (141, 142, 233). The situations that raise it are not traced. → [animation](animation.md#soldier-weapon-ready-stance-bin)
 - A placed walker replans from the new spot instead of walking on along its old waypoints (deliberate). → [script-runtime](script-runtime.md)

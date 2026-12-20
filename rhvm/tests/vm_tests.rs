@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use rhvm::{
-    ArgKind, Fault, HostError, LoadError, MissionVm, NATIVES, NativeArg, NativeHost, RecordedAction, Script,
-    TraceHost, Value, VmError,
+    ArgKind, Fault, HostError, LoadError, MissionVm, NATIVES, NativeArg, NativeHost, NestedCall, RecordedAction,
+    Script, TraceHost, Value, VmError,
 };
 
 /// The shipped scripts; `None` (the test passes) when the game data is absent.
@@ -246,4 +246,79 @@ fn errors() {
     assert!(matches!(fault("end"), Fault::EndFuncReached));
     assert!(matches!(fault("divide"), Fault::DivisionByZero));
     assert!(matches!(fault("endless"), Fault::BudgetExceeded { budget: 50 }));
+}
+
+/// #108 runs `FilterAIEvent` of class 0 with its 2nd and 3rd arguments; the result is whether it returned non-zero.
+#[derive(Default)]
+struct NestHost {
+    results: Vec<Result<Option<Value>, String>>,
+}
+impl NativeHost for NestHost {
+    fn call(&mut self, _index: u16, _args: &[NativeArg]) -> Result<Value, HostError> {
+        Ok(Value::ZERO)
+    }
+    fn nested_call(&mut self, index: u16, args: &[NativeArg]) -> Option<NestedCall> {
+        let args = args[1..].iter().map(|a| Value(a.raw_u32())).collect();
+        (index == 108).then_some(NestedCall { class_index: 0, func_name: "FilterAIEvent", args })
+    }
+    fn nested_return(&mut self, _index: u16, result: Result<Option<Value>, VmError>) -> Value {
+        let ret = result.as_ref().map_or(0, |v| v.map_or(0, |v| v.0));
+        self.results.push(result.map_err(|e| e.to_string()));
+        Value(u32::from(ret != 0))
+    }
+}
+
+/// A native runs a handler of the script inside the running one (`0x578690` → `FUN_004032a0`); both see the
+/// same class variables, and a handler that keeps calling itself this way stops at the nesting limit.
+#[test]
+fn native_runs_a_nested_handler() {
+    #[rustfmt::skip]
+    let code = [
+        // FilterAIEvent(a, b): H0 := a; return a + b
+        op(0x03, 4, 4, 0),                // 0: BEGINFUNC
+        imm(0x08, t(0), 0),               // 1: T0 := P0
+        op(0x11, H0, t(0), 0),            // 2: H0 := T0
+        imm(0x08, S0, 4),                 // 3: S0 := P1
+        op(0x19, S0, S0, t(0)),           // 4: S0 := a + b
+        op(0x07, S0, 0, 0),               // 5: RETURNV S0
+        // main(): H0 := 5; S4 := #108(0, 7, 9); return H0 + S4
+        op(0x03, 8, 4, 0),                // 6: BEGINFUNC
+        imm(0x13, H0, 5),                 // 7: H0 := 5
+        imm(0x13, t(0), 0),               // 8
+        op(0x0b, t(0), 0, 0),             // 9: NATIVEPARAM 0
+        imm(0x13, t(0), 7),               // 10
+        op(0x0b, t(0), 0, 0),             // 11: NATIVEPARAM 7
+        imm(0x13, t(0), 9),               // 12
+        op(0x0b, t(0), 0, 0),             // 13: NATIVEPARAM 9
+        op(0x0c, 108, 0, 0),              // 14: NATIVECALL CallFilterAIEvent
+        op(0x0d, S4, 0, 0),               // 15: S4 := 1
+        op(0x19, S0, H0, S4),             // 16: S0 := 7 + 1
+        op(0x07, S0, 0, 0),               // 17: RETURNV S0
+    ];
+    let mut vm = MissionVm::new(script(4, &[("FilterAIEvent", 0, 2), ("main", 6, 0)], &code));
+    let mut host = NestHost::default();
+    let res = vm.call_handler(0, "main", &[], &mut host, 1000).unwrap();
+    assert_eq!(res.return_value, Some(Value(8)));
+    assert_eq!(host.results, [Ok(Some(Value(16)))]);
+    assert_eq!(vm.instances[0].h_vars[0], 7);
+
+    #[rustfmt::skip]
+    let code = [
+        // FilterAIEvent(a, b): return #108(0, a, b)
+        op(0x03, 0, 4, 0),                // 0: BEGINFUNC
+        op(0x0b, t(0), 0, 0),             // 1: NATIVEPARAM 0
+        imm(0x08, t(0), 0),               // 2: T0 := P0
+        op(0x0b, t(0), 0, 0),             // 3: NATIVEPARAM a
+        imm(0x08, t(0), 4),               // 4: T0 := P1
+        op(0x0b, t(0), 0, 0),             // 5: NATIVEPARAM b
+        op(0x0c, 108, 0, 0),              // 6: NATIVECALL
+        op(0x0d, t(0), 0, 0),             // 7: T0 := result
+        op(0x07, t(0), 0, 0),             // 8: RETURNV T0
+    ];
+    let mut vm = MissionVm::new(script(0, &[("FilterAIEvent", 0, 2)], &code));
+    let mut host = NestHost::default();
+    let res = vm.call_handler(0, "FilterAIEvent", &[Value(1), Value(2)], &mut host, 10_000).unwrap();
+    assert_eq!(res.return_value, Some(Value(0)));
+    assert_eq!(host.results.len(), 8);
+    assert!(host.results[0].as_ref().is_err_and(|e| e.contains("call stack depth exceeded 8")), "{:?}", host.results);
 }

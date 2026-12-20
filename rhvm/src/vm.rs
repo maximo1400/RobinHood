@@ -1,7 +1,7 @@
 //! Interpreter of the 48 opcodes (`VMCore` / `SBSimpleVirtualMachine`, `notes/scripts.md`).
 
 use crate::error::{Fault, VmError};
-use crate::host::NativeHost;
+use crate::host::{NativeHost, NestedCall};
 use crate::natives_table::native_sig;
 use crate::scb::{Instruction, Operand, Script, Storage};
 use crate::sequence::{RecordedAction, Sequence, SequenceStep};
@@ -35,7 +35,13 @@ pub struct MissionVm {
     pub instances: Vec<VmInstance>,
     pub g_vars: Vec<u32>,
     pub max_call_depth: usize,
+    /// Handlers run by a native of a running handler ([`NativeHost::nested_call`]).
+    nesting: usize,
 }
+
+/// Handlers a native may run inside each other (#108 `CallFilterAIEvent` of a `FilterAIEvent`, ...) **[eng]**:
+/// Game.exe recurses without a limit.
+const MAX_NESTING: usize = 8;
 
 impl MissionVm {
     pub fn new(script: Script) -> Self {
@@ -44,7 +50,7 @@ impl MissionVm {
             .iter()
             .map(|cls| VmInstance { h_vars: vec![0; (cls.var_block_size as usize).div_ceil(4)] })
             .collect();
-        Self { script, instances, g_vars: Vec::new(), max_call_depth: 256 }
+        Self { script, instances, g_vars: Vec::new(), max_call_depth: 256, nesting: 0 }
     }
 
     pub fn startup_index(&self) -> Option<usize> {
@@ -92,18 +98,21 @@ impl MissionVm {
             return Err(VmError::WrongArgCount { class_name, func_name, expected: func.nparams(), got: args.len() });
         }
         host.enter_handler(&cls.name, cls.object_id(), func_name);
+        let start = func.start as usize;
 
+        // The run owns the variables, so that a nested handler (`run.nested`) can have them back for a while.
         let mut run = Run {
-            g_vars: &mut self.g_vars,
-            h_vars: &mut self.instances[class_index].h_vars,
+            g_vars: std::mem::take(&mut self.g_vars),
+            h_vars: std::mem::take(&mut self.instances[class_index].h_vars),
             max_depth: self.max_call_depth,
-            pc: func.start as usize,
+            pc: start,
             frame: Frame { params: args.iter().map(|v| v.0).collect(), ..Frame::default() },
             callers: Vec::new(),
             params: Vec::new(),
             native_params: Vec::new(),
             native_return: Value::ZERO,
             sequence: None,
+            nested: None,
         };
         let mut steps = 0;
         let result = loop {
@@ -111,23 +120,58 @@ impl MissionVm {
                 break Err(Fault::BudgetExceeded { budget });
             }
             steps += 1;
-            let Some(&instruction) = cls.quads.get(run.pc) else {
-                break Err(Fault::PcOutOfBounds { quad_count: cls.quads.len() });
+            let quads = &self.script.classes[class_index].quads;
+            let Some(&instruction) = quads.get(run.pc) else {
+                break Err(Fault::PcOutOfBounds { quad_count: quads.len() });
             };
             match run.step(instruction, host) {
                 Ok(None) => {}
                 Ok(Some(return_value)) => break Ok(ExecutionResult { return_value, steps }),
                 Err(fault) => break Err(fault),
             }
+            if let Some((index, call)) = run.nested.take() {
+                if self.nesting >= MAX_NESTING {
+                    break Err(Fault::CallDepthExceeded { max_depth: MAX_NESTING });
+                }
+                self.g_vars = std::mem::take(&mut run.g_vars);
+                self.instances[class_index].h_vars = std::mem::take(&mut run.h_vars);
+                self.nesting += 1;
+                let result = self.call_nested(call, host, budget - steps);
+                self.nesting -= 1;
+                run.g_vars = std::mem::take(&mut self.g_vars);
+                run.h_vars = std::mem::take(&mut self.instances[class_index].h_vars);
+                if let Ok(r) = &result {
+                    steps += r.steps;
+                }
+                let sig = native_sig(index).expect("nested native has a signature");
+                run.native_return = sig.mask(host.nested_return(index, result.map(|r| r.return_value)));
+            }
         };
-        result.map_err(|fault| VmError::Fault { class_name: cls.name.clone(), pc: run.pc, fault })
+        self.g_vars = run.g_vars;
+        self.instances[class_index].h_vars = run.h_vars;
+        result.map_err(|fault| VmError::Fault {
+            class_name: self.script.classes[class_index].name.clone(),
+            pc: run.pc,
+            fault,
+        })
+    }
+
+    /// A handler run by a native; arguments padded or cut to the function's parameters, as the engine calls
+    /// handlers.
+    fn call_nested(&mut self, call: NestedCall, host: &mut dyn NativeHost, budget: usize) -> Result<ExecutionResult, VmError> {
+        let NestedCall { class_index, func_name, mut args } = call;
+        let cls = self.script.classes.get(class_index).ok_or(VmError::ClassNotFound(class_index))?;
+        if let Some(func) = cls.func(func_name) {
+            args.resize(func.nparams(), Value::ZERO);
+        }
+        self.call_handler(class_index, func_name, &args, host, budget)
     }
 }
 
 /// State of one running handler.
-struct Run<'a> {
-    g_vars: &'a mut Vec<u32>,
-    h_vars: &'a mut Vec<u32>,
+struct Run {
+    g_vars: Vec<u32>,
+    h_vars: Vec<u32>,
     max_depth: usize,
     pc: usize,
     frame: Frame,
@@ -138,9 +182,11 @@ struct Run<'a> {
     native_return: Value,
     /// Level and content of the sequence being recorded.
     sequence: Option<(u32, Sequence)>,
+    /// A handler the last native asked to run ([`NativeHost::nested_call`]), with the native's number.
+    nested: Option<(u16, NestedCall)>,
 }
 
-impl Run<'_> {
+impl Run {
     fn slot(&mut self, op: Operand) -> Result<&mut u32, Fault> {
         let index = usize::from(op.offset / 4);
         let bank = match op.storage {
@@ -149,9 +195,9 @@ impl Run<'_> {
                 if index >= self.g_vars.len() {
                     self.g_vars.resize(index + 1, 0);
                 }
-                &mut *self.g_vars
+                &mut self.g_vars
             }
-            Storage::Class => &mut *self.h_vars,
+            Storage::Class => &mut self.h_vars,
             Storage::Local => &mut self.frame.locals,
             Storage::Temp => &mut self.frame.temps,
         };
@@ -251,7 +297,13 @@ impl Run<'_> {
         let args: Vec<NativeArg> =
             self.native_params.drain(..).zip(sig.args).map(|(raw, &kind)| NativeArg::from_raw(kind, raw)).collect();
         let fault = |error| Fault::Host { index, error };
-        self.native_return = sig.mask(host.call(index, &args).map_err(fault)?);
+        match host.nested_call(index, &args) {
+            Some(call) => {
+                self.native_return = Value::ZERO;
+                self.nested = Some((index, call));
+            }
+            None => self.native_return = sig.mask(host.call(index, &args).map_err(fault)?),
+        }
 
         match (index, &mut self.sequence) {
             (30, _) => self.sequence = Some((0, Sequence::default())),

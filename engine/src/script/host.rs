@@ -1,13 +1,14 @@
 //! `EngineHost`: the [`NativeHost`] that maps the 265 script natives onto the [`World`].
 //!
 //! `Record*` natives only return success here: the VM turns them into [`Sequence`]s that
-//! [`super::player`] plays. Natives in [`is_stub`] return a neutral default.
+//! [`super::player`] plays. Every native is modelled or is a decoded Game.exe no-op (`notes/script-runtime.md`
+//! § Native coverage).
 
-use super::world::{Arrival, Entity, EntityKind, Movement, Objective, World, handle, tag, unhandle};
+use super::world::{Arrival, Entity, EntityKind, LocationKind, Movement, Objective, World, handle, tag, unhandle};
 use crate::campaign::{PRODUCTION_SECTOR_COUNT, same_pc};
 use crate::save::codec::{BinReader, BinWriter, Part, part};
 use anyhow::Result;
-use rhvm::{ArgKind, HostError, NativeArg, NativeHost, RecordedAction, Sequence, Value, native_sig};
+use rhvm::{ArgKind, HostError, NativeArg, NativeHost, NestedCall, RecordedAction, Sequence, Value, VmError, native_sig};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 /// A queued `ProcessMessage(msg, a1, a2)` call. `target` = entity index, `None` = StartUp.
@@ -201,8 +202,6 @@ pub struct EngineHost {
     pub tick: u64,
     /// Number of the native being run.
     native: u16,
-    /// Calls per stub native.
-    pub stub_calls: BTreeMap<u16, u64>,
     /// Script mistakes; only the first 200 are kept.
     pub diagnostics: Vec<String>,
     pub diagnostic_count: usize,
@@ -270,11 +269,27 @@ pub struct EngineHost {
     pub target_take_ops: Vec<usize>,
     /// #263 (`0x57c500`): target entity → linked anim/patch entities.
     pub linked_target_patches: BTreeMap<usize, Vec<usize>>,
-}
-
-/// Natives with a neutral default only; reasons in `notes/scripts.md`.
-pub fn is_stub(index: u16) -> bool {
-    matches!(index, 22 | 23 | 25 | 104..=108 | 136 | 141 | 153 | 154 | 157 | 176 | 190 | 225 | 238)
+    /// #25 (`0x578c70`): unnamed zone (location index) → its members when the tracker stopped updating them.
+    pub frozen_zones: BTreeMap<usize, Vec<usize>>,
+    /// Script class of each entity (copy of the runtime's), for #108.
+    pub(crate) entity_class: Vec<Option<usize>>,
+    /// (context, self object, handler) of the handlers that #108 interrupted.
+    nested_saved: Vec<(Option<usize>, Option<usize>, String)>,
+    /// "Display outlines" (options `+0x17`), set by the game shell for #106.
+    pub outlines: bool,
+    /// #107: the option changes (taken by the game shell).
+    pub outlines_request: Option<bool>,
+    /// Current profile's difficulty `0..=2` (#238), synced from the scene.
+    pub difficulty: u8,
+    /// Section-4 profile `+0x58` (0 man, 1 officer, ...) of each soldier entity (#141), synced from the scene.
+    pub(crate) soldier_ranks: BTreeMap<usize, i32>,
+    /// (NPC, human) entity pairs with a sight score above 0 (`FUN_00489680`) at the start of the tick, for #104;
+    /// `None` unless the script calls #104 (`ScriptRuntime::sync_sight`).
+    pub(crate) sight: Option<BTreeSet<(usize, usize)>>,
+    /// #225: new sight range (level `+0x4cc0` and each NPC's `+0x6c0` / `+0x6c2`), applied after the handler.
+    pub sight_range: Option<u16>,
+    /// #153 (false) / #154 (true): (zone location, entity) whose ExitZone / EnterZone the runtime fires.
+    pub(crate) zone_ops: Vec<(usize, usize, bool)>,
 }
 
 impl EngineHost {
@@ -359,8 +374,11 @@ impl EngineHost {
         if n <= 0 { 0 } else { ((self.rng >> 16) % n as u32) as i32 }
     }
 
-    /// Characters on the map inside sector `zone`.
+    /// Characters on the map inside sector `zone`; the members kept by #25 for a zone it froze.
     fn inside(&self, zone: u32) -> Vec<usize> {
+        if let Some(members) = unhandle(zone, tag::LOCATION).and_then(|z| self.frozen_zones.get(&z)) {
+            return members.clone();
+        }
         let Some(loc) = self.world.sector(zone) else { return Vec::new() };
         let inside = |e: &Entity| e.kind.is_character() && e.present() && loc.contains(e.pos);
         self.world.entities.iter().enumerate().filter(|(_, e)| inside(e)).map(|(i, _)| i).collect()
@@ -726,9 +744,88 @@ impl EngineHost {
                     }
                 }
             }
-            // Stubs; `Record*`; #155 (`0x578c50`) is a no-op in Game.exe.
+            // `0x576170`: game `+0xdc` → `+0x113 = 1`, `FUN_005e5260`, then HUD message 0x24, which opens the
+            // F11 cheat console (`FUN_005138b0`, `0x512879`). The engine has no console (Options → Cheats) [eng].
+            23 => self.data_diag_once("OpenCheatConsole: no console in the engine (Options → Cheats)"),
+            25 => self.freeze_zone(h[0]),
+            // `0x5786b0` → `FUN_004d9330(npc, 0)`: game `+0xd4` = the NPC whose view cone is drawn (the cursor picks
+            // it in field-of-vision mode, `0x4dd499`); the engine draws every cone in that mode [eng]. With the
+            // developer flag `DAT_006c068d` ("Dies irae", `0x4db7a0`) the NPC is killed instead (element 0x26,
+            // 10000 damage); retail scripts cannot set it.
+            105 => _ = self.npc(h[0]),
+            107 => {
+                let on = i[0] & 0xff != 0;
+                if on != self.outlines {
+                    self.outlines = on;
+                    self.outlines_request = Some(on);
+                }
+            }
+            // `0x576eb0`: soldier `+0xa14` = decision (n + 3 for n in 0..=16, 0 for 99; n + 100: same, `+0xa18`
+            // clear), error otherwise. Nothing in Game.exe reads `+0xa14` / `+0xa18` [bin: scan of `.text`].
+            136 => {
+                let n = if i[1] >= 100 { i[1] - 100 } else { i[1] };
+                if self.ent_of_kind(h[0], |k| k == EntityKind::Soldier).is_some() && !(0..=16).contains(&n) && n != 99 {
+                    self.diag(format!("ForceBattleDecision: illegal decision {}", i[1]));
+                }
+            }
+            // `0x5782a0`: sector `+0x34` (active, which only the grid queries `FUN_004e89d0` / `FUN_004e8fc0` read) and
+            // the copy in each of its grid entries. The zone tracker (`0x46ea20`), #97 (`0x57ff00`) and #158 / #204
+            // / #205 (list `+0xcc`) do not look at it [bin], so nothing a script sees changes.
+            157 => {
+                if self.world.sector(h[0]).is_none() {
+                    self.bad_arg("bad zone", h[0]);
+                }
+            }
+            // `0x5790b0`: soldier `+0xa20` (company, from BORG `0x4a1f99`). Its only reader `0x430737` compares it
+            // with AI `+0x338`, which only the constructors set (0), so it never counts [bin].
+            176 => _ = self.ent_of_kind(h[0], |k| k == EntityKind::Soldier),
+            // `0x5786f0` → `0x57dea0`: `obj+0xb4 = 1`, the other arguments unused. On a walk area that is the
+            // valid flag of a list iterator cache (ctor `0x57d52d`); nothing to model.
+            190 => {}
+            225 => self.sight_range = Some(i[0] as u16),
+            // Record*; #155 (`0x578c50`) is a no-op in Game.exe.
             _ => {}
         }
+    }
+
+    /// #25 `ForceEmergencyBox(zone, n)` (`0x578c70` → `0x57ff70`) [bin]: refused on a named zone (`+0xb8`, "not a
+    /// motion area": the check and the message fit a walk area, which a script cannot name). Otherwise the
+    /// sector's flags become `0x20000` and `+0xf0 = (float)n` (no reader found in `RHsector.cpp`). Without flag 8
+    /// the zone tracker `0x46ea20` skips the zone, so its member list (#158 / #204 / #205) stays as it is.
+    fn freeze_zone(&mut self, h: u32) {
+        let zone = unhandle(h, tag::LOCATION).filter(|_| self.world.sector(h).is_some());
+        let named = self.world.sector(h).is_some_and(|l| matches!(&l.kind, LocationKind::Sector { name: Some(_), .. }));
+        match zone {
+            Some(z) if !named => {
+                if !self.frozen_zones.contains_key(&z) {
+                    let members = self.inside(h);
+                    self.frozen_zones.insert(z, members);
+                }
+            }
+            _ => self.bad_arg("ForceEmergencyBox on a sector that is not a motion area", h),
+        }
+    }
+
+    /// #153 / #154 (`0x577220` / `0x577390`) [bin]: the zone must be a sector and the actor a character inside it
+    /// (both natives look the actor up in the zone's member list `+0xcc` and refuse him when he is not there).
+    /// #153 then takes him off the list and runs ExitZone (`0x57fdb0`); the tracker puts him back next tick and
+    /// runs EnterZone if he is still inside. #154 finds him already listed: `0x57fcc0` warns "entering a script
+    /// sector twice" and runs EnterZone again.
+    fn zone_member(&mut self, h: [u32; 4], enter: bool) -> i32 {
+        let Some(zone) = unhandle(h[1], tag::LOCATION).filter(|_| self.world.sector(h[1]).is_some()) else {
+            self.bad_arg("illegal script zone", h[1]);
+            return 0;
+        };
+        let Some(e) = self.ent_of_kind(h[0], EntityKind::is_character) else { return 0 };
+        if !self.inside(h[1]).contains(&e) {
+            self.bad_arg("actor not inside the script zone", h[0]);
+            return 0;
+        }
+        if !enter && let Some(members) = self.frozen_zones.get_mut(&zone) {
+            members.retain(|&m| m != e);
+        }
+        self.zone_ops.push((zone, e, enter));
+        1
     }
 
     /// The natives with a result; `h` = the raw arguments.
@@ -1064,7 +1161,33 @@ impl EngineHost {
             258 => i32::from(self.pc_slot(h[0]).is_some_and(|k| self.armed_mask & slot_bit(k) != 0)),
             259 => get(|e| e.action_state),
             261 => i32::from(self.campaign_flag_1c0),
-            // Stubs; #58, #129: no-ops in Game.exe.
+            // `0x5714b0`: `FUN_0054b150(show, 0)` opens / closes the minimap (animated), like `RecordDisplayMap`.
+            22 => {
+                self.map_displayed = Some(i[0] & 0xff);
+                1
+            }
+            // `0x578160`: an NPC and a human (else script errors), then `FUN_00489e80`: sight score
+            // `FUN_00489680` > 0.
+            104 => match (self.npc(h[0]), self.ent_of_kind(h[1], EntityKind::is_character)) {
+                (Some(npc), Some(human)) => {
+                    i32::from(self.sight.as_ref().is_some_and(|s| s.contains(&(npc, human))))
+                }
+                _ => 0,
+            },
+            // `0x578820`: options singleton `FUN_00546050()+0x17`.
+            106 => i32::from(self.outlines),
+            // Only reached when the actor has no script class (#108 runs through `nested_call`).
+            108 => 0,
+            // `0x579a30`: section-4 profile `+0x58` via `+0xa1c`.
+            141 => match self.ent_of_kind(h[0], |k| k == EntityKind::Soldier) {
+                Some(e) => self.soldier_ranks.get(&e).copied().unwrap_or(0),
+                None => 0,
+            },
+            153 => self.zone_member(h, false),
+            154 => self.zone_member(h, true),
+            // `0x57b150`: current profile (`0x6c0e48` → `+0x28`) `+0x1c`, as the Hard punch test `0x477bab`.
+            238 => i32::from(self.difficulty),
+            // #58, #129: no-ops in Game.exe.
             _ => 0,
         }
     }
@@ -1202,7 +1325,7 @@ part!(EngineHost {
     game_flag_57, engine_flag_4d84, context, self_object, current_handler, tick, production, screen_effect,
     dialog_boxes, popup_serial, rng, repulsors, selected_mask, beam_me, repulsive_points, picked_up_bonuses,
     pc_tables, disabled_actions, armed_mask, current_actions, anim_replacements, carried_corpses, map_displayed,
-    gate_flag_ops, target_take_ops, linked_target_patches,
+    gate_flag_ops, target_take_ops, linked_target_patches, frozen_zones since 46 = BTreeMap::new(),
 });
 
 /// Entity handle for a script; 0 = NULL.
@@ -1249,14 +1372,7 @@ impl Movement {
 
 impl NativeHost for EngineHost {
     fn call(&mut self, index: u16, args: &[NativeArg]) -> Result<Value, HostError> {
-        let sig = native_sig(index).ok_or_else(|| HostError(format!("unknown native #{index}")))?;
-        if is_stub(index) {
-            let calls = self.stub_calls.entry(index).or_default();
-            *calls += 1;
-            if *calls == 1 {
-                self.diag(format!("stub native #{index} ({}) called", sig.name));
-            }
-        }
+        native_sig(index).ok_or_else(|| HostError(format!("unknown native #{index}")))?;
         for a in args {
             self.check_kind(index, *a);
         }
@@ -1281,5 +1397,34 @@ impl NativeHost for EngineHost {
     fn enter_handler(&mut self, class_name: &str, _object_id: Option<u32>, handler_name: &str) {
         self.current_handler = format!("{class_name}.{handler_name}");
         self.self_object = self.world.entity_by_name(class_name);
+    }
+
+    /// #108 `CallFilterAIEvent(actor, p0, code)` (`0x578690`): `FUN_004032a0` on the actor's script object
+    /// (`+0x108`) runs its `FilterAIEvent(p0, code)` at once; the native returns whether it gave non-zero [bin].
+    fn nested_call(&mut self, index: u16, args: &[NativeArg]) -> Option<NestedCall> {
+        if index != 108 {
+            return None;
+        }
+        let e = self.ent(args.first()?.raw_u32())?;
+        let class_index = self.entity_class.get(e).copied().flatten()?;
+        let saved = (self.context.replace(e), self.self_object, self.current_handler.clone());
+        self.nested_saved.push(saved);
+        let args = args[1..].iter().map(|a| Value(a.raw_u32())).collect();
+        Some(NestedCall { class_index, func_name: "FilterAIEvent", args })
+    }
+
+    /// No `FilterAIEvent` gives 0 **[inf]** (`FUN_004032a0` reads the return slot it cleared).
+    fn nested_return(&mut self, _index: u16, result: Result<Option<Value>, VmError>) -> Value {
+        if let Some((context, self_object, handler)) = self.nested_saved.pop() {
+            (self.context, self.self_object, self.current_handler) = (context, self_object, handler);
+        }
+        match result {
+            Ok(v) => Value::from_i32(i32::from(v.is_some_and(|v| v.0 != 0))),
+            Err(VmError::FunctionNotFound { .. }) => Value::ZERO,
+            Err(err) => {
+                self.diag(format!("CallFilterAIEvent: {err}"));
+                Value::ZERO
+            }
+        }
     }
 }

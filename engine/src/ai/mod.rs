@@ -1239,6 +1239,15 @@ impl Ai {
         reach
     }
 
+    /// #225 `SetSightRange` (`0x57ae60`): the level's range `+0x4cc0` and every NPC's maximum and current range
+    /// (`+0x6c0` / `+0x6c2`, `0x48ebe0`), which also ends a regrowth after blindness [bin].
+    pub fn set_sight_range(&mut self, range: u16) {
+        self.range = f32::from(range);
+        for n in &mut self.npcs {
+            n.set_sight_regrow(0);
+        }
+    }
+
     /// Visibility score (0..1) of sprite `h` for NPC `i` (`FUN_00489680`, `FUN_00489d00`).
     pub fn visibility(&self, scene: &Scene, i: usize, h: usize) -> f32 {
         self.visibility_from(scene, i, h, &mut None, None)

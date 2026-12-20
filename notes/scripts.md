@@ -228,10 +228,10 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 19 | CameraMoveTo | I | O | location, float | bool | 1 | 0x571330 | Move camera to location at given speed |
 | 20 | CameraJumpTo | I | O | location | bool | 18 | 0x5713f0 | Jump camera to location ("Trying to move the camera to NULL") |
 | 21 | SetZoom | I | O | float | bool | 8 | 0x571200 | Set map zoom (0.5 / 1.0 / 2.0) |
-| 22 | SetScreenFade | I | ? | bool | bool | 0 | 0x5714b0 | Toggles a display effect FUN_0054b150(p,0) (same as sequence order 9); fade guess |
-| 23 | PostUIEvent24 | I | ? |  | void | 0 | 0x576170 | Posts UI event 0x24; purpose unknown |
+| 22 | ShowMinimap | I | O | bool | bool | 0 | 0x5714b0 | Shows (1) or hides (0) the minimap with its slide, FUN_0054b150(p,0) on 0x6c0c50; returns 1. The immediate form of RecordDisplayMap |
+| 23 | OpenCheatConsole | I | O |  | void | 0 | 0x576170 | game+0xdc 0x5ef380(1), then posts option message 0x24, whose listener (0x512876) opens the cheat console FUN_005138b0 like F11; engine has no console |
 | 24 | SetMinimapDisplay | I | O | actor, int | void | 16 | 0x5788a0 | Minimap dot code for actor (0,1,100-102,111,200-202,222,300-302,333,500,666) |
-| 25 | ForceEmergencyBox | I | I | zone, int | void | 0 | 0x578c70 | Force emergency box on a zone; int converted to float |
+| 25 | ForceEmergencyBox | I | O | zone, int | void | 0 | 0x578c70 | Zone must be a sector without a name (+0xb8); 0x57ff70 sets flags +0x30 = 0x20000 and +0xf0 = n. Losing bit 8 takes it off the tracker 0x46ea20, so its member list freezes |
 | 26 | AddObjective | I | I | text, bool | void | 167 | 0x5785b0 | Add mission objective (text id, primary flag) to engine+0x42f4 |
 | 27 | CompleteObjective | I | I | text | void | 125 | 0x5785d0 | Mark objective done (FUN_005a2df0) |
 | 28 | SetMissionEndState | I | I | int | void | 55 | 0x570a30 | Mission result 0 running / 1 / 2 (0x6c0fa8+0x4a58); used by CheckVictoryCondition |
@@ -310,11 +310,11 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 101 | GetAction | E | O | actor | action | 3 | 0x578060 | Current active action/order id of actor (0 when idle) [eng]; Game.exe: element `+0x24`, or `0x11b` without an element [bin] |
 | 102 | InflictPain | I | I | actor, int, bool | void | 39 | 0x577500 | Damage actor by amount |
 | 103 | StopActor | I | O | actor | bool | 42 | 0x571b30 | Stop current movement/orders |
-| 104 | NPCSees | I | O | npc, human | bool | 0 | 0x578160 | NPC can see character |
-| 105 | EnableViewCone | I | O | npc | void | 0 | 0x5786b0 | Enable view cone display |
-| 106 | GetUIFlag17 | I | ? |  | bool | 0 | 0x578820 | Reads a UI flag (+0x17); unknown |
-| 107 | SetUIFlag17 | I | ? | bool | void | 0 | 0x578830 | Sets that UI flag and posts UI event 0x27; unknown |
-| 108 | CallFilterAIEvent | I | I | any, int, int | bool | 0 | 0x578690 | Invokes script handler FilterAIEvent(arg2,arg3) |
+| 104 | NPCSees | I | O | npc, human | bool | 0 | 0x578160 | NPC can see character: FUN_00489e80, visibility FUN_00489680 > 0 |
+| 105 | EnableViewCone | I | O | npc | void | 0 | 0x5786b0 | Sets game+0xd4, the NPC whose view cone is drawn (with debug flag 0x6c068d: kills him instead) |
+| 106 | GetDisplayOutlines | I | O |  | bool | 0 | 0x578820 | Reads options+0x17, the Display outlines option |
+| 107 | SetDisplayOutlines | I | O | bool | void | 0 | 0x578830 | If different, posts option message 0x27, which toggles options+0x17 (the CapsLock key) |
+| 108 | CallFilterAIEvent | I | O | any, int, int | bool | 0 | 0x578690 | Runs the actor's script handler FilterAIEvent(arg2,arg3) (FUN_004032a0 on actor+0x108); result != 0 |
 | 109 | SendMessage | I | O | actor, msg | void | 198 | 0x578d80 | Call ProcessMessage(msg,0,0) on actor script (NULL = StartUp) |
 | 110 | SendMessageWithArguments | I | O | actor, msg, int, int | void | 21 | 0x578f20 | ProcessMessage(msg,a1,a2) |
 | 111 | GetNullActor | I | O |  | actor | 929 | 0x579a20 | Returns 0 (shared thunk with #159) |
@@ -342,12 +342,12 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 133 | SetPost | I | O | npc, location, dir | void | 110 | 0x576cc0 | Guard post and facing |
 | 134 | LockAI | I | O | actor, bool | void | 726 | 0x576d80 |  |
 | 135 | UnlockAI | I | O | actor | void | 347 | 0x576e00 |  |
-| 136 | ForceBattleDecision | I | I | soldier, int | void | 0 | 0x576eb0 |  |
+| 136 | ForceBattleDecision | I | O | soldier, int | void | 0 | 0x576eb0 | Soldier +0xa14 = n+3 (n 0..16, 99 = 0, +100 = flag in +0xa18); nothing reads +0xa14/+0xa18 |
 | 137 | MakeNoise | E | O | location, int | void | 43 | 0x571160 | Noise at location (0/1 loudness) |
 | 138 | Freeze | I | O | human, bool | void | 0 | 0x576bb0 |  |
 | 139 | SetActorsFrozen | I | O | bool | void | 4 | 0x576c30 | engine+0x4d84: skips actor AI and sight updates and sprite animation while set |
 | 140 | SetPathWalkingStyle | I | O | npc, style | void | 158 | 0x5780d0 | 0 walk / 1 run |
-| 141 | GetRank | I | O | soldier | int | 0 | 0x579a30 |  |
+| 141 | GetRank | I | O | soldier | int | 0 | 0x579a30 | Soldier AI role: [+0xa1c]+0x58 |
 | 142 | IsAnimationActive | E | O | anim | bool | 0 | 0x570d00 |  |
 | 143 | SetAnimationState | E | O | anim, bool | bool | 20 | 0x570d80 |  |
 | 144 | IsPatchActive | I | O | patch | bool | 150 | 0x570e20 | First byte of patch |
@@ -359,11 +359,11 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 150 | StopSoundSource | I | I | sound | bool | 1 | 0x575590 |  |
 | 151 | DestroySoundSource | I | I | sound | bool | 0 | 0x5755c0 |  |
 | 152 | RemoveActorFromBuilding | I | O | actor | bool | 4 | 0x577150 |  |
-| 153 | RemoveActorFromScriptZone | I | O | actor, zone | bool | 0 | 0x577220 |  |
-| 154 | AddActorToScriptZone | I | O | actor, zone | bool | 0 | 0x577390 |  |
+| 153 | RemoveActorFromScriptZone | I | O | actor, zone | bool | 0 | 0x577220 | Takes an actor that is inside a script zone (+0xbc==2) out of its member list and runs ExitZone if the zone is named (0x57fdb0) |
+| 154 | AddActorToScriptZone | I | O | actor, zone | bool | 0 | 0x577390 | Wants the actor already inside; warns "entering a script sector twice" and runs EnterZone again (0x57fcc0) |
 | 155 | Stub155 | I | O | any | void | 1 | 0x578c50 | No-op |
 | 156 | PutActorInBuilding | I | O | actor, building | void | 61 | 0x5781f0 |  |
-| 157 | SetZoneFlag | I | ? | zone, bool | void | 0 | 0x5782a0 | Sets a flag on zone and its actors; unknown |
+| 157 | SetSectorActive | I | O | zone, bool | void | 0 | 0x5782a0 | Sets zone+0x34 and byte +8 of its grid entries; only the grid queries 0x4e89d0/0x4e8fc0 read them |
 | 158 | GetFirstActorInSector | I | O | zone | actor | 0 | 0x571ea0 | First actor inside zone (0 if empty) |
 | 159 | GetNullLocation | I | O |  | location | 126 | 0x579a20 | Returns 0 (shared thunk with #111) |
 | 160 | GetDistance | E | O | location, location | int | 22 | 0x571b80 |  |
@@ -382,7 +382,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 173 | IsSelectingTeam | I | O |  | bool | 14 | 0x5795b0 | Game object +0x57: the map's "Select team" mode |
 | 174 | HQMissionMethod | I | O |  | int | 1 | 0x579300 | HQ only: deployment count of the chosen mission (+0x72), 5 if none |
 | 175 | SetBeamMeLocation | I | I | int, location | void | 0 | 0x579000 | Pairs with GetBeamMe |
-| 176 | SetCompanyNumber | I | O | soldier, int | void | 0 | 0x5790b0 |  |
+| 176 | SetCompanyNumber | I | O | soldier, int | void | 0 | 0x5790b0 | Soldier +0xa20 = company; its one reader 0x430737 compares it with AI+0x338, always 0 |
 | 177 | SetAlwaysAttentive | E | O | npc, bool | void | 381 | 0x5790f0 |  |
 | 178 | WinBlazon | E | O | actor | void | 38 | 0x5795c0 |  |
 | 179 | LoseBlazon | E | O | actor | void | 7 | 0x5796d0 |  |
@@ -396,7 +396,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 187 | SetGateFlag8f | I | I | gate, bool | void | 35 | 0x579870 | gate+0x8f |
 | 188 | SetGateFlag8e | I | I | gate, bool | void | 36 | 0x579880 | gate+0x8e |
 | 189 | SetGateFlag8d | I | I | gate, bool | void | 50 | 0x5798a0 | gate+0x8d |
-| 190 | SetObjectFieldB4 | I | ? | any, any, any | void | 0 | 0x5786f0 | Sets +0xb4; unknown |
+| 190 | SetAreaCacheValid | I | I | any, any, any | void | 0 | 0x5786f0 | obj+0xb4 = 1 via 0x57dea0, args 2 and 3 unused; on a walk area the valid flag of its third list cache |
 | 191 | SetDoorActivation | I | O | bool, gate | void | 221 | 0x5787f0 | "Door for activation not found" |
 | 192 | GetSelfObject | I | O |  | object | 139 | 0x5798c0 | *0x6c09ec (current object; used as scroll) |
 | 193 | GetScrollStatus | E | O | scroll | int | 102 | 0x5798f0 | 0..3 |
@@ -431,7 +431,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 222 | IsUnblipped | E | O | actor | bool | 94 | 0x570ec0 |  |
 | 223 | IsBlazonWon | I | I | actor | bool | 9 | 0x579730 | Error text mentions LoseBlazon |
 | 224 | CreateRepulsivePoint | E | O | location, float, float, int | repulsor | 159 | 0x57adf0 | Create repulsive point (pos, strength, radius, kind) for path avoidance; returns handle |
-| 225 | SetEngineValue4cc0 | I | ? | int | void | 0 | 0x57ae60 | Stores short in engine+0x4cc0 and updates NPCs; unknown |
+| 225 | SetSightRange | I | O | int | void | 0 | 0x57ae60 | game+0x4cc0 = n; every NPC gets 0x48ebe0: +0x6c0 = +0x6c2 = n (sight range, 400 day / 300 night) |
 | 226 | RecordFreezeAll | E | O | bool | void | 73 | 0x577df0 |  |
 | 227 | RemoveRepulsivePoint | E | O | repulsor | void | 0 | 0x57ae40 | Remove a previously created repulsive point (FUN_004eca10) |
 | 228 | SetEmoticon | I | O | npc, int, int | void | 170 | 0x57aed0 | type, duration |
@@ -444,7 +444,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 235 | IsBonusItemPickedUp | E | O | object | bool | 72 | 0x57b080 | Returns 1 if ZORG bonus item has been picked up, else 0 |
 | 236 | GetRansomMoney | E | O |  | int | 8 | 0x57b0f0 |  |
 | 237 | SetRansomMoney | E | O | int | void | 5 | 0x57b120 |  |
-| 238 | GetScreenValue1c | I | ? |  | int | 0 | 0x57b150 | Reads screen/camera +0x1c; unknown |
+| 238 | GetDifficulty | I | O |  | int | 0 | 0x57b150 | Current profile ([0x6c0e48+0x28]) +0x1c, the difficulty |
 | 239 | Debrief | I | O |  | void | 1 | 0x57b160 | Invokes script handler "Debrief" |
 | 240 | IsActorActive | E | O | actor | bool | 22 | 0x570d40 |  |
 | 241 | SetProfileExperiences | I | I | int, int, int | void | 1 | 0x57b2b0 | Profile variant of #242 |
@@ -498,7 +498,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 0x005f8030 | RHScript error reporter (file, line, message) — source of E names |
 
 ## Open questions
-- [?] [Runtime coverage](script-runtime.md#native-coverage) lists 17 unused stubs. Each logs once if called. #58, #127, #129 and #155 are also no-ops in Game.exe.
+- [Runtime coverage](script-runtime.md#native-coverage): every native is modelled or is a decoded Game.exe no-op (#23, #105, #136, #157, #176, #190 do nothing the engine shows; #58, #127, #129, #155 do nothing in Game.exe).
 ### Engine integration
   - `RecordAction` (#59): all shipped order ids `0..=20` are handled in `engine/src/script/player.rs`.
   - `#263 LinkTargetToPatch`: `ScriptRuntime::targets_activated` activates linked patches and elements when the linked `BOOM` target fires.

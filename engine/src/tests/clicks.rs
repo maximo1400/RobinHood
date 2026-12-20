@@ -650,7 +650,7 @@ impl<'a> Mouse<'a> {
             "object" => {
                 for x in &sc.world.targets.targets {
                     if let (Some(kind), Some(p)) = (sc.target_interact_kind(hero, x.index), sample(x.sprite)) {
-                        samples.push((p, game::target_cursor(kind), QuickCommand::Interact { hero, target: x.index }))
+                        samples.push((p, game::target_cursor(kind, sc.named_hero(hero)), QuickCommand::Interact { hero, target: x.index }))
                     }
                 }
             }

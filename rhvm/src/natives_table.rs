@@ -133,8 +133,8 @@ natives! {
     19 CameraMoveTo(Location, Float) -> Bool;
     20 CameraJumpTo(Location) -> Bool;
     21 SetZoom(Float) -> Bool;
-    22 SetScreenFade(Bool) -> Bool;
-    23 PostUIEvent24();
+    22 ShowMinimap(Bool) -> Bool;
+    23 OpenCheatConsole();
     24 SetMinimapDisplay(Actor, Int);
     25 ForceEmergencyBox(Zone, Int);
     26 AddObjective(Text, Bool);
@@ -217,8 +217,8 @@ natives! {
     103 StopActor(Actor) -> Bool;
     104 NPCSees(Npc, Human) -> Bool;
     105 EnableViewCone(Npc);
-    106 GetUIFlag17() -> Bool;
-    107 SetUIFlag17(Bool);
+    106 GetDisplayOutlines() -> Bool;
+    107 SetDisplayOutlines(Bool);
     108 CallFilterAIEvent(Any, Int, Int) -> Bool;
     109 SendMessage(Actor, Msg);
     110 SendMessageWithArguments(Actor, Msg, Int, Int);
@@ -268,7 +268,7 @@ natives! {
     154 AddActorToScriptZone(Actor, Zone) -> Bool;
     155 Stub155(Any);
     156 PutActorInBuilding(Actor, Building);
-    157 SetZoneFlag(Zone, Bool);
+    157 SetSectorActive(Zone, Bool);
     158 GetFirstActorInSector(Zone) -> Actor;
     159 GetNullLocation() -> Location;
     160 GetDistance(Location, Location) -> Int;
@@ -301,7 +301,7 @@ natives! {
     187 SetGateFlag8f(Gate, Bool);
     188 SetGateFlag8e(Gate, Bool);
     189 SetGateFlag8d(Gate, Bool);
-    190 SetObjectFieldB4(Any, Any, Any);
+    190 SetAreaCacheValid(Any, Any, Any);
     191 SetDoorActivation(Bool, Gate);
     192 GetSelfObject() -> Object;
     193 GetScrollStatus(Scroll) -> Int;
@@ -336,7 +336,7 @@ natives! {
     222 IsUnblipped(Actor) -> Bool;
     223 IsBlazonWon(Actor) -> Bool;
     224 CreateRepulsivePoint(Location, Float, Float, Int) -> Repulsor;
-    225 SetEngineValue4cc0(Int);
+    225 SetSightRange(Int);
     226 RecordFreezeAll(Bool);
     227 RemoveRepulsivePoint(Repulsor);
     228 SetEmoticon(Npc, Int, Int);
@@ -349,7 +349,7 @@ natives! {
     235 IsBonusItemPickedUp(Object) -> Bool;
     236 GetRansomMoney() -> Int;
     237 SetRansomMoney(Int);
-    238 GetScreenValue1c() -> Int;
+    238 GetDifficulty() -> Int;
     239 Debrief();
     240 IsActorActive(Actor) -> Bool;
     241 SetProfileExperiences(Int, Int, Int);
