@@ -894,6 +894,7 @@ impl Scene {
             let Some(m) = s.motion.as_deref() else {
                 continue;
             };
+            let bowed = self.npc_bowed(i);
             let (start_area, start) = m.plan_from();
             let from_area = start_area.or_else(|| nav.resolve(start, Some(m.layer), 32).map(|r| r.0));
             let Some(fa) = from_area else { continue };
@@ -913,12 +914,16 @@ impl Scene {
                 n += 1;
                 s.anim = m.anim;
                 s.anim_hold = false;
-                moved.push(i);
+                // Taken before `follow` changed the sprite's animation.
+                moved.push((i, bowed));
             } else if s.anim != m.anim {
                 sync_motion(s);
             }
         }
-        for i in moved {
+        for (i, bowed) in moved {
+            if bowed {
+                self.npc_straighten(i);
+            }
             self.world.scrolls.cancel_pending(i);
             self.world.targets.cancel_pending(Some(i));
             self.world.bonuses.cancel_pending(i);
@@ -1021,7 +1026,9 @@ impl Scene {
                 m.ticks = tick;
                 continue;
             }
-            if (self.timeless && hero.is_none()) || self.actions.npcs.get(&i).is_some_and(|n| n.leaves_parapet()) {
+            if (self.timeless && hero.is_none())
+                || self.actions.npcs.get(&i).is_some_and(|n| n.leaves_parapet() || n.straightens_up())
+            {
                 // Resumes from here: the mover restarts its step clock on the next live tick.
                 m.ticks = tick;
                 continue;

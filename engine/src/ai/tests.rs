@@ -4774,3 +4774,41 @@ fn soldier_checks_the_place_of_dispatch_even_if_his_officer_has_left() {
     assert!(dist(s.pos(m), at) < s.ai.range);
     assert_eq!(s.main(o), DEFAULT);
 }
+
+/// Posture 24: a bowing man straightens up (269) before he walks (`0x475750`), and bows again (268, then 270) once
+/// back at his post (`0x412240`).
+#[test]
+fn bowing_man_straightens_up_to_walk_and_bows_again_at_his_post() {
+    let Some(mut s) = load("H09_Not_VL") else { return };
+    s.hide_heroes();
+    let nav = s.nav.as_ref().unwrap();
+    let (i, to) = s
+        .npcs(|n| n.path.is_none())
+        .into_iter()
+        .filter(|&i| s.sprites[s.sp(i)].anim == ids::BOWING_LOW)
+        .find_map(|i| {
+            let m = s.m(s.sp(i));
+            let a = &nav.areas[m.area?];
+            let ways = (0..16).map(dir_vector).map(|v| (m.pos.0 + v.0 * 60.0, m.pos.1 + v.1 * 60.0));
+            let mut free = ways.filter(|&to| a.point_free(to, nav.half) && a.segment_free(m.pos, to, nav.half));
+            Some((i, free.next()?))
+        })
+        .unwrap();
+    let si = s.sp(i);
+    s.hold_others(&[i]);
+    s.step();
+    let home = s.pos(i);
+    s.post(i);
+    assert!(s.ai(|ai, s| ai.go_to(s, i, to, None, false)));
+    let mut up = 0;
+    let left = s.until(200, |s| {
+        let rising = s.sprites[si].anim == ids::BOW_UP;
+        assert!(!rising || s.pos(i) == home, "he walks while still straightening up");
+        up += u32::from(rising);
+        !rising && dist(s.pos(i), home) > 20.0
+    });
+    assert!(left && up > 0, "no 269 before the walk");
+    s.ai(|ai, s| ai.go_to_post(s, i));
+    assert!(s.until(400, |s| s.sprites[si].anim == ids::BOWING_LOW), "does not bow again: {}", s.sprites[si].anim);
+    assert!(dist(s.pos(i), home) <= 4.0);
+}

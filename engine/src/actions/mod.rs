@@ -650,6 +650,11 @@ impl Npc {
         self.running.is_some_and(|r| r.anim == ids::LEAVE_PARAPET)
     }
 
+    /// His walk starts after the running order: straightening up from a bow.
+    pub(crate) fn straightens_up(&self) -> bool {
+        self.running.is_some_and(|r| r.anim == ids::BOW_UP)
+    }
+
     pub fn down(&self) -> bool {
         self.state != NpcState::Active || self.tied
     }
@@ -3856,6 +3861,9 @@ impl Scene {
                     let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
                         let t = s.object().anim_table();
                         if bent && t.has(ids::BOW_BENT) { return ids::BOW_BENT; }
+                        // Bowed or kneeling again at his post: the idle of that posture (`0x4725ba`).
+                        if r.anim == ids::BOW_DOWN_LOW && t.has(ids::BOWING_LOW) { return ids::BOWING_LOW; }
+                        if r.anim == ids::KNEEL_DOWN && t.has(ids::KNEELING) { return ids::KNEELING; }
                         if t.has(anim::ids::STAND) || !t.has(anim::ids::IDLE_REST) { anim::ids::STAND } else { anim::ids::IDLE_REST }
                     });
                     self.play(i, idle, dir, false);
@@ -3909,7 +3917,7 @@ impl Scene {
                 return;
             };
             if let Some(m) = s.motion.as_deref_mut()
-                && act.anim != ids::LEAVE_PARAPET // he runs on from there
+                && !matches!(act.anim, ids::LEAVE_PARAPET | ids::BOW_UP) // he walks on from there
             {
                 m.path.clear();
                 m.next = 0;
@@ -3931,6 +3939,35 @@ impl Scene {
                 return;
             }
         }
+    }
+
+    /// NPC `i` is bowed low (sprite posture 24).
+    pub(crate) fn npc_bowed(&self, i: usize) -> bool {
+        self.actions.npcs.contains_key(&i)
+            && self.sprites.get(i).is_some_and(|s| matches!(s.anim, ids::BOW_DOWN_LOW | ids::BOWING_LOW))
+    }
+
+    /// A move order in posture 24 first queues 269 (`0x475750`) [bin]; the walk waits for it.
+    pub(crate) fn npc_straighten(&mut self, i: usize) {
+        if let Some(n) = self.actions.npcs.get_mut(&i)
+            && n.running.is_some_and(|r| r.anim == ids::BOW_DOWN_LOW)
+        {
+            n.running = None;
+            n.acts.clear();
+        }
+        self.npc_queue(i, &[NpcAct { anim: ids::BOW_UP, face: None, effect: NpcEffect::None }]);
+    }
+
+    /// Back at his post, NPC `i` takes the pose of his mission start `action` again: `0x412240` with flag `0x20`
+    /// queues element `0x90` (268, then 270) after a bow and `0x7a` (158, then 159) after a kneel [bin].
+    pub(crate) fn npc_take_pose(&mut self, i: usize, action: u32) {
+        let Some(anim) = self.sprites.get(i).map(|s| s.anim) else { return };
+        let order = match u16::try_from(action) {
+            Ok(ids::BOWING_LOW) if !self.npc_bowed(i) => ids::BOW_DOWN_LOW,
+            Ok(ids::KNEELING) if !matches!(anim, ids::KNEEL_DOWN | ids::KNEELING) => ids::KNEEL_DOWN,
+            _ => return,
+        };
+        self.npc_queue(i, &[NpcAct { anim: order, face: None, effect: NpcEffect::None }]);
     }
 
     /// Elements 0x56 / 0x55 (0x4265df, 0x426174) [bin].

@@ -4075,6 +4075,13 @@ impl Ai {
         }
         self.halt(scene, i);
         self.face(scene, i, dir);
+        let Npc { sprite, actor, .. } = self.npcs[i];
+        if !indoors
+            && dist(self.pos(scene, i), home) <= 4.0
+            && let Some(action) = scene.actors.get(actor).map(|a| a.action)
+        {
+            scene.npc_take_pose(sprite, action);
+        }
         (self.npcs[i].sub, self.npcs[i].until) = (ONPOST, u64::MAX);
     }
 
@@ -4292,13 +4299,18 @@ impl Ai {
     /// False if he is already there.
     fn follow(&mut self, scene: &mut Scene, i: usize, path: Vec<PathPoint>, to: Vec2, run: bool) -> bool {
         self.npcs[i].goal = Some(to);
-        let s = &mut scene.sprites[self.npcs[i].sprite];
+        let si = self.npcs[i].sprite;
+        let bowed = scene.npc_bowed(si);
+        let s = &mut scene.sprites[si];
         let obj = &s.rhs.objects[s.object];
         let Some(m) = s.motion.as_deref_mut() else { return false };
         if !m.follow(path, run, obj, obj.anim_table()) {
             return false;
         }
         (s.anim, s.anim_hold) = (m.anim, false);
+        if bowed {
+            scene.npc_straighten(si);
+        }
         true
     }
 

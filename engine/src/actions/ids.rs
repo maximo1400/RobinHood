@@ -122,6 +122,11 @@ pub const KNEEL_DOWN: u16 = 158;
 /// [data+vis]
 pub const KNEELING: u16 = 159;
 pub const KNEEL_UP: u16 = 160;
+/// The civilians' and guards' deep bow (mission start action 270, sprite posture 24): 268 bows down, 270 holds it,
+/// 269 straightens up (`0x4725ba`, `0x47868a`, `0x4786b2`) [bin] [data]
+pub const BOW_DOWN_LOW: u16 = 268;
+pub const BOW_UP: u16 = 269;
+pub const BOWING_LOW: u16 = 270;
 /// FUN_004820e0
 pub const SWORD_STRIKE_FIRST: u16 = 67;
 /// FUN_004df950 [bin]
