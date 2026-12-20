@@ -4,8 +4,9 @@ Clean-room Bink 1 (`.vid`) playback implemented in Rust + SDL3 (`engine/src/vide
 `engine/src/video/mod.rs`, `engine/src/bin/rhvideo.rs`), backed by `/usr/bin/ffmpeg` and the
 engine's pure-Rust [`Audio`](../engine/src/audio/mod.rs) mixer.
 
-Confidence tags: **[obs]** observed in `Game.exe` or `ffmpeg` probe output, **[data]** verified
-across all shipped files, **[inf]** inferred or chosen clean-room design.
+Confidence tags: **[bin]** decoded from `Game.exe` instructions, **[obs]** observed in `Game.exe`
+or `ffmpeg` probe output, **[data]** verified across all shipped files, **[eng]** clean-room engine
+design.
 
 ## 1. Shipped cinematics inventory [data]
 
@@ -33,12 +34,23 @@ patch overlay (`game/2047/data/Cinematics/`):
     `0xf4279[0]` (`"outro"`) is the level title for `SherwoodOutro.rhm` **[data]**.
   - Both movies have burned-in voiceover/visuals; inspecting late frames of `Outro.vid` (e.g.
     `t = 90s`, `105s`) confirms no separate subtitle overlay is needed **[data]**.
-- **Fallback slideshow text**: `DEFAULT.RES` `TEXT 0xa3` contains a single unlocalized French
-  backstory crawl (`"L'histoire se situe en Angleterre, à la fin du 12e siècle..."`) corresponding
-  to `Slideshow_in.pak` / `SlideShow_out.pak` (`Game.exe` `0x6a7084`–`0x6a70ec`), unused when
-  Bink `.vid` playback succeeds **[obs] [inf]**.
+- **Startup / exit slideshows and unused `TEXT 0xa3`**: `Slideshow_in.pak` and `SlideShow_out.pak`
+  (`Game.exe` `0x6a7084`, `0x6a70ec`) are **not** `.vid` fallbacks and do **not** use `DEFAULT.RES`
+  `TEXT 0xa3` **[bin]**. `WinMain` (`0x40b020..0x40b107`) switches to `640×480×16`, unconditionally
+  calls `FUN_005e27e0("Slideshow_in.pak", 4)` (`0x40b08b`, 4 s per slide), and then unconditionally
+  calls `FUN_004013a0("Data\\Cinematics\\Intro.vid")` (`0x40b0f9`); on exit (`0x40b78f..0x40b87b`)
+  it calls `FUN_005e27e0("SlideShow_out.pak", 30)` (`0x40b876`, 30 s per slide) **[bin]**.
+  `FUN_005e27e0` opens `Data\Interface\<name>` (`0x6b9228`), decodes sequential `Image565` frames
+  (`FUN_00611710`, same header as `Loading.pak`), and displays each for `seconds` (ms × `0.001f` at
+  `0x67a664`), advancing on any key/click and aborting on `Esc` **[bin]**. Shipped
+  `2047/data/Interface/Slideshow_in.pak` (61,681 B) holds two `640×480` bzip2 `Image565` splash
+  screens; `SlideShow_out.pak` is absent (open fails silently) **[data]**. `DEFAULT.RES` `TEXT 0xa3`
+  (an unlocalized French backstory crawl, `"L'histoire se situe en Angleterre, à la fin du 12e
+  siècle..."`) has no code references in `Game.exe` (the only two `push 0xa3` sites in `.text`,
+  `0x42cf3c` and `0x43dc5d`, pass AI substate `0xa3`) **[bin]**. The engine starts directly at
+  `Intro.vid` without playing `Slideshow_in.pak` **[eng]**.
 
-## 3. Architecture & A/V sync [inf]
+## 3. Architecture & A/V sync [eng]
 
 - **Video decoding**: `Cinematic::open` spawns `ffmpeg -v error -nostdin -i <path> -an -f rawvideo -pix_fmt rgba pipe:1`. A background thread (`rh-video-decode`) reads `width * height * 4` bytes per frame into a bounded `sync_channel(16)` of `Arc<VideoFrame>`.
 - **Audio decoding & mixer integration**: `Cinematic::attach_audio` (or `open_with_audio`) spawns a second `ffmpeg` process decoding to `-vn -f f32le -ac 2 -ar 44100 pipe:1`, feeding a bounded queue (`PcmStreamHandle`, capped ~2 s ahead) registered as `VoiceSource::PcmStream` in `engine/src/audio/mixer.rs`.
@@ -53,5 +65,4 @@ patch overlay (`game/2047/data/Cinematics/`):
 
 ## 5. Open questions
 
-- Exact layout/timing of `Slideshow_in.pak` / `SlideShow_out.pak` + `DEFAULT.RES` `TEXT 0xa3` when `.vid` files are absent (not needed while `.vid` files are present).
-- In-game `Credits` screen (referenced by `Level.res` `0xf443b[3]`, not part of the `.vid` files).
+- In-game `Credits` screen (referenced by `Level.res` `0xf443b[3]`, not part of the `.vid` files; implemented in `MenuScreen::Credits`).
