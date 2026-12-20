@@ -1320,9 +1320,19 @@ impl Campaign {
         dest
     }
 
-    /// Default team for mission `idx`: its required PCs, then the other ready members, up to the cap.
+    /// Deployment team cap for the chosen mission (`chosen+0x72`, fallback 5: `0x56bfd4`/`0x56c05f`, `#174` `0x579300`,
+    /// checked by `sherwood.scb` `Zone_de_deployement` `#163 >= #174`) [bin].
+    pub fn team_cap(&self) -> usize {
+        self.chosen
+            .as_deref()
+            .and_then(|id| self.by_id(id))
+            .map_or(MAX_TEAM, |m| usize::from(m.deployment_count).max(1))
+    }
+
+    /// Default team for mission `idx`: its required PCs, then the other ready members, up to the mission's cap (`+0x72`).
     pub fn default_team(&self, idx: usize) -> Vec<usize> {
         let m = &self.missions[idx];
+        let cap = usize::from(m.deployment_count).max(1);
         let mut team: Vec<usize> = Vec::new();
         for &p in &m.pcs {
             if let Some(b) = self.band.iter().position(|x| same_pc(x.profile, p)) {
@@ -1332,7 +1342,7 @@ impl Campaign {
         // Then one member per mission skill nobody brings yet (#170), ready before wounded [eng].
         for &s in &m.required_skills {
             let has = |b: usize| self.pc_skills.get(&self.band[b].profile).is_some_and(|k| has_skill(k, s));
-            if team.len() < MAX_TEAM
+            if team.len() < cap
                 && !team.iter().any(|&b| has(b))
                 && let Some(b) = (0..self.band.len())
                     .find(|&b| !team.contains(&b) && self.band[b].state == MemberState::Ready && has(b))
@@ -1342,7 +1352,7 @@ impl Campaign {
             }
         }
         for (b, x) in self.band.iter().enumerate() {
-            if team.len() >= MAX_TEAM {
+            if team.len() >= cap {
                 break;
             }
             if !team.contains(&b) && x.state == MemberState::Ready {
@@ -1423,7 +1433,7 @@ impl Campaign {
             }
             self.team.remove(p);
             true
-        } else if self.team.len() < MAX_TEAM {
+        } else if self.team.len() < self.team_cap() {
             self.team.push(b);
             true
         } else {
@@ -1466,7 +1476,10 @@ impl Campaign {
     }
 
     /// Take back a mission's scripted gang changes (#232, #241, #242, #165/#166, #196, #229). `heroes` = `(.rhs,
-    /// down, tied)` of the deployed SCOT heroes in `apply_campaign_to_scene` order [inf: wounded/lost rules].
+    /// dead)` of the deployed SCOT heroes in `apply_campaign_to_scene` order. Dead merry men are removed from the
+    /// band (`RHPC::OnDie` `0x493c8b` → `FUN_00455b20`); surviving PCs (including KO'd/tied) keep their live health
+    /// (`0x49f6a0`), clover-saved heroes having already been restored to 50 (`0x4e336b` → `0x4a05a0`), and only
+    /// `send_men` (`0x51460b` → `0x455b80`) moves members to `lost` [bin].
     /// Returns `(profile, band index)` of members `AddPCToGang` created: a merry man always gets a fresh one
     /// (`0x4a1010`) [bin].
     pub fn absorb(
@@ -1474,7 +1487,7 @@ impl Campaign {
         link: &HqLink,
         values: &HashMap<i32, i32>,
         money: i32,
-        heroes: &[(String, bool, bool)],
+        heroes: &[(String, bool)],
     ) -> Vec<(u32, usize)> {
         for (k, v) in values {
             self.values.insert(*k, *v);
@@ -1497,24 +1510,20 @@ impl Campaign {
             }
             self.team = team;
         } else {
-            // Pair first, then act: removing a lost member shifts the band indices.
+            // Pair first, then remove: removing a dead merry man (`0x493c8b` → `0x455b20`) shifts band indices.
             let mut used = Vec::new();
-            let mut lost = Vec::new();
-            for (rhs, down, tied) in heroes {
+            let mut dead = Vec::new();
+            for (rhs, is_dead) in heroes {
                 let Some(p) = pc_index(rhs) else { continue };
                 let Some(b) = self.member_for_hero(p, &used) else { continue };
                 used.push(b);
-                if *tied && !self.band[b].is_hero() {
-                    lost.push(b);
-                } else if *down || *tied {
-                    self.band[b].state = MemberState::Wounded;
-                    self.band[b].health = 50;
+                if *is_dead && !self.band[b].is_hero() {
+                    dead.push(b);
                 }
             }
-            lost.sort_unstable();
-            for b in lost.into_iter().rev() {
-                let m = self.remove_band_member(b);
-                self.lost.push(m);
+            dead.sort_unstable();
+            for b in dead.into_iter().rev() {
+                self.remove_band_member(b);
             }
         }
         let mut created = Vec::new();
@@ -1537,11 +1546,10 @@ impl Campaign {
         created
     }
 
-    /// End state of a rescued TOTO PC onto its new member (`0x4a0f10`) [bin: same object; inf: wounded rule].
+    /// End state of a rescued TOTO PC onto its new member (`0x4a0f10`, `0x49f6a0`) [bin: same object; eng: 0-HP floor].
     pub fn absorb_joined_pc(&mut self, b: usize, health: u8, ammo: [u16; 3], exp: Option<crate::actions::stats::Experience>) {
         let Some(m) = self.band.get_mut(b) else { return };
         m.ammo = Some(ammo);
-        // Dead or dying: 50, as `Self::absorb` does for the deployed heroes.
         m.health = if health == 0 { 50 } else { health.min(100) };
         m.state = if m.health < 100 { MemberState::Wounded } else { MemberState::Ready };
         if let Some(e) = exp {
@@ -1549,7 +1557,7 @@ impl Campaign {
         }
     }
 
-    /// Rebuild the band of a v1 save from the won rescue missions' #232 heroes [inf].
+    /// Rebuild the band of a v1 save from the won rescue missions' #232 heroes [eng].
     pub fn band_from_history(&mut self) {
         for (id, p) in [("SA", 4), ("SB", 5), ("SC", 2), ("SD", 3), ("SE", 6)] {
             if self.done.contains(id) && !self.band.iter().any(|m| same_pc(m.profile, p)) {
@@ -2690,15 +2698,36 @@ mod tests {
         let mut c = Campaign::new(Vec::new(), 3);
         c.recruit(3, 50, 0);
         assert_eq!((c.band[1].rhs(), c.band[1].exp), ("MerryManC", [50, 0]));
-        // A merry man tied up on a mission is lost; a later recruit may bring him back (+0x1c0).
+        // A dead merry man is removed permanently (`0x493c8b` → `0x455b20`), never moved to `lost` (`0x51460b` only).
         c.team = vec![0, 1];
-        c.absorb(&HqLink::default(), &HashMap::new(), 0, &[("MerryManC (x)".into(), false, true), ("RobinHood".into(), true, false)]);
-        assert_eq!(c.lost.len(), 1);
-        assert_eq!(c.band[0].state, MemberState::Wounded);
+        c.absorb(&HqLink::default(), &HashMap::new(), 0, &[("MerryManC (x)".into(), true), ("RobinHood".into(), false)]);
+        assert_eq!(c.band.len(), 1);
+        assert!(c.lost.is_empty());
+        // A member captured during `send_men` (`0x51460b`) can return via recruit (+0x1c0).
+        c.lost.push(c.new_member(9));
         for _ in 0..8 {
             c.recruit(1, 0, 0);
         }
         assert!(c.flag_1c0 && c.lost.is_empty());
+    }
+
+    #[test]
+    fn team_cap_follows_mission_deployment_count() {
+        let mut c = Campaign::load(&game_data!(), 1).unwrap();
+        for _ in 0..5 {
+            c.band.push(c.new_member(7));
+        }
+        // Deployment cap comes from chosen+0x72 (`#174` `0x579300`), loaded from `.rhm` SCOT starts (`0x56bd00`).
+        let sa = c.index_of("SA").expect("SA (S01) in profile");
+        let sb = c.index_of("SB").expect("SB (S02) in profile");
+        assert_eq!(c.missions[sa].deployment_count, 1);
+        assert_eq!(c.missions[sb].deployment_count, 4);
+        assert_eq!(c.default_team(sb).len(), 4);
+        c.chosen = Some("SB".into());
+        assert_eq!(c.team_cap(), 4);
+        c.team = vec![0, 1, 2, 3];
+        assert!(!c.toggle_member(4), "refused once chosen+0x72 places are filled");
+        assert_eq!(c.team.len(), 4);
     }
 
     #[test]
@@ -2831,7 +2860,7 @@ mod tests {
     }
 
     #[test]
-    fn r36_absorb_loses_the_deployed_member_not_the_first_of_its_profile() {
+    fn r36_absorb_removes_the_deployed_dead_member_not_the_first_of_its_profile() {
         let mut c = Campaign::new(Vec::new(), 3);
         let mut home = Member::new(9);
         home.exp = [11, 11];
@@ -2840,18 +2869,22 @@ mod tests {
         c.band.push(home); // 1
         c.band.push(deployed); // 2
         c.team = vec![0, 2];
-        c.absorb(&HqLink::default(), &HashMap::new(), 0, &[("RobinHood (start)".into(), false, false), ("MerryManC (start)".into(), false, true)]);
-        assert_eq!(c.lost.len(), 1);
-        assert_eq!(c.lost[0].exp, [22, 22], "the deployed MerryManC is lost");
+        c.absorb(&HqLink::default(), &HashMap::new(), 0, &[("RobinHood (start)".into(), false), ("MerryManC (start)".into(), true)]);
+        assert!(c.lost.is_empty(), "mission death removes permanently (`0x493c8b` → `0x455b20`), never adds to lost");
+        assert_eq!(c.band.len(), 2);
         assert!(c.band.iter().any(|m| m.profile == 9 && m.exp == [11, 11]), "the one at home stays");
-        // Two deployed of one profile: each pairs with its own member.
+        // Two deployed of one profile: each pairs with its own member in team order.
         let mut c = Campaign::new(Vec::new(), 3);
-        c.band.push(Member::new(9)); // 1
-        c.band.push(Member::new(9)); // 2
+        let mut m1 = Member::new(9);
+        m1.exp = [11, 11];
+        let mut m2 = Member::new(9);
+        m2.exp = [22, 22];
+        c.band.push(m1); // 1
+        c.band.push(m2); // 2
         c.team = vec![2, 1];
-        c.absorb(&HqLink::default(), &HashMap::new(), 0, &[("MerryManC (a)".into(), true, false), ("MerryManC (b)".into(), false, false)]);
-        assert_eq!(c.band[2].state, MemberState::Wounded, "first deployed = team[0]");
-        assert_eq!(c.band[1].state, MemberState::Ready);
+        c.absorb(&HqLink::default(), &HashMap::new(), 0, &[("MerryManC (a)".into(), true), ("MerryManC (b)".into(), false)]);
+        assert_eq!(c.band.len(), 2);
+        assert_eq!(c.band[1].exp, [11, 11], "first deployed = team[0] (band[2]) removed; team[1] (band[1]) kept");
     }
 
     /// `AddPCToGang` on a TOTO merry man adds a fresh member; a named hero joins once (`0x4a1010`).

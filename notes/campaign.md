@@ -149,10 +149,15 @@ buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327
   61 / 62, a soldier chooser strikes (`FUN_0047dc00`) **[bin]**. The trainer's sword record (13 → 12)
   is all zeros and `+0x496` keeps his health, so the bout hurts nobody and gives no experience
   (in-mission XP needs a kill); training XP only comes from sector 10 after a won mission **[bin]**.
-  Engine: the trainer reports action 54 while he stands **[inf: how Game.exe puts him in the stance
-  was not traced]**, and action 5 against a trainer starts `EngineHost::spars`, played by
-  `ScriptRuntime::step_spars` (PC strike, PC duck, trainer strike 67..75, the waiting fighter in
-  stance 54) until action 6 or a player order **[eng: animation-only; bouts are appended at the end of the mission-save script state, read only when present so older saves still load]**.
+  In Game.exe `Trainer` (`SDTM`, type 44) has `profile+0x5c = 0xd1` (bit 0 = 1, opposing side in
+  `RHSoldier::vfunc+0x130` `0x4a5d30`), so his soldier AI draws his sword (`0x4423c4`, order `0x34`
+  → substate `0xa2`) and enters sword stance `0x36` (54, `0x42a5ea` / `0x4761b4` / `0x47234b`)
+  when he spots a PC, while `DeclareAsCombatTrainer` (`0x579160`) sets `+0xa39 = 1` (disabling
+  melee stepping at `0x47e263`) and `+0x496 = 1` (invulnerable) **[bin]**. Engine: the trainer
+  reports action 54 while he stands, and action 5 against a trainer starts `EngineHost::spars`,
+  played by `ScriptRuntime::step_spars` (PC strike, PC duck, trainer strike 67..75, the waiting
+  fighter in stance 54) until action 6 or a player order **[eng: animation-only; bouts are appended
+  at the end of the mission-save script state, read only when present so older saves still load]**.
 
 - **Automatic camp jobs** **[eng, user request]**: option `Campaign::auto_jobs` (team-screen checkbox
   "Auto-assign camp jobs to those who stay", default on, saved as `auto_jobs` in `campaign.toml`;
@@ -296,8 +301,9 @@ Production runs only when the previous mission was **won** (`entry+8 == 1`) with
 - [eng] Send absorbs HQ state only on departure (`GameFlow::team_send_ready`). TeamSelect keeps its team despite deployment-zone changes (#165 / #166, including SendAway). Toggles relink via #163 / #164.
 
 - **Experience display** **[eng]**: Game.exe shows no combat / archery level anywhere. There is no
-  string for it, and the only trace is the production report's `[68]`/`[69]` "Merry Men trained
-  in combat / archery: %i" **[bin: string search; inf: no numeric UI]**. The engine shows the
+  string for it, the only portrait-tooltip read of `pc+0x600` (`RHHumanStatus`, `0x5da350..0x5da480`)
+  prints only `[member+0x2c]` (name), and the only trace of experience in UI is the production
+  report's `[68]`/`[69]` "Merry Men trained in combat / archery: %i" **[bin]**. The engine shows the
   levels on the team screen and in the HUD portrait tooltip ("Fighting N  Archery N",
   `HudHero::levels`). They matter: the archery level sets the arrow scatter, the fighting level
   the melee (see `notes/actions.md`).
@@ -356,16 +362,26 @@ Recruits (#241, `FUN_004524b0`): when lost members exist and `rand() & 1`, a los
 men) or a random one when out of range; then experiences (combat, archery) via `FUN_0051d540`.
 Rescues via #232: S01 (Stuteley), S02–S05, H04, H05, H07 (H07: two + `#241(3, 50, 0)`).
 
-## Band between missions [c / inf / eng]
+## Band between missions [c / bin / eng]
 
 - Robin starts alone; members join through #232 / #241 when the mission script ran (absorbed at
   mission end). A v1 save or the autoplay tests rebuild rescues from the won story missions
-  (`band_from_history`: SA Stuteley, SB Will Scarlet, SC Little John, SD Friar Tuck, SE Marian).
-- After a mission: a hero down (dead/KO) is wounded (health 50); a tied (captured) merry man goes to
-  the lost list; tied heroes only wounded **[inf]**. Wounded band members heal between missions via
+  (`band_from_history`: SA Stuteley, SB Will Scarlet, SC Little John, SD Friar Tuck, SE Marian) **[eng]**.
+- After a mission **[bin]**: live PC health writes directly to `[pc+0x600]+0x14` (`RHPC::vfunc+0xc4`
+  `0x49f6a0`), so surviving PCs (including KO'd or tied ones) keep their exact end-of-mission health
+  (`< 100` = wounded); clover-saved (lucky) heroes are restored to health `50` (`0x32`, KO cleared)
+  by `FUN_004e3260` (`0x4e3333..0x4e3374` → `0x49f510` → `FUN_004a05a0` `0x4a05d4`); a dead merry
+  man is permanently removed from `campaign->band` (`RHPC::OnDie` `0x493c8b` → `FUN_00455b20`),
+  never moved to `lost` (`FUN_00455b80` has only one caller, `send_men` at `0x51460b`). While any
+  PC is held (`+0x5e8 != 0`), `FUN_004c6ef0` (`0x4c6f25` → `0x4e3cd0`) suppresses the leave button
+  and flashes the held PC's portrait (`0x5d9160`). Wounded band members heal between missions via
   the Sherwood infirmary (sector 11, `0x581180`) **[c]**.
-- Team cap 5 (`MAX_TEAM`) **[inf]**; required PCs (+0x78) cannot leave; Robin's two profiles
-  (RobinHood / RobinTown) count as one.
+- Team cap **[bin]**: `AddPCToNextMissionTeam` (`0x455400`) has no hardcoded cap; the deployment
+  limit is `chosen+0x72` (SCOT start count loaded by `0x56bd00`, fallback `5` at `0x56bfd4`/`0x56c05f`),
+  returned by `#174` (`0x579300`) and enforced by `sherwood.scb` `Zone_de_deployement` (`#163 >= #174`;
+  1..5 across shipped missions). Engine `Campaign::team_cap` uses `chosen.deployment_count` (fallback
+  `MAX_TEAM = 5`); required PCs (`+0x78`) cannot leave; Robin's two profiles (`RobinHood` / `RobinTown`)
+  count as one.
 - Team → level: `Scene::load_with_team` fills SCOT hero slots whose `last` is 0 with the chosen team
   (`campaign::assign_team`); slots with a fixed hero keep it.
 
@@ -397,8 +413,10 @@ Rescues via #232: S01 (Stuteley), S02–S05, H04, H05, H07 (H07: two + `#241(3, 
   save restores) heals it to 100, and `absorb_script` writes the PC's health / ammo / experience back
   (`absorb_joined_pc`, before `Campaign::absorb`; `AddPCToGang` then adds nobody since the band has her).
   Shipped named TOTO PCs [data]: LadyMarian in H03, H04, H07, S05; Stuteley S01; WillScarlet S02; LittleJohn S03;
-  Friar Tuck S04; RobinTown H09; Tuck, Marian, Little John, Will in SherwoodOutro. The rescue missions (S0x) meet
-  a band without that hero, so they share only if he is already in the band **[inf]**; Sherwood's TOTO PC is MerryManC (unaffected).
+  Friar Tuck S04; RobinTown H09; Tuck, Marian, Little John, Will in SherwoodOutro. Because S01–S05 (`SA`–`SE`)
+  are non-repeating story missions (`FUN_0054c800` skips won entries with `+8 != 0`) and are the first missions
+  that `#232 AddPCToGang` each of those heroes, `+0x108` lacks them on the normal rescue run so `0x4a1053..0x4a10b3`
+  creates a fresh member unless already present **[bin + data]**; Sherwood's TOTO PC is MerryManC (unaffected).
   **[eng]** Differences: a member paired with a deployed SCOT hero is not shared (Game.exe would build both PCs on
   one object); lost members and members registered by an earlier TOTO PC but never added to the gang are not
   looked up (the engine keeps no `+0x108` registry).
@@ -422,7 +440,7 @@ Rescues via #232: S01 (Stuteley), S02–S05, H04, H05, H07 (H07: two + `#241(3, 
 - **Epilogue gate** (WinMain `0x40b5a9..0x40b735`): when the strategic level is 10 (after
   `Outro.vid`), `SherwoodOutro` loads (heroes as the team, level 11) only if `campaign+0x84` holds
   **7 or more** entries; otherwise the game returns to the main menu. The engine's
-  `Campaign::advance` checks `relics.len() >= RELICS_FOR_EPILOGUE` (before R35 an [inf] note
+  `Campaign::advance` checks `relics.len() >= RELICS_FOR_EPILOGUE` (before R35 an earlier note
   guessed `+0x84` was the production-zone list).
 - Campaign save v6 keeps `relics` (indices `0..=6`); older saves credit the relics of relic missions
   already won (`Campaign::relics_from_history`) **[eng]**. Auto-play credits a won mission's relic

@@ -838,12 +838,14 @@ impl GameFlow {
             }
         }
         // Only deployed SCOT heroes pair with band members; TOTO PCs join through `AddPCToGang` below.
-        let heroes: Vec<(String, bool, bool)> = scene
+        // Dead merry men leave the band permanently (`0x493c8b` → `0x455b20`); surviving KO/tied PCs keep live HP.
+        let heroes: Vec<(String, bool)> = scene
             .campaign_heroes()
             .into_iter()
             .filter_map(|h| {
                 let e = hero_entity(rt, h)?;
-                Some((scene.sprites[h].label.clone(), e.dead || e.ko, e.tied))
+                let dead = e.dead || scene.actions.heroes.get(&h).is_some_and(|a| a.health <= 0);
+                Some((scene.sprites[h].label.clone(), dead))
             })
             .collect();
         // Spared vs killed enemy soldiers set the victory's recruits (`0x4e32bf..0x4e3330`): soldier type and
@@ -866,7 +868,7 @@ impl GameFlow {
         let screen_team = (self.state == State::TeamSelect && link.in_hq).then(|| c.team.clone());
         let keep_team = screen_team.is_some();
         if !link.in_hq {
-            // Before `absorb`, where a captured merry man leaves the band and the pairing by profile would shift.
+            // Before `absorb`, where a dead merry man leaves the band (`0x493c8b`) and pairing by profile would shift.
             use crate::campaign::MemberState::{Ready, Wounded};
             for (h, b) in member_pairs(c, scene, false, |h| scene.actions.heroes.contains_key(&h)) {
                 let hero = &scene.actions.heroes[&h];
@@ -4490,7 +4492,7 @@ mod tests {
     }
 
     #[test]
-    fn mission_end_state_survives_a_captured_comrade_of_the_same_profile() {
+    fn mission_end_state_survives_a_dead_comrade_and_keeps_live_hp_when_tied_or_ko() {
         let gd = game_data!();
         let mut c = campaign(&gd);
         c.band = vec![c.new_member(0), c.new_member(7), c.new_member(7), c.new_member(7)];
@@ -4512,8 +4514,12 @@ mod tests {
         f.apply_campaign_to_scene(&mut scene);
         let robin = scene.campaign_heroes().into_iter().find(|&h| scene.sprites[h].label.starts_with("Robin")).unwrap();
         let men: Vec<usize> = scene.campaign_heroes().into_iter().filter(|&h| h != robin).collect();
-        rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(men[0])).unwrap().tied = true;
-        for (h, health, level) in [(robin, 100, 9), (men[0], 10, 11), (men[1], 70, 22)] {
+        // First merry man dies (`0x493c8b` → `0x455b20` permanent removal); second is tied/KO'd with 70 HP (kept, not overwritten to 50 or moved to `lost`).
+        rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(men[0])).unwrap().dead = true;
+        let e1 = rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(men[1])).unwrap();
+        e1.tied = true;
+        e1.ko = true;
+        for (h, health, level) in [(robin, 100, 9), (men[0], 0, 11), (men[1], 70, 22)] {
             scene.actions.heroes.get_mut(&h).unwrap().health = health;
             scene.actions.experience.get_mut(&h).unwrap().level = [level, 0];
         }
@@ -4522,8 +4528,7 @@ mod tests {
         let got: Vec<_> = c.band.iter().map(|m| (m.profile, m.health, m.exp[0], m.state)).collect();
         use crate::campaign::MemberState::{Ready, Wounded};
         assert_eq!(got, [(0, 100, 9, Ready), (7, 70, 22, Wounded), (7, 100, 77, Ready)]);
-        assert_eq!(c.lost.len(), 1);
-        assert_eq!(c.lost[0].exp[0], 11);
+        assert!(c.lost.is_empty(), "mission death removes permanently; only send_men (0x51460b) adds to lost");
     }
 
     /// Swapped merry men leave the camp; the others keep their arrows and jobs; script #170 knows the mission's

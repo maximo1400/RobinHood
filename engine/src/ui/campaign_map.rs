@@ -12,7 +12,7 @@ use super::assets::{PICC_ACTION_ICONS, RectI, WidgetState, bttn_size, format_tex
 use super::hud::{Portrait, hero_portrait};
 use super::paint::{Rgba, Ui};
 use crate::campaign::{
-    Campaign, LOCATION_NAMES, MAX_TEAM, MapMark, MemberState, MissionType, pc_display_name, required_portrait_frame, skill_icon_frame,
+    Campaign, LOCATION_NAMES, MapMark, MemberState, MissionType, pc_display_name, required_portrait_frame, skill_icon_frame,
     skill_name,
 };
 use crate::formats::bfn::BitmapFont as Font;
@@ -626,7 +626,8 @@ pub fn draw_team_select<T: RenderTarget>(
         }
         cy += 4;
     } else {
-        let s = format!("{}: {} of {MAX_TEAM} places taken", menu_text(sys, 299), c.team.len());
+        let cap = c.team_cap();
+        let s = format!("{}: {} of {cap} places taken", menu_text(sys, 299), c.team.len());
         ui.centered_at(font, &s, page, cy)?;
         cy += font.height as i32 + 6;
     }
