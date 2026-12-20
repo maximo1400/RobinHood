@@ -3814,6 +3814,22 @@ impl Scene {
         self.npc_queue(i, &acts);
     }
 
+    /// Element 0x1a (`FUN_00412f70(dir, 0)`): order 0x32 turns one sector a tick (`0x55f0f0`) and ends on the first
+    /// tick he already faces `dir`. A soldier with his weapon ready plays 150 (`0x4a37d3..0x4a3855`, not in postures
+    /// 7..0xb), anyone else 50 (`0x4657fc..0x465837`) [bin]. False when he already faces `dir` (no element, `0x412f9d`)
+    /// or cannot play the turn.
+    pub fn npc_turn(&mut self, i: usize, dir: u8) -> bool {
+        let Some(sp) = self.sprites.get(i) else { return false };
+        let Some(m) = sp.motion.as_deref() else { return false };
+        let dir = dir & 15;
+        if sp.hidden || m.dir == dir {
+            return false;
+        }
+        let t = sp.object().anim_table();
+        let anim = if m.weapon_ready && !m.crouched && t.has(150) { 150 } else { 50 };
+        self.npc_queue(i, &[NpcAct { anim, face: None, effect: NpcEffect::Turn { dir } }])
+    }
+
     /// FUN_0048d1b0 FUN_004130b0 [bin]
     pub fn npc_point(&mut self, i: usize) -> bool {
         if self.sprites.get(i).is_none_or(|s| s.hidden) {
@@ -3854,7 +3870,7 @@ impl Scene {
                     self.actions.npcs.get_mut(&i).unwrap().dir = next;
                     // Order 0x32 ends on the first already-aligned tick (0x55f111).
                     // Pointing instead runs the full animation while turning.
-                    if r.anim == 150 {
+                    if matches!(r.anim, 50 | 150) {
                         done = current == dir;
                     }
                 }

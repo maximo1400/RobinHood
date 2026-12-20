@@ -44,19 +44,71 @@ choice, **[I]** / **[inf]** inferred or an engine stand-in for undecoded Game.ex
   INMACRO-WAITING-FOR-DONE 0x10); the program goes on at the look's DONE (12 ticks for H01's guard). Engine:
   `Scene::npc_glance` in `ONPOST_LOOKING_SIDEWARDS`, a 25-tick look only without the anim
   (`ai::tests::waypoint_look_plays_the_glance_and_waits_for_its_end`).
-- Engine stand-ins **[I]**: turns are instant (op 3 Face, `FUN_00412f70`, posts element 0x1a, or 0x1c fast,
-  and waits for its DONE in INMACRO-WAITING-FOR-DONE; the element turns 1/16 or 2/16 a tick, `0x55f0f0` /
-  `0x55f140`; the anim it plays was not traced, so the engine keeps the instant turn);
-  `CheckFor*` = 25-tick pause (`FUN_00439080`, soldier AI vfunc `+0x40`, synchronises with the other man's
-  post within a 3000-tick window, `0x439394`; not decoded further); patrol squad commands: see Patrols;
-  NPCs start by walking to the nearest waypoint of their path; an unreachable waypoint is handled
-  as reached where the NPC stands (the game posts `EVENT-COULDNT-REACHPOINT` 4).
+- **Face** (op 3, `0x4102fe`) **[bin]**: (DEFAULT, INMACRO-WAITING-FOR-DONE 0x10), then `FUN_00412f70(dir, 0)`. Already
+  facing `dir` with posture `+0x144 <= 1`: no element, the program goes on. Otherwise element 0x1a (0x1c fast) → order
+  0x32: weapon ready (`+0xa2c`) and posture not 7..0xb → anim 150 (`0x4a3819`) and `0x55f0f0` (`0x55f140` for 0x1c);
+  else `0x48d510` → `0x475bd0` → `0x464b20` case `0x4657fc`, anim 50, 1/16 a tick. The program goes on at its DONE.
+  Engine: `Scene::npc_turn` (anim 50 / 150, `NpcEffect::Turn`), `run_program` waits while the NPC is busy
+  (`ai::tests::waypoint_face_turns_a_sector_a_tick_before_the_program_goes_on`). Other turns (`Ai::face`) stay
+  instant **[eng]**, except the post arrival (GOTOPOST-TURN, below) and the knight's turn back.
+- **CheckFor / CheckForSync**: see [Checking on a comrade](#checking-on-a-comrade-checkfor-fun_00439080-bin).
+- **Route entry** (`FUN_00411a00` `0x411b06..0x411e4a`) **[bin]**: a man without a visible chief and with a route takes
+  the nearest waypoint `k` (the first minimum; `0x5505b0` keeps the direction and sets prev = the old index). If
+  `k < n - 1` and he is nearer than 10 (`[0x677438]`) or `(wp[k] - me) · (next - wp[k]) < 0`, he advances
+  (`0x5505c0`; next = `wp[1]` from index 0, `index + 1` forward, else `index - 1`). Then (1, GOTOROUTE 9). Engine:
+  `Ai::reentry` for the first walk, the alert path, op 8, `SetPatrolPath` and every return to duty. A man with a visible
+  chief goes to him (1, 0xef) and re-enters at the nearest point only after a failed walk (`+0x16c`, set by
+  `FUN_00412240` at `0x412614` / `0x412b20`).
+- **Unreachable waypoint** **[eng]**: the game posts `EVENT-COULDNT-REACHPOINT` 4; the router sends it to `FUN_0042c9c0`
+  → `0x42cd9e`, which for the route substates goes to `FUN_0044d0b0`: in main 0/1/2/5 `vfunc 0 (2)`, back to duty and
+  so to the nearest waypoint again (`+0x16c`). The engine counts the point as reached (its walk graph differs, and a
+  re-entry would retry the same point), standing guard after two rounds of failures.
+- **Post arrival** (`FUN_00410de0`, substates 7 / 8) **[bin]**: GOTOPOST REACHPOINT → `FUN_00412f40` (turn to the post's
+  facing, element 0x1a) and (1, GOTOPOST-TURN 8) (`0x410e2c..0x410e52`); DONE → the post pose (`+0x16f` → vfunc
+  `+0x44 (8)`, `+0x170` → `(0x18)`), (1, ONPOST 0xb), timer `0x41a420` (`0x410e57..0x410ea4`). Engine: `go_to_post`
+  → `Scene::npc_turn` and `GOTOPOST_TURN`, `on_post` at its end.
 
-- **SetPatrolPath** (#132) **[bin]**: `0x418620..0x41888a` calls `FUN_00550f60` (`0x550f78..0x550f7b`), resetting waypoint index to **0** and direction to **+1**, then posts event `0x15` if unlocked and in `DEFAULT`. Engine `Ai::set_patrol_path` starts from the nearest waypoint of the new RAIL **[eng]**.
+- **SetPatrolPath** (#132) **[bin]**: `0x418620..0x41888a` calls `FUN_00550f60` (`0x550f78..0x550f7b`), resetting waypoint index to **0** and direction to **+1**, then posts event `0x15` if unlocked and in `DEFAULT`; the router sends 0x15 to `vfunc 0 (0)` (`0x424ca4`), back to duty,
+  which re-enters at the nearest point (route entry above) **[bin]**. Engine `Ai::set_patrol_path` → `Ai::reentry`.
   - H01: each straw target (`Cible1..4`, `ActivatedByArrow`) plays anim 210 on actor 95 and sends msg 1
     to the level.
   - `StartUp::ProcessMessage` msg 1 then: CompleteObjective 5; AddAsSubordinate 71 ← 68..74; and
     `SetPatrolPath` 76→51, 75→50, 77→52, 62→2, 71→38, 68→71, 69→70, 70→69, 72→68, …
+
+### Checking on a comrade (`CheckFor`, `FUN_00439080`) **[bin]**
+
+Ops 5 `CheckFor(npc, ticks)` and 6 `CheckForSync(npc, ticks, wp)` (104 and 12 uses in the shipped paths) call the
+soldier AI vfunc `+0x40` = `FUN_00439080(npc, ticks, wp)`, `wp = 0xffff` for op 5. Engine: `ai::charly`.
+
+- `npc` indexes the BORG list `[level+0x4d4c]` (as squad ids do); not type 4 → log "Can only check NPCs".
+  `0x41a300(man)` keeps him at AI `+0x1fc` and adds him to sight kind 4 (`0x48c700(man, 4)`); `0x41a300(0)` drops him
+  and zeroes the meter `+0xaa`.
+- Skipped, the program goes on ((1, 0xf) and `0x410010`): the man is on the list AI `+0x2c`, or less than 3000 ticks
+  passed since the last alarm `+0x2a8` (`0x439394`; written by the enemy reaction `0x43314a` and the missing report
+  `0x43cf72`). Engine: `Npc::alarmed_at`.
+- `ticks == 0` with a waypoint (`0x43943d`): only a sync. He goes on if the man is not in DEFAULT (`+0x4a8`), is dead
+  (vfunc `+0x48`, `0x470160`) or is at `wp` (`+0x4cc` standing, flag `+0x51a`; `+0x4cd` while ENROUTE 0xd); else he
+  joins the man's waiters and waits in (1, SYNCHRONIZING 0x16), no timer.
+- Otherwise `+0x200` = the man, `+0x52` = wp (above 500 relative), count = `ticks / 10 + 1`, step `+0x2a` = 1000 / count,
+  (1, LOOKING-SIDEWARDS-FOR-CHARLY 0x14) and a glance (vfunc `+4`, mode `(~rand & 1) | 2`).
+  - 0x14 DONE (`0x42508e`) → (1, LOOKING-FOR-CHARLY 0x13), timer 10.
+  - 0x13 TIMER (`0x424faf`): `rand % 5000 < acc + 10` → 0x14 and another glance; `acc += step`; above 1000 → acc 0 and
+    `FUN_004444a0` (he misses him); the 10-tick timer again.
+- Sight kind 4 scores `FUN_00489680 × 8` (`[0x677690]`) every 8 ticks, 0 for a dead or KO man (`+0x1ce`) and for an
+  observer in a building, ×20 in the list loop (`[0x6774a0]`); at 1000 SEES-CHARLY 0x12 once (`0x488c8c`).
+- SEES-CHARLY in main 3 or 0x13 / 0x14 (`0x42d63b`) → `FUN_00444bb0`: in DEFAULT bark 0x17, meter 0, `0x41a300(0)`;
+  no sync: halt, face him, (1, DETECTED-CHARLY 0x15), timer 50; sync: go on if he is not in DEFAULT or at `wp`, else
+  wait (1, 0x16), timer 20.
+  - 0x15 TIMER (`0x4250b6`): `+0x7e` set → go on; else vfunc 0 (back to duty).
+  - 0x16 (`0x4250e4`): SYNC-CHARLY 0x13 with `wp == +0x52` → go on; TIMER: man not in DEFAULT or dead → `0x4289d0`
+    (duty), else 20 more.
+- `FUN_004444a0`: an officer (profile `+0x58 == 1`) reports at once (`0x43cec0`). Others bark 0x15 ("Où est-il ?"),
+  walk the man's path points from the nearest `k` (`k + 1` when the dot test is negative), ascending with wrap, or
+  his post without a path, in (3, SEEKING-CHARLY 0x80) with `0x412240`.
+  - 0x80 REACHPOINT: the next point; at the end, still missing (`+0x1fc`) → (3, 0x81) and a glance, mode 2; else back
+    to duty. SEES-CHARLY there → `FUN_00444bb0` (bark 0x17, back to duty).
+  - 0x81 DONE → `0x43cec0` (bark 0x16 SD_NOT_FOUND, report kind 3; see Who reports). 0x82 TIMER: ranks 0 / 2 resume.
+- Tests: `ai::tests::check_for_sees_the_comrade_and_goes_on`, `check_for_misses_a_comrade_out_of_sight`.
 
 ### Posts and interiors [C + D]
 
@@ -488,7 +540,7 @@ Seeing a human, `FUN_00489680` **[C]**:
     - Engine: `Ai::hear_noise` implements the 1/2/9/7/8/0xb/0xc cases on `Stimuli::noises`, which
       now carry the Game.exe type (`actions::noise_type`, save v23); the rest of the chain is in
       `Ai::behave_noise`.
-- Engine chain after these **[I]** (later game substates not traced):
+- Engine chain after these **[eng]** (stand-ins; the 0x9b re-path timer and the 0xa0 hand-over are decoded under Melee):
   - 0x98/0x99 → 0x9b runs at the hero and re-paths every 10 ticks.
   - Within 40 px: `AiEvent::ReachedHero` (combat hook) and 0xa0.
   - A lost hero can trigger a directional seek-point search on the loss tick (see **Lost enemy**).
@@ -505,8 +557,10 @@ Seeing a human, `FUN_00489680` **[C]**:
   `480 × s` per tick (`BODY_VALUE × PERCEPTION_MULT`).
 - [bin] A corner graze blocks sight. `FUN_004eff80` / `FUN_004f0230` use inclusive edge tests (1e-9 slack in `FUN_0060ada0`). H01 prism 289 blocks all three target heights from the east walkway.
 
-- **Unreachable body** [I]: when the soldier cannot path to the body (or stops short of it), `Ai::body_alarm`
-  starts the ordinary body report or search from the current position.
+- **Unreachable body** [bin]: SEEKING-BODY 0x6e on `EVENT-COULDNT-REACHPOINT` (`0x42c9c0` → table `0x42e210` →
+  `0x42cdd4`) takes the next body of the list `+0x54` (`FUN_0044cf00`), else searches (`FUN_0043a220`) around the walk's
+  destination (`FUN_004165e0(me, 1, 300, 0, 666)`). Engine: `Ai::body_alarm` searches at the body's spot; it keeps one
+  body, so there is no next one **[eng]**.
 
 - **SetInvisible** [C]: `FUN_00488f60` kind 0 skips a target with human `+0x23e` set (`SetInvisible` #180,
   `FUN_00579760`) or dead. H07 `InitializePCs` sets it on Robin. `Ai::set_invisible` is synced from
@@ -520,12 +574,12 @@ Seeing a human, `FUN_00489680` **[C]**:
   (`FUN_0046bcf0(0x17, 4)`: the bow stance keeps posture 0x17). Head and target points treat it as standing
   (`0x478960`). Anims 272..=281 exist only for RobinTown [data]. Engine: `Actions::contest_posture` (save v44), set
   by the script sync (`ScriptHost::posture_changes`), cleared when the hero does anything but stand or use the bow
-  **[inf]**; `Ai::visibility_from` gives 0, `can_order(Shoot)` refuses soldiers. The anim swap is not applied:
+  **[eng]** (the game keeps `+0x8c` until an order sets another posture; the orders that keep 0x17 were not all traced); `Ai::visibility_from` gives 0, `can_order(Shoot)` refuses soldiers. The anim swap is not applied:
   the engine's H07 Robin is RobinHood, who lacks 272..=281.
 - **[bin]** Sword stance flags `+0x288/+0x289/+0x28a`: see melee turn-taking. Against a passive opponent, skip 90% of ticks (`0x47dedf..0x47deef`: `rand() % 100 >= 10`).
 
 - **Merry men vs guards** [C: kind 0 gives an enemy observer `s × 16` for a type-0x14 human of the other
-  side; I: the engine attacks on any sighting, checked every 4 ticks]: `Ai::perceive_foes`. Free Friendly
+  side; eng: the engine attacks on any sighting, checked every 4 ticks]: `Ai::perceive_foes`. Free Friendly
   (SDMD) fighters attack visible free guards, and guards attack visible free merry men, through the normal
   `chase` (NPC targets supported; a downed NPC foe → resume). Script-locked or hidden characters are not
   targets.
@@ -566,7 +620,7 @@ Seeing a human, `FUN_00489680` **[C]**:
 - Full substate and event name tables, read from `FUN_0041c130` / `FUN_0041f540`, are in
   `engine/src/ai/names.rs` **[C]**; `sub::name` falls back to them.
 - Main states 5 MENACING (`0x42ac7d` pushes `5, 0xd9`) and 6 FLEEING (`0x4132d0`, `0x44d1d0` push `6`) **[bin]**.
-- Engine chain (substate names **[C]**, transitions and timings **[inf]** unless noted):
+- Engine chain (substate names **[C]**, transitions and timings **[eng]** stand-ins unless noted):
   - **Stimuli** (`Actions::stimuli`, filled by `noise()` and hits, cleared each action step):
     - a hero hit on a surviving, conscious guard counts as a VIEW (disabled/KO/dead guards do not shout alerts);
     - [bin] Strike code emits no clash noise.
@@ -593,7 +647,8 @@ Seeing a human, `FUN_00489680` **[C]**:
       `0x424cfc` → `FUN_0042e450`, whose table `0x42ee64` sends 0xc to the default `0x42ee09`
       (return). The only trace is `FUN_00438f80` (called for every event before the switch) storing
       stimulus rank 7 in AI `+0x14`, the word the hearing gate `FUN_00438cb0(0xf)` compares with
-      `+0x10`; each later event rewrites it first, so it has no visible effect **[inf]**. The other
+      `+0x10`; each later event rewrites it first (`FUN_00438f80` runs before every switch, `0x424c58`), so it has no
+      visible effect **[bin]**. The other
       router (`FUN_0040bfd0`, thunks `0x40eb70` / `0x471550`; the non-soldier AI, built by `0x40bf20` from the
       OILE civilian constructor `FUN_0046ffe0` at `0x47007c` **[bin]**) maps
       0xc to `FUN_0040d150`, whose table `0x40d3d8` only handles 0, 2, 9, 0x16, 0x46: 0xc → return 0.
@@ -614,8 +669,9 @@ Seeing a human, `FUN_00489680` **[C]**:
     trigger at 1000) → BODY_REACTIONTIME 0x6d → SEEKING_BODY 0x6e (run to the body; if carried away or woken before arrival, search `last_seen`; if unreachable beyond 40 px `CONTACT`, resume) →
     LOOKING_DEAD_BODY 0x71 (dead: turn to the body, 50 ticks, no animation, `0x42759c..0x42766b`) or AWAKENING_SLEEPER 0x72
     (KO / tied: posts element 0x4b to himself → wake anim 189, `0x427704`; not the kneel 158..160 [bin]; the body gets up) → report or search (`AiEvent::Alert` is an engine notification). Woken comrades are cleared from `Npc::known` so guards react if they are downed again.
-  - **Missing comrade**: a squad member whose sprite is gone or down is noticed
-    (LOOKING_FOR_CHARLY 0x13 / 0x14 → DETECTED_CHARLY 0x15) → alert.
+  - **Missing comrade**: only through a waypoint's `CheckFor`, see
+    [Checking on a comrade](#checking-on-a-comrade-checkfor-fun_00439080-bin); the engine's earlier every-25-ticks squad
+    check is gone.
   - **Civilians**: friendly ones flee from a hero in a sword fight and from a victim's cry, and never notice
     bodies; the sheriff's ones run to a soldier.
   - **Melee** (RUNNING_TO_ENEMY → SWORDFIGHT 0xa0):
@@ -644,7 +700,7 @@ Seeing a human, `FUN_00489680` **[C]**:
       40-tick reload;
     - closer than 70: ARCHER_RETIRE 0xb5, which backs off once, then turns to face the target (`BOW_AIMING`) and shoots or engages in melee.
   - **Hero down (`MENACING_PC_IN_COMA` `0xd9`) [bin]**: entered in `(5 MENACING, 0xd9)` (`0x42ac7d`, setting `PC+0x5e8` via `0x447030` at `0x42adaf`) with a **20-tick** (`0x14`) timer (`0x42ad32`, `0x42adb7`); on each 20-tick TIMER (`0x42bd52..0x42bdb1`), checks `dist < 100.0` (`[0x67755c]`), target KO (`+0x1ce != 0`), and `0x49f510() != 0`, re-arming 20 ticks indefinitely until the target wakes, moves `>= 100` px away, dies, or another standing hero interrupts.
-  - **Search fallback [inf]** The engine retains a timeout for unresolved pursuits outside the
+  - **Search fallback [eng]** The engine retains a timeout for unresolved pursuits outside the
     ordinary LOST-VIEW path (75 ticks, or 12 at the last seen position).
   - **Hit / combat lock [bin]**: substate `0xa9` (`GOT_HIT`) is **never entered** in `Game.exe` (`0x42c0d4` maps `0xa9..0xab` to no-op `0x42c0b6`); `EVENT-GOTHIT` (`0xe`, `0x42eacb`) either adds an attacker to melee opponents or chases (`FUN_00432f80`). AI pause lock `+0x174` bit 1 (`0x48aa91` via `0x46d710`) triggers only during postures `4, 5, 9` (climb / knockdown fall) or elements `0x13`/`0x2d` and FIFO-queues incoming AI events into `+0x178` (`0x410957`), draining them when the posture ends (`0x48aacf`, `0x48ad21`). Engine: `LockOwner::Combat` holds hit-reaction / knocked-out NPCs while keeping their state; busy NPCs skip behaviour.
 - **Script feed** (`Ai::script_state`, `ScriptRuntime::sync_ai`) **[bin]**: sets `e.alert` (`human+0x658`, `0x4351be..0x435309` & `0x413640..0x413795`: **0** for `NONE`/`DEFAULT`/`(WONDERING, UNDER_NET 0x3a)`, **1** for `WONDERING` other / `SEEKING` / `MENACING` / `FLEEING`, **2** for `ATTACKING`) and `e.ai_state` (main state). Natives 121–126
@@ -764,8 +820,8 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     `NpcEffect::TakeCoin` (tag 6).
   - `0x445d40` selects the nearest remembered coin with a 300 penalty across walk areas.
     `0x425ec9..0x425f03` goes back to 0x29 with a one-tick timer. The engine uses `Npc::known`
-    to retain sightings across turns and pickups. It infers the prop's area on the observer's layer
-    **[inf]**.
+    to retain sightings across turns and pickups. It takes the prop's area on the observer's layer
+    **[eng]**.
   - **Brawl** **[bin]**. Before the pickup key frame, `0x425e26..0x425e6c` sends event 0x11
     to other collectors. `0x4461a0` tests sight of the taker, the coin being sought or remembered,
     and profile check 9 (also +0x54). Table `0x4463f0` sends 0x29..0x2c to 0x2d, the rest
@@ -814,7 +870,8 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     - Multi-target sweeps `5..=8` require `enemies_hit > 1` (`0x4854d0..0x4854d8`) unless drunk or target is
       crouched (`knock_flat` fallback).
     - Expected score (`FUN_00482240` / `FUN_00485590`): `dmg.min(target_hp) * (100 - parry) / 100 + ko * (100 - ko_resist) / 100 + 30` per hit enemy, minus `3.0 * fatigue[slot]` (`0x677480` at `0x4854b2`; per-NPC `strike_fatigue` decays `-10` per call, `+50` when chosen at `0x485511`).
-- **Responsiveness** **[I]**: Flanked attacking guards switch target when struck by a closer hero from behind.
+- **Responsiveness** **[eng]**: Flanked attacking guards switch target when struck by a closer hero from behind (the game
+  adds the striker to the opponents on `EVENT-GOTHIT`, `0x42eacb`, and `FUN_0043db20` may switch to a closer one).
 
 ## Body searches and melee turns
 
@@ -956,11 +1013,12 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
     the group around himself (`FUN_0043b1b0(own pos, 0x20)`), else searches; rank 2 searches.
   - Missing comrade `0x43cec0` (end of `0x81`): bark `0x16`, report kind 3 from the guard's own spot;
     rank 0 runs, rank 1 calls the group (`0x40`), else a search around himself, radius 400 (200 with
-    profile `+0x5c & 0x10`), flags `0x42`. Engine: `DETECTED_CHARLY` → `missing_comrade_search` (the
-    engine's earlier `call_help` stays **[eng]**).
+    profile `+0x5c & 0x10`), flags `0x42`. Engine: SEEKING-CHARLY-WATCHING's DONE → `missing_comrade_search`
+    for the man checked (the engine's earlier `call_help` stays **[eng]**).
   - Also `0x43a080` (kind 5) and combat tactic 0xc of `FUN_004303e0` **[not wired]**.
 - **`FUN_0043c960` runner**: no run if another rank-0 soldier is already in `0x5b..0x62`, `0x6a..0x6c`,
-  `0x79`, `0x7a` and `FUN_0048a130` holds (engine: any such soldier **[inf]**). Otherwise the nearest
+  `0x79`, `0x7a` and `FUN_0048a130` holds (both awake, `+0x12`, and outside buildings, area bit 13, then a
+  distance test; engine: any such soldier **[eng]**). Otherwise the nearest
   officer alive (vfunc `+0x11c`), in DEFAULT, not busy (`+0x660`), cost = straight-line 3D distance (`0x43cb00 → 0x41a0b0`, `Y_STRETCH`) + `100·|Δlayer|` if the officer is in a building (`0x43cb15..0x43cb50`) `< 1400` (`0x43ca4d`) **[bin]**. `(3, 0x79)`, runs to within 70 px, re-path every 50 ticks.
 - **Report**: `0x79` within 70 px of an officer in DEFAULT/`0x58`/`0x69`/`0x82` → CALL-ALERT `0x22`
   → officer `(3, 0x7b)`, timer 20, facing the runner; runner `0x7a` → `0x60` (bark `0xf`/`0xd`/`0x10`/`0xe`
@@ -1228,7 +1286,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   at `10 × (smaller count + 2 + index)` (`0x41b7b2`, `0x41ba5f`, `0x41bc85..0x41bcc3`).
   Extra men get random opponents. The engine saves the queue in v45 and moves each participant
   to the doorway when due **[eng]**. No corresponding stagger found in the door traversal
-  handlers at `0x51abe0` and `0x51b2a0` **[inf]**.
+  handlers at `0x51abe0` and `0x51b2a0` **[bin: none found]**.
 - **[bin]** An officer inside (area flag 0x2000) needs a door at +0x1d0 (`0x43b8a0..0x43b904`).
   With a valid exterior formation, skip bark 0x43, enter 0x65 for 50 ticks (`0x43be64`, `0x43c06f`),
   walk out (0x66), turn and enter 0x64 for one tick (`0x428fee..0x429060`). Men accept 0x64..0x66
@@ -1236,7 +1294,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   - Try 16 headings at the door, then move the formation out in 30 px steps (`0x43ba21..0x43bc3c`).
     The first row starts 50 px ahead. Add 30 px per row and alternate sides in 50 px steps.
     Start with three columns and widen to avoid a lone last man (`0x443fa0`, `0x44401d..0x4440bc`).
-  - **[inf]** No ordinary mission trigger confirmed. The engine infers the stored door from the
+  - **[eng]** No ordinary mission trigger confirmed. The engine takes the stored door from the
     nearest open soldier exit and checks slots against the exterior walk area.
 
 ### The call on sighting an enemy **[bin]**
@@ -1337,7 +1395,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   noted, `(2, 0x39) WATCHING-TOWER-GUARD` (knights `(3, 0x54)`), turn to the **caller**, 100 ticks.
 - `(4, 0xc4)` / `(4, 0xc5)` come from decision codes 0x10 / 0x11 of `FUN_004303e0`, which need the soldier AI byte `+0x350`.
   It is read at `0x42af85`, `0x430bb7`, `0x430e72`, `0x438db7` and **written nowhere**: not by the constructor `0x424540` (it
-  sets `+0x351` only), not by the loader `0x4a1e90`, not by a native. The memory is a fresh heap block, so 0 **[inf]**. No guard
+  sets `+0x351` only), not by the loader `0x4a1e90`, not by a native. The memory is a fresh heap block (`0x6428b5`, no clear), so 0 in practice **[inf: allocator contents, not readable from the binary]**. No guard
   is a tower guard and the engine rightly has no such call.
 
 ### Archers bend over the parapet **[bin]**
@@ -1529,7 +1587,12 @@ CALL-YOURTALK-2, 0x40 CALL-YOURTALK-3, GOOD-STRIKE, LETHAL-STRIKE, ENEMY-NEAR, M
 - **After** (`0xd2`, `FUN_0044c850`): the straight ride on, 500 px, 10 px shorter until the line is free, headings `dir, dir+1, dir-1`;
   there he turns to the man's point (`0xd3`, `FUN_00412d60`) and `FUN_0044ca90` decides again (no opponent: `0xcf`, walk to the
   point, then `(2, 0x1e)`).
-- Engine: `Npc::victims` (save version 48); the turn takes 10 ticks and the approach is re-tested every tick **[inf]**; `0xcf`
+- **Re-test and turn** **[bin]**: the order step posts GALOPP-LOOP-END 0x34 while a `0x4000` ride (`+0x88`) shows the middle
+  or last frame of its group (`+0x186 == count / 2 - 1` or `count - 1`, `0x4a371d..0x4a37c9`); in `0xd0` it calls
+  `FUN_0044b940` again, no charge → `(4, 0x9b)` and the chase (`0x42ba22..0x42ba54`). At `0xd2`'s REACHPOINT he turns to
+  the man's point with `FUN_00412d60` (`0x42badd`), `0xd3`; its DONE calls `FUN_0044ca90` (`0x42bb08`).
+- Engine: `Npc::victims` (save version 48); `charge::gallop_mark` re-tests, `Scene::npc_turn` turns him back
+  (`ai::tests::knight_charges_past_rides_on_and_turns_back`); `0xcf`
   is not modelled (a chase that loses his man is the ordinary search). `Scene::ride_down` lands the strike whatever the
   reach; the `RIDER_*` states are ignored by `on_enter_swordfight`.
 

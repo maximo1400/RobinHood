@@ -36,8 +36,8 @@ class_count × Class:
         str32 name
         u32   start             quad index of BEGINFUNC [O: CALL operands use it]
         u32   f1                [?] correlated with param count (2..6; ≈ max(2, nparams[+1]))
-        u32   ret_size          [I] 4 if function returns a value (RETURN a present), else 0
-        u32   param_size        [I] bytes of caller-pushed params (≥ every GETPARAM offset+4)
+        u32   ret_size          [O] 4 if function returns a value (RETURN a present), else 0 (see Function header fields)
+        u32   param_size        [O] bytes of caller-pushed params, 4·nparams + ret_size (every CALL site)
         u32   locals_size       [O] = BEGINFUNC operand 1 ("slSizeOfVolatile")
         u32   temps_size        [O] = BEGINFUNC operand 2 ("slSizeOfTemporary")
     u32   quad_count
@@ -60,7 +60,7 @@ A u16 symbol operand = `storage<<14 | byte_offset` (low 14 bits):
 
 | bits | letter | SCSymbol storage | VM location | use |
 |---|---|---|---|---|
-| 00 | G | 2 | `VMCore+0x08` block | never used by shipped scripts [O] ("global"? [I]) |
+| 00 | G | 2 | `VMCore+0x08` block | never used by shipped scripts [O] ("global"? [I: name only, no shipped use to check]) |
 | 01 | H | 3 | `VMCore+0x1c` block | class variables (named in the file) [O] |
 | 10 | S | 4,5 | top frame `+0x0c` block | function locals ("volatile") [O] |
 | 11 | T | 6 | top frame `+0x14` block | compiler temporaries [O] |
@@ -68,7 +68,7 @@ A u16 symbol operand = `storage<<14 | byte_offset` (low 14 bits):
 All values are 4 bytes (int, bool, float bit-pattern, or engine pointer/handle).
 SCQuadArg text form (debug printer `FUN_0063b9d0`): prefixes `*@` (deref, ref=-1), `@`, `&@`
 (address-of, ref=1); storage letters G/H/S/T; arg kinds 1=symbol, 2=int const, 3=float const.
-In the VM form no by-reference operands remain [I].
+In the VM form no by-reference operands remain [I: the 9-byte disk quad has no ref field; the loader `FUN_0063a940` was not traced for one].
 
 ## Instruction set [O] (dispatch `FUN_00639370` VMCore::Run, handlers 0x634bf0–0x638e90)
 `a := b OP c` for the 3-operand ops. pc = quad index within the class (`VMCore+0x24`).
@@ -116,14 +116,14 @@ Compiler oddities [O]: every function ends `NOP, RETURN, RETURN, ENDFUNC`; condi
 probably break/continue) — a reimplementation should treat it as "stop" or skip it.
 
 ## VM model
-- One `VMCore` per script class instance [I]; quads are indexed per class [O].
+- One `VMCore` per script class instance [I: see VM questions]; quads are indexed per class [O].
 - Frame (0x1c bytes, `FUN_0063a250`) [O]: +0 param block (taken from pending PARAM buffer),
   +4 return value, +8 return pc, +0xc locals block (S), +0x14 temps block (T); call stack list
   at `VMCore+0x14`, depth `VMCore+0x18`.
 - Run loop (`FUN_00639370`): fetch quad `pc`, dispatch; exits only when RETURN pops a frame
   whose return pc is -1, i.e. the engine calls a handler synchronously to completion [O]. There
   is **no yield/wait opcode**: long-running behaviour is done with engine "sequences"
-  (`BeginSequence` #30 … `Record*` natives … `EndSequence` #31) and timers/events [I].
+  (`BeginSequence` #30 … `Record*` natives … `EndSequence` #31) and timers/events [O: no yield opcode in the 48-case dispatch].
 - Native calling convention [O]: arguments are pushed in source order into a byte buffer
   {ptr,len}; each engine thunk (0x404a80–0x407590) pops its args from the end, calls the
   RHScript.cpp implementation (cdecl) and returns eax (void thunks return 0; bool thunks
@@ -502,7 +502,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 ### Engine integration
   - `RecordAction` (#59): all shipped order ids `0..=20` are handled in `engine/src/script/player.rs`.
   - `#263 LinkTargetToPatch`: `ScriptRuntime::targets_activated` activates linked patches and elements when the linked `BOOM` target fires.
-  - `#224`/`#227` Repulsive points: `ScriptRuntime::apply_world_ops` syncs `Scene::repulsive_points`, and `Ai::avoid_repulsive_points` steers non-attacking NPCs around active zones whose kind bits match the walker: `0x4ec910` unpacks kind bits 0..3 to `+0x35..+0x38`; the planner (`0x4ecb50`, from `0x5614ff`) keeps a zone only for the walker's element type: bit 0 PC (0xc), bit 1 soldier (0x14), bit 2 civilian (4), bit 3 type 0 **[bin]**. A trap's `SetTrap` points are kind 1 (PCs only), so guards walk over a covered pit and fall; after `ejectage` the point is kind 6. Heroes keep out of the zones for PCs too: the zones are read only by `0x4ecb50`, called from the anticollision step `0x561040` that every walker's mover tick runs (`0x5b8b2f`, PCs included), which steers round them like round another walker; the A* route does not know them **[bin]**. Engine: `ai::keep_pc_out_of_repulsive_points` bends a hero's path (`Scene::move_group`) round kind-bit-0 zones. A goal inside one is unreachable: the blocked anticollision drops the walk after 50 tries (`0x563e90`, "Anticollision error : Blocked") **[bin]**, so the engine ends the walk at the rim **[inf]**.
+  - `#224`/`#227` Repulsive points: `ScriptRuntime::apply_world_ops` syncs `Scene::repulsive_points`, and `Ai::avoid_repulsive_points` steers non-attacking NPCs around active zones whose kind bits match the walker: `0x4ec910` unpacks kind bits 0..3 to `+0x35..+0x38`; the planner (`0x4ecb50`, from `0x5614ff`) keeps a zone only for the walker's element type: bit 0 PC (0xc), bit 1 soldier (0x14), bit 2 civilian (4), bit 3 type 0 **[bin]**. A trap's `SetTrap` points are kind 1 (PCs only), so guards walk over a covered pit and fall; after `ejectage` the point is kind 6. Heroes keep out of the zones for PCs too: the zones are read only by `0x4ecb50`, called from the anticollision step `0x561040` that every walker's mover tick runs (`0x5b8b2f`, PCs included), which steers round them like round another walker; the A* route does not know them **[bin]**. Engine: `ai::keep_pc_out_of_repulsive_points` bends a hero's path (`Scene::move_group`) round kind-bit-0 zones. A goal inside one is unreachable: the blocked anticollision drops the walk after 50 tries (`0x563e90`, "Anticollision error : Blocked") **[bin]**, so the engine ends the walk at the rim **[eng]**.
   - `#264 ForbidNPCRemark`: `GameplayAudio::sync_forbidden_remarks` blocks matching non-hero remarks.
 
 ### VM questions
@@ -512,5 +512,6 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 
 - [?] RETURN-value frame bookkeeping: RETURNV writes the top frame's +4 and `VMCore+0x2c`
   before popping; GETRETURN reads the (new) top frame's +4 — exact copy path not traced.
-- [I] Whether one VMCore exists per class or per object instance (class = one level object, so
+- [I: the `VMCore` owner was not traced; `FUN_0063b2d0` allocates a 0x6c-byte object per class before
+  `FUN_0063a940`] Whether one VMCore exists per class or per object instance (class = one level object, so
   the distinction may not matter).

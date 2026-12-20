@@ -15,6 +15,7 @@ pub mod event {
     pub const SEESOBJECT: u8 = 0x0a;
     pub const GOTHIT: u8 = 0x0e;
     pub const LOSE_CONSCIOUSNESS: u8 = 0x0f;
+    pub const SEES_CHARLY: u8 = 0x12;
     pub const ENTER_SWORDFIGHT: u8 = 0x17;
     pub const QUIT_SWORDFIGHT: u8 = 0x18;
     pub const APPLE: u8 = 0x1c;

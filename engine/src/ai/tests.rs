@@ -598,6 +598,8 @@ fn patrols_follow_rails_on_walk_areas() {
         astray: u32,
         /// The first way to the rail: goal and length.
         first: Option<(Vec2, f32)>,
+        /// Blind (perception off), a `CheckFor` never sees the comrade: he goes looking for him (`FUN_004444a0`).
+        checked: bool,
     }
     let gd = game_data!();
     let names = missions(&gd);
@@ -615,7 +617,7 @@ fn patrols_follow_rails_on_walk_areas() {
                     let mut walks: Vec<Walk> = (0..s.ai.npcs.len())
                         .filter(|&i| s.ai.npcs[i].path.is_some_and(|p| s.ai.rails[p].len() >= 2))
                         .filter(|&i| !s.ai.npcs.iter().any(|c| c.squad.contains(&i)))
-                        .map(|i| Walk { i, start: s.pos(i), visited: BTreeSet::new(), astray: 0, first: None })
+                        .map(|i| Walk { i, start: s.pos(i), visited: BTreeSet::new(), astray: 0, first: None, checked: false })
                         .collect();
                     for _ in 0..TICKS {
                         s.step();
@@ -629,6 +631,7 @@ fn patrols_follow_rails_on_walk_areas() {
                             if at_waypoint(n) {
                                 w.visited.insert(n.cursor.index);
                             }
+                            w.checked |= n.charly != Default::default() || n.main == SEEKING;
                             // Crossing a link (door, lift, stairs) or a building interior leaves the areas on purpose.
                             let on_link = m.is_moving() && m.next > 0 && m.path[m.next - 1].link.is_some();
                             let indoors = m.climb.inside && m.area.is_some_and(|a| nav.areas[a].interior);
@@ -641,7 +644,7 @@ fn patrols_follow_rails_on_walk_areas() {
                         }
                     }
                     let (mut local_total, mut local_along) = (0usize, 0usize);
-                    for Walk { i, start, visited, astray, first } in walks {
+                    for Walk { i, start, visited, astray, first, checked } in walks {
                         let n = &s.ai.npcs[i];
                         let who = format!(
                             "{m}: {} on path {:?}, visited {visited:?}, sub {:x}, fails {}, until {}",
@@ -652,11 +655,14 @@ fn patrols_follow_rails_on_walk_areas() {
                         // on a timer, or are on a first walk to the rail that is longer than the test lasts (H05 SDBW
                         // Archer05: ~3.4k px round the walls to rail 48's point in front of building 25, the only way
                         // down from its layer-4 end).
-                        let long_first = first.is_some_and(|(g, len)| n.goal == Some(g) && len > 2500.0);
+                        // A walk that ends with the test (it reached that first point only just now) counts too.
+                        let long_first = first.is_some_and(|(g, len)| len > 2500.0 && (n.goal == Some(g) || !visited.is_empty()));
                         let waits = n.until > TICKS && n.until < u64::MAX;
-                        let busy = n.fails == 0 && (waits || long_first && s.m(n.sprite).is_moving());
+                        let busy = checked || n.fails == 0 && (waits || long_first && s.m(n.sprite).is_moving());
                         assert!(n.posted || visited.len() >= 2 || busy, "{who}: stalled");
-                        assert!(n.posted || visited.len() >= 2 || dist(start, s.pos(i)) > 1.0, "{who}: never moved");
+                        // A first program longer than the test (H12 path 12: its turns take a tick a sector) holds him.
+                        let held = checked || waits;
+                        assert!(n.posted || visited.len() >= 2 || held || dist(start, s.pos(i)) > 1.0, "{who}: never moved");
                         local_total += 1;
                         local_along += usize::from(visited.len() >= 2);
                     }
@@ -4960,4 +4966,99 @@ fn knight_charges_past_rides_on_and_turns_back() {
     let charge = [RIDER_APPROACHING, RIDER_PASSING, RIDER_GETTING_DISTANCE, RIDER_RETURNING];
     assert!(subs.ends_with(&charge), "{subs:x?}");
     assert!(gallop && s.health_of(h).unwrap() < health, "gallop {gallop}, health {health}");
+    // The turn back is the turn element, a sector a tick (`FUN_00412d60`); its end decides again (`FUN_0044ca90`).
+    let start = s.m(ks).dir;
+    s.step();
+    let turned = s.m(ks).dir;
+    assert!(s.npc_busy(ks) && turned != start && (turned.wrapping_sub(start) & 15).min(start.wrapping_sub(turned) & 15) == 1);
+    assert!(s.until(20, |s| s.sub(i) != RIDER_RETURNING), "still turning");
+}
+
+/// Waypoint op 3 (`FUN_00412f70` → element 0x1a → order 0x32): anim 50 turns him one sector a tick (`0x4657fc`), and
+/// the program goes on only at the turn's end.
+#[test]
+fn waypoint_face_turns_a_sector_a_tick_before_the_program_goes_on() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    s.run(2);
+    if !s.sprites[gs].object().anim_table().has(50) || s.m(gs).weapon_ready {
+        return;
+    }
+    let from = s.m(gs).dir;
+    let to = (from + 4) & 15;
+    s.npc(g).prog = VecDeque::from([Cmd::Face(u16::from(to)), Cmd::Wait(500)]);
+    let t = s.t;
+    s.ai(|ai, s| ai.run_program(s, g, t));
+    assert_eq!(s.sprites[gs].anim, 50);
+    let mut dirs = vec![s.m(gs).dir];
+    let turned = s.until(20, |s| {
+        note(&mut dirs, s.m(s.sp(g)).dir);
+        s.npc(g).prog.is_empty()
+    });
+    assert!(turned);
+    assert_eq!(dirs, (0..=4).map(|k| (from + k) & 15).collect::<Vec<_>>(), "one sector a tick");
+    assert_eq!(s.m(gs).dir, to);
+    // Already facing that way: no turn, on at once.
+    s.npc(g).prog = VecDeque::from([Cmd::Face(u16::from(to)), Cmd::Wait(500)]);
+    let t = s.t;
+    s.ai(|ai, s| ai.run_program(s, g, t));
+    assert!(s.npc(g).prog.is_empty());
+}
+
+/// A second guard of H01 placed `d` px in front of `g` (NPC, sprite, BORG id).
+fn comrade_ahead(s: &mut Play, g: usize, d: f32) -> (usize, usize, u16) {
+    let c = s.other_guard(&[g]);
+    let (cs, layer, at) = (s.sp(c), s.m(s.sp(g)).layer, s.ahead(g, d));
+    s.place(cs, at, layer);
+    (c, cs, s.actors[s.ai.npcs[c].actor].index as u16)
+}
+
+/// Waypoint op 5 (`FUN_00439080`): he glances round (0x14), then waits (0x13); seeing the man (sight kind 4, meter
+/// 1000) he calls (remark 0x17) and stands 50 ticks in DETECTED-CHARLY (`0x444fd5..0x44507e`) before his program
+/// goes on (`0x4250b6`).
+#[test]
+fn check_for_sees_the_comrade_and_goes_on() {
+    let Some((mut s, g, _)) = lone_guard() else { return };
+    let (_, cs, id) = comrade_ahead(&mut s, g, 100.0);
+    s.run(2);
+    assert!(s.sees(g, cs) > 0.0);
+    s.npc(g).prog = VecDeque::from([Cmd::CheckFor(id, 250), Cmd::Wait(500)]);
+    let t = s.t;
+    s.ai(|ai, s| ai.run_program(s, g, t));
+    assert_eq!(s.state(g), (DEFAULT, LOOKING_SIDEWARDS_FOR_CHARLY));
+    let mut called = false;
+    let subs = s.subs(g, 300, |s| {
+        called |= s.ai.radio_barks.iter().any(|b| b.bark == 0x17);
+        s.npc(g).prog.is_empty()
+    });
+    assert!(subs.contains(&DETECTED_CHARLY) && called, "{subs:x?}");
+    assert!(!subs.iter().any(|&x| x == SEEKING_CHARLY), "{subs:x?}");
+}
+
+/// The man is out of sight behind him: the timeout meter runs past 1000 (`1000 / (50 / 10 + 1)` a 10-tick timer), the soldier asks
+/// where he is (remark 0x15) and runs his route or to his post in SEEKING-CHARLY (`FUN_004444a0`). Within 3000 ticks
+/// of that report the check is skipped (`0x439394`).
+#[test]
+fn check_for_misses_a_comrade_out_of_sight() {
+    let Some((mut s, g, _)) = lone_guard() else { return };
+    let (c, cs, id) = comrade_ahead(&mut s, g, -150.0);
+    // He has no route of his own: the search runs to his post, here.
+    (s.npc(c).path, s.npc(c).home.0) = (None, s.m(cs).pos);
+    s.run(2);
+    assert_eq!(s.sees(g, cs), 0.0);
+    s.npc(g).prog = VecDeque::from([Cmd::CheckFor(id, 50), Cmd::Wait(500)]);
+    let t = s.t;
+    s.ai(|ai, s| ai.run_program(s, g, t));
+    let mut asked = false;
+    let subs = s.subs(g, 400, |s| {
+        asked |= s.ai.radio_barks.iter().any(|b| b.bark == 0x15);
+        s.state(g) == (SEEKING, SEEKING_CHARLY)
+    });
+    assert!(subs.ends_with(&[SEEKING_CHARLY]) && asked, "{subs:x?} role {} asked {asked}", s.soldier_ai_role(s.sp(g)));
+    assert!(s.t - t >= 70, "seven timers at least: {}", s.t - t);
+    s.npc(g).alarmed_at = Some(s.t);
+    s.set(g, DEFAULT, ONPOST);
+    s.npc(g).prog = VecDeque::from([Cmd::CheckFor(id, 50), Cmd::Wait(500)]);
+    let t = s.t;
+    s.ai(|ai, s| ai.run_program(s, g, t));
+    assert!(s.npc(g).prog.is_empty(), "skipped within 3000 ticks");
 }

@@ -23,10 +23,6 @@ const PASS_BEYOND: f32 = 80.0;
 const CLEAR_WIDTH: f32 = 65.0;
 /// Straight ride after the pass, 10 px shorter until the line is free (`0x44c8e3`) [bin].
 const DISTANCE: f32 = 500.0;
-/// Time to turn back; the game's turn element takes a few ticks [inf].
-const TURN_TICKS: u64 = 10;
-/// Re-planning of the approach, as the flat re-path timer of a chase [inf].
-const REPATH_TICKS: u64 = 10;
 /// The charge's strike (`0x481a65`) [bin].
 const CHARGE_STRIKE: usize = 9;
 
@@ -144,7 +140,6 @@ impl Ai {
         let at = scene.feet_of(c.target);
         let n = &mut self.npcs[i];
         (n.target, n.last_seen, n.lost, n.contact) = (Some(c.target), at, 0, false);
-        n.next_repath = tick + REPATH_TICKS;
         if !self.go_direct(scene, i, c.end, true) {
             return false;
         }
@@ -256,18 +251,16 @@ impl Ai {
 
     pub(super) fn behave_charge(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], tick: u64) {
         let n = &self.npcs[i];
-        let (cur, until, repath, si, at) = (n.sub, n.until, n.next_repath, n.sprite, n.last_seen);
+        let (cur, until, si, at) = (n.sub, n.until, n.sprite, n.last_seen);
         let arrived = !self.moving(scene, i);
         match cur {
-            RIDER_APPROACHING if !arrived => match self.find_charge(scene, i, heroes) {
-                // Event 0x34 re-tests on the way (`0x42ba2d`); every tick here [inf].
-                Some(c) if c.close || tick >= repath => _ = self.start_charge(scene, i, heroes, tick),
-                Some(_) => {}
-                None => {
+            // GALOPP-LOOP-END (0x34) re-tests the charge on the way (`0x42ba2d`): no charge → (4, 0x9b) and the chase.
+            RIDER_APPROACHING if !arrived => {
+                if gallop_mark(scene, si) && !self.start_charge(scene, i, heroes, tick) {
                     self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
                     self.npcs[i].next_repath = 0;
                 }
-            },
+            }
             RIDER_APPROACHING => self.charge_again(scene, i, heroes, tick),
             RIDER_PASSING if !arrived => {
                 self.sweep(scene, i);
@@ -290,13 +283,27 @@ impl Ai {
                     self.charge_again(scene, i, heroes, tick);
                 }
             }
+            // REACHPOINT: turn to the man's point a sector a tick (`0x42badd` → `FUN_00412d60`), decide again at the
+            // turn's DONE (`0x42bb08` → `FUN_0044ca90`) [bin].
             RIDER_GETTING_DISTANCE if arrived => {
                 let me = self.pos(scene, i);
-                self.face(scene, i, dir_from_vector(at.0 - me.0, at.1 - me.1));
-                self.set(i, ATTACKING, RIDER_RETURNING, tick + TURN_TICKS);
+                if scene.npc_turn(si, dir_from_vector(at.0 - me.0, at.1 - me.1)) {
+                    self.set(i, ATTACKING, RIDER_RETURNING, u64::MAX);
+                } else {
+                    self.charge_again(scene, i, heroes, tick);
+                }
             }
-            RIDER_RETURNING if tick >= until => self.charge_again(scene, i, heroes, tick),
+            RIDER_RETURNING if !scene.npc_busy(si) => self.charge_again(scene, i, heroes, tick),
             _ => {}
         }
     }
+}
+
+/// The order step posts GALOPP-LOOP-END while a `0x4000` ride (`+0x88`) shows the middle or last frame of its
+/// group: frame `+0x186` equal to `count / 2 - 1` or `count - 1` (`0x4a371d..0x4a37c9`) [bin].
+fn gallop_mark(scene: &Scene, si: usize) -> bool {
+    let s = &scene.sprites[si];
+    let Some(m) = s.motion.as_deref() else { return false };
+    let count = s.rhs.objects[s.object].groups.get(m.group).map_or(0, |g| g.frames.len());
+    count > 0 && (m.frame + 1 == count || m.frame + 1 == count / 2)
 }
