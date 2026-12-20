@@ -166,8 +166,9 @@ patch on/off, door state and cart positions back, so the query natives see the s
 - **Properties 2 / 3 (life / concussion)** [bin]: `SetProperty` (`FUN_00572300`) case 2 calls human vfunc `+0xd4(v, 0, 0)`
   (set life), case 3 `+0xdc(v, 0, 1)` (set the KO meter). **[eng]** (Silver Arrow round): the runtime reads both from
   `Scene::actions` (`Npc`/`Hero::health`, `ko_meter`) every tick, and `SetProperty(_, 2 | 3, v)` writes go back through
-  `EngineHost::vital_writes` → `sync_money_to_scene` (life set as given, at least 1 [inf]: H07 sets the Sheriff to 250,
-  above his profile maximum). Before, both were a script-only map, so `GetProperty(Sheriff, 2)` never dropped.
+  `EngineHost::vital_writes` → `sync_money_to_scene` (life set as given [bin]: the setter `FUN_00482150` does nothing for
+  the dead, turns a negative life into 0 and kills at 0 (`+0x5c`), with no upper bound: H07 sets the Sheriff to 250,
+  above his profile maximum; `script::tests::life_write_is_taken_as_given_and_zero_kills`). Before, both were a script-only map, so `GetProperty(Sheriff, 2)` never dropped.
   A KO write below 30 gets a knocked-out character up, as the `+0xdc` setter `FUN_00471c00` does (meter < 30 → up,
   held at ≥ 30 while tied/carried) [bin]: the engine's KO timer (`npc_ko_timer`) applies that rule on the next tick
   [eng: one tick later than Game.exe] (review R36 L2, test `r36_ko_meter_write_zero_gets_a_knocked_out_npc_up`).
@@ -206,16 +207,22 @@ patch on/off, door state and cart positions back, so the query natives see the s
   `SetScrollStatus` (#194) → `ScrollSystem::set_status` (anim 190 + status). All 39 missions: 235
   pickups run IsTaken, 181 take the scroll, 61 stay (test `scrolls_run_is_taken`).
   `AttachScrollToNPC(npc, scroll|NULL)` (#233, `FUN_005785f0` → `FUN_0048ec00`): NPC humans only; the
-  scroll is hidden and follows the NPC; it drops where the NPC goes down (dead / KO / tied / removed) **[I]**.
+  scroll is hidden and follows the NPC; it drops where the NPC goes down (dead / KO / tied / removed) **[eng]**.
+  Game.exe has no drop: NPC `+0x500` is written only by the constructor (`0x486765`), this native (`0x48ec2a`, its
+  only caller `0x5785f0`) and the save loader (`0x48b7b3`), so a downed carrier keeps the scroll; the engine drops
+  it so that a dead carrier cannot lock it away.
 
 ## AI, sound and other natives
 - `MakeNoise(loc, 0|1)` (#137, `FUN_00571160`): noise type 0xb / 0xc, radius 400 / 500 (radius table
   `FUN_0048cc20`) [O] → `Scene::actions.stimuli.noises` (heard by guards / civilians next step).
-- `StareAtActor` / `StareAtLocation` (#130/#131, `FUN_00575fc0`, humans only) → `Ai::stare_at`: halt,
-  face, calm WONDERING-WATCHING for the duration **[I]**. `SwitchToAlertPath` (#220, soldiers,
+- `StareAtActor` / `StareAtLocation` (#130/#131, `FUN_00575fc0` / `FUN_005760b0`, humans only) do nothing
+  **[bin]**: after the argument checks both call `0x486f50`, which is `ret 8`. The engine keeps only the checks (it
+  used to halt the NPC and turn him; the three shipped calls, H01, S02 and S03, pass 1 tick). `SwitchToAlertPath` (#220, soldiers,
   `FUN_0044cae0`) → `Ai::switch_to_alert_path`: the BORG alert route `path2`, once and for good, from its nearest
-  waypoint **[bin]** ([ai](ai.md#alert-route-path2); the starting waypoint **[I]**).
-- `IsActorRider` (#221): soldiers whose vfunc +0xf4 is true; modelled as profile class `SDRD` **[I]**.
+  waypoint **[bin]** ([ai](ai.md#alert-route-path2); the starting waypoint **[I]**: `FUN_00550f60` resets the route
+  cursor to waypoint 0, forward; whether the duty function then walks to the nearest point is not decoded).
+- `IsActorRider` (#221): soldiers whose vfunc +0xf4 is true; modelled as profile class `SDRD` **[bin + data]**: the vfunc
+  is `0x4a5680`, profile `+0x5c` bit 1, which is set on exactly the 7 `SDRD` records of section 4.
 - `GetAttitude` (#128, `FUN_00575f00`): humans; 1 iff vfunc +0x130 returns 1: enemy soldiers (BORG not
   `ally`) and civilians with profile `+0x34` == 0 (see [AI](ai.md)) **[bin]**.
 - [O] Property 1 (#117/#118, `FUN_00571fb0`) is NPC money +0x4f0 (OILE/BORG wealth). Search and pickpocket transfer it to the purse.

@@ -496,15 +496,13 @@ impl EngineHost {
                     self.messages.push_back(Message { target, msg: i[1], a1, a2 });
                 }
             }
-            // Humans only (`(type & 0xf) == 4`, `FUN_00575fc0`).
+            // Humans only (`(type & 0xf) == 4`, `FUN_00575fc0` / `FUN_005760b0`). Both then call `0x486f50`, which is
+            // `ret 8`: the stare does nothing in Game.exe [bin]. Only the argument checks are kept.
             130 | 131 => {
                 let w = &self.world;
                 let at = if index == 130 { w.entity(h[1]).map(|e| e.pos) } else { w.location_pos(h[1]) };
-                match (self.npc(h[0]), at) {
-                    (Some(entity), Some(at)) => {
-                        self.world_ops.push(WorldOp::Stare { entity, at, ticks: i[2].max(0) as u64 });
-                    }
-                    _ => self.bad_arg("bad npc or target", h[0]),
+                if self.npc(h[0]).is_none() || at.is_none() {
+                    self.bad_arg("bad npc or target", h[0]);
                 }
             }
             132 => _ = self.edit(h[0], |e| e.path = unhandle(h[1], tag::PATH).map(|p| p as u16)),
@@ -661,7 +659,7 @@ impl EngineHost {
                     self.hq.gang_added.push(p);
                 }
             }
-            // `FUN_005785f0` → `FUN_0048ec00` (npc, scroll or NULL): dropped where the NPC goes down **[I: the drop]**.
+            // `FUN_005785f0` → `FUN_0048ec00` (npc, scroll or NULL): dropped where the NPC goes down **[eng: the drop]**.
             233 => {
                 let scroll = unhandle(h[1], tag::ACTOR);
                 if scroll.is_some_and(|s| self.world.entities.get(s).is_none_or(|e| e.kind != EntityKind::Scroll)) {
@@ -1118,7 +1116,8 @@ impl EngineHost {
                 let wanted = |e: &Entity| e.kind == EntityKind::Bonus && e.present() && e.subtype == subtype;
                 actor(w.entities.iter().position(wanted))
             }
-            // Rider (vfunc +0xf4, `FUN_0057ad90`) = profile class `SDRD` **[I]**.
+            // Rider (vfunc +0xf4 = `0x4a5680`, profile `+0x5c` bit 1, `FUN_0057ad90`): set on exactly the `SDRD`
+            // records [bin + data].
             221 => is(|e| e.kind == EntityKind::Soldier && e.class_code.as_deref() == Some("SDRD")),
             222 => is(|e| !e.blipped),
             223 => i32::from(unhandle(h[0], tag::ACTOR).is_some_and(|e| self.blazons.get(&e) == Some(&true))),

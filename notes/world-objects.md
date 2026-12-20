@@ -334,7 +334,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     with params `0x28` = scroll, `0x29` = hero, `0x2a` = NPC; approach `FUN_004a0340(.., 0x1e, 0x32, npc, 1)`
     (30..50 px). Level dispatcher `FUN_004ca410` case `0xaf` calls `FUN_004ba4e0(hero)` on the scroll — the
     ground-pickup "taken" routine (`+0x164 = 3`, sound `0xc0`, script `IsTaken`, `+0x164 = 2` when it returns
-    non-zero). So it is "talk", not pickpocket; a knocked-out carrier drops it (engine, **[I]**).
+    non-zero). So it is "talk", not pickpocket; a knocked-out carrier drops it (engine only, **[eng]**: Game.exe never clears `+0x500` when he goes down, see [script runtime](script-runtime.md)).
     Engine: `Scene::{npc_scroll_for, order_take_npc_scroll}`, `BeggarSystem::{held, take_pending, step_take,
     take_now, detached}` (reach `NPC_SCROLL_REACH` = 50), `ScriptRuntime::sync_beggars` clears the
     entity's `carried_scroll`; main.rs `context_order` runs it before `order_context`. During `take_pending`

@@ -4213,14 +4213,6 @@ impl Ai {
         true
     }
 
-    /// Script `StareAtActor` / `StareAtLocation` (#130/#131, `FUN_00486f50`): look at `at` for `ticks` [inf].
-    pub fn stare_at(&mut self, scene: &mut Scene, sprite: usize, at: Vec2, ticks: u64, tick: u64) {
-        if let Some(i) = self.npc_of(sprite).filter(|&i| self.npcs[i].main == DEFAULT) {
-            self.turn_to(scene, i, at);
-            self.set(i, DEFAULT, WONDERING_WATCHING, tick + ticks.max(1));
-        }
-    }
-
     /// A merry man who left the map (`0x42c04e..0x42c065`) [bin].
     pub fn has_left_map(&self, sprite: usize) -> bool {
         self.npc_of(sprite).is_some_and(|i| (self.npcs[i].main, self.npcs[i].sub) == (NONE, MERRY_MAN_LEAVE_MAP))

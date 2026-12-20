@@ -1106,6 +1106,20 @@ fn ko_meter_write_zero_gets_a_knocked_out_npc_up() {
     assert!(!matches!(n.state, NpcState::KnockedOut { .. }) && n.ko_meter < 30, "{:?}", n.state);
 }
 
+/// `SetProperty(_, 2, v)` sets the life as given (`FUN_00482150`): 250 above the maximum stays 250, and 0 kills.
+#[test]
+fn life_write_is_taken_as_given_and_zero_kills() {
+    let Some(mut m) = running("H07_Not_MK", 3) else { return };
+    let s = m.sprite(140);
+    m.rt.host.vital_writes.push((140, 2, 250));
+    m.run(1);
+    assert_eq!(m.scene.actions.npcs[&s].health, 250);
+    m.rt.host.vital_writes.push((140, 2, 0));
+    m.run(2);
+    let n = &m.scene.actions.npcs[&s];
+    assert!(n.state == NpcState::Dead && n.health <= 0, "{:?} {}", n.state, n.health);
+}
+
 /// H10's `DuelZone.EnterZone` makes every PC but the main one unavailable (#38); `CheckVictoryCondition` then tests
 /// `#253(26) || #253(25)`. #253 (`0x57b800`) has no availability test: no defeat.
 #[test]
