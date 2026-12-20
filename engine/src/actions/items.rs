@@ -715,7 +715,7 @@ impl Scene {
         self.can_collect_bonus(h, b).then_some(b)
     }
 
-    /// 0x4b1270 FUN_00464630 [bin] [inf]
+    /// 0x4b1270 FUN_00464630 0x42d930..0x42d981 [bin]
     fn release_from_net(&mut self, v: usize, now: u64) {
         if let Some(hero) = self.actions.heroes.get_mut(&v) {
             if hero.netted.take().is_none() {
@@ -744,7 +744,13 @@ impl Scene {
         let dir = n.dir;
         let len = self.play(v, ids::GET_UP, dir, true).max(1);
         self.actions.npcs.get_mut(&v).unwrap().recover_at = Some(now + len);
-        self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::WONDERING_WATCHING, now + len + 50);
+        // `0x42d930..0x42d981` (`EVENT-NET-AWAY 0x1e`): view mode 1, `(2, 0x1e WONDERING_LOOKING_1)`, timer 30 [bin].
+        self.ai.set_item_state(
+            v,
+            crate::ai::main_state::WONDERING,
+            crate::ai::sub::WONDERING_LOOKING_1,
+            now + len + crate::ai::WONDER_LOOK_TICKS,
+        );
     }
 
     // Victims remain netted during the eight-tick slide. A new rescue order must

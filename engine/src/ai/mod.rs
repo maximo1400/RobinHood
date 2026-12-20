@@ -272,8 +272,13 @@ pub const BODY_VALUE: f32 = 24.0;
 /// Factor of a sight value before `_ftol` (`FUN_00487d00`: `[0x6774a0]`), and in the lookout posture 0x13 (`[0x677568]`).
 pub const PERCEPTION_MULT: f32 = 20.0;
 pub const PERCEPTION_LOOKOUT_MULT: f32 = 200.0;
-/// Suspicion factor of a hero carrying a body [inf].
-const CARRY_SUSPICION_MULTIPLIER: f32 = 4.0;
+/// Closing-in re-path timer for `0x9b`/`0x9c`/`0x9d` (`FUN_0042ef80`: `0x42fc61`, `0x42fcf2`, `0x42f967`) [bin].
+pub const CHASE_REPATH_TICKS: u64 = 10;
+/// `SWORDFIGHT` (`0xa0`) decision timer (`0x42ff68`, `0x42e8b5`, `0x42a59a`, `0x43db83`) [bin].
+pub const SWORDFIGHT_INTERVAL_TICKS: u64 = 20;
+/// `MENACING_PC_IN_COMA` (`0xd9`) check cadence (`0x42ad32`, `0x42adb7`, `0x42bda5`) and range (`0x42bd69`) [bin].
+pub const MENACING_CHECK_TICKS: u64 = 20;
+pub const MENACING_DIST: f32 = 100.0;
 /// First `WONDERING-LOOKING` timer (`FUN_00416710(0x1e)`); the later ones add `rand() & 7`.
 pub const WONDER_LOOK_TICKS: u64 = 30;
 /// `0x42ed93`.
@@ -520,8 +525,11 @@ pub struct Ai {
     pub bark_end_feedback: bool,
     pub rng: u32,
     sprite_npc: Vec<Option<usize>>,
-    /// Creation ID of BORG 0. Rebuilt from the level, independent of which sprites were loaded.
+    /// Creation ID of OILE 0 / BORG 0. Rebuilt from the level, independent of which sprites were loaded.
+    first_civilian_id: u16,
     first_soldier_id: u16,
+    /// Cached `FUN_00488f60` `(raw, score)` per `(observer_sprite, target_sprite)` (`item+0x10`) [bin].
+    pub(crate) sight_cache: BTreeMap<(usize, usize), (f32, f32)>,
     /// Strike fatigue by sprite (`human +0x240`): −10 per choice, +50 for the chosen slot.
     pub strike_fatigue: HashMap<usize, [u16; 9]>,
     /// Heroes under `SetInvisible` (PC `+0x23e`).
@@ -773,10 +781,12 @@ impl Ai {
         // Actor +0xc counts from zero (0x4bed09, 0x462063). One projectile (0x4bf184)
         // and 30 objects (0x4e27a0) precede FLIM, TUPO, POUF, OILE, TOTO and BORG.
         // SCOT only records slots here. The party is created later (0x4c2761) [bin + data].
-        let first_soldier_id = 31 + scene.level.elements.len() + scene.level.patches.len()
-            + scene.mission.patches.len()
+        let first_civilian_id = 31 + scene.level.elements.len() + scene.level.patches.len()
+            + scene.mission.patches.len();
+        let first_soldier_id = first_civilian_id
             + scene.actors.iter().filter(|a| matches!(a.kind, ActorKind::Civilian | ActorKind::Pc)).count();
         let mut ai = Ai {
+            first_civilian_id: first_civilian_id as u16,
             first_soldier_id: first_soldier_id as u16,
             enabled: true,
             perception: true,
@@ -932,21 +942,33 @@ impl Ai {
         }
     }
 
-    /// `GetAlertState` (#124: 0 calm, 1 suspicious, 2 alert [inf: mapping]) and `GetAIState` (#126: the main
-    /// state); `None` while a script holds the NPC, whose own values then stand.
+    /// Alert level `human+0x658` (`SetState` `0x4351be..0x435309`, `FUN_00413640` `0x413640..0x413795`) [bin]:
+    /// 0 for `NONE`, `DEFAULT`, and `(WONDERING, UNDER_NET)`; 1 for `WONDERING` (other), `SEEKING`, `MENACING`,
+    /// `FLEEING`; 2 for `ATTACKING`.
+    pub(crate) fn alert_level(n: &Npc) -> i32 {
+        match n.main {
+            NONE | DEFAULT => 0,
+            WONDERING if n.sub == UNDER_NET => 0,
+            ATTACKING => 2,
+            _ => 1,
+        }
+    }
+
+    /// Actor creation ID (`actor+0xc`, `0x462063`, `0x4bed09`, `0x4c1d86` OILE, `0x4c1e5e` BORG) [bin].
+    fn actor_id(&self, scene: &Scene, i: usize) -> u16 {
+        let a = &scene.actors[self.npcs[i].actor];
+        let base = if a.kind == ActorKind::Civilian { self.first_civilian_id } else { self.first_soldier_id };
+        base.wrapping_add(a.index as u16)
+    }
+
+    /// `GetAlertState` (#124: `human+0x658`, `0x413640..0x413795`, `0x4351be..0x435309`) and `GetAIState` (#126:
+    /// main state) [bin]; `None` while a script holds the NPC, whose own values then stand.
     pub fn script_state(&self, sprite: usize) -> Option<(i32, i32)> {
         let n = &self.npcs[self.npc_of(sprite)?];
         if !self.enabled || n.script_locked() {
             return None;
         }
-        let alert = match n.main {
-            NONE => 0,
-            DEFAULT => i32::from(n.sub == LOOKING_SHADOW || n.meter >= METER_SHADOW),
-            SEEKING if n.combat_alerted() || matches!(n.sub, LOOKING_DEAD_BODY | AWAKENING_SLEEPER) => 2,
-            WONDERING | SEEKING => 1,
-            _ => 2,
-        };
-        Some((alert, i32::from(n.main)))
+        Some((Self::alert_level(n), i32::from(n.main)))
     }
 
     pub fn is_locked(&self, sprite: usize) -> bool {
@@ -1210,7 +1232,6 @@ impl Ai {
         if dx * dx + dy * dy > max_range * max_range {
             return 0.0;
         }
-        let crouched = scene.crouched(h);
         let d_ground = dist(self.pos(scene, i), h_pos);
         let fighting = n.main == ATTACKING && n.target == Some(h) && d_ground <= 60.0;
         if let Some(b) = scene.bush_hidden(h) {
@@ -1221,16 +1242,6 @@ impl Ai {
             }
         }
         let forest_friendly = self.forest && !self.sheriff_side(scene, i);
-        if !forest_friendly
-            && sp.kind == SpriteKind::Hero
-            && crouched
-            && !sp.motion.as_deref().is_some_and(|m| m.running)
-            && scene.is_in_bush(h_pos, layer_of(sp))
-            && d_ground > 20.0
-            && !fighting
-        {
-            return 0.0;
-        }
         let target = hero.map_or_else(|| Self::sight_target(scene, h, t), |h| h.target);
         // Ordinary sight needs the cone even when a lamp extends its reach.
         // Reject it before building cart prisms or testing lights. The forest
@@ -1286,18 +1297,40 @@ impl Ai {
     fn hero_stimulus(&self, scene: &Scene, sprite: usize, slot: usize) -> HeroStimulus {
         let (feet, plane) = self.ground_point(scene, sprite);
         let s = &scene.sprites[sprite];
+        let hero_rec = scene.actions.heroes.get(&sprite);
         let noise = s.motion.as_deref().map_or(0.0, |m| {
-            // 0x47f02d..0x47f06c [bin] reads the current order. Sword steps retain
-            // its number in Hero::action even if the displayed pose changes. A path
-            // supersedes a cancelled attack before advance_hero clears it [eng].
+            // 0x47f02d..0x47f06c [bin] reads the current RHorder (`[+0x134]->+0x24`), falling back to
+            // `0x11b` (0 px) when NULL (`0x47f03c`) and posting idle element `0xa1` when idle (`0x464630`).
+            // Special movement orders — carry walk 187 (`0x498e78`), leg-up walk 201 (`0x4966ea`), shield
+            // walk 305 (`0x499cc3`) — are absent from `FUN_0047ef70`'s walk/run tables (0 px) [bin].
             let order = if m.is_moving() {
-                m.move_anim(s.object().anim_table())
-            } else if let Some(action) = scene.actions.heroes.get(&sprite).and_then(|h| h.action()) {
+                if hero_rec.is_some_and(|h| h.carrying.is_some())
+                    || scene.shield_raised(sprite)
+                    || scene.in_legup_stance(sprite)
+                    || matches!(
+                        s.anim,
+                        crate::actions::ids::CARRY_WALK
+                            | crate::actions::ids::LEGUP_WALK
+                            | crate::actions::shield::SHIELD_WALK_FWD..=crate::actions::shield::SHIELD_WALK_SIDE2
+                    )
+                {
+                    0x11b
+                } else if m.climb.transit.is_some() {
+                    s.anim
+                } else {
+                    m.move_anim(s.object().anim_table())
+                }
+            } else if let Some(action) = hero_rec.and_then(|h| h.action()) {
                 action
+            } else if matches!(s.anim, 59..=79 | 96 | 100) {
+                // Finished sword/strangle/finish anim with no active order: idle element `0xa1` (`0x464630`)
+                // returns to standing idle (15 px) [bin].
+                crate::anim::ids::STAND
+            } else if s.anim_hold {
+                // Scripted held pose with no RHorder (`0x47f03c`: NULL -> `0x11b` -> 0 px) [bin].
+                0x11b
             } else {
-                // Idle and scripted poses lack an RHorder [inf]. Never carry a
-                // finished sword order over from the last rendered frame.
-                if matches!(s.anim, 59..=79) { crate::anim::ids::STAND } else { s.anim }
+                s.anim
             };
             perception::action_noise(order, || self.materials.at(m.pos))
         });
@@ -1459,13 +1492,14 @@ impl Ai {
     /// Sight and hearing of the human tick (`FUN_00487d00`, `FUN_00488f60`) [bin].
     ///
     /// Each tick the meter gains `floor(raw · 20)` per hero in view: `raw` = `V · 2 · s / 100` for the sheriff's
-    /// side ([`hero_visibility`]), else `16 · s`; `s` = distance score × movement factor (`FUN_00489680`). At
+    /// side ([`hero_visibility`]), else `16 · s`; `s` = distance score × movement factor (`FUN_00489680`). Side 1
+    /// recomputes every 2 ticks (`(tick + id) & 1 == 0`, forced every tick when tracking or `+0x658 != 0`), side 0
+    /// every 16 ticks (`& 0xf == 0`), reusing cached `item+0x10` in between (`0x4890af..0x489609`). At
     /// [`METER_VIEW`], or at once for an alerted guard, it is `EVENT-VIEW`. Without input it loses 1 every 20 ticks.
     /// `EVENT-SEES-SHADOW` comes when a hero starts to count above [`METER_SHADOW`] (`FUN_00488e00`).
     fn perceive(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], tick: u64) {
         let role = self.npcs[i].role;
         let sheriff = self.sheriff_side(scene, i);
-        let me = self.pos(scene, i);
         let observer = self.npcs[i].sprite;
         let mut lookout = None;
         let mut input = 0.0;
@@ -1473,41 +1507,63 @@ impl Ai {
         let mut fighter: Option<usize> = None;
         let mut seen: Vec<usize> = Vec::new();
         // `FUN_00488f60` case 0: a grey silhouette (`+8`) does not see heroes either, unless he is indoors
-        // (`FUN_00485e60`) [bin].
-        let unknown = self.reveals && scene.is_blipped(observer) && self.outdoors(scene, i);
+        // (`FUN_00485e60`) [bin]. View modes 0/5 (`napping`/`helpless`) also return 0 before cadence (`0x488fc1`).
+        let blind = self.npcs[i].napping()
+            || self.npcs[i].helpless()
+            || inside(&scene.sprites[observer])
+            || self.reveals && scene.is_blipped(observer) && self.outdoors(scene, i);
+        if blind {
+            self.sight_cache.retain(|&(o, t), _| o != observer || scene.sprites[t].kind != SpriteKind::Hero);
+        } else {
+            self.sight_cache.retain(|&(o, t), _| {
+                o != observer || scene.sprites[t].kind != SpriteKind::Hero || hero_up(scene, t)
+            });
+        }
+        let key = (tick as u16).wrapping_add(self.actor_id(scene, i));
+        let tracking = self.npcs[i].tracking || (MONEY_REACTIONTIME..=TAKING_MONEY).contains(&self.npcs[i].sub);
+        let force = tracking || Self::alert_level(&self.npcs[i]) != 0;
+        let recompute = if sheriff { force || key & 1 == 0 } else { key & 0xf == 0 };
         let mut view = None;
-        for hero in heroes.iter().filter(|_| !unknown) {
+        for hero in heroes.iter().filter(|_| !blind) {
             let h = hero.sprite;
+            // Disguise (`0x489126..0x489184`) and `SetInvisible` (`0x489021`) run every tick even on cached ticks.
             if self.invisible.contains(&h) || perception::disguise_hides(scene, observer, h) {
+                self.sight_cache.remove(&(observer, h));
                 continue;
             }
-            let score = self.visibility_from(scene, i, h, &mut view, Some(hero));
-            if score <= 0.0 {
-                continue;
-            }
+            let (raw, score) = if recompute {
+                let score = self.visibility_from(scene, i, h, &mut view, Some(hero));
+                if score <= 0.0 {
+                    self.sight_cache.remove(&(observer, h));
+                    continue;
+                }
+                let in_melee = self.has_opponents(scene, h);
+                let hs = &scene.sprites[h];
+                let crouched = scene.crouched(h);
+                let moving = hs.motion.as_deref().is_some_and(|m| m.is_moving());
+                let running = moving && hs.motion.as_deref().is_some_and(|m| m.running);
+                // 0x4898fb returns 1 before the posture and movement multipliers.
+                // No carry or HIRN/BUSH visibility multiplier exists in `FUN_00489680` / `FUN_00488f60` [bin].
+                let touch = view.is_some_and(|v| perception::dist3_sq(v.eye, hero.target) < perception::TOUCH2);
+                let s = if touch || self.forest && !sheriff {
+                    score
+                } else {
+                    score * perception::movement_vis_mult(crouched, moving, running, hs.anim, in_melee)
+                };
+                let raw = if sheriff { hero_visibility(&hs.label, self.forest) * 2.0 * s / 100.0 } else { 16.0 * s };
+                self.sight_cache.insert((observer, h), (raw, score));
+                (raw, score)
+            } else {
+                let Some(&(raw, score)) = self.sight_cache.get(&(observer, h)) else { continue };
+                if raw <= 0.0 {
+                    continue;
+                }
+                (raw, score)
+            };
             perception::note_disguise_change(scene, observer, h);
-            let in_melee = self.has_opponents(scene, h);
-            if in_melee {
+            if self.has_opponents(scene, h) {
                 fighter = fighter.or(Some(h));
             }
-            let hs = &scene.sprites[h];
-            let crouched = scene.crouched(h);
-            let moving = hs.motion.as_deref().is_some_and(|m| m.is_moving());
-            let running = moving && hs.motion.as_deref().is_some_and(|m| m.running);
-            let hp = scene.feet_of(h);
-            let in_bush = !crouched && !running && scene.is_in_bush(hp, layer_of(hs)) && dist(me, hp) > 40.0;
-            let carries = sheriff && scene.actions.heroes.get(&h).is_some_and(|hero| hero.carrying.is_some());
-            // 0x4898fb returns 1 before the posture and movement multipliers.
-            let touch = view.is_some_and(|v| perception::dist3_sq(v.eye, hero.target) < perception::TOUCH2);
-            let s = if touch || self.forest && !sheriff {
-                score
-            } else {
-                score
-                    * perception::movement_vis_mult(crouched, moving, running, hs.anim, in_melee)
-                    * if in_bush { 0.25 } else { 1.0 }
-                    * if carries { CARRY_SUSPICION_MULTIPLIER } else { 1.0 }
-            };
-            let raw = if sheriff { hero_visibility(&hs.label, self.forest) * 2.0 * s / 100.0 } else { 16.0 * s };
             let mult = lookout.get_or_insert_with(|| {
                 if scene.npc_bent(observer) { PERCEPTION_LOOKOUT_MULT } else { PERCEPTION_MULT }
             });
@@ -1612,7 +1668,7 @@ impl Ai {
             return;
         }
         // 0x487dfb, 0x487f4a [bin]: truncate the sum before taking the remainder.
-        let id = self.first_soldier_id.wrapping_add(scene.actors[n.actor].index as u16);
+        let id = self.actor_id(scene, i);
         if !(tick as u16).wrapping_add(id).is_multiple_of(3) {
             return;
         }
@@ -2322,39 +2378,67 @@ impl Ai {
         }
     }
 
-    /// Bodies in sight (`EVENT-SEESBODY`, `FUN_00488f60` case 1); a comrade under a net counts as one
-    /// (`FUN_0044a750`, net counter `+0x23c`) [bin].
+    /// Bodies in sight (`EVENT-SEESBODY`, `FUN_00488f60` case 1: every 8 ticks `key & 7 == 0`, cached in between,
+    /// `0x4891e5..0x489238`); a comrade under a net counts as one (`FUN_0044a750`, net counter `+0x23c`) [bin].
     fn perceive_bodies(&mut self, scene: &mut Scene, i: usize, bodies: &[usize], tick: u64) {
+        let observer = self.npcs[i].sprite;
         // Worth nothing to an observer on the heroes' side (`0x489559..0x489582`) [bin].
-        if self.npcs[i].main >= ATTACKING || self.npcs[i].body.is_some() || !self.sheriff_side(scene, i) {
+        if self.npcs[i].main >= ATTACKING
+            || self.npcs[i].body.is_some()
+            || !self.sheriff_side(scene, i)
+            || self.npcs[i].napping()
+            || self.npcs[i].helpless()
+            || inside(&scene.sprites[observer])
+        {
+            self.sight_cache.retain(|&(o, t), _| o != observer || scene.sprites[t].kind == SpriteKind::Hero);
             return;
         }
-        let mut best: Option<(f32, usize)> = None;
+        let key = (tick as u16).wrapping_add(self.actor_id(scene, i));
+        let recompute = key & 7 == 0;
+        let mut best: Option<(f32, f32, usize)> = None;
         let mut view = None;
         for &b in bodies {
             let bn = &scene.actions.npcs[&b];
-            if b == self.npcs[i].sprite
+            if b == observer
                 || !(bn.down() || bn.netted.is_some())
                 || bn.carried_by.is_some()
                 || scene.sprites[b].hidden
                 || self.npcs[i].known.contains(&b)
                 || scene.placed_dead(b)
             {
+                self.sight_cache.remove(&(observer, b));
                 continue;
             }
-            let score = self.visibility_from(scene, i, b, &mut view, None);
+            let (raw, score) = if recompute {
+                let score = self.visibility_from(scene, i, b, &mut view, None);
+                if score <= 0.0 {
+                    self.sight_cache.remove(&(observer, b));
+                    continue;
+                }
+                let raw = BODY_VALUE * score;
+                self.sight_cache.insert((observer, b), (raw, score));
+                (raw, score)
+            } else {
+                let Some(&(raw, score)) = self.sight_cache.get(&(observer, b)) else { continue };
+                if raw <= 0.0 {
+                    continue;
+                }
+                (raw, score)
+            };
             // Ties by sprite: `actions.npcs` is a HashMap [eng].
-            if score > 0.0 && best.is_none_or(|x| score > x.0 || score == x.0 && b < x.1) {
-                best = Some((score, b));
+            if best.is_none_or(|x| score > x.1 || score == x.1 && b < x.2) {
+                best = Some((raw, score, b));
             }
         }
-        let Some((score, b)) = best else { return };
+        let Some((raw, _, b)) = best else { return };
+        let mult = if scene.npc_bent(observer) { PERCEPTION_LOOKOUT_MULT } else { PERCEPTION_MULT };
         let n = &mut self.npcs[i];
-        n.body_meter += BODY_VALUE * PERCEPTION_MULT * score;
+        n.body_meter += (raw * mult).floor();
         if n.body_meter < METER_VIEW {
             return;
         }
         n.body_meter = 0.0;
+        self.sight_cache.remove(&(observer, b));
         if self.allow(i, Some(b), event::SEESBODY) {
             self.post(scene, i, QueuedEvent::Body(b), tick);
         } else {
@@ -2362,11 +2446,15 @@ impl Ai {
         }
     }
 
-    /// Merry men and guards fight each other (`FUN_00488f60` kind 0, type 0x14 [bin]); every 4 ticks, on any
-    /// sighting of a free character [inf].
+    /// Merry men and guards fight each other (`FUN_00488f60` kind 0 soldier `0x489054..0x489082` and side 0
+    /// `0x4895b9..0x489609`: every 16 ticks `(tick + id) & 0xf == 0`, or every tick for side 1 when tracking or
+    /// `+0x658 != 0`) [bin; immediate on first sighting is eng].
     fn perceive_foes(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let key = (tick as u16).wrapping_add(self.actor_id(scene, i));
         let n = &self.npcs[i];
-        if !(tick + i as u64).is_multiple_of(4)
+        let force = self.sheriff_side(scene, i)
+            && (n.tracking || (MONEY_REACTIONTIME..=TAKING_MONEY).contains(&n.sub) || Self::alert_level(n) != 0);
+        if (!force && key & 0xf != 0)
             || n.main >= ATTACKING
             || n.role == Role::Civilian
             || n.body.is_some()
@@ -2418,11 +2506,12 @@ impl Ai {
     }
 
     /// EVENT-SEESOBJECT (0x42eaad) [bin]. Keep looking while collecting money. A
-    /// four-tick scan (0x4894d5) can see several coins before he turns to the first one.
+    /// four-tick scan (`0x4894d5`, `(tick + id) & 3 == 0`) can see several coins before he turns to the first one.
     fn perceive_items(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         use crate::actions::items::SeenItem;
+        let key = (tick as u16).wrapping_add(self.actor_id(scene, i));
         let n = &self.npcs[i];
-        if !(tick + i as u64).is_multiple_of(4) || n.role != Role::Guard || n.main >= ATTACKING || n.helpless() {
+        if key & 3 != 0 || n.role != Role::Guard || n.main >= ATTACKING || n.helpless() {
             return;
         }
         let collecting = (MONEY_REACTIONTIME..=TAKING_MONEY).contains(&n.sub);
@@ -2469,8 +2558,8 @@ impl Ai {
         self.set(i, WONDERING, state, tick + wait);
     }
 
-    /// 0x425b83..0x425bda and 0x4460f0 [bin]: seeing another collector makes him run.
-    /// Use the engine's all-around sight with the forward test beyond 50 px [inf].
+    /// `0x425b83..0x425bda` and `0x4460f0` → `FUN_0048a350` [bin]: seeing another collector on the same side
+    /// (substate `0x2a..=0x34`) within the front half-plane or `< 50` px with clear LOS makes him run.
     fn sees_coin_rival(&self, scene: &Scene, i: usize) -> bool {
         let me = self.pos(scene, i);
         let f = self.view(scene, i).forward();
@@ -2916,12 +3005,26 @@ impl Ai {
             RUN_TO_DOOR | FLEEING_PANIC | HIDING => {
                 self.behave_flee(scene, i, tick);
             }
+            // `0x42bd52..0x42bdb1` [bin]: every 20 ticks re-check `dist < 100` and target KO (`+0x1ce != 0`);
+            // re-arm 20 ticks while held, else `0x42740c` resume.
             MENACING_PC_IN_COMA => {
-                if timed_out || target.is_some_and(|h| scene.sprites[h].hidden || hero_up(scene, h)) {
+                let awake_or_gone = target.is_none_or(|h| scene.sprites[h].hidden || hero_up(scene, h));
+                if awake_or_gone {
                     (self.npcs[i].target, self.npcs[i].contact) = (None, false);
                     if let Some(h) = target.filter(|&h| hero_up(scene, h) && self.visibility(scene, i, h) > 0.0) {
                         self.on_view(scene, i, h, tick);
                     } else {
+                        self.resume(scene, i);
+                    }
+                } else if timed_out {
+                    let still_held = target.is_some_and(|h| {
+                        scene.actions.heroes.get(&h).is_some_and(|x| x.down() && x.health > 0)
+                            && dist(self.pos(scene, i), scene.feet_of(h)) < MENACING_DIST
+                    });
+                    if still_held {
+                        self.npcs[i].until = tick + MENACING_CHECK_TICKS;
+                    } else {
+                        (self.npcs[i].target, self.npcs[i].contact) = (None, false);
                         self.resume(scene, i);
                     }
                 }
@@ -3131,7 +3234,8 @@ impl Ai {
         }
         if scene.hero_down(h) {
             self.turn_to(scene, i, hp);
-            self.set(i, MENACING, MENACING_PC_IN_COMA, tick + 100); // 100 [inf]
+            // `0x42ac7d`, `0x42ad32`, `0x42adb7` [bin]: `(5 MENACING, 0xd9)` with 20-tick check timer.
+            self.set(i, MENACING, MENACING_PC_IN_COMA, tick + MENACING_CHECK_TICKS);
             return;
         }
         if !ranged && self.chase_try_shield(scene, i, tick)
@@ -3184,10 +3288,11 @@ impl Ai {
         let n = &mut self.npcs[i];
         (n.contact, n.sub) = (false, RUNNING_TO_ENEMY);
         if tick >= n.next_repath || (!moving && n.goal.is_some()) {
-            n.next_repath = tick + if d < 150.0 { 4 } else { 8 };
+            // `FUN_0042ef80` (`0x42fc61`, `0x42fcf2`, `0x42f967`) [bin]: flat 10-tick re-path timer.
+            n.next_repath = tick + CHASE_REPATH_TICKS;
             if !self.go_to(scene, i, last_seen, h_layer.filter(|_| visible), true) {
                 self.npcs[i].goal = None;
-                self.npcs[i].next_repath = tick + 16;
+                self.npcs[i].next_repath = tick + CHASE_REPATH_TICKS;
             }
         }
     }
@@ -3238,7 +3343,8 @@ impl Ai {
         }
         let Some(k) = self.pick_strike(scene, i, foe, strikes) else { return };
         let hand_over = if scene.npc_strike(si, h, k) {
-            self.npcs[i].next_act = tick + 5 + self.roll() as u64 % 20;
+            // `SWORDFIGHT` (`0xa0`) uses a fixed 20-tick (`0x14`) decision timer (`0x42ff68`, `0x43db83`) [bin].
+            self.npcs[i].next_act = tick + SWORDFIGHT_INTERVAL_TICKS;
             fights_back && (self.next_rand() % 100 <= handover || !mine && his)
         } else {
             fights_back && scene.is_exhausted(si)
@@ -3375,10 +3481,12 @@ impl Ai {
         self.start_body_search(scene, i, at, tick);
     }
 
-    /// `EVENT-SEES-BEGGAR` (`0x1f`): a searching guard queues the beggars he sees (`0x485990`, `0x48c700`).
+    /// `EVENT-SEES-BEGGAR` (`0x1f`, `FUN_00488f60` kind 5 `0x489411`: `(tick + id) & 7 == 0`): a searching guard
+    /// queues the beggars he sees (`0x485990`, `0x48c700`) [bin].
     fn perceive_beggars(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let key = (tick as u16).wrapping_add(self.actor_id(scene, i));
         let n = &self.npcs[i];
-        if (tick + i as u64).is_multiple_of(4) && n.main == SEEKING && self.seek_queue.contains_key(&n.sprite) {
+        if key & 7 == 0 && n.main == SEEKING && self.seek_queue.contains_key(&n.sprite) {
             self.scan_visible_beggars(scene, i);
         }
     }
@@ -3531,13 +3639,14 @@ impl Ai {
         if candidates.first().is_some_and(|&(_, k)| self.seek_points[k].availability(tick) < SEEK_QUICK_MIN_AVAIL) {
             flags &= !SEEK_FLAG_QUICK; // `0x43a7ff..0x43a829`
         }
-        // Other searchers near him (`0x43a82b..0x43a9c0`); that `+0x658` means "alerted" is [inf].
+        // Other alerted soldiers near him (`0x43a82b..0x43a9c0`, `human+0x658 > 0`: `WONDERING` except `0x3a`,
+        // `SEEKING`, `ATTACKING`, `MENACING`, `FLEEING`) [bin].
         let me = self.pos(scene, i);
         let mut factor = 1.0f32;
         for n in &self.npcs {
             if n.sprite != si
                 && n.role == Role::Guard
-                && n.main >= SEEKING
+                && Self::alert_level(n) > 0
                 && !scene.is_down(n.sprite)
                 && !scene.sprites[n.sprite].hidden
                 && dist(scene.feet_of(n.sprite), me) < SEEK_CROWD_RADIUS

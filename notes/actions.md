@@ -77,7 +77,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
   - The KO flag is at `+0x1ce`.
 - Script `SetPosture(17)` = KO: mode 3 and vtable+0xdc(300, …): it sets the KO meter to 300 (the maximum).
 - **KO meter** [bin]:
-  - Human base vtable `0x6779d0`. Derived vtables: `0x677824` (civilian, see Net), `0x677ff4` (soldier [inf]),
+  - Human base vtable `0x6779d0`. Derived vtables: `0x677824` (civilian, see Net), `0x677ff4` (soldier, written in ctor `0x4a1c50`/`0x4a1e13` **[bin]**),
     `0x677bf8` (abstract).
   - PC vtable `0x677dfc` [bin]. The PC order dispatcher
     `0x496510` is referenced only from `0x677e88` = `0x677dfc + 0x8c`, the dispatcher slot of the human base
@@ -133,7 +133,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 - Decay driver: `FUN_00471b00` is the first call of the human tick `FUN_0048a980` (vtable `+0x28` of civilian `0x677824`
   and generic human `0x677bf8`); the soldier tick `0x4a5890` (soldier vtable `0x677ff4+0x28`) ends by calling
   `FUN_0048a980` [bin]. `FUN_00471b00` itself staggers other work by `(id ^ frame) & 0x3f`, so it runs every 40 ms
-  tick [bin]. `0x4936f0` (vtable `0x677e24` [inf: an animal/other class]) also calls it.
+  tick [bin]. `0x4936f0` (PC `Update` at PC vtable `0x677dfc + 0x28 = 0x677e24` **[bin]**) also calls it.
 - On going down, the countdown `+0x1ca` is loaded with the period only if it is 0 (end of `FUN_00471c00`) [bin].
 - **Durations** (40 ms ticks): one point per 65 ticks, wake below 30.
   - Robin's punch (KO 80) on a health-80 soldier: meter 100 → 71 × 65 = **4615 ticks ≈ 185 s**; on health 100: 80 →
@@ -164,8 +164,8 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
       `+0xdc(0, 0, 0)` (**KO meter set to 0**), then `FUN_00464630(target)`, which queues order 0xa1 at `+0x138`.
     - For a PC target it also says bark 0x17 (`+0x104` = `0x49bfd0`).
     - The KO meter is not reduced through `+0xd8`; it is set to 0 outright.
-    - Setting posture 3 first replaces a tied posture (0x12), so the `FUN_00471c00` hold-at-30 rule no longer
-      applies: a tied body is freed and wakes **[inf: from the call order]**. A carried body stays held by `+0x254`.
+    - Setting posture 3 first (`0x4779f8`) replaces a tied posture (0x12), so the `FUN_00471c00` hold-at-30 rule no longer
+      applies: `0x477a02` (`+0xdc(0,0,0)`) and `0x477a0a` (`FUN_00464630`) free and wake a tied body **[bin]**. A carried body stays held by `+0x254`.
     - The woken character gets up through the meter < 30 rule (the usual get-up).
   - The order is built from **element 0x4b**: human accept `FUN_00472070` case 0x4b (0x47405f).
     - The waker (the element's receiver) gets order 0x32, turns to the element source (`+0x64`, the body), then
@@ -193,8 +193,8 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
       capped at 100**); then target `+0xdc(0, 0, 0)` (KO meter 0, so a knocked-out target gets up) and target
       `+0x104(0x16, 0, 0xff)`. A target with `type & 0xf == 9` gets element 0x9a instead **[unknown]**.
     - Then, whatever the target, the healer's `+0xe0(0x10, 1, 1)` = `FUN_0049f520(item 16, 1, 1)`: **one charge of
-      item 16 is used** (the slot's ammunition, mirrored at `+0x4ec+0xe50`); at 0 `FUN_0049d890(slot)` runs and,
-      with the flag, order 0x18 is posted **[inf: the item is spent]**.
+      item 16 is used** (the slot's ammunition, mirrored at `+0x4ec+0xe50`); when `WORD [edi] == 0` (`0x49f57a`), `FUN_0049d890(slot)` clears the active item and,
+      with the flag (`arg3 != 0`), `vfunc+0x104` posts order `0x18` (`0x49f59c..0x49f5a9`) — only when the item is spent **[bin]**.
     - The order is built from element 0x57 in PC accept case 87 (0x495592). That element is posted by UI code
       `FUN_004df550`: approach 0x2d = **45** px; the target is the character under the cursor (`FUN_004e04c0` →
       `FUN_004c7d80`, pick mode 10) or one passed by `FUN_004e17c0(target, 0x10)` (called from 0x5da16b
@@ -313,7 +313,7 @@ Player character records, profile.cpf section 3 (`FUN_00565490`). After the thre
 | MerryManC | 20, 13 | | 26, 9 |
 
 - Skill 21 = climb: every climber has it.
-- Item 1 = bow [inf].
+- Item 1 = bow **[bin]** (bow shoot `0x4968e9..0x496900` queries `vfunc+0xe4(1)` arrow count).
 - Item 16 = heal (Marian, MerryManB) [bin + data]; the HUD mode `+0xa2` is the armed slot's item number.
 - Item 3 = strong punch [bin].
 - Level.res TEXT [304..319] (“Use bow … Whistle”) and [89..97] name the items. See §7.
@@ -601,8 +601,7 @@ Keyset1 (Level.res TEXT [151..178]):
    The blow itself never hurts a crouched hero, but a type 2/4/6 strike knocks him flat first (vfunc `+0xb4`, see
    "Crouched victims"). Low strikes deal their 1 damage only to a target in posture 7–9 (9 = falling during a
    knock-down, `FUN_00484050`) [bin].
-2. Victim without a sword → code 3 **[inf: the generic path then applies the element's numbers; the engine applies
-   damage and KO directly]**.
+2. Victim without a sword (`[esi+0x25c] == NULL`, `0x47e806..0x47e80e → 0x47e947`) → returns code `3` directly **[bin]**; the engine applies damage and KO directly.
 3. Parry `FUN_005c1b70(victim, attacker, side)`:
    - attacker ≥ 20 higher → `+0x08`;
    - else the direction between the two positions (`FUN_005fcc50`), ±4 for a swing from the left/right, minus the
@@ -655,8 +654,7 @@ Keyset1 (Level.res TEXT [151..178]):
     oneself), a living hero target, no carried body. The healer stands up if crouched, walks to `HEAL_REACH` 45
     (not for herself) and plays 217 / 238 facing the target. Key frame (`Scene::heal`): health + 75 capped at
     100, KO meter 0 (a knocked-out target is woken through `wake_character`), one charge used, event
-    `Healed { target, by, amount }` [bin]. Only heroes are healed **[inf: the pick filter of mode 10 is not
-    decoded]**. In the viewer the armed click on a hero (the healer included) fires it (`main.rs`), and
+    `Healed { target, by, amount }` [bin]. Only heroes are healed **[bin]** (`0x4df588 → 0x4e04c0 → 0x4c7d80` at `0x4c7d9a` iterates only the PC vector `[engine+0x48fc]`). In the viewer the armed click on a hero (the healer included) fires it (`main.rs`), and
     `context_cursor` shows `Interact` / `Cancel` over heroes while it is armed **[inf: the original heal
     cursor]**. The engine keeps the item at 0 charges and refuses ("no charges").
   - Crouching stays allowed during a fight (no check found in the order code) [bin; input layer unknown].
@@ -729,8 +727,7 @@ Keyset1 (Level.res TEXT [151..178]):
 - **Beggar thanks** [obs + inf]:
   - `Scene::beggar_paid` (the scroll reveal, `FUN_00471090`) queues the beggar's order `0x109` (anim 265)
     facing the hero, through `Scene::npc_beggar_thanks`.
-  - In Game.exe the reveal runs at the key frame of anim 265, after the hero's anim 125 ends. The engine
-    reveals at the hero's key frame and then plays 265 **[inf: ordering]**.
+  - `FUN_00471090` reveals all hints first (`0x4710fe..0x471117`, calling `0x471060` + `0x549f50`) and then posts AI message `0x63`/`0x65` (playing `265`) (`0x47111e..0x471174`) **[bin]** — matching the engine's reveal-then-play-265 ordering.
 - **NPC idle after a queued action** [inf]: `advance_npc` returns to anim 3 (standing), or to anim 0 when the
   sprite has no anim 3. The H12 beggars sit and have only anim 0.
 - **Difficulty**: see `notes/ai.md` (`0x438710`) [bin].
@@ -913,11 +910,11 @@ All projectiles share the trajectory solver `FUN_004b4260`.
   - Order 324 is case 0x4a of `FUN_00475bd0`: anim 133 looped. Each pass has a `rand() % 31` chance of the order-0x85 wriggle (random turn, speech 0x1a / 0x5b, noise type 8).
 - Victims stay caught until a comrade frees them (`notes/ai.md`).
 - Engine:
-  - The catch is resolved at the landing tick, by ground distance < 40 **[inf]**. If any active character in range is an armoured/mounted soldier (`armoured || rider`), a VIP civilian (`Npc::vip_civilian`, `profile.cpf` section-6 kind `== 5` via `stats::Profiles::civilian_is_vip`), or a visible hero holding `ITEM_NET` (Stuteley), the net plays anim 224 (`NET_TORN`) and catches nobody [bin]. Otherwise caught guards, civilians, and non-Stuteley heroes (`Hero::netted`) struggle in `NETTED` (133) until freed.
+  - The catch is resolved at the landing tick (`FUN_004b0e50` uses 3D distance `< 40`; engine uses ground distance `< 40` **[eng]**). If any active character in range is an armoured/mounted soldier (`armoured || rider`), a VIP civilian (`Npc::vip_civilian`, `profile.cpf` section-6 kind `== 5` via `stats::Profiles::civilian_is_vip`), or a visible hero holding `ITEM_NET` (Stuteley), the net plays anim 224 (`NET_TORN`) and catches nobody [bin]. Otherwise caught guards, civilians, and non-Stuteley heroes (`Hero::netted`) struggle in `NETTED` (133) until freed.
   - Victims: `freeze`, `Npc::netted = Some(net sprite)`, anim 133 looped, combat lock held, AI (2, 0x3a). Hits on a victim play their reaction, then 133 again.
-  - Wriggle: on each pass of 133, 1 in 31: a random facing and a noise (radius 60, **[inf]** for type 8).
+  - Wriggle: on each pass of 133, 1 in 31: a random facing and a noise of radius **200** (`FUN_0048cc20` type 8 at `0x48cc41`, `items::NET_WRIGGLE_NOISE = 200.0`) **[bin]**.
   - The net plays 221, then 222 while it holds someone. Freed → 223, gone after 8 ticks. Empty, or all its victims knocked out → 195, and it stays.
-  - Landing noise: `NoiseKind::BodyDrop` **[inf: radius of type 1]**.
+  - Landing noise: `NoiseKind::BodyDrop`, radius **70** (`FUN_0048cc20` type 1 at `0x48cc33`) **[bin]**.
 
 **Wasps** (item 19, order 243, `FUN_0049f210`) [bin]:
 - Nest landing `FUN_004be0e0` spawns 20 wasps (`FUN_004bc540`, vtable 0x678a0c, update 0x4bcec0).
@@ -955,12 +952,12 @@ All projectiles share the trajectory solver `FUN_004b4260`.
 - Element 0x73, approach `FUN_004a0020` with reach 25 (0x19), from behind.
 - The soldier gets EVENT-STOP 0x46: accept → speech 6, order 0x60 (96). AI `FUN_0042e450` case 0x46 stops the soldier unless main is 0 or certain main-4 substates.
 - PC case 0x34: at the end of the anim, `FUN_005861c0(1, 0x26, victim, victim+0xcc(), 0)`: health damage equal to the victim's whole health (lethal). Also `FUN_0049b490(0xa4)` and speech 0x1f / 0x55.
-- Engine: approach to 25 (not specifically from behind **[inf]**). At the start of 244 the victim is frozen in anim 96 for the length of 244. At the end, if the victim is within 37.5 px and conscious, `Hit{health: its health}`. No charge is used. The main-state condition for EVENT-STOP is not checked **[inf]**.
+- Engine: approach to 25 (not specifically from behind; `FUN_004a0020` `0x4a0112..0x4a017b` offsets using victim facing via `0x5bdd30` **[bin]**). At the start of 244 the victim is frozen in anim 96 for the length of 244. At the end, if the victim is within 37.5 px and conscious, `Hit{health: its health}`. No charge is used. `EVENT-STOP` (`0x42ed93..0x42edc5` **[bin]**) ignores `main == 0` and the 7 melee substates of `main == 4` (table `0x42ef24`); engine skips `NONE` and `ATTACKING` **[eng]**.
 
 **Purse** (item 4, order 124, `FUN_0049f080`) [bin]:
 - `FUN_00450b60(1, -50)` takes 50 from the campaign purse. Purse value `+0x168` = 5.
-- Landing `FUN_004b9220`: noise type 9; then 5 coins (`FUN_004a7e90`, type 8, vtable 0x678410), each toward a random 16th direction, `(rand() & 0x1f) + 10` px away, thrown with the solver (3.0, 0.1). Purse value −5 per coin.
-- Engine: `Actions::purse −= 50` and `stolen.push((usize::MAX, −50))`, synced to the script purse. The bag sprite is removed on landing **[inf]**. Coins lie (anim 197) until collected. A willing guard uses anim 122, credits +10 at the key frame and checks remembered coins (see [guard reactions](ai.md#ale-coins-net-and-wasps)).
+- Landing `FUN_004b9220`: noise type 9; then 5 coins (`FUN_004a7e90`, type 8, vtable 0x678410), each toward a random 16th direction, `(rand() & 0x1f) + 10` px away, thrown with the solver (3.0, 0.1). Purse value −5 per coin. At `0x4b970f` it clears `BYTE [esi+0x12] = 0`, removing the bag sprite on landing **[bin]**.
+- Engine: `Actions::purse −= 50` and `stolen.push((usize::MAX, −50))`, synced to the script purse. The bag sprite is removed on landing **[bin]**. Coins lie (anim 197) until collected. A willing guard uses anim 122, credits +10 at the key frame and checks remembered coins (see [guard reactions](ai.md#ale-coins-net-and-wasps)).
 
 **Save**: version 6. New: `Npc::{netted, apple_until, drunk}`, `Items` (pool, nets, wasps, nests, ales, coins), missile tags 4–6, effect tags 14–15, NPC effect tags 4–5, armed-order tags 14–17.
 
@@ -1286,7 +1283,7 @@ shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5
 ### Shield transitions and sword daze
 - **Shield and leg-up.** A raised shield is put away when its bearer climbs onto Little John's hands: lowered with 173 when he is already at the hands (the `Approach` phase waits while he is busy), dropped without the anim when he walks there **[inf]**; `0x4128cd` queues element 0x6b ahead of any order [bin]. The same drop happens on entering the leg-up stance and the self items (disguise, spy) **[inf]**, and `step_shields` drops the shield of any hero in a leg-up (defence in depth). Before: `step_shields` replayed 171 over the mount (128) and `step_legup` broke the leg-up.
 - **Crouch while walking with the shield up** drops the shield (`Scene::drop_shield`) before switching to the crouch gait **[inf]**; the standing branch keeps lowering it with 173 (`shield_before_steps`).
-- **Sword-stance knock-down daze [bin]:** `FUN_00483d90` (sword posture, order 0x13d) queues get-up 0x6e (110) and then **0x67 (103) when the KO meter `+0x1c8` > 40** (`0x483f1e..0x483f77`; `sword::DAZED_KO_METER`). The engine plays 103 when 110 ends (heroes: `rising = 103`, still floored, cannot act; NPCs: `recover_at` held, knock grace after it). The meter is read when 110 ends rather than at the fall **[inf]**. The crouched branch of `FUN_00483d90` (postures 10/20/22 → `0x483ee0`, order 0x13e) queues **no** get-up; the engine's 46 → 49 pairing comes from `FUN_00474d60` only **[inf]**.
+- **Sword-stance knock-down daze [bin]:** `FUN_00483d90` (sword posture, order 0x13d) queues get-up 0x6e (110) and then **0x67 (103) when the KO meter `+0x1c8` > 40** (`0x483f1e..0x483f77`; `sword::DAZED_KO_METER`), checking `+0x1c8` at the fall (`0x483f2a`). The engine plays 103 when 110 ends (heroes: `rising = 103`, still floored, cannot act; NPCs: `recover_at` held, knock grace after it), reading the meter when 110 ends **[eng]**. The crouched branch of `FUN_00483d90` (postures 10/20/22 → `0x483ee0`, order 0x13e) queues **no** get-up (`0x483ee0` jumps to `0x483e27`); the engine's 46 → 49 pairing comes from `FUN_00474d60` only **[bin]**.
 
 ### Bow shots and target rules as Game.exe has them (`actions/flight.rs`)
 Coordinates are `(x, ground y, z)`; the screen shows `y − z`.

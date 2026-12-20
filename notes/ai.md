@@ -38,14 +38,13 @@ an engine stand-in.
 - Data over all missions **[D]** (review r8 recount: 2,859 non-cart programs, 82 branch sets with >1 option, cond 1 ×225, cond 2 ×304, 2,463 BORG + 427 OILE actors; the figures below are the earlier count): 2,868 programs; op counts op3 2203, op4 3450, op7 370, 0xb/0xc 364
   each; 285 probabilistic options; cond 1 ×217, cond 2 ×298. Path users: soldier `path` 2686,
   soldier `path2` 1466 (311 valid indices), civilians 465.
-- `path2` **[I]**: probably the alert path (native #220 `SwitchToAlertPath`); not used yet.
+- `path2` **[bin]**: the alert path, loaded by native #220 `SwitchToAlertPath` (`FUN_0044cae0`: reads `WORD [ai+0xa]`, calls `FUN_00550f60` on `ai+0x4cc`, sets `+0x22f = 1` / `+0x70 = 1`, and resumes via `vfunc 0(0)` if in `DEFAULT`).
 - Engine stand-ins **[I]**: turns are instant (game turns over several ticks);
   `CheckFor*` = 25-tick pause; LookLeft/Right last 25 ticks; patrol squad commands: see Patrols;
   NPCs start by walking to the nearest waypoint of their path; an unreachable waypoint is handled
   as reached where the NPC stands (the game posts `EVENT-COULDNT-REACHPOINT` 4).
 
-- **SetPatrolPath** (#132) [I: start waypoint]: synced to `Ai::set_patrol_path` (nearest waypoint of the
-  new RAIL).
+- **SetPatrolPath** (#132) **[bin]**: `0x418620..0x41888a` calls `FUN_00550f60` (`0x550f78..0x550f7b`), resetting waypoint index to **0** and direction to **+1**, then posts event `0x15` if unlocked and in `DEFAULT`. Engine `Ai::set_patrol_path` starts from the nearest waypoint of the new RAIL **[eng]**.
   - H01: each straw target (`Cible1..4`, `ActivatedByArrow`) plays anim 210 on actor 95 and sends msg 1
     to the level.
   - `StartUp::ProcessMessage` msg 1 then: CompleteObjective 5; AddAsSubordinate 71 ← 68..74; and
@@ -196,12 +195,17 @@ Seeing a human, `FUN_00489680` **[C]**:
 6. Score `FUN_00489d00`, f = d / range: within 60 px 1; f < 0.3: 1 − f/6; f < 0.7:
    0.95 − 1.75 (f − 0.3); else 0.25 − (f − 0.7)/3, floored at 0.
 7. Target posture 10 → ×0.5. Target movement state `+0x144` (set by `FUN_0046bcf0`/`FUN_0046bd10`,
-   walk/run toggle `FUN_0046e980`): {2, 8, 0xe} ×3, {3, 9} ×20, {4, 5, 6} ×2, {7, 10, 11} ×1.5, else
-   ×1 **[C]**. 2/3 are walk/run (8/9 the same in a second stance) **[I from the toggle]**.
-   Engine: idle ×1, bow stance (`BOW_DRAW | BOW_SHOOT | BOW_PUT_AWAY`) ×2 **[C]**, walk ×3, run ×20.
+   walk/run toggle `FUN_0046e980`, table `0x489afc`): `{2, 8, 0xe}` ×3 (`2` walk incl. carry `187`
+   `0x498f8f` & leg-up `201` `0x4968c9`, `8` sword walk `0x46e9da`/`0x4765cb`, `0xe` shield walk
+   `0x46e9e4`/`0x499d33`), `{3, 9}` ×20 (`3` run, `9` sword run `0x46e9c8`/`0x4765c7`), `{4, 5, 6}`
+   ×2 (bow stance `0x475c94..0x477c76`, `0x4a41ce`), `{7, 10, 11}` ×1.5 (sword stance incl. idle/draw/strikes,
+   parries `76..=79` and finishing blow `100`: `0x476163..0x4772ef`), else ×1 (`0/1` unarmed idle,
+   `12/13` shield hold/hit `0x477e95`/`0x499d43`, carry idle `186` `0x498e54`, `15..17` soldier states) **[bin]**.
+   Engine: `perception::movement_vis_mult` matches all groups (`×0.5` crouched, `×20` run, `×3` walk,
+   `×2` bow stance, `×1.5` sword stance including `52..=54`, `76..=79`, `100`, `×1` idle/carry-idle/shield-hold) **[bin]**.
 
 - Target point height (WP-8, **[bin]**): z+45 standing (riders z+60), z+25 crouched, z+2 lying, z+85 on Little John's hands — target vfunc `+0x30` = `0x478960`.
-- Bushes (`Scene::is_in_bush`) **[inf]**: a crouched hero inside a `HIRN/BUSH` spot is hidden beyond 20 px unless already in close melee (`ATTACKING` within 60 px); a standing/walking hero in a bush gets ×0.25 visibility beyond 40 px.
+- Bushes (`HIRN/BUSH`, `0x6c0718`) **[bin]**: `Game.exe` has **no** bush visibility multiplier and **no** `HIRN/BUSH` hiding check; exhaustive xrefs of `0x6c0718..0x6c0724` show `BUSH` is only ctor/dtor (`0x40ee90`/`0x40eec4`), loaded/cleared (`0x4fa957`/`0x4faf50`/`0x5215f0`), lifted `z+32` (`0x413f2c`), initialized/serialized per soldier (`0x4362cc`/`0x436ca7`/`0x4371bc`), and glanced at by searching guards (`0x4387e0`). Instead, foliage/cover hides a crouched hero through **3D `WOAW_SIGHT` prisms** (`FUN_004eff80(…, 2)` → `FUN_004f0230`) paired with target height (`0x478960`: standing `z+45` clears low foliage prisms with `25 < z_top <= 45`, while crouched `z+25` sits below/inside them so rays from outside are blocked except under `TOUCH2 = 400` = 20 px at `0x4898ee`; e.g. 4,142 of 5,498 `HIRN/BUSH` spots across shipped missions sit within 30 px of a `WOAW_SIGHT` prism, with `25 < z_top <= 45` dominating forest maps like `Emb04` 119/170, `Emb05` 206/328, `Tac01` 47/54). `FACE` masks (`0x4ede00`/`0x4ee120`/`0x4ee470`) are rendering-only (sprite blit `0x5bbc4e`/`0x5bbc7d` and view-cone draw `0x58ef57`), never AI sight. `FUN_00489680` itself hides only mission-start ambush postures `0x15..=0x17` (`0x4896ec..0x4896f4`). Engine: removed the earlier unverified `is_in_bush` crouched/>20 px and ×0.25 factors; `WOAW_SIGHT` + `TARGET_CROUCHED` and engine crouch-dive (`scene.bush_hidden`) remain.
 - Dynamic sight obstacles (`Ai::visibility`) **[D/I]**: static `WOAW` prisms are filtered by toggled patches (`world.patches.is_obstacle_enabled`), and moving carts contribute their translated `WOAW` prisms (`world.carts.sight_obstacles()`), matching `Scene::active_sight_obstacles`.
 - **Doors and sight** [bin]: Game.exe has no door test in
   its sight path. `FUN_004eff80(…, 2)` gathers only WOAW obstacles (`FUN_004eef30` grid cells →
@@ -335,13 +339,10 @@ Seeing a human, `FUN_00489680` **[C]**:
 - The engine takes the material from the level TEXT chunk (`u16 n × {u8 material, poly}` **[D]**:
   parses exactly in all tested levels).
 - **[bin]** `0x47f32c` includes crouch walk (16) in the ordinary material walk table.
-  `0x47f364` sends orders 59..79 (sword swings and parries) to `0x47f101` for a continuous
-  **200 px** radius, even on a miss. Bow orders 85..94 use idle 15. The source is the
-  current order at actor +0x134, field +0x24 (`0x47f02d..0x47f06c`).
-- **[eng]** The engine reads the running action's number for swings, parries and other
-  play steps, and the mover's selected gait for path travel. A stale sword frame is silent
-  apart from idle noise. **[inf]** Scripted poses and special movement without a corresponding
-  order still use the displayed pose or gait.
+  `0x47f364` sends orders `59..=79`, `96`, `100` (sword swings, parries, strangle victim, finishing blow) to `0x47f101` for a continuous
+  **200 px** radius, even on a miss. Bow orders `85..=94` use idle 15; `127`/`188` use drop(mat) (`50/100/30/300`). The source is the
+  current order at actor `+0x134`, field `+0x24` (`0x47f02d..0x47f06c`). When `[+0x134]` is `NULL` (`0x47f03c`, e.g. scripted pose without an `RHorder` or paused between orders), `FUN_0047ef70` forces `0x11b` (**0 px**, silent); when idle, `0x46434c → 0x464630` queues idle element `0xa1` (order `0`/`3`/`14` → 15 px, or `186`/`171`/`136`/`242`/`252`/`54` → 0 px). Special movement orders `187` carry walk (`0x498e78`), `201` leg-up walk (`0x4966ea`), and `305` shield walk (`0x499cc3`) are absent from `FUN_0047ef70`'s walk/run tables and emit **0 px** (silent).
+- **[eng + bin]** `Ai::hero_stimulus` reads `Hero::action` for active swings/parries/actions, returns `0` (`0x11b`) for special movement (`carrying` / `187`, `in_legup_stance` / `201`, `shield_raised` / `174..=177`) and held scripted poses (`anim_hold`), uses `s.anim` during climb/jump transit, and maps stale `59..=79 | 96 | 100` frames with no active action to `STAND` (15 px).
 - **[bin]** The human tick staggers sampling by actor ID every three ticks outside ATTACKING
   (`0x487dfb`, `0x487f33`). `0x488ab4..0x488ad9` posts a separate HEAR on each PC's rising
   edge, type 3 normally or type 13 when the PC has melee opponents. The latter takes priority
@@ -385,18 +386,17 @@ Seeing a human, `FUN_00489680` **[C]**:
     In forest levels with side-0 observers `s` is the 0/1 test `FUN_0048a350` (front half-plane +
     LOS, no cone) **[C; the engine keeps the cone score for civilians, side mapping not traced]**;
   - V = PC profile u16 `+0x92` when `engine+0x4aa8` is set (forest), `+0x90` otherwise.
-  - PC action 0xf2 forces the value to 0; actions 0xf6/0xf7 (beggar disguise on/off) set the observer's "saw the
-    change" byte `+0x7e4` [C]. Engine: `Disguises::witnesses`; a disguised hero (posture 0x14) is skipped by
-    non-witnesses (`perception::disguise_hides`) **[I]**, see `notes/actions.md` (disguise).
+  - PC action `0xf2` forces the value to 0; actions `0xf6`/`0xf7` (beggar disguise on/off) set the observer's "saw the
+    change" byte `+0x7e4` (`0x489126..0x489184`, checked every tick even on cached ticks) **[bin]**. Engine: `Disguises::witnesses`; a disguised hero (posture 0x14) is skipped by
+    non-witnesses (`perception::disguise_hides`) **[bin]**, see `notes/actions.md` (disguise).
 - `s` = `FUN_00489680` (sight test, see above): 1.0 when d² < 400; else the distance score
   `FUN_00489d00` (1.0 when the ground distance (x, y·1.743)² ≤ 3600, else the 0.3/0.7 curve with
   f = d / range, range = u16 `+0x6cc` = `+0x6c2` × `+0x6c8` (1.0), ×1.4 in view modes 6/7 and for
   riders) then:
   - target posture (`sprite+0x8c`) 10 = crouched → `× 0.5` and **return** (no movement factor);
   - else movement state `+0x144`: {2, 8, 0xe} ×3 (walk), {3, 9} ×20 (run), {4, 5, 6} ×2 (bow
-    stance), {7, 10, 11} ×1.5 (sword stance standing / fighting), else ×1 [bin, re-checked WP-3].
-    `FUN_0046bcf0` is called with 1 at 82 sites: 1 = idle. Engine: `perception::movement_vis_mult`
-    (sword stance = `HitPosture::Sword` anims, anims 52..54, or a hero in a melee lock **[inf]**).
+    stance), {7, 10, 11} ×1.5 (sword stance standing / fighting / parries `76..=79` / finish `100`), else ×1 **[bin]** (`0x4899ba..0x489acc`, `0x476163..0x4772ef`).
+    `FUN_0046bcf0` is called with 1 at 82 sites: 1 = idle. Engine: `perception::movement_vis_mult` **[bin]**.
 - Thresholds:
   - `EVENT-VIEW` (`FUN_00488b80` case 0) when `meter ≥ 1000`, or when `FUN_004887a0(k)` and
     `sum ≠ 0`; then the meter is reset to 0. `FUN_004887a0(0)` for an enemy observer is
@@ -404,8 +404,8 @@ Seeing a human, `FUN_00489680` **[C]**:
   - `EVENT-SEES-SHADOW` 0x35 (`FUN_00488e00`, before the meter add, kinds 0–2): item flag `+0xc` =
     `value ≠ 0 && meter ≥ 100`; posted on its rising edge. The soldier dispatcher `FUN_0042e450`
     handles 0x35 only in main state 1: `FUN_00433790` → (1, 0x19 LOOKING-SHADOW), look at the
-    point, 10-tick timer; the timer (`FUN_00424d50` case 0x19) calls AI vfunc 0 (resume) **[inf:
-    vfunc 0 = back to the route]**. No WONDERING/SEEKING follows from a shadow.
+    point, 10-tick timer; the timer (`FUN_00424d50` case 0x15 at `0x42515e`) re-arms the 10-tick timer
+    if `[human+0x650] != 0` (still seeing something that tick, `0x42a69b`), else calls AI vfunc 0 (resume duty) **[bin]**. No WONDERING/SEEKING follows from a shadow.
   - Decay: when `sum == 0`, `meter != 0` and the **mission tick % 20 == 0**, `meter −= 1`.
 - No close-range or front-cone instant detection exists for DEFAULT/WONDERING soldiers: inside
   20 px the score is only 1.0. A standing V=100 PC therefore needs ≥ 500 ticks (score 1) and about
@@ -440,10 +440,9 @@ Seeing a human, `FUN_00489680` **[C]**:
 
 - Engine: crouching replaces movement with ×0.5. Friendly civilians ignore V. Decay on mission ticks divisible by 20 without input. Shadow on the rising edge of `value ≠ 0 && meter ≥ 100` (idle_ticks bit 0). SEEKING requires nonzero input to detect again.
 
-  - The ×1.5 sword-stance group is wired since WP-3 (`perception::movement_vis_mult`). Still **[inf]** / not modelled:
-    (bow stance ×2 is wired from `BOW_DRAW | BOW_SHOOT | BOW_PUT_AWAY` **[C]**), recompute cadence
-    (the engine samples every tick), the carry ×4 and bush factors (both wired in `Ai::visibility` /
-    `Ai::perceive`, exact Game.exe multipliers not verified).
+  - **Recompute cadence & multipliers (`FUN_00487d00`, `FUN_00488f60`, `FUN_00489680`) [bin]**:
+    - `key = (mission_tick + actor_id) & 0xffff` (`0x487dfb..0x487e0d`). Side-1 PC sight recomputes every **2 ticks** (`key & 1 == 0`, `0x4890af..0x4890d5`), forced every tick when tracking (view modes 6/7, `0x489648`) or alert `+0x658 != 0` (`0x488fd9`); side-1 soldiers (`0x489054..0x489082`) and side-0 observers (`0x4895b9..0x489609`) recompute every **16 ticks** (`& 0xf == 0`); bodies (`0x4891e5..0x489238`) and kinds 3/4/5 (`0x489295`, `0x489354`, `0x489411`) every **8 ticks** (`& 7 == 0`); objects (`0x4894d5..0x48952a`) every **4 ticks** (`& 3 == 0`). Non-recompute ticks reuse cached `item+0x10` (`Ai::sight_cache`, saved in `.rhsav` v43).
+    - No ×4 carry multiplier (`0x489099..0x489184`, `0x498e54`, `0x498f89`) and no `HIRN/BUSH` visibility factors (`0x489680`, `0x6c0718` xrefs) exist in `Game.exe`; both unverified engine factors have been removed.
   - Within 60 px use ground vector (x, y·1.743), `FUN_00489d00`.
 
 ## Events and states
@@ -505,7 +504,7 @@ Seeing a human, `FUN_00489680` **[C]**:
   `FUN_00579760`) or dead. H07 `InitializePCs` sets it on Robin. `Ai::set_invisible` is synced from
   `Entity::invisible` in `ScriptRuntime::sync_ai`. `SetPosture(Robin, 100)` (state 0x17) is not modelled
   in perception: no read of it in `FUN_00488f60` was found.
-- [C] Sword stance flags `+0x288/+0x289/+0x28a`: see melee turn-taking. [I] Against a passive opponent, skip 90% of ticks.
+- **[bin]** Sword stance flags `+0x288/+0x289/+0x28a`: see melee turn-taking. Against a passive opponent, skip 90% of ticks (`0x47dedf..0x47deef`: `rand() % 100 >= 10`).
 
 - **Merry men vs guards** [C: kind 0 gives an enemy observer `s × 16` for a type-0x14 human of the other
   side; I: the engine attacks on any sighting, checked every 4 ticks]: `Ai::perceive_foes`. Free Friendly
@@ -544,11 +543,10 @@ Seeing a human, `FUN_00489680` **[C]**:
 
 ## Post-detection behaviour
 
-- Carriers remain visible hero targets: carrying does not set `hidden` or `hero_down` **[D]**. Guards build suspicion 4× faster against a carrier **[I: multiplier not checked in Game.exe]**. A shipped-data test verifies guards detect, attack, and hit a carrier; being hit drops the body **[I: plausible reaction; not verified against Game.exe]**.
+- Carriers remain visible hero targets: carrying does not set `hidden` or `hero_down` **[D]**. `Game.exe` has **no** carry suspicion multiplier on the PC (`FUN_00488f60` `0x489099..0x489184`, `FUN_00489680`): carry orders `186`/`187` set `+0x144 = 0` standing (`×1.0`, `0x498e54`) and `2` walking (`×3.0`, `0x498f89`), while the carried body itself stays on list 1 (`SEESBODY`, `24 × s`, posture 7 / `z+25`, `0x498e67`, `0x498f9c`) **[bin]**. A shipped-data test verifies guards detect, attack, and hit a carrier; being hit drops the body at the carrier's feet **[bin]** (PC hit vfuncs `+0xb4` `0x49e850` & `+0xb8` `0x49e8a0` test `sprite+0x8c == 0xb` and call `FUN_0049bb20(0xc, 1)` at `0x49e881`/`0x49e8d1`).
 - Full substate and event name tables, read from `FUN_0041c130` / `FUN_0041f540`, are in
   `engine/src/ai/names.rs` **[C]**; `sub::name` falls back to them.
-- Main states 5 MENACING and 6 FLEEING **[inf: numbering from the substate groups, not seen in a
-  `vfunc+0x10` call]**.
+- Main states 5 MENACING (`0x42ac7d` pushes `5, 0xd9`) and 6 FLEEING (`0x4132d0`, `0x44d1d0` push `6`) **[bin]**.
 - Engine chain (substate names **[C]**, transitions and timings **[inf]** unless noted):
   - **Stimuli** (`Actions::stimuli`, filled by `noise()` and hits, cleared each action step):
     - a hero hit on a surviving, conscious guard counts as a VIEW (disabled/KO/dead guards do not shout alerts);
@@ -601,26 +599,23 @@ Seeing a human, `FUN_00489680` **[C]**:
   - **Civilians**: friendly ones flee from a hero in a sword fight and from a victim's cry, and never notice
     bodies; the sheriff's ones run to a soldier.
   - **Melee** (RUNNING_TO_ENEMY → SWORDFIGHT 0xa0):
-    - the soldier closes to 0.9 × the longest reach of his sword profile (re-pathing every 4 ticks when < 150 px, 8 ticks otherwise, with cross-layer fallback **[inf]**); if the hero steps out of reach, he immediately resumes chasing;
-    - he picks a random strike from `Scene::strikes_against`: the usable strikes 67..75, plus the low strikes
-      59 / 60 when the hero is crouched **[inf: uniform pick]**;
-    - he waits 5..24 ticks between strikes **[inf]**;
+    - the soldier closes to `0.9 ×` the longest reach of his usable strikes **[eng]** (`Game.exe` uses `sword.dist[1]` at `0x42f8cd`/`0x42fb0a`/`0x42fbe4`/`0x42fc80`, re-approaching in `0xad` when `dist > max(my dist[2], his dist[2])` at `0x43e69b..0x43e769`), re-pathing on a flat **10-tick** (`0xa`) timer (`FUN_0042ef80`: `0x42fc61`, `0x42fcf2`, `0x42f967`, `0x42a519 → 0x42bb8d`) **[bin]**; if the hero steps out of reach, he immediately resumes chasing;
+    - he picks a strike via the weighted chooser `Ai::pick_strike` (`FUN_00485240`, `FUN_00485590`, `FUN_00482240` **[bin]**), plus low strikes 59 / 60 when the hero is crouched;
+    - he uses the fixed **20-tick** (`0x14`) `SWORDFIGHT` (`0xa0`) decision interval (`0x42ff68`, `0x42e8b5`, `0x42a59a`, `0x42a62c`, `0x42a657`, `0x42aaee`, `0x42ab78`, `0x42abb6`, `0x43db83`) **[bin]**;
     - strikes are resolved by `actions::sword::resolve` (`FUN_0047e7d0` **[C]**). A type 2/4/6 strike knocks a
       crouched hero flat (`FUN_00483d90`) **[C]**, so crouching does not protect a hero in melee.
   - **SWORDFIGHT in the game** **[C]**:
     - `FUN_00424d50` case 0xa0 on TIMER (event 7): for every PC fighting in substate 0xa4 it calls
       `FUN_0042c890(0x28, …)`, then `FUN_00430020` (rebuilds the list of visible enemies), substate 0xa5
       RESERVE-OVERVIEW, timer 20. The strike itself is not chosen there.
-    - The swordfight decision `FUN_0043db20` (from 0x9c / 0xa9 and others): quits (0xa3) when the opponent is gone,
-      faces him, may switch to a closer opponent, rolls twice against `+0x24` to do nothing, may back off
-      (0xad / 0xac), and finally, **if the opponent's posture `+0x144` is 7..11** (crouched variants) and he is not
+    - The swordfight decision `FUN_0043db20` (re-arming `0xa0` timer **20 ticks** at `0x43db83`): quits (0xa3) when the opponent is gone,
+      faces him, may switch to a closer opponent, may back off (0xad / 0xac), and finally, **if the opponent's `+0x144` is 7..11** (sword stance / parry) and he is not
       in a hit reaction, picks a strike with `FUN_00485240(0)` and posts it (substate 0xa1, priority 2).
     - The strikes of a fighter in the sword stance (order 54) come from the human tick `FUN_0047dc00`: turn taking
       (`+0x288/+0x289/+0x28a`), chooser strike for soldiers, then a low strike 59/60 and a duck 61/62 (see
       `notes/actions.md` §6, "Attack turn").
-    - `FUN_00424d50` case 0x9e (TIMER): a soldier that is itself crouched (`+0x144` = 10) posts element 0x36 to
-      itself before going to 0xa0. In `FUN_00472070`, element 0x36 queues order 78 for a posture-10/11 fighter
-      **[meaning of 78 not decoded; 0x35 queues 320, 77, 79 for the others]**.
+    - `FUN_00424d50` case 0x9e (TIMER): a soldier in parry/crouch (`+0x144` = 10) posts element 0x36 to
+      itself before going to 0xa0. In `FUN_00472070`, element `0x36` queues order **78** (`0x47670a..0x476830`: parry-hold/loop order, setting `+0x144 = 0xb` for element `0x35` or `0xa` otherwise and counting down `[+0x492]` from 30 **[bin]**; `0x35` queues `320`/`77` parry enter `+0x144 = 0xa`, `76` parry hold `+0x144 = 0xb`, `79` parry exit `+0x144 = 7` at `0x47662b..0x476705`).
   - **Ranged** (`rhs` starts with archer / crossbow, or — set in `actions::attach` from the NPC's own actor —
     a soldier type whose profile has a ranged record (`Stats::soldier_ranged > 0`), which adds `MerryManBow`
     (record 1, 250 px): Debut's freed hidden archers and Tac21's allies used to stand idle on post
@@ -628,14 +623,11 @@ Seeing a human, `FUN_00489680` **[C]**:
     - 70..400 px: BOW_LOADING 0xb1 / BOW_AIMING 0xb2 / BOW_SHOOTING 0xb0 (85 → 93 + arrow → 86), with a
       40-tick reload;
     - closer than 70: ARCHER_RETIRE 0xb5, which backs off once, then turns to face the target (`BOW_AIMING`) and shoots or engages in melee.
-  - **Hero down**: MENACING_PC_IN_COMA 0xd9 for 100 ticks (interrupted immediately if another standing hero is seen), then back to the route.
+  - **Hero down (`MENACING_PC_IN_COMA` `0xd9`) [bin]**: entered in `(5 MENACING, 0xd9)` (`0x42ac7d`, setting `PC+0x5e8` via `0x447030` at `0x42adaf`) with a **20-tick** (`0x14`) timer (`0x42ad32`, `0x42adb7`); on each 20-tick TIMER (`0x42bd52..0x42bdb1`), checks `dist < 100.0` (`[0x67755c]`), target KO (`+0x1ce != 0`), and `0x49f510() != 0`, re-arming 20 ticks indefinitely until the target wakes, moves `>= 100` px away, dies, or another standing hero interrupts.
   - **Search fallback [inf]** The engine retains a timeout for unresolved pursuits outside the
     ordinary LOST-VIEW path (75 ticks, or 12 at the last seen position).
-  - **Hit**: GOT_HIT 0xa9 while the hit animation plays.
-- Combat lock: an NPC held only by `LockOwner::Combat` is skipped, and its state is kept. Busy NPCs
-  (an action queued in `Actions`) skip behaviour.
-- **Script feed** (`Ai::script_state`, `ScriptRuntime::sync_ai`): it sets `e.alert` (0 calm,
-  1 WONDERING/SEEKING, 2 ATTACKING or above **[inf]**) and `e.ai_state` (main state). Natives 121–126
+  - **Hit / combat lock [bin]**: substate `0xa9` (`GOT_HIT`) is **never entered** in `Game.exe` (`0x42c0d4` maps `0xa9..0xab` to no-op `0x42c0b6`); `EVENT-GOTHIT` (`0xe`, `0x42eacb`) either adds an attacker to melee opponents or chases (`FUN_00432f80`). AI pause lock `+0x174` bit 1 (`0x48aa91` via `0x46d710`) triggers only during postures `4, 5, 9` (climb / knockdown fall) or elements `0x13`/`0x2d` and FIFO-queues incoming AI events into `+0x178` (`0x410957`), draining them when the posture ends (`0x48aacf`, `0x48ad21`). Engine: `LockOwner::Combat` holds hit-reaction / knocked-out NPCs while keeping their state; busy NPCs skip behaviour.
+- **Script feed** (`Ai::script_state`, `ScriptRuntime::sync_ai`) **[bin]**: sets `e.alert` (`human+0x658`, `0x4351be..0x435309` & `0x413640..0x413795`: **0** for `NONE`/`DEFAULT`/`(WONDERING, UNDER_NET 0x3a)`, **1** for `WONDERING` other / `SEEKING` / `MENACING` / `FLEEING`, **2** for `ATTACKING`) and `e.ai_state` (main state). Natives 121–126
   read these. Script-locked or disabled NPCs are not overwritten.
 - [C] REACTIONTIME 0x98/0x99 uses 20 / 5 ticks. Hero reach comes from the sword profile. [bin] Sight call 100 px.
 
@@ -721,9 +713,8 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - At timeout (`0x4259fd`) the usual profile check is `FUN_00438cb0(7,0)` → +0x54 nonzero
     (`0x438d75`, loaded at `0x56aaa7`). Refusal plays SD 41 or VP 119. Acceptance plays
     SD 40 (`0x425a77`) and starts (2, 0x2a) with reach 20. After 5 ticks, then every 20
-    (`0x425afc`, `0x42bda2`), a visible rival in 0x2a..0x34 makes him run (0x2b,
-    `0x425b83..0x425bda`, `0x4460f0`). The engine approximates this test with forward
-    visibility or a nearby rival and a clear ray **[inf]**. Arrival needs an active object
+    (`0x425afc`, `0x42bda2`), a visible rival in `0x2a..0x34` on the same side makes him run (`0x2b`,
+    `0x425b83..0x425bda`, `0x4460f0` → `FUN_0048a350`: front half-plane or `< 50` px + LOS, matching the engine's `sees_coin_rival` **[bin]**). Arrival needs an active object
     closer than 25 (`0x425c7b..0x425d32`). Order 0x7e plays anim 122, removes the coin and
     credits 10 at its key frame (`0x4a3f8a..0x4a3fd7`). The engine saves that pending effect as
     `NpcEffect::TakeCoin` (tag 6).
@@ -741,7 +732,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     standing NPCs join `Ai::perceive_bodies` (body meter, `EVENT-SEESBODY` filter, 20-tick
     BODY-REACTIONTIME), which then goes to SEEKING-NET; on arrival `Scene::npc_take_net_off` kneels for
     the 30-tick SEEKING-TAKING-NET (3, 0x70, anims 158/159/160). Release at completion.
-  - [inf] Combat lock holds victims blind in (2, 0x3a), ignoring hits. Release clears guards’ known lists for re-netting. Victims watch in (2, 0x1d) for 50 ticks before resuming.
+  - **[bin]** Net capture (`0x4b0e50`) puts victims in `(2, 0x3a)` blind (`0x410bde`, `0x4109b7`). Release (`0x4b1270` → `0x4b131a`) calls `0x48c6a0(victim, 1)` clearing body-sight lists for re-netting, and sends `EVENT-NET-AWAY 0x1e` (`0x42d930..0x42d981`) → view mode 1, **`(2, 0x1e WONDERING_LOOKING_1)` for 30 ticks** (`0x1e`, followed by the `WONDERING_LOOKING_1..3` glance chain). Engine matches `0x42d930` (`release_from_net` → `WONDERING_LOOKING_1`, `now + len + 30`).
 
 - **Wasps** **[C]**:
   - Sting (`0x4a2590` case `0x89`) posts AI message `0x1a` (`EVENT-WASP`). Base AI pre-filter (`0x410ab3` → `0x410b74..0x410bc6`) clears AI state (`0x410600`), cancels timer 7 (`0x419fb0`), sets `(2 WONDERING, 0x24 SUBSTATE-WONDERING-WASP-IN-ARMOUR)`, and turns sight off (`FUN_00486f30(0)`).
@@ -797,8 +788,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     and `preferred_dir 666`. 666 means "no preferred direction" and is not a duration.
   - **Candidates.** Every seek point with score `dx² + dy² + 100·|Δlayer|` below `1e6` is sorted nearest first.
   - **Target count.** `count = 1 + #(score < radius²)`.
-    - Every other soldier within 500 px with AI `+0x658 > 0` multiplies the count by 1.2.
-    - The engine reads `+0x658` as "alerted" and counts guards in SEEKING or above **[inf]**.
+    - Every other soldier within 500 px with AI `+0x658 > 0` (`SetState` `0x4351be..0x435309`, `0x413640..0x413795`: `WONDERING` except `UNDER_NET 0x3a`, `SEEKING`, `ATTACKING`, `MENACING`, `FLEEING`) multiplies the count by 1.2 (`0x43a8af`) **[bin]**. Engine uses `Ai::alert_level(n) > 0` **[bin]**.
   - **Picking.** Points are popped nearest first while the running total is below the target.
     - A point is picked when `rand % 100 < availability`. It goes into a random slot of the pick list, and the
       total grows by `availability / 100`.
@@ -851,7 +841,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     attacks at once.
   - Engine: `Stimuli::exhausted` (kept until the AI reads it, because an NPC can exhaust inside the AI step).
     - Every non-script-locked guard or friendly NPC targeting the fighter in `SWORDFIGHT` / `RUNNING_TO_ENEMY`
-      drops its turn wait and may strike now. A hit-reaction (combat) lock does not block the message **[inf]**.
+      drops its turn wait and may strike now. In `Game.exe` (`0x46d710`, `0x48aa91`, `0x410957`) **[bin]**, standing hit reactions do not set the `+0x174` pause lock (so `0x38` arrives immediately), while knockdown posture `9` queues it in `+0x178` until get-up finishes.
     - It emits `AiEvent::AdversaryWeak`. `audio::triggers` turns that into the attack bark (`0x09` / `0x70`).
 - **Difficulty (`FUN_00438710(base, easy, hard, cap)`)** **[C]**:
   - Only enemy soldiers are scaled (`vfunc +0x130 == 1`). The campaign difficulty is `FUN_0055dbb0() +0x1c`.
@@ -907,8 +897,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   - Also `0x43a080` (kind 5) and combat tactic 0xc of `FUN_004303e0` **[not wired]**.
 - **`FUN_0043c960` runner**: no run if another rank-0 soldier is already in `0x5b..0x62`, `0x6a..0x6c`,
   `0x79`, `0x7a` and `FUN_0048a130` holds (engine: any such soldier **[inf]**). Otherwise the nearest
-  officer alive (vfunc `+0x11c`), in DEFAULT, not busy (`+0x660`), cost = path length + 100·|Δlayer|
-  < 1400 (engine: straight line **[inf]**). `(3, 0x79)`, runs to within 70 px, re-path every 50 ticks.
+  officer alive (vfunc `+0x11c`), in DEFAULT, not busy (`+0x660`), cost = straight-line 3D distance (`0x43cb00 → 0x41a0b0`, `Y_STRETCH`) + `100·|Δlayer|` if the officer is in a building (`0x43cb15..0x43cb50`) `< 1400` (`0x43ca4d`) **[bin]**. `(3, 0x79)`, runs to within 70 px, re-path every 50 ticks.
 - **Report**: `0x79` within 70 px of an officer in DEFAULT/`0x58`/`0x69`/`0x82` → CALL-ALERT `0x22`
   → officer `(3, 0x7b)`, timer 20, facing the runner; runner `0x7a` → `0x60` (bark `0xf`/`0xd`/`0x10`/`0xe`
   by kind, priority `0x102`, timer 150 or the officer's `0x3b`) → `0x61` (pointing anim `0x3e`) → `0x62`
@@ -925,8 +914,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   Kind 3 adds `0x40`; when the missing man (`+0x2a4`) has a route (`+0x50c`), every member gets flag 2
   and point `idx` of his `+0x4cc` list (`FUN_0042c730` count `n`, `FUN_0042c830` short x/y/area/layer),
   `idx` starting at 0 and advancing by `step = (n − 1) / (count − 1)` (0 for one member) mod `n`
-  (`0x428d1b..0x428e0c`) [bin]. Engine: `radio::spread_route_targets`; the missing man is found by
-  `missing_comrade_route` and `+0x4cc` is read as his `RAIL` **[inf]**.
+  (`0x428d1b..0x428e0c`) **[bin]**. `+0x4cc` is the soldier's `RHrail` (loaded via `FUN_00550f60` at `0x436182` / `0x44cb18`) **[bin]**. Engine: `radio::spread_route_targets` reads his `RAIL` via `missing_comrade_route`.
 - **Radio barks (WP-3) [bin]**: `0x60` report start `FUN_00418c40(bark, 0x102)` via jump table
   `0x42c64c` on kind: 0/1 → `0x0f`, 2/4 → `0x0d`, 3 → `0x10`, 5 → `0x0e`, > 5 (6) → no bark; timer
   150 (`0x429625`); `0x102` = interrupt `0x02` + `0x100` "post `0x3b` at bark end". `0x61` (event 7 /
@@ -972,8 +960,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   `FUN_00489680` never sees [bin] (`Scene::ambush_posture`, `notes/actions.md`). The engine's own
   crouch-dive (not in Game.exe) keeps the **[inf]** rule: a hero in pose 134–136 on a `BUSH` spot
   (`Scene::bush_hidden`) has visibility 0, except to a guard fighting him within 60 px or checking that bush
-  (`0x4e`) within 120 px. `0x4bcec0` is the wasp, not a flush-out, so the original has no reveal at all; the older crouched-in-bush rule (> 20 px) still covers a crouched hero that has
-  not dived in.
+  (`0x4e`) within 120 px. `0x4bcec0` is the wasp, not a flush-out, so the original has no reveal at all; ordinary crouching behind/inside foliage relies on `WOAW_SIGHT` prisms (`25 < z_top <= 45`) vs `TARGET_CROUCHED = 25` (`0x478960`, `0x4f0230`), with `TOUCH2 = 20 px` (`0x4898ee`) bypassing LOS at point-blank range **[bin]**.
 
 ### Why a wall guard runs to the bridge outside **[bin]**
 

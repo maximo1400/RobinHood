@@ -1384,7 +1384,7 @@ fn dynamic_los_toggled_patch_and_moving_cart() {
     assert!(s.sees(g, h) > 0.0, "the cart has rolled past");
 }
 
-/// Meter after one tick of looking at hero `h`, who stands at `pos` 100 px in front of `g` in pose `anim`.
+/// Meter after one recomputed tick of looking at hero `h`, who stands at `pos` 100 px in front of `g` in pose `anim`.
 fn meter_after_a_look(s: &mut Play, g: usize, h: usize, pos: Vec2, layer: u16, anim: u16) -> f32 {
     let gs = s.sp(g);
     for (sprite, at) in [(gs, off(pos, (0.0, 1.0), 100.0)), (h, pos)] {
@@ -1396,12 +1396,17 @@ fn meter_after_a_look(s: &mut Play, g: usize, h: usize, pos: Vec2, layer: u16, a
     s.sprites[h].anim = anim;
     s.set(g, DEFAULT, ONPOST);
     (s.npc(g).meter, s.npc(g).head) = (0.0, 0.0);
-    s.ai(|ai, s| ai.perceive(s, g, &[ai.hero_stimulus(s, h, 0)], 1));
+    s.ai(|ai, s| {
+        ai.sight_cache.clear();
+        let sample_tick = u64::from(ai.actor_id(s, g));
+        ai.perceive(s, g, &[ai.hero_stimulus(s, h, 0)], sample_tick);
+    });
     s.npc(g).meter
 }
 
-/// A hero standing in a `HIRN/BUSH` spot gets ×0.25 suspicion beyond 40 px, in the sword stance (`FUN_00489680`
-/// sub-posture `{7, 10, 11}`) ×1.5, in the bow stance ×2, carrying a body ×4.
+/// `FUN_00489680` (`0x48997b..0x489acc`): no `HIRN/BUSH` ×0.25 factor and no ×4 carry multiplier exist in
+/// `Game.exe`; sword stance (`{7, 10, 11}`, incl. parries 76..=79 and finish 100) gets ×1.5, bow stance
+/// (`{4, 5, 6}`) gets ×2.0, carry idle (`186`, `+0x144 = 0`) gets ×1.0.
 #[test]
 fn bush_stance_and_carry_multipliers() {
     let Some((mut s, g, gs)) = guard_in(H01) else { return };
@@ -1411,13 +1416,125 @@ fn bush_stance_and_carry_multipliers() {
     assert!(s.is_in_bush(bp, Some(layer)) && !s.is_in_bush(open, Some(layer)));
     let idle = meter_after_a_look(&mut s, g, h, open, layer, STAND);
     assert!(idle >= 20.0, "{idle}");
-    assert!(meter_after_a_look(&mut s, g, h, bp, layer, STAND) < idle);
-    let [ready, strike, bow] = [54, ids::SWORD_STRIKE_FIRST, ids::BOW_SHOOT]
+    assert_eq!(meter_after_a_look(&mut s, g, h, bp, layer, STAND), idle);
+    let [ready, strike, parry, finish, bow] = [54, ids::SWORD_STRIKE_FIRST, 76, 100, ids::BOW_SHOOT]
         .map(|anim| meter_after_a_look(&mut s, g, h, open, layer, anim));
     assert_eq!(ready, strike);
+    assert_eq!(ready, parry);
+    assert_eq!(ready, finish);
     assert!((strike - (idle * 1.5).floor()).abs() <= 2.0 && strike < bow && bow >= idle * 2.0, "{strike}, {bow}");
     s.actions.heroes.get_mut(&h).unwrap().carrying = Some(gs);
-    assert!(meter_after_a_look(&mut s, g, h, open, layer, STAND) >= idle * 4.0);
+    assert_eq!(meter_after_a_look(&mut s, g, h, open, layer, STAND), idle);
+}
+
+/// `FUN_00488f60`: side-1 PC sight recomputes every 2 ticks (`(tick + id) & 1 == 0`) and reuses cached
+/// `item+0x10` on the other tick; tracking or `alert_level != 0` forces recompute every tick (`0x488fd9`).
+#[test]
+fn perception_recompute_cadence_and_cache() {
+    let Some((mut s, g, gs)) = guard_in(H01) else { return };
+    s.no_walls();
+    let (h, pos) = (s.hero(), (100.0, 100.0));
+    let layer = s.m(h).layer;
+    let even_tick = s.ai(|ai, s| u64::from(ai.actor_id(s, g)));
+    for (sprite, at) in [(gs, off(pos, (0.0, 1.0), 100.0)), (h, pos)] {
+        let m = s.mover(sprite);
+        (m.pos, m.area, m.layer, m.crouched, m.running, m.next) = (at, None, layer, false, false, 0);
+        m.path.clear();
+    }
+    s.mover(gs).dir = 0;
+    s.sprites[h].anim = STAND;
+    s.set(g, DEFAULT, ONPOST);
+    (s.npc(g).meter, s.npc(g).head) = (0.0, 0.0);
+    s.ai.sight_cache.clear();
+    // On an odd tick with empty cache, no sample is taken yet.
+    s.ai(|ai, s| ai.perceive(s, g, &[ai.hero_stimulus(s, h, 0)], even_tick + 1));
+    assert_eq!(s.npc(g).meter, 0.0);
+    // On the even tick, sight is computed and cached.
+    s.ai(|ai, s| ai.perceive(s, g, &[ai.hero_stimulus(s, h, 0)], even_tick));
+    let first = s.npc(g).meter;
+    assert!(first >= 20.0, "{first}");
+    // Move hero behind the guard on the odd tick: cached `item+0x10` is still added once before clearing.
+    s.mover(h).pos = off(pos, (0.0, 1.0), 200.0);
+    s.ai(|ai, s| ai.perceive(s, g, &[ai.hero_stimulus(s, h, 0)], even_tick + 1));
+    assert_eq!(s.npc(g).meter, first * 2.0);
+    // Next even tick recomputes and sees nothing (cache cleared).
+    s.ai(|ai, s| ai.perceive(s, g, &[ai.hero_stimulus(s, h, 0)], even_tick + 2));
+    assert_eq!(s.npc(g).meter, first * 2.0);
+    // With alert > 0 (WONDERING, not UNDER_NET), recompute is forced even on odd ticks.
+    s.mover(h).pos = pos;
+    s.set(g, WONDERING, WONDERING_WATCHING);
+    s.npc(g).meter = 0.0;
+    s.ai(|ai, s| ai.perceive(s, g, &[ai.hero_stimulus(s, h, 0)], even_tick + 1));
+    assert_eq!(s.npc(g).meter, first);
+}
+
+/// `FUN_0047ef70`: special movement orders 187 (carry walk), 201 (leg-up walk), 305 (shield walk) and
+/// held scripted poses (`NULL` order `0x11b`) are silent; stale sword/strangle/finish anims do not emit 200 px.
+#[test]
+fn hero_stimulus_silent_for_special_movement_and_scripted_poses() {
+    let Some((mut s, _, gs)) = guard_in(H01) else { return };
+    let h = s.hero();
+    // Stale sword / strangle / finish anims without an active Hero::action fall back to idle (15 px).
+    for anim in [59u16, 76, 96, 100] {
+        s.sprites[h].anim = anim;
+        s.sprites[h].anim_hold = false;
+        let noise = s.ai(|ai, s| ai.hero_stimulus(s, h, 0).noise);
+        assert_eq!(noise, 15.0, "stale anim {anim}");
+    }
+    // Held scripted pose (no RHorder -> 0x11b) is silent.
+    s.sprites[h].anim = STAND;
+    s.sprites[h].anim_hold = true;
+    assert_eq!(s.ai(|ai, s| ai.hero_stimulus(s, h, 0).noise), 0.0);
+    s.sprites[h].anim_hold = false;
+    // Moving while carrying a body (order 187) is silent instead of regular walk noise.
+    let at = s.feet_of(h);
+    s.mover(h).path = vec![crate::nav::PathPoint { pos: (at.0 + 40.0, at.1), area: 0, layer: 0, link: None }];
+    s.mover(h).next = 0;
+    s.actions.heroes.get_mut(&h).unwrap().carrying = Some(gs);
+    assert_eq!(s.ai(|ai, s| ai.hero_stimulus(s, h, 0).noise), 0.0);
+    s.actions.heroes.get_mut(&h).unwrap().carrying = None;
+    // Shield walk anim (order 305) and leg-up walk (order 201) are silent.
+    for anim in [crate::actions::ids::LEGUP_WALK, crate::actions::shield::SHIELD_WALK_FWD] {
+        s.sprites[h].anim = anim;
+        assert_eq!(s.ai(|ai, s| ai.hero_stimulus(s, h, 0).noise), 0.0, "anim {anim}");
+    }
+}
+
+/// `0x42bd52..0x42bdb1` & `0x4351be..0x435309`: menacing re-checks every 20 ticks while target is KO & < 100 px,
+/// and `script_state` matches `human+0x658` (0 NONE/DEFAULT/UNDER_NET, 1 WONDERING/SEEKING/MENACING/FLEEING, 2 ATTACKING).
+#[test]
+fn menacing_rechecks_every_20_ticks_and_script_alert_matches_binary() {
+    let Some((mut s, g, gs)) = guard_in(H01) else { return };
+    s.hold_others(&[g]);
+    let h = s.hero();
+    let f = s.forward(g);
+    s.beside(h, gs, 30.0, f);
+    // Check script_state mapping across main/sub states.
+    for (main, sub, expected_alert) in [
+        (NONE, SLEEPING_NAPPING, 0),
+        (DEFAULT, ONPOST, 0),
+        (DEFAULT, LOOKING_SHADOW, 0),
+        (WONDERING, UNDER_NET, 0),
+        (WONDERING, WONDERING_WATCHING, 1),
+        (SEEKING, SEEKPOINT, 1),
+        (MENACING, MENACING_PC_IN_COMA, 1),
+        (FLEEING, RUN_TO_ALERT_SOLDIERS, 1),
+        (ATTACKING, SWORDFIGHT, 2),
+    ] {
+        s.set(g, main, sub);
+        assert_eq!(s.ai.script_state(gs), Some((expected_alert, i32::from(main))), "{main}/{sub}");
+    }
+    // Menacing holds indefinitely beyond 100 ticks while KO hero stays within 100 px.
+    let hero = s.actions.heroes.get_mut(&h).unwrap();
+    hero.state = Some(crate::actions::NpcState::KnockedOut { until: u64::MAX });
+    hero.ko_meter = crate::actions::KO_METER_MAX;
+    hero.health = 50;
+    s.attack(g, h);
+    s.run(140);
+    assert_eq!(s.state(g), (MENACING, MENACING_PC_IN_COMA));
+    // Moving the KO hero >= 100 px away ends menacing on the next 20-tick check.
+    s.beside(h, gs, 120.0, f);
+    assert!(s.until(25, |s| s.sub(g) != MENACING_PC_IN_COMA));
 }
 
 #[test]
@@ -4125,7 +4242,9 @@ fn civilian_without_a_house_runs_in_panic() {
     s.place(cs, me, layer);
     let (p, f) = (s.pos(c), s.forward(c));
     s.place(h, (p.0 + f.0 * 40.0, p.1 + f.1 * 40.0), layer);
-    s.step();
+    // Side-0 sight recomputes every 16 ticks (`0x4895b9..0x489609`); step a full window so `c` samples the
+    // peaceful hero and confirms he stays `HIDING`.
+    s.run(16);
     assert!(s.sees(c, h) > 0.0);
     assert_eq!(s.sub(c), HIDING, "a hero at peace");
     let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard).unwrap();
