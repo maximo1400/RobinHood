@@ -298,7 +298,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 89 | IsActorTied | E | O | actor | bool | 3 | 0x579b10 | state 0x12 |
 | 90 | IsActorHS | E | O | actor | bool | 159 | 0x579b60 | dead, tied or KO ("hors service") |
 | 91 | GetPosture | I | O | human | posture | 1 | 0x5762d0 | Posture code (0,2,4..16,666) |
-| 92 | SetPosture | I | I | human, posture | void | 1 | 0x5763e0 | Set posture |
+| 92 | SetPosture | I | I | human, posture | void | 1 | 0x5763e0 | Set posture: 0..17 pick postures, 100 = sprite posture 0x17 (H07 contest archer; `notes/ai.md`) |
 | 93 | GetActorDirection | I | O | actor | dir | 58 | 0x571a70 | Facing 0..15 |
 | 94 | SetActorDirection | I | O | actor, dir | bool | 10 | 0x571ab0 | Set facing |
 | 95 | GetActorLocation | E | O | actor | location | 359 | 0x5717a0 | Allocates a temporary location at the actor position |

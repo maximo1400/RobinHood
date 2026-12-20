@@ -34,8 +34,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// ranks, queued shots, arrow origin and hits; 34 header CRC32 (payload unchanged); 35 patrol groups, relayed
 /// marks, stride; 36 `aimed_tick`, `bent`; 37 campaign in payload; 38 sword opponents; 39 examined bodies.
 /// 40 concurrent scroll and target orders (one per hero); 41 concurrent bonus orders.
-/// 42 officer turn and point directions (NpcEffect tag 7).
-pub const SAVE_VERSION: u16 = 42;
+/// 42 officer turn and point directions (NpcEffect tag 7). 43 heroes in posture 0x17 (`SetPosture(pc, 100)`).
+pub const SAVE_VERSION: u16 = 43;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

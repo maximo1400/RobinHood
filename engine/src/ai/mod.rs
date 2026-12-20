@@ -1185,8 +1185,15 @@ impl Ai {
         let n = &self.npcs[i];
         let sp = &scene.sprites[h];
         // Nobody outdoors sees into or out of a building (`0x489710..0x4897a4`; see [`house`]), and nobody sees a
-        // hero in the ambush postures 0x15..0x17 of the mission start [bin].
-        if n.napping() || n.helpless() || inside(&scene.sprites[n.sprite]) || inside(sp) || scene.ambush_posture(h) {
+        // hero in the postures 0x15..0x17 (`FUN_00489680`): the ambush poses of the mission start and the
+        // scripted posture 0x17 of `SetPosture(pc, 100)` [bin].
+        if n.napping()
+            || n.helpless()
+            || inside(&scene.sprites[n.sprite])
+            || inside(sp)
+            || scene.ambush_posture(h)
+            || scene.contest_posture(h)
+        {
             return 0.0;
         }
         let h_pos = sp.motion.as_deref().map_or((sp.pos.0 as f32, sp.pos.1 as f32), |m| m.pos);

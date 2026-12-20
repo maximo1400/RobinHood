@@ -9,7 +9,6 @@ notes; keep this list in sync when an item is closed or found.
   officer left returns to duty at once. → [ai](ai.md)
 - Officer group call from inside a house (`0x65`, `0x43b1b0`), practically unreachable. → [ai](ai.md)
 - No 10-tick stagger between several soldiers entering a house. → [ai](ai.md)
-- `SetPosture(Robin, 100)` (state 0x17) has no effect on perception. → [ai](ai.md)
 - Head points for postures 0x10 (`z + 85`) and 0x13 (40 px ahead). → [rendering](rendering.md)
 - Armoured-handle target cursors (no armoured PCs in the engine). → [hud-menus](hud-menus.md)
 - `TestPCActionTable253/255` skills / items check (`FUN_0049d4f0`): any PC passes. → [script-runtime](script-runtime.md)

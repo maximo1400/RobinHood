@@ -1048,6 +1048,11 @@ impl ScriptRuntime {
                 with_ai(scene, |ai, scene| ai.set_patrol_path(scene, s, p));
             }
         }
+        for (e, posture) in take(&mut self.host.posture_changes) {
+            if let Some(s) = self.host.world.entities.get(e).and_then(|e| e.sprite) {
+                scene.set_script_posture(s, posture);
+            }
+        }
         for (chief, man) in take(&mut self.host.squad_changes) {
             let sprite = |e: usize| self.host.world.entities[e].sprite;
             let Some(c) = sprite(chief) else { continue };

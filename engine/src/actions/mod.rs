@@ -944,6 +944,9 @@ pub struct Actions {
     pub level_ups: u32,
     /// Per-PC ranged skill (`profile.cpf` section 3 `+0x36`, `vfunc +0x128` = `0x48f9c0`) **[bin]**.
     pc_ranged_skills: BTreeMap<usize, u16>,
+    /// Heroes in sprite posture 0x17, set by `SetPosture(pc, 100)` (`0x5765ec`: `FUN_0046bcf0(0x17, 0)`) [bin]
+    /// and kept through bow orders (`0x475f42`); see [`Scene::contest_posture`]. v43.
+    pub contest_posture: std::collections::BTreeSet<usize>,
 }
 
 impl Default for Actions {
@@ -991,6 +994,7 @@ impl Default for Actions {
             experience: BTreeMap::new(),
             level_ups: 0,
             pc_ranged_skills: BTreeMap::new(),
+            contest_posture: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -1707,6 +1711,10 @@ impl Scene {
                 }
                 if n.armoured {
                     return Err("in full armour");
+                }
+                // Posture 0x17 (the archery contest): bark E14 instead of a shot (`0x4df183`) [bin].
+                if self.contest_posture(h) {
+                    return Err("not during the contest");
                 }
                 hero.free_hands()?;
                 hero.check_bow(&ht)
@@ -5715,6 +5723,7 @@ impl Actions {
         // v16: experience objects (`+0x1c4`) and hero level-ups.
         w.put(&self.experience);
         w.put(&self.level_ups);
+        w.since(43, |w| w.put(&self.contest_posture));
     }
 
     pub fn restore_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
@@ -5753,6 +5762,7 @@ impl Actions {
         self.invulnerable = r.get()?;
         self.experience = r.get()?;
         self.level_ups = r.get()?;
+        self.contest_posture = r.since(43, |r| r.get())?.unwrap_or_default();
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims

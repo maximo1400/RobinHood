@@ -236,6 +236,8 @@ pub struct EngineHost {
     repulsors: usize,
     /// #218 (chief, man) and #219 (chief, `None`) calls of this tick, taken by `ai::patrol`.
     pub squad_changes: Vec<(usize, Option<usize>)>,
+    /// #92 `SetPosture` calls of this tick (entity, posture), applied to the scene by the runtime sync.
+    pub posture_changes: Vec<(usize, i32)>,
     /// Bit per PC slot.
     pub selected_mask: i32,
     beam_me: HashMap<i32, u32>,
@@ -450,7 +452,12 @@ impl EngineHost {
             }
             28 => self.mission_end_state = i[0],
             29 => self.end_check_requested = true,
-            92 => _ = self.edit(h[0], |e| e.posture = i[1]),
+            92 => {
+                if let Some(e) = self.ent(h[0]) {
+                    self.world.entities[e].posture = i[1];
+                    self.posture_changes.push((e, i[1]));
+                }
+            }
             102 => {
                 // InflictPain posts element 0x26 with HP damage and optionally 100 KO
                 // (0x57757c..0x5775e3). The victim handles it like any other hit [bin].
