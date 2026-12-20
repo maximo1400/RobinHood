@@ -853,11 +853,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             if let Some(m) = s.motion.as_deref() {
                 si.layer = m.layer;
             }
-            // Blipped NPCs draw as neutral grey `Blip 00` silhouettes; keep their occluded outline
-            // grey too so it does not leak soldier vs. civilian before UnBlip [inf].
-            if scene.is_blipped(idx) {
-                si.outline = OUTLINE_BLIP;
-            }
+            // A blipped NPC only swaps the sprite object (`FUN_005bd8b0` flips `+0x194`, `FUN_005b5de0` returns `+0x158`
+            // instead of `+0x154`): the outline colour `actor+0x94` stays, so soldiers keep a red outline and civilians a
+            // blue one behind cover [bin].
             let character = si.style == Style::Character;
             sc.masks.clear();
             let mut tinted = false;
@@ -1105,7 +1103,6 @@ const OUTLINE_ENEMY: u16 = occlusion::rgb565(0xff, 0, 0);
 const OUTLINE_PC: u16 = occlusion::rgb565(0xa5, 0xff, 0x52);
 const OUTLINE_CIVILIAN: u16 = occlusion::rgb565(0, 0xbe, 0xff);
 const OUTLINE_SPECIAL: u16 = occlusion::rgb565(0x73, 0x28, 0xcb);
-const OUTLINE_BLIP: u16 = occlusion::rgb565(0x88, 0x88, 0x88);
 
 /// Recover each sprite's layer / element flag from the level and mission data (matched by position).
 fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {

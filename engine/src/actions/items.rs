@@ -1430,7 +1430,7 @@ impl Scene {
         if hero.state == Some(NpcState::Dead) || hit.health == 0 || hero.health > i32::from(hit.health) {
             return false;
         }
-        // [inf]
+        // [eng] a lucky hero who is up again (only a script can stand him up) is no longer protected.
         if self.world.bonuses.lucky.contains(&h) && !hero.down() {
             self.world.bonuses.lucky.remove(&h);
         }
@@ -1453,7 +1453,7 @@ impl Scene {
             if matches!(hero.state, Some(NpcState::KnockedOut { .. })) {
                 hero.ko_meter = KO_METER_MAX;
             } else {
-                // [inf]
+                // [eng] the flag is only meaningful while he lies down.
                 self.world.bonuses.lucky.remove(&h);
             }
         }

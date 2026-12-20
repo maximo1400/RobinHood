@@ -494,7 +494,7 @@ impl PatchSystem {
             return;
         }
         if p.multi_group {
-            // Inactive 148, opening 149 once, open 150 (looped [inf]) or hidden [bin]; a baked patch keeps the end
+            // Inactive 148, opening 149 once, open 150 (looped, mode 0 at `0x4aa314`) or hidden [bin]; a baked patch keeps the end
             // frame of 149 ([`Self::is_baked`]).
             let obj = &sp.rhs.objects[sp.object];
             // A closing patch plays 149 backwards (`0x5501ae`) [bin]; no reverse playback here, so group 148 shows

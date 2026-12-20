@@ -1325,6 +1325,22 @@ fn clover_button_revives_a_lucky_hero_unless_held() {
     assert!(!s.clover_revive(robin));
 }
 
+/// `FUN_004a05a0` is the only writer of the lucky flag (`0x4a05af`) and the PC KO setter `0x49b9c0` pins the meter at 300
+/// while it is set, so the wake of a teammate (anim 189, KO setter 0) leaves a clover-saved hero down and lucky.
+#[test]
+fn a_teammate_cannot_wake_a_lucky_hero() {
+    let Some(mut s) = scene(false) else { return };
+    let robin = hero(&s, "RobinHood");
+    let mate = hero(&s, "LittleJohn");
+    s.world.bonuses.clovers = 1;
+    s.on_hero_hit(robin, None, Hit { health: 1000, ko: 0 });
+    assert!(s.hero_lucky(robin) && s.actions.heroes[&robin].down());
+    assert!(!s.wake_character(robin, mate));
+    let (mut t, mut seen) = (s.actions.now, vec![vec![]]);
+    run(&mut s, &mut t, 200, &[robin], &mut seen);
+    assert!(s.hero_lucky(robin) && s.actions.heroes[&robin].down());
+}
+
 /// FUN_004b0e50 0x4b0a90 FUN_004b19d0 [bin] FUN_0044a750 FUN_0044a830
 #[test]
 fn net_catches_a_soldier_with_the_ai_running() {

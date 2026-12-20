@@ -1573,8 +1573,8 @@ pub fn hero_health(scene: &Scene, script: Option<&ScriptRuntime>, h: usize) -> (
 /// 1. Any active named hero (`vfunc+0xf8` = `profile+0x35`) died without clovers (`RHPC::OnDie` `0x493c10` → msg
 ///    `0x14` → `0x4dc91d` sets `game+0x4a40`, checked at `0x4c72fd`).
 /// 2. Any civilian (`type & 0x1f == 4`) not laid out dead (`+0x490 == 0`) died (`0x4c7331..0x4c73b7`).
-/// 3. No active PC (`+0x4e8 != 0`) is free (`+0x5e8 == 0`, [`hero_held`]) (`0x4c728a..0x4c72f8`); dead or tied
-///    heroes also count out **[eng]**.
+/// 3. No active PC (`+0x4e8 != 0`) is free (`+0x5e8 == 0`, [`hero_held`]) (`0x4c728a..0x4c72f8`). The check reads
+///    no tied state: a tied hero would still be free [bin] (no shipped path ties one).
 pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
     let Some(rt) = script else { return false };
     // `0x4c7331..0x4c73b7`: any non-placed-dead civilian killed loses the mission.
@@ -1599,7 +1599,7 @@ pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
         if dead && scene.named_hero(h) {
             return true;
         }
-        let out = dead || e.tied || hero_held(scene, h);
+        let out = dead || hero_held(scene, h);
         if !out {
             any_free = true;
         }
@@ -2797,6 +2797,20 @@ mod tests {
         assert!(!party_down(&scene, Some(&rt)));
         // A lucky hero lying alone (no captor) is not held either.
         assert!(!hero_held(&scene, heroes[0]));
+    }
+
+    /// `0x4c6ef0` reads only `+0x4e8` and `+0x5e8` of each PC: a hero whose script entity is tied is still free.
+    #[test]
+    fn a_tied_hero_is_still_free_for_the_party_check() {
+        let gd = game_data!();
+        let scene = lincoln(&gd);
+        let mut rt = script(&gd, &scene);
+        for h in scene.heroes() {
+            if let Some(e) = rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(h)) {
+                e.tied = true;
+            }
+        }
+        assert!(!party_down(&scene, Some(&rt)));
     }
 
     /// `0x4c72fd` (`0x4dc91d`): a named hero's death ends the mission even with a merry man alive,
