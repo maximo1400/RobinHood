@@ -417,11 +417,12 @@ fn pc_actions_and_skills_reflect_profile_stats() {
     let action = (0..30).find(|&a| m.rt.host.pc_has_action(pc, a)).expect("an action from profile.cpf");
     assert_eq!(m.call(209, &[actor(pc), action]), 1);
     assert_eq!(m.call(210, &[action]), 1);
-    // #115 SetActionAvailable.
-    for on in [0, 1] {
-        m.call(115, &[actor(pc), action, on]);
-        assert_eq!(m.call(209, &[actor(pc), action]), on);
-    }
+    // #115 SetActionAvailable switches a HUD slot; #209 / #210 read only the profile tables (`0x57a2b0`).
+    assert_eq!(m.call(115, &[actor(pc), 0, 0]), 1);
+    assert_eq!(m.call(115, &[actor(pc), 6, 0]), 0);
+    assert_eq!(m.call(209, &[actor(pc), action]), 1);
+    let missing = (0..30).find(|&a| !m.rt.host.pc_has_action(pc, a)).expect("an action the PC lacks");
+    assert_eq!(m.call(209, &[actor(pc), missing]), 0);
     // H02's StartUp tests #253 for Tuck and Stuteley: no defeat at once.
     let m = running("H02_Not_EC", 50).unwrap();
     assert!(m.rt.host.outcome.is_none());

@@ -10,7 +10,6 @@ notes; keep this list in sync when an item is closed or found.
 - Officer group call from inside a house (`0x65`, `0x43b1b0`), practically unreachable. → [ai](ai.md)
 - No 10-tick stagger between several soldiers entering a house. → [ai](ai.md)
 - Armoured-handle target cursors (no armoured PCs in the engine). → [hud-menus](hud-menus.md)
-- `TestPCActionTable253/255` skills / items check (`FUN_0049d4f0`): any PC passes. → [script-runtime](script-runtime.md)
 - 17 script natives remain stubs (22, 23, 25, 104–108, 136, 141, 153, 154, 157, 176, 190, 225, 238); no shipped
   script calls them. → [script-runtime](script-runtime.md#native-coverage)
 - A placed walker replans from the new spot instead of walking on along its old waypoints (deliberate). → [script-runtime](script-runtime.md)

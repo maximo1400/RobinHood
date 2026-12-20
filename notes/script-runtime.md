@@ -235,8 +235,15 @@ patch on/off, door state and cart positions back, so the query natives see the s
 - `ForbidNPCRemark` (#264): id < 120, per-NPC list consulted by `GameplayAudio::sync_forbidden_remarks`.
   `DeclareAsCombatTrainer` (#214, `FUN_00579160`, soldiers only): `+0x496 = 1` (the human invulnerability byte: shared handlers `0x471e54` skip KO damage, `0x482203` keeps health 100, in the soldier vtable too) and `+0xa39 = 1` (`FUN_0047e1e0`, the sword-stance step towards an opponent, returns at `0x47e263`) **[bin]**. Engine: runtime adds the sprite to `Actions::invulnerable` (`Scene::on_npc_hit` honours it); the AI keeps a trainer in place in `SWORDFIGHT` within twice its reach. Only `sherwood.scb` calls it (actor 21, the camp sparring soldier). The sparring itself (`MakeRandomSwordTraining`, `RecordAction(pc, 5, trainer)`) is in `notes/campaign.md` (`EngineHost::spars`). `TransformHandleTargetToTakeTarget` (#247, toggles target+0x168
   bits 0x404): wired to `TargetSystem::toggle_take_target`. `LinkTargetToPatch` (#263, `0x57c500`): records
-  linked anim/patch entities on the target. `TestPCActionTable253/255` (#253/#255): any PC on the map **[I]** (skills /
-  items `FUN_0049d4f0` not modelled), like #209/#210.
+  linked anim/patch entities on the target. `HasPCAction` / `HasAnyPCAction` /
+  `TestPCActionTable253/255` (#209/#210/#253/#255) test item `action + 1` in the PC profile's slots
+  (`FUN_0049d4f0`: profile `+0x5fc`, 3 dwords at `+0x48`) or skills (`FUN_0049d560`: 4 at `+0x5c`) [bin]
+  = `profile.cpf` `slots` / `skills` (`EngineHost::pc_tables`, `pc_has_action`). None reads the HUD
+  availability of #115, and #209 (`0x57a2b0`) has no state test (valid PC element only) [bin].
+- `SetActionAvailable` (#115, `0x575760`): a PC and a HUD slot `0..=5` (else a script error, 0); posts HUD
+  message 0x1d (on) / 0x1c (off) with (pc, slot), which `0x5460c0` broadcasts to its listeners
+  (`0x546c3d`) [bin]. No shipped script calls #115 or #37; the engine records the slot
+  (`disabled_actions`) and nothing reads it **[eng]**.
 - Sound: #147–#151 queue `host::SoundEvent`s (play / stop / destroy a LOUD source, stop all, restart
   ambients, plus effect 0xc0); `ScriptRuntime::take_sound_events` hands them to the
   audio layer via `Audio::handle_script_sound`. `GetSoundSource` returns `FUN_005b4e00(i)` [O].
@@ -261,7 +268,7 @@ patch on/off, door state and cart positions back, so the query natives see the s
   returns 0. **[eng]** queued in `EngineHost::ai_state_writes`, applied by
   `ScriptRuntime::apply_ai_state_writes` → `Ai::script_set_state`; state 7 is held (`Ai::script_hold`,
   mission save v21) until state 1 or another main state.
-- **#210 / #253 / #255** [bin]: #210 `0x57a4c0` any PC with the action, no state test; #253 `0x57b800`
+- **#210 / #253 / #255** [bin]: "with the action" = `FUN_0049d4f0` / `FUN_0049d560` (above). #210 `0x57a4c0` any PC with the action, no state test; #253 `0x57b800`
   any PC with the action that is alive (PC vtable `0x677dfc` `+0x48` = `0x470160`: `health < 1`, so a
   KO'd PC counts) **or** a dead unnamed merry man (`+0xf8` = `0x48f9e0`, profile `+0x35 == 0`) whose
   portrait (`+0x4ec`) is still listed (`+0xca9`) while the band holds an undeployed member
