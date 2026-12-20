@@ -1166,7 +1166,7 @@ Tags: [bin] from Game.exe, [data] from game files, [inf] engine choice.
   Caller `0x498560`: the box is Little John's mover box (`+0x94`) at his feet, `pos` the rider's feet; on success the
   rider **walks** there (`+0x80`, `+0x71` = 1). Engine: `legup::get_off_spot`, `rider_off` (placed on Little John's
   feet, then `order_move_into`); the box size (`nav.size`) and the wall-normal orientation are **[inf]**.
-- Not modelled: HUD events 0x16 / 0x17.
+- HUD events 0x16 / 0x17: see the stance item mode under "Imitate a beggar" below (item 10 is one of the three).
 
 ### "Imitate a beggar" (Stuteley item 18) and "Spy" (Marian item 15)
 
@@ -1251,8 +1251,41 @@ shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5
 - Spy: 251 → 252 for 25 ticks → scan → 253 [bin]. The scan fires `TargetEvent::Listen` (`TargetSystem::on_listen`,
   one-shot, clears 0x200) → `ActivatedByListenable`, and `ScriptRuntime::spy_unblips` unblips civilians/soldiers
   within 750 [bin]. The slot again while listening: 253 at once [bin]; a move order: 253 then walk **[inf]**.
-- Not modelled: HUD events 0x16 / 0x17, `FUN_0048c620`'s immediate queueing (the engine's searchers pick the
-  disguised hero up through their 4-tick beggar scan), the `+0x148` listen reset.
+- **Stance item mode (HUD events 0x16 / 0x17) [bin]**: the PC dispatcher posts `FUN_005492a0(0x16, pc, item)` when
+  246 (item 18, `0x49aa07`), 251 (item 15, `0x49ab5c`) and 180 (item 10, `0x497f64`) end, and 0x17 when 247
+  (`0x49aab6`), 253 (`0x49abed`), 181 (`0x497ff0`) and 249 (`0x499118`) end; for a PC that is not selected
+  (`0x49b580`/`0x49b590`) the end of 247 / 253 / 249 calls `FUN_0049d680(0)` instead. HUD handler `0x5460c0` (msg
+  category 2, index bytes `0x546f88`): **0x16** (`0x54622f`) refuses an item whose per-slot flags `+0x508` /
+  `+0x50b` are set; a PC that is not selected only gets its own mode `+0x500 = item` (`FUN_0049d680`, also lights
+  its portrait slot `0x5d9700`); a selected one with others selected first gets msg 0x12 (mode 0) and 0xd (select
+  only him, `0x4dc331` → `0x4dbf20`), then the HUD mode `+0xa2 = item`, and the map controller (`0x4dc2c0` case
+  0x16 → `FUN_004dcfd0`) sets `+0x500 = item` on every selected PC, first cancelling (`FUN_004dce20`) a PC whose mode
+  differs unless planning (HUD `+0x20`). **0x17** (`0x5463f8`) clears `+0xa2` when it equals the item; the
+  controller then runs the cancel on the PC (a no-op once the stance has ended) and clears `+0x500`.
+  The cancel `FUN_004dce20` (by `+0x500`, index bytes `0x4dcfb0`; nothing while carrying `+0x268`): mode 1 with
+  `+0x144` 4/5 → element 0x20; 10 in posture 0xe/0xf → 0x5e; 15 with `+0x144 == 0x11` → 100; 18 in posture 0x14 →
+  0x62; then `+0x500 = 0`. Selecting (`0x4dbf20`): with more than one PC selected afterwards, every selected PC's
+  mode is cancelled and msg 0x16(0, 0) disarms (`0x4dc0d1..0x4dc12d`); with exactly one, `0x16(pc, pc+0x500)`
+  re-arms his own mode (`0x4dc131`). While in the stance the item handlers (`FUN_004e09d0` posture 0x14,
+  `FUN_004e0d80` postures 0xe / 0xf) pass clicks to the generic handlers (`FUN_004ccad0`, `FUN_004cd600`,
+  `FUN_0046bb80`). So the mode is exactly "in the stance": 246's end to 247's end, 251's end to 253's end, 180's
+  end to 181 / 249's end.
+- **`FUN_0048c620` [bin]**: at the end of 246 every soldier (`+0x4d2c`) with intel ≥ 30 whose state
+  (`+0x4b0` in the class block) is `0x49..=0x51` gets `FUN_0048c700(pc, 5)` (list 5, the beggar sight list whose
+  meter is sight-gated by `FUN_00488f60`), at once instead of at his next registration.
+- **`+0x148` [bin]** is the "first tick of the current order" byte: set when a new order starts (`0x464390`,
+  `0x4645fd`, constructor `0x4630e6`), cleared at the end of the human tick (`0x46443f`); read through
+  `0x49b4e0`. Case 252 (`0x49ac34`) resets `+0x14c = 25` on its first tick, so the listen lasts 25 ticks from
+  252's start whatever 99's accept stored. The engine counts `LISTEN_TICKS` from the `Listen` phase: the same.
+- Engine: `Scene::item_stance` (disguise `Held` / `Off`, spy `Listen` / `Up`, leg-up base after `Raise`) is the
+  derived mode, not saved; `Hud::sync_action_slots` shows that slot armed. `Session::sync_item_stances` (each
+  frame): a hero entering a stance while selected with others is left selected alone; a new selection of more than
+  one hero cancels the stances of the selected (`Scene::cancel_item_stance` = `FUN_004dce20`: 247 / 253 / the
+  leg-up's 181 or rider off); arming another item on a selected hero in a stance cancels his (not while planning).
+  Map clicks during a stance are ordinary clicks (the slot is not `Session::armed`). Pressing the stance slot again
+  cancels at once (`Session::leave_item_stance`) **[inf: the original slot button's 0x23 / 0x24 messages are not
+  decoded]**. `Ai::register_new_disguises` (`FUN_0048c620`): a disguise held since the previous tick is queued on
+  searching intel ≥ 30 soldiers in sub-states `0x49..=0x51` that see him, before their 4-tick beggar scan.
 - Saved: `Actions::disguise` (including `alms_given`), `Placed::beggar_ignored`, `Projectile::beggar_ignored`,
   `Actions::npc_money_deltas`, and dynamic coin drop bonuses in `world.bonuses`.
 

@@ -238,6 +238,8 @@ pub struct EngineHost {
     repulsors: usize,
     /// #218 (chief, man) and #219 (chief, `None`) calls of this tick, taken by `ai::patrol`.
     pub squad_changes: Vec<(usize, Option<usize>)>,
+    /// #92 `SetPosture` calls of this tick (entity, posture), applied to the scene by the runtime sync.
+    pub posture_changes: Vec<(usize, i32)>,
     /// Bit per PC slot.
     pub selected_mask: i32,
     beam_me: HashMap<i32, u32>,
@@ -245,6 +247,8 @@ pub struct EngineHost {
     pub picked_up_bonuses: BTreeSet<usize>,
     /// `slots` and `skills` of `profile.cpf` per PC entity.
     pub pc_tables: BTreeMap<usize, ([u32; 3], [u32; 4])>,
+    /// #115 / #37 HUD slots (0..=5) switched off per PC. Game.exe only broadcasts HUD message 0x1c / 0x1d
+    /// (`0x575760` → `0x546c3d`); no shipped script calls either native, so the engine just records them.
     disabled_actions: BTreeMap<usize, BTreeSet<i32>>,
     pub armed_mask: i32,
     pub current_actions: BTreeMap<usize, i32>,
@@ -452,7 +456,12 @@ impl EngineHost {
             }
             28 => self.mission_end_state = i[0],
             29 => self.end_check_requested = true,
-            92 => _ = self.edit(h[0], |e| e.posture = i[1]),
+            92 => {
+                if let Some(e) = self.ent(h[0]) {
+                    self.world.entities[e].posture = i[1];
+                    self.posture_changes.push((e, i[1]));
+                }
+            }
             102 => {
                 // InflictPain posts element 0x26 with HP damage and optionally 100 KO
                 // (0x57757c..0x5775e3). The victim handles it like any other hit [bin].
@@ -875,10 +884,15 @@ impl EngineHost {
                 e.active = index == 114;
                 e.removed &= !e.active;
             })),
+            // `0x575760`: a PC and a HUD slot 0..=5, else a script error [bin].
             115 => match self.ent_of_kind(h[0], EntityKind::is_pc) {
-                Some(e) => {
+                Some(e) if (0..=5).contains(&i[1]) => {
                     self.set_action_available(e, i[1], i[2] != 0);
                     1
+                }
+                Some(_) => {
+                    self.diag(format!("SetActionAvailable: no action {}", i[1]));
+                    0
                 }
                 None => 0,
             },
@@ -980,9 +994,9 @@ impl EngineHost {
             206 => i[0] & i[1],
             207 => i[0] | i[1],
             208 => i[0] ^ i[1],
+            // `0x57a2b0`: any valid PC element, in any state [bin].
             209 => {
-                let able = |e: &Entity| e.kind.is_pc() && e.present() && !e.dead && !e.tied && e.character_available;
-                let pc = unhandle(h[0], tag::ACTOR).filter(|&e| able(&w.entities[e]));
+                let pc = unhandle(h[0], tag::ACTOR).filter(|&e| w.entities[e].kind.is_pc());
                 i32::from(pc.is_some_and(|e| self.pc_has_action(e, i[1])))
             }
             // Some PC (`game +0x493c`) with skill/item `action + 1` (`FUN_0049d4f0` / `FUN_0049d560`) [bin]:
@@ -1129,11 +1143,12 @@ impl EngineHost {
         self.camera.lock = None;
     }
 
-    /// PC entity `entity` has item/skill `action + 1` and it is not disabled.
+    /// PC entity `entity` has item `action + 1` in its profile slots (`FUN_0049d4f0`: profile `+0x5fc`, three
+    /// dwords at `+0x48`) or skills (`FUN_0049d560`: four at `+0x5c`) [bin]. Neither looks at the HUD
+    /// availability of #115 (`0x57a2b0`, `0x57a4c0`, `0x57b800`, `0x57a6d0`).
     pub fn pc_has_action(&self, entity: usize, action: i32) -> bool {
         let want = (action + 1) as u32;
         (0..=0x1d).contains(&action)
-            && self.disabled_actions.get(&entity).is_none_or(|s| !s.contains(&action))
             && self.pc_tables.get(&entity).is_some_and(|(slots, skills)| slots.contains(&want) || skills.contains(&want))
     }
 

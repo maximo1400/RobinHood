@@ -36,7 +36,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 40 concurrent scroll and target orders (one per hero); 41 concurrent bonus orders.
 /// 42 officer turn and point directions (NpcEffect tag 7).
 /// 43 perception item cache (`FUN_00488f60` `item+0x10`).
-pub const SAVE_VERSION: u16 = 43;
+/// 44 heroes in posture 0x17 (`SetPosture(pc, 100)`).
+pub const SAVE_VERSION: u16 = 44;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -665,7 +665,12 @@ impl Hud {
                     item,
                     count: action_item_counted(item).then(|| (hero.ammo[k], stats.ammo[k].max(hero.ammo[k]))),
                     usable,
-                    armed: usable && (fires || (order == Some(Order::Shield) && scene.shield_raised(h))),
+                    // A raised shield, and a stance item (disguise, listen, leg-up) for as long as the
+                    // stance lasts (HUD events 0x16 / 0x17, `Scene::item_stance`) [bin].
+                    armed: usable
+                        && (fires
+                            || (order == Some(Order::Shield) && scene.shield_raised(h))
+                            || (order.is_some() && scene.item_stance(h) == order)),
                     icon: portrait.slot_button(k, item),
                     tile,
                 });

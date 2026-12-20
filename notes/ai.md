@@ -502,8 +502,18 @@ Seeing a human, `FUN_00489680` **[C]**:
 
 - **SetInvisible** [C]: `FUN_00488f60` kind 0 skips a target with human `+0x23e` set (`SetInvisible` #180,
   `FUN_00579760`) or dead. H07 `InitializePCs` sets it on Robin. `Ai::set_invisible` is synced from
-  `Entity::invisible` in `ScriptRuntime::sync_ai`. `SetPosture(Robin, 100)` (state 0x17) is not modelled
-  in perception: no read of it in `FUN_00488f60` was found.
+  `Entity::invisible` in `ScriptRuntime::sync_ai`.
+- **`SetPosture(Robin, 100)` = sprite posture 0x17** [bin]: `0x5765ec` runs `FUN_0046bcf0(0x17, 0)` (jump table
+  `0x576660` / index bytes `0x576688`; 0..17 set other postures). `FUN_00489680` returns 0 for target postures
+  0x15..0x17, so **nobody sees him** at any distance, from any sight path (not only `FUN_00488f60` kind 0, which
+  `SetInvisible` already blanks). The other readers (all `cmp [sprite+0x8c], 0x17`): the bow click `0x4df183`
+  (a soldier target → bark E14, no shot), the bow elements in `FUN_00472070` (0x1d → orders 272 / 274 instead of
+  85 / 87, 0x20 → 275 / 273, 0x21 / 0x22 → 278 / 277, 0x23 / 0xb2 → `+187` on 90 / 91 / 93 / 94), and `0x475f42`
+  (`FUN_0046bcf0(0x17, 4)`: the bow stance keeps posture 0x17). Head and target points treat it as standing
+  (`0x478960`). Anims 272..=281 exist only for RobinTown [data]. Engine: `Actions::contest_posture` (save v44), set
+  by the script sync (`ScriptHost::posture_changes`), cleared when the hero does anything but stand or use the bow
+  **[inf]**; `Ai::visibility_from` gives 0, `can_order(Shoot)` refuses soldiers. The anim swap is not applied:
+  the engine's H07 Robin is RobinHood, who lacks 272..=281.
 - **[bin]** Sword stance flags `+0x288/+0x289/+0x28a`: see melee turn-taking. Against a passive opponent, skip 90% of ticks (`0x47dedf..0x47deef`: `rand() % 100 >= 10`).
 
 - **Merry men vs guards** [C: kind 0 gives an enemy observer `s × 16` for a type-0x14 human of the other
@@ -888,7 +898,9 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - When `intel >= 30` (`> 0x1d`) and `[esi+0x351] == 0`, `FUN_0043a220` clears the soldier's own seen-list #5
     (`+0x608`, beggars) and registers every actor passing `(type & 7) == 4` and `FUN_00485990` (civilian beggar
     `kind == 4` via `0x470ca0`, or PC in beggar-disguise posture `0x14`) via `FUN_0048c700(this, actor, 5)`.
-    `0x48c660` also notifies searching (`0x49..=0x51`) soldiers with `intel >= 30` when a nearby actor begs.
+    `0x48c660` is in `FUN_0048c620`, run when a PC's disguise sets in (end of 246, `0x49aa51`): every soldier with
+    `intel >= 30` searching (`0x49..=0x51`) gets him on list 5 at once, at any distance (the list's meter is
+    sight-gated). Engine: `Ai::register_new_disguises`.
   - `FUN_0043d530` drains the soldier's queued beggars (`[esi+0x78]`) before the next seek point: walking up in
     `(3, 0x4f SEEKPOINT_APPROACHING_BEGGAR)` then inspecting in `(3, 0x50 SEEKPOINT_IDENTIFYING_BEGGAR_1)`
     (`0x427ed8..0x4280d0`: bark `0x30`, timer `50` ticks for real beggars / `100` for disguised PCs).

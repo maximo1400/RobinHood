@@ -9,11 +9,7 @@ notes; keep this list in sync when an item is closed or found.
   officer left returns to duty at once. → [ai](ai.md)
 - Officer group call from inside a house (`0x65`, `0x43b1b0`), practically unreachable. → [ai](ai.md)
 - No 10-tick stagger between several soldiers entering a house. → [ai](ai.md)
-- Disguise: HUD events 0x16 / 0x17, the immediate queueing of `FUN_0048c620`, the `+0x148` listen reset. → [actions](actions.md)
-- `SetPosture(Robin, 100)` (state 0x17) has no effect on perception. → [ai](ai.md)
-- Head points for postures 0x10 (`z + 85`) and 0x13 (40 px ahead). → [rendering](rendering.md)
 - Armoured-handle target cursors (no armoured PCs in the engine). → [hud-menus](hud-menus.md)
-- `TestPCActionTable253/255` skills / items check (`FUN_0049d4f0`): any PC passes. → [script-runtime](script-runtime.md)
 - 17 script natives remain stubs (22, 23, 25, 104–108, 136, 141, 153, 154, 157, 176, 190, 225, 238); no shipped
   script calls them. → [script-runtime](script-runtime.md#native-coverage)
 - Soldier weapon-ready stance: the `+0xa2c` walk / run set (143, 144, 146..151) and raising / lowering the weapon

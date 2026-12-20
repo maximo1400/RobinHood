@@ -392,7 +392,12 @@ closed building has no visible cone: the walls and roof are painted over its flo
 ## Head point of riders [bin]
 `FUN_00478c20`: standing postures (1, 4, 5, 6, 9, 0xb, 0xe, 0xf, 0x15, 0x17, 0x18) add `z + 60` when
 `vfunc +0xf4` (rider) is true, else `z + 45`. Engine: `scene::HEAD_Z_RIDER`, `Scene::head_point` reads
-`NpcCombat::rider`. Posture 0x10 (`z + 85`) and 0x13 (40 px ahead, `z + 45`) are not modelled.
+`NpcCombat::rider`. Posture 0x10 (Robin on Little John's hands, `0x478cbf`: `z + 85`, `[0x677b44]`) and
+0x13 (archer bent over a parapet, `0x478d6d`: the facing vector `FUN_004135b0` → `FUN_005fcd40(dir +0xd8,
+0.5736)` scaled by 40.0 and added to x/y, then `z + 45`) [bin]. Engine: `scene::HeadPose` (`OnHands`,
+`Bent(dir)`), `HEAD_Z_ON_HANDS`, `HEAD_BENT_AHEAD` (via `items::dir_offset`). `Scene::head_point` takes
+`OnHands` for the leg-up rider in `Mount` / `OnHands` (posture 0x10 is set at anim 128, `0x498141`; the
+get-off 129 counts as standing **[inf]**) and `Bent` for `npc_bent` archers.
 
 ## Options animation toggles
 `Level.res TEXT [49]` "Effect animations" and `[50]` "Background animations" (`[46]` "Special effects" is

@@ -84,6 +84,8 @@ pub mod sub {
     pub const SEEKPOINT_LOOKING_LEFT_OR_RIGHT: u8 = 0x4b;
     pub const SEEKPOINT_APPROACHING_BEGGAR: u8 = 0x4f;
     pub const SEEKPOINT_IDENTIFYING_BEGGAR_1: u8 = 0x50;
+    /// Last search state (`0x4271cd`: HEY, then (3, 0x56)); upper end of `FUN_0048c620`'s range [bin].
+    pub const SEEKPOINT_IDENTIFYING_BEGGAR_2: u8 = 0x51;
     pub const SEEKING_JUST_WATCHING: u8 = 0x52;
     pub const SEEKING_JUST_WATCHING_SIDEWARDS: u8 = 0x53;
     pub const BODY_REACTIONTIME: u8 = 0x6d;
@@ -1229,8 +1231,15 @@ impl Ai {
         let n = &self.npcs[i];
         let sp = &scene.sprites[h];
         // Nobody outdoors sees into or out of a building (`0x489710..0x4897a4`; see [`house`]), and nobody sees a
-        // hero in the ambush postures 0x15..0x17 of the mission start [bin].
-        if n.napping() || n.helpless() || inside(&scene.sprites[n.sprite]) || inside(sp) || scene.ambush_posture(h) {
+        // hero in the postures 0x15..0x17 (`FUN_00489680`): the ambush poses of the mission start and the
+        // scripted posture 0x17 of `SetPosture(pc, 100)` [bin].
+        if n.napping()
+            || n.helpless()
+            || inside(&scene.sprites[n.sprite])
+            || inside(sp)
+            || scene.ambush_posture(h)
+            || scene.contest_posture(h)
+        {
             return 0.0;
         }
         let h_pos = sp.motion.as_deref().map_or((sp.pos.0 as f32, sp.pos.1 as f32), |m| m.pos);
@@ -1369,6 +1378,9 @@ impl Ai {
         self.radio_barks.clear();
         if !self.enabled || scene.nav.is_none() {
             return;
+        }
+        if self.perception {
+            self.register_new_disguises(scene, tick);
         }
         let heroes: Vec<_> = (0..scene.sprites.len())
             .filter(|&h| scene.sprites[h].kind == SpriteKind::Hero)
@@ -3524,15 +3536,49 @@ impl Ai {
         }
         // `FUN_00485990`: a hero in the beggar disguise (posture 0x14) counts too [bin].
         let disguised = scene.heroes().into_iter().filter(|&h| scene.is_disguised(h));
-        for bs in scene.world.beggars.beggars.iter().map(|b| b.sprite).chain(disguised) {
-            if !scene.sprites[bs].hidden
-                && !scene.npc_disabled(bs)
-                && !self.npcs[i].known.contains(&bs)
-                && !self.seek_beggars.get(&si).is_some_and(|q| q.contains(&bs))
-                && self.visibility(scene, i, bs) > 0.0
-            {
-                self.npcs[i].known.push(bs);
-                self.seek_beggars.entry(si).or_default().push_back(bs);
+        let beggars: Vec<usize> = scene.world.beggars.beggars.iter().map(|b| b.sprite).chain(disguised).collect();
+        for bs in beggars {
+            self.register_beggar(scene, i, bs);
+        }
+    }
+
+    /// Queues beggar `bs` on searcher `i` when he sees him (`FUN_0048c700(_, bs, 5)`, sight-gated by the
+    /// list-5 meter).
+    fn register_beggar(&mut self, scene: &Scene, i: usize, bs: usize) {
+        let si = self.npcs[i].sprite;
+        if !scene.sprites[bs].hidden
+            && !scene.npc_disabled(bs)
+            && !self.npcs[i].known.contains(&bs)
+            && !self.seek_beggars.get(&si).is_some_and(|q| q.contains(&bs))
+            && self.visibility(scene, i, bs) > 0.0
+        {
+            self.npcs[i].known.push(bs);
+            self.seek_beggars.entry(si).or_default().push_back(bs);
+        }
+    }
+
+    /// `FUN_0048c620(pc)`, called when 246 ends (`0x49aa51`) [bin]: every soldier with intel >= 30 in a search state
+    /// `0x49..=0x51` gets the new beggar on his list 5 at once, without waiting for his 4-tick beggar scan.
+    /// `step_disguise` runs after the AI in `Scene::step`, so a disguise held since the previous tick is new.
+    fn register_new_disguises(&mut self, scene: &Scene, tick: u64) {
+        let fresh: Vec<usize> = scene
+            .actions
+            .disguise
+            .heroes
+            .iter()
+            .filter(|(_, d)| d.phase == crate::actions::disguise::DisguisePhase::Held && d.since + 1 == tick)
+            .map(|(&h, _)| h)
+            .collect();
+        for h in fresh {
+            for i in 0..self.npcs.len() {
+                let n = &self.npcs[i];
+                if n.role == Role::Guard
+                    && n.main == SEEKING
+                    && (SEEKPOINT..=SEEKPOINT_IDENTIFYING_BEGGAR_2).contains(&n.sub)
+                    && scene.soldier_intel(n.sprite) >= SEEK_INTEL_BEGGAR_MIN
+                {
+                    self.register_beggar(scene, i, h);
+                }
             }
         }
     }

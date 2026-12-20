@@ -298,7 +298,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 89 | IsActorTied | E | O | actor | bool | 3 | 0x579b10 | state 0x12 |
 | 90 | IsActorHS | E | O | actor | bool | 159 | 0x579b60 | dead, tied or KO ("hors service") |
 | 91 | GetPosture | I | O | human | posture | 1 | 0x5762d0 | Posture code (0,2,4..16,666) |
-| 92 | SetPosture | I | I | human, posture | void | 1 | 0x5763e0 | Set posture |
+| 92 | SetPosture | I | I | human, posture | void | 1 | 0x5763e0 | Set posture: 0..17 pick postures, 100 = sprite posture 0x17 (H07 contest archer; `notes/ai.md`) |
 | 93 | GetActorDirection | I | O | actor | dir | 58 | 0x571a70 | Facing 0..15 |
 | 94 | SetActorDirection | I | O | actor, dir | bool | 10 | 0x571ab0 | Set facing |
 | 95 | GetActorLocation | E | O | actor | location | 359 | 0x5717a0 | Allocates a temporary location at the actor position |
@@ -321,7 +321,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 112 | Select | E | O | int | bool | 4 | 0x578710 | Select PCs by mask (31 all, 0 none) ("For the method Select") |
 | 113 | Deactivate | I | O | actor | bool | 850 | 0x575640 | Deactivate actor (actor+0x12) |
 | 114 | Activate | E | O | actor | bool | 592 | 0x5756f0 | Activate actor |
-| 115 | SetActionAvailable | I | O | pc, action, bool | bool | 0 | 0x575760 | Enable/disable PC action 0..=0x1d |
+| 115 | SetActionAvailable | I | O | pc, action, bool | bool | 0 | 0x575760 | Enable/disable HUD slot 0..=5 (HUD msg 0x1d/0x1c) |
 | 116 | SetCharacterAvailable | I | O | pc, bool | bool | 0 | 0x575870 | Enable/disable PC |
 | 117 | SetProperty | I | O | actor, int, int | bool | 40 | 0x572300 | Property 0 arrows, 1 money, 2 life, 3 concussion, ... |
 | 118 | GetProperty | I | O | actor, int | int | 22 | 0x571fb0 | Read property |
@@ -415,8 +415,8 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 206 | BitAnd | I | O | int, int | int | 0 | 0x57a280 |  |
 | 207 | BitOr | I | O | int, int | int | 0 | 0x57a290 |  |
 | 208 | BitXor | I | O | int, int | int | 0 | 0x57a2a0 |  |
-| 209 | HasPCAction | E | O | pc, action | bool | 2 | 0x57a2b0 | Returns 1 if PC has action+1 (in slots or skills) and it is enabled |
-| 210 | HasAnyPCAction | E | O | action | bool | 11 | 0x57a4c0 | Returns 1 if any present PC has action+1 (in slots or skills) and it is enabled |
+| 209 | HasPCAction | E | O | pc, action | bool | 2 | 0x57a2b0 | Returns 1 if the PC has action+1 in its profile slots or skills (no state or #115 test) |
+| 210 | HasAnyPCAction | E | O | action | bool | 11 | 0x57a4c0 | Returns 1 if any PC has action+1 in its profile slots or skills (no state test) |
 | 211 | GetMainPC | I | I |  | pc | 82 | 0x57a8e0 | First PC whose vfunc+0x168 is true |
 | 212 | RecordMoveNear | I | I | actor, location, style, int | bool | 7 | 0x5743a0 | Sequence: move to within distance of location |
 | 213 | ComputeLocationBetween | E | O | location, location, float | location | 14 | 0x571c60 | Interpolated location (t) |
@@ -459,9 +459,9 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 250 | GetSelectedPC | E | O | int | pc | 13 | 0x57b5f0 | Returns kth (0-based) currently selected present PC, or NULL |
 | 251 | PlayJingle6 | I | I |  | void | 0 | 0x57b780 | FUN_005a88e0(6) |
 | 252 | MakePCCrouched | E | O | pc | void | 1 | 0x57b7a0 |  |
-| 253 | TestPCActionTable253 | E | O | action | bool | 7 | 0x57b800 | Some present PC has the action and it is enabled |
-| 254 | SetPatchFlagC | I | O | patch, bool | void | 3 | 0x57ba50 | Sets patch+0xc (saved; no reader found) |
-| 255 | TestPCActionTable255 | E | O | action | bool | 7 | 0x57a6d0 | All present PCs have the action |
+| 253 | TestPCActionTable253 | E | O | action | bool | 7 | 0x57b800 | Returns 1 if a PC with action+1 in slots/skills is not dead (or a dead merry man could be replaced) |
+| 254 | SetPatchFlagC | I | ? | patch, bool | void | 3 | 0x57ba50 | Sets patch+0xc; unknown |
+| 255 | TestPCActionTable255 | E | O | action | bool | 7 | 0x57a6d0 | Returns 1 if a PC with `+0x4e8` set has action+1 in slots/skills |
 | 256 | GetPCType | I | O | pc | int | 2 | 0x57ba60 | Compares profile names (RobinTown, ...) |
 | 257 | SelectPC | I | O | pc, bool | void | 0 | 0x57bdb0 | NULL allowed |
 | 258 | HasAnyActionSelected | E | O | pc | bool | 1 | 0x57bed0 | Returns 1 if any PC currently has an armed action selected |

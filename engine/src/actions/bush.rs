@@ -64,8 +64,47 @@ impl Scene {
         matches!(s.anim, HIDE_START | IN_BUSH) && !m.crouched && !m.is_moving() && self.actions.heroes.contains_key(&h)
     }
 
+    /// Sprite posture 0x17, set by `SetPosture(pc, 100)` (`0x5765ec`): H07 puts the disguised Robin of the archery
+    /// contest in it. Its readers [bin]: `FUN_00489680` (nobody sees him, like the ambush postures 0x15 / 0x16),
+    /// the bow click on a soldier (`0x4df183`: bark E14, no shot), and the bow elements 0x1d / 0x20..0x23 / 0xb2
+    /// (`FUN_00472070` `0x472606..0x472cbb`), which pick anims 272..=281 (85..=94 + 187) instead of 85..=94; the
+    /// bow cases keep the posture (`0x475f42`: `FUN_0046bcf0(0x17, 4)`). The head and target points treat it as
+    /// standing. Only RobinTown has 272..=281 [data]; the engine's H07 Robin is RobinHood, so the bow keeps its
+    /// usual anims here.
+    pub fn contest_posture(&self, h: usize) -> bool {
+        self.actions.contest_posture.contains(&h)
+    }
+
+    /// `SetPosture` (#92): 100 enters posture 0x17, any other value leaves it (`0x576440` jump table) [bin].
+    pub fn set_script_posture(&mut self, h: usize, posture: i32) {
+        if posture == 100 && self.actions.heroes.contains_key(&h) {
+            self.actions.contest_posture.insert(h);
+        } else {
+            self.actions.contest_posture.remove(&h);
+        }
+    }
+
+    /// Posture 0x17 lasts while the hero stands (anims 0..=4) or uses the bow (85..=94, 234..=237, 272..=281); a walk,
+    /// crouch, blow or any other action sets another posture **[inf: per-order posture writes not traced]**.
+    fn step_contest_posture(&mut self) {
+        let keeps = |s: &Scene, h: usize| {
+            let Some(sp) = s.sprites.get(h) else { return false };
+            let moving = sp.motion.as_deref().is_some_and(|m| m.is_moving() || m.crouched);
+            !moving
+                && !sp.hidden
+                && !s.hero_down(h)
+                && !s.hero_netted(h)
+                && matches!(sp.anim, 0..=4 | 85..=94 | 234..=237 | 272..=281)
+        };
+        let gone: Vec<usize> = self.actions.contest_posture.iter().copied().filter(|&h| !keeps(self, h)).collect();
+        for h in gone {
+            self.actions.contest_posture.remove(&h);
+        }
+    }
+
     /// Dive in / stay hidden (see the module docs). Runs after the hero actions each tick.
     pub(crate) fn step_bush(&mut self, tick: u64) {
+        self.step_contest_posture();
         let mut heroes: Vec<usize> = self.actions.heroes.keys().copied().collect();
         heroes.sort_unstable();
         for h in heroes {

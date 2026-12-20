@@ -417,11 +417,12 @@ fn pc_actions_and_skills_reflect_profile_stats() {
     let action = (0..30).find(|&a| m.rt.host.pc_has_action(pc, a)).expect("an action from profile.cpf");
     assert_eq!(m.call(209, &[actor(pc), action]), 1);
     assert_eq!(m.call(210, &[action]), 1);
-    // #115 SetActionAvailable.
-    for on in [0, 1] {
-        m.call(115, &[actor(pc), action, on]);
-        assert_eq!(m.call(209, &[actor(pc), action]), on);
-    }
+    // #115 SetActionAvailable switches a HUD slot; #209 / #210 read only the profile tables (`0x57a2b0`).
+    assert_eq!(m.call(115, &[actor(pc), 0, 0]), 1);
+    assert_eq!(m.call(115, &[actor(pc), 6, 0]), 0);
+    assert_eq!(m.call(209, &[actor(pc), action]), 1);
+    let missing = (0..30).find(|&a| !m.rt.host.pc_has_action(pc, a)).expect("an action the PC lacks");
+    assert_eq!(m.call(209, &[actor(pc), missing]), 0);
     // H02's StartUp tests #253 for Tuck and Stuteley: no defeat at once.
     let m = running("H02_Not_EC", 50).unwrap();
     assert!(m.rt.host.outcome.is_none());
@@ -2306,4 +2307,31 @@ fn nottingham_castle_ledge_has_a_boost_and_an_unlock_detour() {
         let mover = s.sprites[robin].motion.as_ref().unwrap();
         assert_eq!(mover.area, Some(ledge), "{name} stopped at {:?}", mover.pos);
     }
+}
+
+/// H07 `InitializePCs`: `SetPosture(Robin, 100)` puts the contest archer in posture 0x17 (`0x5765ec`): nobody sees
+/// him (`FUN_00489680`), his bow refuses soldiers with bark E14 (`0x4df183`), the contest target is still fair game,
+/// and a walk ends the posture.
+#[test]
+fn h07_contest_posture_hides_robin_and_keeps_his_bow_on_the_targets() {
+    let Some(mut m) = mission("H07_Not_MK") else { return };
+    let robin_entity = m.rt.host.world.pcs[0];
+    let robin = m.sprite(robin_entity);
+    assert!(m.run_until(800, |m| m.startup_var(2) == 1 && !m.rt.host.user_locked), "the intro ends");
+    assert_eq!(m.entity(robin_entity).posture, 100);
+    assert!(m.scene.contest_posture(robin));
+    let soldier = m.scene.actions.npcs.keys().copied().find(|&v| {
+        m.scene.is_hostile_npc(v) && !m.scene.actions.npcs[&v].armoured && !m.scene.sprites[v].hidden
+    });
+    let soldier = soldier.expect("a soldier in H07");
+    assert_eq!(m.scene.can_order(robin, crate::actions::Order::Shoot, soldier), Err("not during the contest"));
+    let target = m.target("Target_concours_01");
+    let target_sprite = m.scene.world.targets.targets[target].sprite.unwrap();
+    m.scene.order_shoot_target(robin, target_sprite).expect("shoot the contest target");
+    m.run_until(60, |_| false);
+    assert!(m.scene.contest_posture(robin), "the bow keeps posture 0x17");
+    let at = m.scene.feet_of(robin);
+    m.scene.order_move(&[robin], (at.0 + 60.0, at.1), false);
+    m.run_until(10, |_| false);
+    assert!(!m.scene.contest_posture(robin), "a walk ends it");
 }

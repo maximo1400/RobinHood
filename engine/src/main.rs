@@ -43,7 +43,7 @@ use sdl3::mouse::MouseButton;
 use sdl3::pixels::PixelFormat;
 use sdl3::render::{Canvas, FRect, RenderTarget, TextureCreator};
 use sdl3::surface::Surface;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -389,6 +389,9 @@ struct Session<'tc, C> {
     wide_zoom: bool,
     /// HUD / popup magnification this frame (`MenuSettings::ui_scale` for the window size).
     ui_scale: f32,
+    /// Stance items and selection seen last frame ([`Session::sync_item_stances`]); `None` until
+    /// the first frame, so a loaded save fires nothing.
+    stance_watch: Option<(BTreeMap<usize, Order>, Vec<usize>)>,
 }
 
 /// Target of a smooth zoom: the zoom to reach and the screen point kept fixed (`None` = centre).
@@ -596,6 +599,7 @@ impl<'tc, C> Session<'tc, C> {
             zoom_goal: None,
             wide_zoom: settings.wide_zoom,
             ui_scale: settings.ui_scale.factor(view),
+            stance_watch: None,
         };
         s.sync_scene_campaign_money();
         s.sync_hud(sys);
@@ -1096,6 +1100,7 @@ impl<'tc, C> Session<'tc, C> {
         if let Some(rt) = self.script.as_ref() {
             self.hud.sync_objectives(&rt.host.objectives, sys);
         }
+        self.sync_item_stances();
         self.hud.sync_action_slots(&self.scene, &self.sel.heroes, self.armed);
         self.hud.ui_scale = self.ui_scale;
         self.scene.set_pick_zoom(self.cam.zoom);
@@ -1194,6 +1199,61 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
+    /// HUD events 0x16 / 0x17 and the item-mode cancel `FUN_004dce20` around the stance items
+    /// (`Scene::item_stance`: disguise, listen, leg-up) [bin]:
+    /// - entering a stance while selected with others leaves him selected alone (`0x546367`: msg
+    ///   0x12, then 0xd = select only him, `0x4dc331`);
+    /// - a selection of more than one hero cancels every selected hero's item mode (`0x4dc0d1`
+    ///   loop over `FUN_004dce20`), so he leaves the stance;
+    /// - arming another item on a selected hero in a stance cancels his mode (`0x4dcfd0`, skipped
+    ///   while planning: HUD `+0x20`).
+    fn sync_item_stances(&mut self) {
+        let heroes = self.scene.heroes();
+        let stances: BTreeMap<usize, Order> =
+            heroes.iter().filter_map(|&h| self.scene.item_stance(h).map(|o| (h, o))).collect();
+        if let Some((before, sel_before)) = self.stance_watch.take() {
+            for &h in stances.keys().filter(|h| !before.contains_key(h)) {
+                if self.sel.heroes.contains(&h) && self.sel.heroes.len() > 1 {
+                    self.sel.heroes = vec![h];
+                    self.sel.cancel_drag();
+                }
+            }
+            let mut now_sel = self.sel.heroes.clone();
+            now_sel.sort_unstable();
+            if now_sel.len() > 1 && now_sel != sel_before {
+                for &h in &self.sel.heroes {
+                    self.scene.cancel_item_stance(h);
+                }
+            }
+            if let Some(o) = self.armed
+                && self.quick_actions.planning().is_none()
+            {
+                for &h in &self.sel.heroes {
+                    if stances.get(&h).is_some_and(|&s| s != o) {
+                        self.scene.cancel_item_stance(h);
+                    }
+                }
+            }
+        }
+        let stances = heroes.iter().filter_map(|&h| self.scene.item_stance(h).map(|o| (h, o))).collect();
+        let mut sel = self.sel.heroes.clone();
+        sel.sort_unstable();
+        self.stance_watch = Some((stances, sel));
+    }
+
+    /// The slot of a stance item while in the stance: it is shown armed, so pressing it again ends
+    /// the stance (the cancel `FUN_004dce20`) instead of arming it for a click **[inf]**.
+    fn leave_item_stance(&mut self, h: usize, order: Order) -> bool {
+        if self.quick_actions.planning().is_some() || self.scene.item_stance(h) != Some(order) {
+            return false;
+        }
+        if self.armed == Some(order) {
+            self.armed = None;
+        }
+        self.scene.cancel_item_stance(h);
+        true
+    }
+
     fn arm_hero_slot(&mut self, h: usize, slot: usize) {
         let Some(order) = self.scene.slot_order(h, slot) else {
             eprintln!("action {} is not available for {}", slot + 1, self.scene.sprites[h].label);
@@ -1203,6 +1263,9 @@ impl<'tc, C> Session<'tc, C> {
             && self.quick_actions.planning().is_none()
             && self.lower_active_shield(h)
         {
+            return;
+        }
+        if self.leave_item_stance(h, order) {
             return;
         }
         if order == Order::ThrowPurse && !self.can_afford_purse() {
@@ -1253,6 +1316,12 @@ impl<'tc, C> Session<'tc, C> {
             && self.quick_actions.planning().is_none()
             && let Some(h) = self.scene.armed_hero(&self.sel.heroes, Order::Shield)
             && self.lower_active_shield(h)
+        {
+            return;
+        }
+        if let Some(o) = order
+            && let Some(h) = self.scene.armed_hero(&self.sel.heroes, o)
+            && self.leave_item_stance(h, o)
         {
             return;
         }
@@ -3977,6 +4046,45 @@ mod tests {
         s.send(&sys, &click(MouseButton::Right, at));
         assert_eq!(s.armed, None);
         assert_shot(&mut s, robin, v);
+    }
+
+    /// HUD events 0x16 / 0x17 around Stuteley's disguise (`0x49aa07`, `0x546367`, `0x4dc0d1`,
+    /// `FUN_004dce20`): the slot shows armed while he begs and he is left selected alone; pressing
+    /// the slot again gets him up; selecting a second hero cancels the mode (247) too.
+    #[test]
+    fn disguise_keeps_its_slot_armed_and_a_group_selection_ends_it() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H02_Not_EC");
+        play(&mut s, 1.0);
+        s.scene.ai.enabled = false;
+        let named = |s: &TestSession<'_>, n: &str| {
+            *s.scene.actions.heroes.keys().find(|&&h| s.scene.sprites[h].label.starts_with(n)).unwrap()
+        };
+        let (stut, robin) = (named(&s, "Stuteley"), named(&s, "RobinHood"));
+        let k = (0..3).find(|&k| s.scene.slot_order(stut, k) == Some(Order::Disguise)).unwrap();
+        let disguise = |s: &mut TestSession<'_>, sys: &TextSystem| {
+            s.scene.order_action(stut, Order::Disguise, stut).expect("disguise");
+            play(s, 1.0);
+            s.sync_hud(sys);
+            assert!(s.scene.is_disguised(stut));
+        };
+        s.sel.heroes = vec![robin, stut];
+        s.sync_hud(&sys);
+        disguise(&mut s, &sys);
+        assert_eq!(s.sel.heroes, vec![stut]);
+        assert_eq!(s.armed, None);
+        assert!(s.hud.action_slots.iter().any(|x| x.hero == stut && x.slot == k && x.armed));
+        s.arm_hero_slot(stut, k);
+        assert_eq!(s.armed, None);
+        assert_eq!(s.scene.sprites[stut].anim, rhviewer::actions::disguise::anims::DISGUISE_OFF);
+        play(&mut s, 1.0);
+        s.sync_hud(&sys);
+        assert_eq!(s.scene.item_stance(stut), None);
+        assert!(!s.hud.action_slots.iter().any(|x| x.hero == stut && x.slot == k && x.armed));
+        disguise(&mut s, &sys);
+        s.sel.heroes.push(robin);
+        s.sync_hud(&sys);
+        assert_eq!(s.scene.sprites[stut].anim, rhviewer::actions::disguise::anims::DISGUISE_OFF);
     }
 
     #[test]
