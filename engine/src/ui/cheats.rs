@@ -127,7 +127,7 @@ fn cash_amount(arg: Option<&str>) -> i32 {
 }
 
 /// Party members `WIN` adds on story missions (`0x45cdf0..0x45d4e6`, `FUN_0045ccc0`), as
-/// [`crate::campaign::PC_PROFILES`] indices; "Paysan A/B/C" are the merry men **[inf]**.
+/// [`crate::campaign::PC_PROFILES`] indices; "Paysan A/B/C" map to the merry men (portraits 0x492b07..0x492cd3).
 fn winner_rescues(mission: &str) -> &'static [u32] {
     match mission.to_ascii_uppercase().as_str() {
         "S01_NOT_VL" => &[4, 7, 8, 9],

@@ -1156,6 +1156,11 @@ impl<'tc, C> Session<'tc, C> {
                 self.fire_armed(Order::Heal, h);
             }
             SelectHero(h) => {
+                // A portrait selection of a current member also posts camera message 0x13
+                // (0x5465ec..0x54662d). Shift uses the separate group toggle path.
+                if !add && self.sel.heroes.contains(&h) {
+                    self.cam = game::camera_on(&self.scene, view, self.cam.zoom, self.scene.feet_of(h));
+                }
                 self.select_hero(h, add, self.tick());
             }
             SelectAllHeroes => {
@@ -4090,6 +4095,22 @@ mod tests {
         s.sel.heroes.push(robin);
         s.sync_hud(&sys);
         assert_eq!(s.scene.sprites[stut].anim, rhviewer::actions::disguise::anims::DISGUISE_OFF);
+    }
+
+    #[test]
+    fn selecting_a_portrait_again_centres_the_camera() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let (mut s, robin, _, _) = shooting_session(&game, &mut sys);
+        let view = (1024, 768);
+        s.sel.heroes.clear();
+        let focus = game::camera_on(&s.scene, view, s.cam.zoom, s.scene.feet_of(robin));
+        s.cam.x = focus.x + 100.0;
+        let select = UiAction::SelectHero(robin);
+        s.apply_hud(&select, view, false);
+        assert_eq!(s.sel.heroes, [robin]);
+        assert_eq!(s.cam.x, focus.x + 100.0);
+        s.apply_hud(&select, view, false);
+        assert_eq!((s.cam.x, s.cam.y), (focus.x, focus.y));
     }
 
     #[test]

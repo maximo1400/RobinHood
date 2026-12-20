@@ -148,28 +148,27 @@ pub struct Portrait {
     pub bttn: u32,
     pub ko: u32,
     pub name: &'static str,
-    /// His slot items (`profile.cpf` `+0x48..+0x50` **[data]**) and the `RDO` buttons `FUN_00492f50`
-    /// picks for them by his name **[bin]**.
-    slots: [(u32, u32); 3],
+    /// RDO ids by character and slot (0 for a missing third slot), FUN_00492f50.
+    slots: [u32; 3],
 }
 
 /// The last three are the peasants A, B and C, by the last letter of the label; A stands for any other.
 const PORTRAITS: [Portrait; 9] = {
     const fn row(
-        stems: &'static [&'static str], bttn: u32, ko: u32, name: &'static str, slots: [(u32, u32); 3],
+        stems: &'static [&'static str], bttn: u32, ko: u32, name: &'static str, slots: [u32; 3],
     ) -> Portrait {
         Portrait { stems, bttn, ko, name, slots }
     }
     [
-        row(&["robin"], 0x47, 0x12b, "Robin Hood", [(1, 0x4c), (2, 0x4d), (4, 0x4e)]),
-        row(&["tuck"], 0x48, 0x12f, "Friar Tuck", [(19, 0x4f), (12, 0x50), (14, 0x51)]),
-        row(&["marian"], 0x49, 0x130, "Lady Marian", [(1, 0x52), (16, 0x53), (15, 0x54)]),
-        row(&["john"], 0x4a, 0x12c, "Little John", [(20, 0x2b), (3, 0x2c), (10, 0x2d)]),
-        row(&["scarlet", "will"], 0x4b, 0x12d, "Will Scarlet", [(5, 0x58), (8, 0x59), (7, 0x5a)]),
-        row(&["stute"], 0x2a, 0x12e, "Stuteley", [(17, 0x55), (11, 0x56), (18, 0x57)]),
-        row(&[], 0x72, 0x132, "Merry Man", [(11, 0x74), (16, 0x75), (0, 0)]),
-        row(&[], 0x73, 0x133, "Merry Man", [(20, 0xc2), (13, 0xc3), (0, 0)]),
-        row(&[], 0x71, 0x131, "Merry Man", [(1, 0xc0), (6, 0xc1), (0, 0)]),
+        row(&["robin"], 0x47, 0x12b, "Robin Hood", [0x4c, 0x4d, 0x4e]),
+        row(&["tuck"], 0x48, 0x12f, "Friar Tuck", [0x4f, 0x50, 0x51]),
+        row(&["marian"], 0x49, 0x130, "Lady Marian", [0x52, 0x53, 0x54]),
+        row(&["john"], 0x4a, 0x12c, "Little John", [0x2b, 0x2c, 0x2d]),
+        row(&["scarlet", "will"], 0x4b, 0x12d, "Will Scarlet", [0x58, 0x59, 0x5a]),
+        row(&["stute"], 0x2a, 0x12e, "Stuteley", [0x55, 0x56, 0x57]),
+        row(&[], 0x72, 0x132, "Merry Man", [0x74, 0x75, 0]),
+        row(&[], 0x73, 0x133, "Merry Man", [0xc2, 0xc3, 0]),
+        row(&[], 0x71, 0x131, "Merry Man", [0xc0, 0xc1, 0]),
     ]
 };
 
@@ -185,12 +184,8 @@ pub fn hero_portrait(stem: &str) -> &'static Portrait {
 }
 
 impl Portrait {
-    /// `RDO` button of slot `slot` holding `item`: his own, or the first one showing an item he does
-    /// not carry in `profile.cpf` **[inf]**.
-    fn slot_button(&self, slot: usize, item: u32) -> Option<u32> {
-        let own = self.slots[slot..].iter().take(1);
-        let mut art = own.chain(PORTRAITS.iter().flat_map(|p| &p.slots));
-        art.find(|&&(it, _)| it == item && it != 0).map(|&(_, id)| id)
+    fn slot_button(&self, slot: usize) -> Option<u32> {
+        self.slots.get(slot).copied().filter(|&id| id != 0)
     }
 }
 
@@ -235,8 +230,8 @@ pub struct HudActionSlot {
 /// Height of the slot buttons right under a portrait, which share its x and width (`FUN_005d6940`:
 /// portrait at `y = H − 111 .. H − 61`, slots at `H − 61 .. H − 26`) **[bin]**.
 const SLOT_STRIP_H: i32 = 35;
-/// Space under the slots **[eng]** (the original leaves 26 px for a row of its own).
-const SLOT_STRIP_BOTTOM: i32 = 8;
+/// Ammunition row at H − 26 .. H − 3 (0x5d6cbf..0x5d6ce3).
+const SLOT_STRIP_BOTTOM: i32 = 26;
 /// Left end of the portrait row, right of Select All, and the space for the horn at its right **[eng]**.
 const PORTRAIT_MIN_X: i32 = 144;
 const PORTRAIT_RIGHT_MARGIN: i32 = 72;
@@ -261,18 +256,23 @@ fn slot_tiles(two: bool) -> &'static [(i32, i32)] {
     if two { &[(0, 56), (56, 56)] } else { &[(0, 40), (40, 32), (72, 40)] }
 }
 
-/// Image of a slot's 7-state `RDO` **[obs: art]**: `s0` greyed, `s1` normal, `s2` lit, `s3` armed,
-/// `s4` armed + hover, `s5` armed + pressed, `s6` pressed.
+/// Portrait RDO vtable 0x67a3d0 + 0x24 → FUN_005da970. A fresh left press checks the
+/// button and sets state 9 (0x5dad18). An already checked button keeps its hover state.
 fn slot_rdo_state(usable: bool, armed: bool, hover: bool, pressed: bool) -> u8 {
-    match (usable, armed) {
-        (false, _) => 0,
-        (true, true) if pressed => 5,
-        (true, true) if hover => 4,
-        (true, true) => 3,
-        (true, false) if pressed => 6,
-        (true, false) if hover => 2,
-        (true, false) => 1,
+    match (usable, armed, hover, pressed) {
+        (false, ..) => 0,
+        (true, true, true, _) => 4,
+        (true, true, false, _) | (true, false, true, true) => 3,
+        (true, false, true, false) => 2,
+        (true, false, false, _) => 1,
     }
+}
+
+/// FUN_005d8430 draws one decimal count in the lower row, insetting the outer edges by 8.
+fn slot_count_rect(r: RectI, slot: usize) -> RectI {
+    let left = if slot == 0 { 8 } else { 0 };
+    let right = if slot == 2 || (slot == 1 && r.w == PORTRAIT_W / 2) { 8 } else { 0 };
+    RectI::new(r.x + left, r.y + r.h + 2, r.w - left - right, SLOT_STRIP_BOTTOM - 5)
 }
 
 /// Menu string naming an action item (`FUN_00492d30`: "Use bow", "Knock out an enemy", ...).
@@ -666,7 +666,7 @@ impl Hud {
                     hero: h,
                     slot: k,
                     item,
-                    count: action_item_counted(item).then(|| (hero.ammo[k], stats.ammo[k].max(hero.ammo[k]))),
+                    count: (action_item_counted(item) && hero.ammo[k] != u16::MAX).then(|| (hero.ammo[k], stats.ammo[k].max(hero.ammo[k]))),
                     usable,
                     // A raised shield, and a stance item (disguise, listen, leg-up) for as long as the
                     // stance lasts (HUD events 0x16 / 0x17, `Scene::item_stance`) [bin].
@@ -674,7 +674,7 @@ impl Hud {
                         && (fires
                             || (order == Some(Order::Shield) && scene.shield_raised(h))
                             || (order.is_some() && scene.item_stance(h) == order)),
-                    icon: portrait.slot_button(k, item),
+                    icon: portrait.slot_button(k),
                     tile,
                 });
             }
@@ -1297,7 +1297,7 @@ impl Hud {
 
     fn draw_action_slots<T: RenderTarget>(&self, ui: &mut Ui<T>) -> Result<()> {
         let sys = ui.sys;
-        let font = sys.font("Tooltips");
+        let font = sys.font("PCPortrait");
         for (s, r) in self.action_slot_rects() {
             let target = Some(Target::Slot(s.hero, s.slot));
             let usable = s.usable && s.count.is_none_or(|(n, _)| n > 0);
@@ -1307,14 +1307,9 @@ impl Hud {
             {
                 ui.image(id, slot, img, r)?;
             }
-            if let Some((n, max)) = s.count {
-                // Without the maximum when it does not fit the button.
-                let full = format!("{n}/{max}");
-                let text = if font.measure_line(&full) <= r.w - 6 { full } else { n.to_string() };
-                let (w, h) = (font.measure_line(&text), font.height as i32);
-                let (x, y) = (r.x + r.w - w - 3, r.y + r.h - h - 2);
-                ui.fill(RectI::new(x - 2, y - 1, w + 4, h + 1), (20, 17, 12, 160))?;
-                ui.text(font, &text, x, y)?;
+            if let Some((n, _)) = s.count {
+                let row = slot_count_rect(r, s.slot);
+                ui.centered_at(font, &n.to_string(), row, row.y)?;
             }
         }
         Ok(())
@@ -1845,16 +1840,31 @@ mod tests {
         for pc in &pcs {
             let p = hero_portrait(&pc.rhs);
             for (k, tile) in slot_tiles(pc.slots[2] == 0).iter().enumerate().filter(|&(k, _)| pc.slots[k] != 0) {
-                let id = p.slot_button(k, pc.slots[k]).unwrap_or_else(|| panic!("{} slot {k}", pc.rhs));
-                assert_eq!(id, p.slots[k].1, "{} slot {k}: his own button", pc.rhs);
+                let id = p.slot_button(k).unwrap_or_else(|| panic!("{} slot {k}", pc.rhs));
+                assert_eq!(id, p.slots[k], "{} slot {k}: his own button", pc.rhs);
                 let Some(ResBody::Masked { slots, .. }) = sys.default_res.get(id).map(|e| &e.body) else { panic!("{id:#x}") };
                 let img = &slots[1].1;
                 assert_eq!((slots.len(), img.width as i32, img.height as i32), (7, tile.1, SLOT_STRIP_H), "{id:#x}");
             }
         }
-        // An item no PC carries there still finds a button.
-        let robin = hero_portrait("RobinHood");
-        assert_eq!((robin.slot_button(1, 3), robin.slot_button(0, 0)), (Some(0x2c), None));
+        assert_eq!(hero_portrait("RobinHood").slot_button(1), Some(0x4d));
+        assert_eq!(hero_portrait("MerryManA").slot_button(2), None);
+    }
+
+    #[test]
+    fn portrait_slots_use_the_radio_widget_frames_and_ammo_row() {
+        for armed in [false, true] {
+            let state = |hover, down| slot_rdo_state(true, armed, hover, down);
+            assert_eq!(slot_rdo_state(false, armed, true, true), 0);
+            assert_eq!([state(false, false), state(true, false), state(true, true)],
+                       if armed { [3, 4, 4] } else { [1, 2, 3] });
+        }
+        for (two, expected) in [(false, vec![(8, 32), (40, 32), (72, 32)]), (true, vec![(8, 48), (56, 48)])] {
+            for (i, &(x, w)) in slot_tiles(two).iter().enumerate() {
+                let r = RectI::new(x, 768 - SLOT_STRIP_BOTTOM - SLOT_STRIP_H, w, SLOT_STRIP_H);
+                assert_eq!(slot_count_rect(r, i), RectI::new(expected[i].0, 744, expected[i].1, 21));
+            }
+        }
     }
 
     /// In every mission (all have a minimap) the shown portraits have all their slots right under them.
