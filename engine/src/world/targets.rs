@@ -40,6 +40,24 @@ pub const SKILL_KICK: u32 = 0x09;
 /// Skill id required for `TARGET_FLAG_SKILL17` (`0x0100` at `0x4baf58`: Robin, Marian).
 pub const SKILL_SPECIAL_17: u32 = 0x17;
 
+/// Target flags a PC can use with the plain action cursor (pick mode 3, `0x4baeb0`): mechanism, handle and take
+/// (`0x406`), `0x100` with skill `0x17`, kick `0x10` with skill 9, the armoured handle `0x8` when PC vfunc `+0xf8`
+/// holds [bin]. The other bits belong to the item cursors (`0x4baf00`: mode 4 arrow `0x1`, 7 apple `0x40`, 8 stone
+/// `0x20`, 9 `0x10`, 10 heal `0x80`).
+pub fn action_mask(has_skill: impl Fn(u32) -> bool, vfunc_f8: bool) -> u32 {
+    let mut mask = TARGET_FLAG_LEVER | TARGET_FLAG_SEARCH | TARGET_FLAG_TAKE;
+    if has_skill(SKILL_SPECIAL_17) {
+        mask |= TARGET_FLAG_SKILL17;
+    }
+    if has_skill(SKILL_KICK) {
+        mask |= TARGET_FLAG_KICK;
+    }
+    if vfunc_f8 {
+        mask |= TARGET_FLAG_ARMOUR_HANDLE;
+    }
+    mask
+}
+
 /// Walk-up interaction type resolved from `target_flags` (`Game.exe` `0x4baf50..0x4bafea` order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetInteractKind {
@@ -243,11 +261,13 @@ impl TargetSystem {
         }
     }
 
-    /// Visible active target drawn under `p`: pixel-exact as `0x4bb240` → `0x5b9e30` (not transparent, not
-    /// shadow), no margin [bin]. Without a bank the frame rectangle with [`PICK_TOLERANCE`], or the outline [eng].
+    /// Visible active target with a flag of `mask` drawn under `p`: pixel-exact as `0x4bb240` → `0x5b9e30` (not
+    /// transparent, not shadow), no margin [bin]. Without a bank the frame rectangle with [`PICK_TOLERANCE`], or the
+    /// outline [eng].
     pub fn target_at(
         &self,
         p: (f32, f32),
+        mask: u32,
         sprites: &[Sprite],
         frame_sizes: &[(u16, u16)],
         bank: Option<&SpriteBank>,
@@ -255,9 +275,9 @@ impl TargetSystem {
     ) -> Option<usize> {
         self.targets
             .iter()
-            // 0x4bb240 checks the interaction flags before the pixel [bin]. A
-            // flagless animation double can cover the entire clickable rock.
-            .filter(|t| t.active && t.flags != 0)
+            // 0x4bb240 checks the interaction flags before the pixel [bin]: a target the PC cannot use is not there
+            // for the click, and a flagless animation double can cover the entire clickable rock.
+            .filter(|t| t.active && t.flags & mask != 0)
             .filter_map(|t| {
                 if let Some(si) = t.sprite {
                     let sp = sprites.get(si)?;

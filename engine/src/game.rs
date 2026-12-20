@@ -2060,15 +2060,11 @@ pub fn context_cursor_with_modifier(
             InteractDisabled
         };
     }
-    if let Some(ti) = scene.target_at_tick(p, tick) {
-        if let Some(kind) = selected.iter().find_map(|&h| scene.target_interact_kind(h, ti)) {
-            return target_cursor(kind);
-        }
-        if let Some(t) = scene.world.targets.targets.get(ti)
-            && t.flags & !crate::world::TARGET_FLAG_ARROW != 0
-        {
-            return Cancel;
-        }
+    // `0x4bb240` mode 3: the one selected PC's usable flags, else the ground cursor [bin].
+    if let Some(ti) = scene.action_target_at(selected, p, tick)
+        && let Some(kind) = scene.target_interact_kind(selected[0], ti)
+    {
+        return target_cursor(kind);
     }
     let Some(nav) = scene.nav.as_ref() else {
         return Default;
@@ -3581,10 +3577,9 @@ mod tests {
                     context_cursor(&s, &hud_s, &[john], None, p, 0),
                     CursorKind::TargetKick
                 );
-                assert_eq!(
-                    context_cursor(&s, &hud_s, &[robin2], None, p, 0),
-                    CursorKind::Cancel
-                );
+                // Not his target: ground for Robin (`0x4bb240` checks the PC's flags first).
+                let c = context_cursor(&s, &hud_s, &[robin2], None, p, 0);
+                assert!(!matches!(c, CursorKind::TargetKick | CursorKind::Cancel), "{c:?}");
             }
         } else {
             // Synthetic fallback: turn target 0 into a 0x0010 rock if Sherwood has none.
@@ -3601,10 +3596,9 @@ mod tests {
                     context_cursor(&s, &hud_s, &[john], None, p, 0),
                     CursorKind::TargetKick
                 );
-                assert_eq!(
-                    context_cursor(&s, &hud_s, &[robin2], None, p, 0),
-                    CursorKind::Cancel
-                );
+                // Not his target: ground for Robin (`0x4bb240` checks the PC's flags first).
+                let c = context_cursor(&s, &hud_s, &[robin2], None, p, 0);
+                assert!(!matches!(c, CursorKind::TargetKick | CursorKind::Cancel), "{c:?}");
             }
         }
     }

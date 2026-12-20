@@ -2046,3 +2046,90 @@ fn embtut_two_heroes_read_their_scrolls() {
     });
     assert_eq!(texts, BTreeSet::from([3, 4]));
 }
+
+/// The covered pits' points (`SetTrap`: kind 1, radius 30) are the PCs' zones: every walker's anticollision
+/// (`0x561040`, the zones from `0x4ecb50` by element type) steers a hero around one, and an order into one ends at
+/// its rim (the blocked walk is dropped, `0x563e90`) [bin, the rim inf].
+#[test]
+fn embtut_heroes_keep_out_of_the_covered_pits() {
+    let Some(mut m) = running("EmbTut_FoC_EC", 1100) else { return };
+    m.scene.ai.enabled = false;
+    let (pit, radius) = (m.scene.repulsive_points[0].0, m.scene.repulsive_points[0].1);
+    assert_eq!((pit, radius, m.scene.repulsive_points[0].3), ((470.0, 715.0), 30.0, 1));
+    let robin = m.robin();
+    let gap = |m: &Run| { let p = m.scene.feet_of(robin); (p.0 - pit.0).hypot(p.1 - pit.1) };
+    for (to, end) in [((550.0, 716.0), (550.0, 716.0)), (pit, (440.0, 718.0))] {
+        m.place(robin, (400.0, 722.0), 0);
+        assert_eq!(m.scene.order_move(&[robin], to, false), 1);
+        let mut closest = f32::MAX;
+        m.run_until(200, |m| {
+            closest = closest.min(gap(m));
+            !m.moving(robin)
+        });
+        assert!(!m.moving(robin), "{to:?}: the walk ends");
+        assert!(closest >= radius, "{to:?}: Robin keeps out of the pit ({closest})");
+        let at = m.scene.feet_of(robin);
+        assert!(dist(at, end) < 24.0, "{to:?}: Robin ends at {at:?}");
+    }
+}
+
+/// The action cursor takes a target only for the one selected PC who can use it (`0x4bb240` pick mode 3: the
+/// selected PC's `0x4baeb0` mask before the pixel, no PC unless exactly one is selected) [bin]: Little John's kick
+/// target `rocher_b1` (flags `0x10`) is ground for Robin, or for both selected, so a click there walks.
+#[test]
+fn embtut_boulder_is_pickable_only_for_little_john() {
+    let Some(m) = running("EmbTut_FoC_EC", 1100) else { return };
+    let Some(gd) = test_game_data() else { return };
+    let sys = crate::text::TextSystem::load(&gd).unwrap();
+    let hud = crate::ui::Hud::new(&gd, &sys, &m.scene).unwrap();
+    let rock = m.target("rocher_b1");
+    let sprite = m.scene.world.targets.targets[rock].sprite.unwrap();
+    let (x, y, w, h) = crate::scene::sprite_rect_at(&m.scene.sprites[sprite], &m.scene.frame_sizes, m.rt.tick).unwrap();
+    let on_rock = (x + w / 2.0, y + h / 2.0);
+    let robin = m.robin();
+    let john = m.scene.heroes().into_iter().find(|&h| m.scene.sprites[h].label.starts_with("LittleJohn")).unwrap();
+    assert_eq!(m.scene.target_action_mask(robin) & crate::world::TARGET_FLAG_KICK, 0);
+    assert_eq!(m.scene.action_target_at(&[john], on_rock, m.rt.tick), Some(rock));
+    assert_eq!(m.scene.action_target_at(&[robin], on_rock, m.rt.tick), None, "Robin cannot kick");
+    assert_eq!(m.scene.action_target_at(&[john, robin], on_rock, m.rt.tick), None, "two PCs selected");
+    let cursor = |sel: &[usize]| crate::game::context_cursor(&m.scene, &hud, sel, None, on_rock, m.rt.tick);
+    assert_eq!(cursor(&[john]), crate::ui::CursorKind::TargetKick);
+    for sel in [&[robin][..], &[robin, john]] {
+        assert!(!matches!(cursor(sel), crate::ui::CursorKind::TargetKick | crate::ui::CursorKind::Cancel), "{sel:?}");
+    }
+}
+
+/// `SetActorLocation(a, NULL)` (`0x5718d0`) on an NPC whose AI is not locked runs `LockAI(a, false)` (`0x418b80`),
+/// which aborts his current order (`0x46bcb0(8)`): a scripted walk ends where he was taken off. Under `LockAI` the
+/// order goes on unseen (the mover only skips the anticollision while `+0x12` is clear, `0x5b8af3`) [bin].
+#[test]
+fn removing_an_npc_ends_his_walk_unless_his_ai_is_locked() {
+    let Some(mut m) = running("H02_Not_EC", 1) else { return };
+    m.scene.ai.enabled = false;
+    let e = 60;
+    let s = m.sprite(e);
+    assert!(m.entity(e).kind.is_npc() && m.entity(e).present() && !m.entity(e).ai_locked);
+    let from = m.scene.feet_of(s);
+    let to = m.rt.host.world.temp_location((from.0 + 150.0, from.1), m.entity(e).layer) as u32;
+    let back = m.rt.host.world.temp_location(from, m.entity(e).layer) as i32;
+    // Not locked, then locked: SetActorLocation(NULL) locked his AI the first time, and a new location keeps it.
+    for locked in [false, true] {
+        m.sequence(vec![RecordedAction::Move { actor: handle(tag::ACTOR, e), location: to, style: 0 }]);
+        m.run(6);
+        assert!(m.entity(e).moving.is_some() && dist(m.scene.feet_of(s), from) > 8.0, "{locked}: he walks");
+        m.call(96, &[actor(e), 0]);
+        m.run(1);
+        let (en, at) = (m.entity(e), m.scene.feet_of(s));
+        assert!(en.removed && en.ai_locked && m.scene.sprites[s].hidden, "{locked}: off the map, AI locked");
+        m.run(10);
+        let moved = dist(m.scene.feet_of(s), at);
+        if locked {
+            assert!(m.entity(e).moving.is_some() && moved > 10.0, "LockAI keeps the walk ({moved})");
+        } else {
+            assert!(m.entity(e).moving.is_none() && !m.moving(s) && moved < 1.0, "walk aborted ({moved})");
+            m.call(96, &[actor(e), back]);
+            m.run(1);
+            assert!(m.entity(e).present() && m.entity(e).ai_locked && dist(m.scene.feet_of(s), from) < 1.0);
+        }
+    }
+}

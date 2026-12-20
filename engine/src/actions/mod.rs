@@ -4033,9 +4033,7 @@ impl Scene {
             hero.auto_counter = None;
             hero.melee_lock = None;
         }
-        if self.world.bonuses.pending.is_some_and(|(bh, _)| bh == h) {
-            self.world.bonuses.pending = None;
-        }
+        self.world.bonuses.cancel_pending(h);
         self.legup_exit_before_action(h);
         if self.legup_of(h).is_some() {
             return;

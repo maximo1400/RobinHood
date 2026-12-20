@@ -159,7 +159,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 ### 6a. Who may take a bonus [bin]
 - Bonus vfunc `+0x6c` = `FUN_004a78c0` ("can take"): a clover (subtype `0xe`) is refused when campaign counter 0 > 9 (cap **10**); then `FUN_004b2420`: a bonus without an inventory item (`FUN_004a7240` → 0: gold, clover, shield, relics) is always allowed; an item only when the hero has its slot (`FUN_0049d4f0`, profile slots `+0x48..`, item 13 falls back to 14) **and** room (`FUN_0049d5e0` max − vfunc `+0xe4` count > 0).
 - Pickup (PC dispatcher `0x497982`, jump tables `0x49b0dc` / `0x49b0c0` on subtype − 7): the default case `0x497b0b` calls `FUN_0049fbf0(item, 1)`: the taker gets `min(room, amount)`; if amount > room the element **stays** with `amount − room`, else it is removed. Only the taker gets anything (the old engine party fallback was wrong).
-- Engine: `Scene::can_collect_bonus` / `Scene::pick_up_bonus` (`actions/items.rs`); `order_collect_bonus` refuses heroes that cannot take it; arrivals of walk-to-collect orders go through `BonusSystem::take_arrivals` → `pick_up_bonus`; a partial take keeps the element (`BonusSystem::leave_rest`, the value is saved).
+- Engine: `Scene::can_collect_bonus` / `Scene::pick_up_bonus` (`actions/items.rs`); `order_collect_bonus` refuses heroes that cannot take it; arrivals of walk-to-collect orders go through `BonusSystem::take_arrivals` → `pick_up_bonus`; each hero keeps his own walk-to-collect order (`BonusSystem::pending`, one `(hero, bonus)` per hero, save v41), as each PC owns his walk and take elements (`0x4b26a0`) **[bin]**: one global order let a second hero's order drop the first; a partial take keeps the element (`BonusSystem::leave_rest`, the value is saved).
 - **Bonus cursor (`0x4cc29f..0x4cc44f` → `RHElementBonus::vfunc+0x18` `0x4a7840` → `0x4b23c0` → `vfunc+0x1c` `0x4b29c0`) [bin]**:
   - `0x4a7851` returns false when no hero is selected (cursor falls through to ground); `0x4a785a` / `0x4b23de` also reject `[game+0x4a00] > 1` (multi-selection) and `0x4a7897` rejects subtype `0x12` (shield).
   - `0x4b2a4a` calls `vfunc+0x6c` (`FUN_004a78c0`, `can_collect_bonus`): when false, sets **`CUR 0x5c`** (greyed-out hand with red arrow, `hot = (17, 34)` — NOT `CUR 0x1d` blue X); when true, sets `CUR 0x5b` (`CUR_HAND`) for relics (`0x4b2d70` true) or `CUR 0xca..=0xce` (hand with digits 1..5, `0x4b2aa6..0x4b2b34`) for normal bonuses `0x0e..=0x19` with value `1..=5` (else `0x5b`).
@@ -257,8 +257,14 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 
 - **BOOM map-file targets** **[obs]**: anchored at `pos − anchor` like characters (Emb `chariot05` wreck lands on
   the road at origin (0,378); drawbridge rope/mechanism targets hang from their frames).
-- **Pick filter** **[bin]**: `0x4bb240` asks `sub_4baeb0(selected PC)` (can this PC interact) before the pixel test
-  `0x5b9e30`, so a target with no interaction flags is never picked. EmbTut stacks the flagless `rocher_b2`
+- **Pick filter** **[bin]**: `0x4bb240(point, pc, mode)` (target vtable `0x6789a4` `+0x18`) needs the target shown
+  (`+0x12`), a PC and at most one selected (`engine+0x4a00 <= 1`); the cursor/click loop passes the PC only when exactly
+  one is selected (`0x4ccb46..0x4ccb65`). Mode 3 (plain action cursor) keeps the target only if `flags & 0x4baeb0(pc)`:
+  `0x406` (mechanism, handle, take), `| 0x100` with skill 0x17, `| 0x10` with skill 9, `| 0x8` when PC vfunc `+0xf8`;
+  the item modes use `0x4baf00` (4 → `0x1` arrow, 7 → `0x40`, 8 → `0x20`, 9 → `0x10`, 10 → `0x80`). The pixel test
+  `0x5b9e30` comes after, so a target the PC cannot use, or with no interaction flags, is ground: Robin's click on a
+  kick-only rock walks there, as does any click with two PCs selected. Engine: `world::action_mask`,
+  `Scene::action_target_at` (click in `main.rs`, cursor in `game::context_cursor`). EmbTut stacks the flagless `rocher_b2`
   (BOOM 13, the falling boulder animation) on the kickable `rocher_b1` (BOOM 8, flags 0x10); `target_at` skips
   `flags == 0` targets, so Little John's click reaches b1 (`ActivatedByLever`: b1 hidden, b2 anim 160, then
   `tuage(loc 46)` → `InflictPain(a, 10, 1)` KOs the soldiers below).

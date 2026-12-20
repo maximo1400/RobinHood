@@ -44,6 +44,15 @@ Sectors with fewer than 3 points are rejected with a warning.
 - `SetActorLocation(a, loc)` (#96, `FUN_005718d0`): `loc == NULL` deactivates the actor (+0x12 = 0)
   and marks it removed (+0x88 = 1); a later non-NULL location re-activates a removed actor. Only
   point locations are accepted (`loc+0x18 == 0`, else "Trying to set the actor location to a zone").
+  On removal a character also drops its links (`0x47ca50`) and attached sounds (`0x5c38b0` on the sound manager
+  `0x6c10e8`); a PC in the team gets `0x4e3660(0)`; an NPC (`type & 0xf == 4`) whose AI is not locked
+  (`AI+0x1c4`, `+0x660`) gets `0x418b80(0)` = `LockAI(a, false)` (#134 calls it at `0x576dcf`), which aborts his
+  current order (`0x46bcb0(8)`, unless order `0x7f`). So a removed NPC's walk ends where he was taken off and his AI
+  stays locked after a later placement; under `LockAI`, and for PCs, the order goes on unseen: the mover tick only
+  skips the anticollision while `+0x12` is clear (`0x5b8af3..0x5b8b03`). `Deactivate` (#113, `0x575640`) only clears
+  `+0x12` on an NPC (carts: `0x4af1d0(0)`, PCs: `0x4e3660(0)`, then vfunc `+0x170` and `0x48a970` for slots 0..2), so a deactivated walker walks on
+  **[bin]**. Engine: `EngineHost` #96 sets `ai_locked`, drops `moving` and pushes `WorldOp::AbortOrder` (the scene
+  mover stops).
 
 ## Timers and victory (`FUN_004c6ef0`, the per-tick mission update) [O]
 Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after the checks):

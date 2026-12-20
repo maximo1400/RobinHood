@@ -4086,6 +4086,43 @@ fn avoid_repulsive_points(nav: &NavMesh, path: &mut Vec<PathPoint>, zones: &[(Ve
     });
 }
 
+/// Repulsive zone kind bit of a PC (element type `0xc`, `0x4ecb96..0x4ecba4`) [bin].
+pub const PC_ZONE_MASK: i32 = 1;
+
+/// A PC's path around the zones for PCs. `0x561040`, the anticollision step of every walker (`0x5b8b2f`), PCs
+/// included, collects the zones its next move crosses from `0x4ecb50` with the walker's element type and steers
+/// around them like around another walker; the A* route itself does not know them (only `0x4ecb50` reads the zone
+/// list `+0x41b8`) [bin]. A goal inside such a zone cannot be reached: the anticollision stays blocked and drops the
+/// walk after 50 tries (`0x563e90`, "Anticollision error : Blocked") [bin], so the hero ends at its rim [inf].
+pub(crate) fn keep_pc_out_of_repulsive_points(nav: &NavMesh, path: &mut Vec<PathPoint>, zones: &[(Vec2, f32, f32, i32)]) {
+    let zone_of = |p: Vec2| {
+        zones.iter().find(|&&(at, radius, _, flags)| {
+            flags & PC_ZONE_MASK != 0 && radius > 1.0 && (p.0 - at.0).hypot(p.1 - at.1) < radius
+        })
+    };
+    // The goal: cut the last leg where it enters the zone (`a` outside, `b` inside).
+    while let [.., a, b] = path[..]
+        && let Some(&(at, radius, ..)) = zone_of(b.pos)
+    {
+        if b.link.is_some() || zone_of(a.pos).is_some() {
+            break;
+        }
+        let (dx, dy) = (b.pos.0 - a.pos.0, b.pos.1 - a.pos.1);
+        let len = dx.hypot(dy);
+        // |a + t·d − at| = radius + 2, the smaller root.
+        let (fx, fy) = (a.pos.0 - at.0, a.pos.1 - at.1);
+        let r = radius + 2.0;
+        let (qa, qb, qc) = (len * len, 2.0 * (fx * dx + fy * dy), fx * fx + fy * fy - r * r);
+        let disc = qb * qb - 4.0 * qa * qc;
+        let t = if len < 1.0 || disc < 0.0 { 0.0 } else { ((-qb - disc.sqrt()) / (2.0 * qa)).clamp(0.0, 1.0) };
+        path.pop();
+        if t * len >= 1.0 {
+            path.push(PathPoint { pos: (a.pos.0 + t * dx, a.pos.1 + t * dy), ..b });
+        }
+    }
+    avoid_repulsive_points(nav, path, zones, PC_ZONE_MASK);
+}
+
 /// Guards use doors, stairs and ladders but never jump or climb walls.
 fn plan(
     nav: &NavMesh,
