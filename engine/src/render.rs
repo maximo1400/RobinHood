@@ -988,6 +988,10 @@ pub fn ko_star_picc(meter: u16) -> u32 {
 /// 30×27 stars), centred 10 px above `FUN_00478e50` (head point) [bin + data].
 pub const EXHAUSTED_TITBIT_PICC: u32 = 0x0d;
 
+/// Sleeping indicator 4 (0x4147fa, 0x419fb0) → group 14, head −12 (0x5c5261),
+/// from DEFAULT.RES PICC 0x39 (0x5c2885..0x5c28a3): ten rising green Z frames [bin+obs].
+const NAPPING_PICC: u32 = 0x39;
+
 /// Ticks per star-ring frame [bin]: `FUN_005c2570` builds every titbit group with frame duration
 /// `2` (`FUN_005bb180(.., 2, 0, ..)`), and each draw of an entry (`FUN_005c3fc0` → `FUN_005b7f60`
 /// → `FUN_005b7820` mode 0) adds one tick and moves on when the tick count exceeds the duration,
@@ -1045,14 +1049,17 @@ pub fn exhausted_titbit_targets(scene: &Scene) -> Vec<usize> {
     v
 }
 
-/// Draw the overhead titbits over knocked-out (titbit type 1, `FUN_005c3fc0` case 1) and
-/// melee-exhausted (titbit type 2, `FUN_005c3fc0` case 2 → `PICC 0x0d`) characters. The game
-/// centres both 10 px above the actor's head point (`FUN_00478e50`, [`Scene::head_point`]) [bin].
+/// Draw the overhead titbits for KO, melee exhaustion and napping. The two star
+/// groups sit 10 px above the head point, the sleeping Z 12 px above it [bin].
 pub fn draw_ko_stars<T: RenderTarget>(ui: &mut Ui<T>, scene: &Scene, cam: &Camera, tick: u64) -> Result<()> {
     let (vw, vh) = ui.canvas.output_size()?;
     ui.canvas.set_blend_mode(BlendMode::Blend);
     let stars = ko_star_targets(scene, tick).into_iter().map(|(i, meter)| (i, ko_star_picc(meter)));
-    for (i, id) in stars.chain(exhausted_titbit_targets(scene).into_iter().map(|i| (i, EXHAUSTED_TITBIT_PICC))) {
+    let exhausted = exhausted_titbit_targets(scene).into_iter().map(|i| (i, EXHAUSTED_TITBIT_PICC));
+    let sleeping = scene.ai.npcs.iter()
+        .filter(|n| n.napping() && !scene.npc_disabled(n.sprite) && !scene.sprites[n.sprite].hidden && !scene.is_blipped(n.sprite))
+        .map(|n| (n.sprite, NAPPING_PICC));
+    for (i, id) in stars.chain(exhausted).chain(sleeping) {
         let (Some(head), Some(frames @ [_, ..])) = (scene.head_point(i, tick), ui.sys.default_res.picc(id)) else { continue };
         let k = ((tick / KO_STAR_FRAME_TICKS) as usize + i) % frames.len();
         // Readable when zoomed out [eng]: the stars keep at least `MARKER_MIN_SCALE` of their size,
@@ -1061,7 +1068,8 @@ pub fn draw_ko_stars<T: RenderTarget>(ui: &mut Ui<T>, scene: &Scene, cam: &Camer
         let (w, h) = (frames[k].width as f32 * ms, frames[k].height as f32 * ms);
         // `FUN_005c3fc0` cases 1/2: centre (half the frame, `0.5`) on (x, y − z − 10) of the head point.
         let c = cam.to_screen(head.0, head.1);
-        let dst = FRect::new(c.x - w * 0.5, c.y - TITBIT_ABOVE_HEAD * ms - h * 0.5, w, h);
+        let lift = if id == NAPPING_PICC { 12.0 } else { TITBIT_ABOVE_HEAD };
+        let dst = FRect::new(c.x - w * 0.5, c.y - lift * ms - h * 0.5, w, h);
         if dst.x <= vw as f32 && dst.y <= vh as f32 && dst.x + dst.w >= 0.0 && dst.y + dst.h >= 0.0 {
             ui.image(id, k as u8, &frames[k], dst)?;
         }
@@ -2068,6 +2076,38 @@ mod tests {
             blipped_dots_after < blipped_dots_before,
             "minimap blipped dot count should drop after RecordUnBlip ({blipped_dots_before} -> {blipped_dots_after})"
         );
+    }
+
+    #[test]
+    fn sleeping_guard_has_a_green_z_above_his_head() {
+        let Some(gd) = test_game_data() else { return };
+        // S01's sentry beside the arch in the playtest report.
+        let mut scene = Scene::load(&gd, "S01_Not_VL").unwrap();
+        let i = scene.ai.npcs.iter().find(|n| scene.feet_of(n.sprite) == (1266., 2278.)).unwrap().sprite;
+        assert!(scene.ai.npcs[scene.ai.npc_of(i).unwrap()].napping());
+        scene.set_blipped(i, false);
+        let tick = 12;
+        let c = scene.feet_of(i);
+        let head = scene.head_point(i, tick).unwrap();
+        assert!(head.1 < c.1);
+        let sys = crate::text::TextSystem::load(&gd).unwrap();
+        let frames = sys.default_res.picc(NAPPING_PICC).unwrap();
+        assert_eq!(frames.len(), 10);
+        assert!(frames.iter().all(|f| (f.width, f.height) == (26, 26)));
+
+        let Ok(dir) = std::env::var("RH_SHOT_DIR") else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let (vw, vh) = (480u32, 400u32);
+        let mut canvas = Canvas::from_surface(Surface::new(vw, vh, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut sr = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+        let mut tex = crate::ui::UiTextures::new(&creator);
+        let cam = Camera::centered_on((c.0, c.1 - 35.), (vw, vh), 2.0);
+        sr.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default()).unwrap();
+        draw_ko_stars(&mut Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys }, &scene, &cam, tick).unwrap();
+        crate::ui::paint::save_canvas_png(&canvas, &std::path::Path::new(&dir).join("s01_nap.png")).unwrap();
+        crate::ai::overlay::draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, true).unwrap();
+        crate::ui::paint::save_canvas_png(&canvas, &std::path::Path::new(&dir).join("s01_nap_ai.png")).unwrap();
     }
 
     /// Knock-out stars sit 10 px above the head point: for a lying victim that is the canvas origin

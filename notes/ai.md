@@ -142,13 +142,30 @@ Blows (0xe, 0x17), apples (0x1c) and the calls of officers (0x22..0x24) are nobo
 - Save v35: groups, trails, last events, `Queued::relayed`, `Mover::speed`. Older saves form their groups at the next step.
 - The tower guard call 0x2e is dead code in the game.
 
+### Sleeping sentries
+
+- **[bin + data]** The soldier beside the arch in `S01_Not_VL` at (1266, 2278) is one of 26
+  placements with action 0xa2. At `0x4147d4..0x414803` he enters (0, 3) SLEEPING-NAPPING.
+  Posture (1, 0x10) selects standing idle 162 at `0x472379`. `0x486f60` turns vision off and
+  `0x419fb0(4)` selects the persistent green Z above his head. He has no KO meter or timer.
+- **[bin]** The human tick (`0x48aa2c`) continues to call perception. View mode 0 fails sight
+  (`0x4896fa`, `0x489ef0`). The KO recovery event (`0x42d5b6`) only accepts substate 2.
+  Both look-there and combat calls skip main state 0 (`0x439da8`, `0x42d586`).
+- **[bin]** HEAR still reaches main 0 (`0x42e7f5`, `0x433830`). An audible PC, a hit cry or
+  net wriggle (except for riders) gives (3, 0xf8) for one tick (`0x433c42..0x433cf4`),
+  then the ordinary turn / investigation or watch-at-post behaviour. Whistles go through the
+  curiosity branch. Landings, purses and scripted 0xb/0xc noises require DEFAULT. Being struck,
+  including a direct arrow hit (`0x42e830`), can also interrupt the nap.
+- **[eng]** `Npc::napping` controls sight and the marker. Hearing, a direct hit or an explicit
+  return to duty clears the pose. Sight resumes on interruption **[inf: exact frame]**.
+
 ## Sight
 
 NPC sight state (constructor `FUN_004863f0`, cone update `FUN_00486fa0`) **[C]**:
 
 - `+0x65c` view mode: 0 off, 1 normal, 2 look left (−0.785), 3 look right (+0.785), 4 wide (half
   angle 1.52), 5 fading, 6/7 tracking a target (half angle ×0.7, range ×1.4), 8 range growing +8
-  per tick after waking up.
+  per tick after temporary blindness. A nap uses mode 0.
 - Half angle 0.5 rad (`+0x674`). Head turn rate π/8 per tick, limited to ±0.8.
 - Max range `+0x6c0` = level `+0x4cc0`, set in `FUN_004c1ab0`: **400** for modes 1/8/0x10–0x80,
   **300** for fog (2) and night (4). Effective range `+0x6cc` = cur ×1.4 when tracking, ×1.4 again
@@ -168,8 +185,10 @@ Seeing a human, `FUN_00489680` **[C]**:
 3. d² < 400 → 1.0 at once.
 4. Lighting `FUN_0048db80(eye, …)`: in fog/night the usable range depends on the lamps in the
    observer's cone **[bin]**.
-5. Cone + LOS `FUN_00489eb0`: within 60 px the relative direction must be within ±4 of 16 sectors;
-   otherwise two cone-edge half-plane tests; then LOS `FUN_004eff80(eye, target, 2)`.
+5. Cone + LOS `FUN_00489eb0`: at 20..60 px in 3D use the nearest of 16 directions within ±4
+   of the body facing (`0x48a099..0x48a120`, about ±101.25°) independently of the head.
+   The <20 px case above bypasses both facing and LOS (`0x4898fb`).
+   Beyond 60 px use two cone-edge half-plane tests. Both cases require LOS `FUN_004eff80(eye, target, 2)`.
 6. Score `FUN_00489d00`, f = d / range: within 60 px 1; f < 0.3: 1 − f/6; f < 0.7:
    0.95 − 1.75 (f − 0.3); else 0.25 − (f − 0.7)/3, floored at 0.
 7. Target posture 10 → ×0.5. Target movement state `+0x144` (set by `FUN_0046bcf0`/`FUN_0046bd10`,
@@ -283,7 +302,7 @@ Seeing a human, `FUN_00489680` **[C]**:
 - Hear test `FUN_0048cec0` (`0x48ceec..0x48cf2f`): builds the noise's 3D point `(x, y + z, z)` and
   compares against the listener's 3D feet `[listener+0x50]+0x10`; strength = radius − 3D distance
   (y × 1.7434468) − deafness (`FUN_0048a830`: temporary deafness decaying, plus ambient LOUD sources).
-  Heard if > 0 **[C]**. Engine: `actions::Noise::z` / `Heard::z` (mission save v30), `Scene::height_at`
+  Truncate to whole units at `0x48cfe1` and check for a positive result **[C]**. Engine: `actions::Noise::z` / `Heard::z` (mission save v30), `Scene::height_at`
   for `MakeNoise`, `perception::noise_point3` + `perception::hear`; deafness 0.
   WP-8 **[bin + data]**: the LOUD part is `max` over active sources of `FUN_005b3c40` = source
   `+0x16` − distance to its point / polyline (`0x5b3c20`; global sources return `+0x16` unreduced).
@@ -294,7 +313,7 @@ Seeing a human, `FUN_00489680` **[C]**:
   (type 8, 200), `0x48ed82` hit/KO/death cry (7), `0x497c4c` whistle (10), `0x4b0a75` net landing (1),
   `0x4b82c7` arrow impact (2), `0x4b87c4` projectile impact in the flight step `0x4b82e0` (0, 300),
   `0x4b941f` purse (9), `0x48cea4` / `0x5711e5` script `MakeNoise` (0xb / 0xc). There is **no**
-  bowstring or sword-blow noise. [eng] Both tags remain for saves. Netted wriggle radius: 200.
+  separate bowstring or sword-blow event. PC sword orders are audible below. [eng] Both tags remain for saves. Netted wriggle radius: 200.
 
 - **`0x46f290` is not a footstep emitter** **[bin]**: it belongs to the animal class (`type & 7 == 0`,
   `IsActorAnimal` #83; its only callers are the animal state machine `FUN_0046ec50` and the script
@@ -311,8 +330,16 @@ Seeing a human, `FUN_00489680` **[C]**:
   2/7 → 75, 4 → 50, 5 → 400.
 - The engine takes the material from the level TEXT chunk (`u16 n × {u8 material, poly}` **[D]**:
   parses exactly in all tested levels).
-- NPCs check every 3 ticks while not in state 4. On the rising edge they get HEAR type 3 (walk) or
-  13 (the hero has melee opponents) **[bin]**; crouched sneak-walking scales footstep noise by ×0.5 **[inf]**. Both `DEFAULT` and `WONDERING` guards react with `HEARDSTEPS`; a `SEEKING` guard does so (`(3, 0x47)`) only if the noise outranks what he is busy with, so not during a search (**[bin]**).
+- **[bin]** `0x47f32c` includes crouch walk (16) in the ordinary material walk table.
+  `0x47f364` sends orders 59..79 (sword swings and parries) to `0x47f101` for a continuous
+  **200 px** radius, even on a miss. Bow orders 85..94 use idle 15. The engine maps the current
+  animation to a stationary order and uses movement flags while travelling **[inf]**.
+- **[bin]** The human tick staggers sampling by actor ID every three ticks outside ATTACKING
+  (`0x487dfb`, `0x487f33`). `0x488ab4..0x488ad9` posts a separate HEAR on each PC's rising
+  edge, type 3 normally or type 13 when the PC has melee opponents. The latter takes priority
+  over ordinary sounds. The engine approximates actor ID by sprite index and stores a bit per
+  hero in the old `Npc::heard` byte. The shipped combat missions have at most five PCs.
+  The sound supplies a location. Seeing a hero after turning still uses the sight test.
 
 ## Suspicion meter (`FUN_00487d00`, `FUN_00488f60`, `FUN_004887a0`, `FUN_00488e00`, `FUN_00488b80`)
 
@@ -445,8 +472,8 @@ Seeing a human, `FUN_00489680` **[C]**:
   - Hero out of sight 75 ticks → 0x49 to the last seen point → 0x4a + 0x1e/0x20/0x22 looks
     (25 ticks each) → back to the route (GOTOROUTE).
 
-  - Finding a body or missing a comrade still calls the squad and enemy soldiers within 300 px:
-    (3, 0x8d) for 10 ticks, then 0x8c runs to the spot and searches **[inf]**.
+  - A body or missing comrade leads to a search or a physical report (`0x43ccc0`, `0x43cec0`).
+    The officer combat order is a separate event (see below).
   - Friendly civilians: VIEW → (2, 0x3b) admire, facing the hero, for 50 ticks.
   - Allied soldiers and TOTO PCs only patrol.
 
@@ -458,7 +485,7 @@ Seeing a human, `FUN_00489680` **[C]**:
 - [bin] A corner graze blocks sight. `FUN_004eff80` / `FUN_004f0230` use inclusive edge tests (1e-9 slack in `FUN_0060ada0`). H01 prism 289 blocks all three target heights from the east walkway.
 
 - **Unreachable body** [I]: when the soldier cannot path to the body (or stops short of it), `Ai::body_alarm`
-  calls for help (`CALL_RADIUS`) and searches from its current position.
+  starts the ordinary body report or search from the current position.
 
 - **SetInvisible** [C]: `FUN_00488f60` kind 0 skips a target with human `+0x23e` set (`SetInvisible` #180,
   `FUN_00579760`) or dead. H07 `InitializePCs` sets it on Robin. `Ai::set_invisible` is synced from
@@ -486,14 +513,13 @@ Seeing a human, `FUN_00489680` **[C]**:
 - OILE/BORG/TOTO sprites use movers. AI steps before movement. Scripted moves use pathfinding.
 - Script locks suppress autonomous movement. See “Script locks” for perception. ReachPoint calls the waypoint handler with the actor. Events clear each step (ReachPoint, Detected, Alert, ReachedHero).
 
-- F1 and Alt draw the cone on the ground and on each enabled walkable surface.
-  Map pixels already include the height of the floor. For each three-pixel row we lift
-  the floor back into 3D, check range and angle, and trace sight from the eye to just
-  above the floor. Walls, slabs with the sight flag and moving carts can interrupt a
-  row more than once. The highest surface covers the ones below, even in shadow.
-  The cone shows the floor itself. A standing person's head can be visible over a low
-  wall even when their feet are hidden. Thin shadows and gaps can fall between samples.
-  The overlay reuses each cone until the view, a patch or a cart changes.
+- **[eng]** F1 and Alt shade where a standing hero's feet could be while his head is in sight.
+  Each two-pixel row projects the highest enabled walkable floor, tests the same plane and lamp
+  reach as perception, and traces eye to target height +45. This shows exposure over parapets.
+  The close sectors and all-round <20 px area share `View::in_cone` with detection. This
+  projection is an engine aid, not evidence that the original drew a separate circle.
+  Crouching, hiding, disguises, sound and remembered positions are independent of that preview.
+  Thin gaps can fall between samples. The cache keys include body facing, head angle, patches and carts.
   The colour follows the NPC's main state.
   - green: default (civilians blue)
   - yellow: wondering
@@ -549,12 +575,13 @@ Seeing a human, `FUN_00489680` **[C]**:
     line plus `FUN_0048cca0(7, pos)` (70 px) unless AI substate `0x29..0x34` or flag `+0x1ce`; soldiers
     within 70 px go (3, 0xf8) at the cry (engine: `Scene::npc_cry` → `NoiseKind::Cry`); (2) the
     detecting soldier's look-there call (`FUN_00439cb0(pos, 100)`, posts only 0x27); (3) ENEMY-NEAR 0x43 from the soldier tick
-    (`FUN_0044da40`, only in 0x98/0x99/0xa6/0xa7). No sword-clash noise and no "sees a fight" event
-    handler exist in the soldier AI.
+    (`FUN_0044da40`, only in 0x98/0x99/0xa6/0xa7). PC sword orders are audible at 200 px
+    (see Hearing), and an officer can give combat orders. Merely seeing a comrade fighting
+    posts no event.
   - **Bodies**: dead / KO / tied NPCs in the cone fill a body meter (100 × sight score every 2 ticks;
     trigger at 1000) → BODY_REACTIONTIME 0x6d → SEEKING_BODY 0x6e (run to the body; if carried away or woken before arrival, search `last_seen`; if unreachable beyond 40 px `CONTACT`, resume) →
     LOOKING_DEAD_BODY 0x71 (dead) or AWAKENING_SLEEPER 0x72 (KO / tied: kneel 158/159/160, the
-    body gets up) → alert call (`AiEvent::Alert`, squad and `CALL_RADIUS` SEEKING_COMBAT_ALERT). Woken comrades are cleared from `Npc::known` so guards react if they are downed again.
+    body gets up) → report or search (`AiEvent::Alert` is an engine notification). Woken comrades are cleared from `Npc::known` so guards react if they are downed again.
   - **Missing comrade**: a squad member whose sprite is gone or down is noticed
     (LOOKING_FOR_CHARLY 0x13 / 0x14 → DETECTED_CHARLY 0x15) → alert.
   - **Civilians**: friendly ones flee from a hero in a sword fight and from a victim's cry, and never notice
@@ -595,7 +622,7 @@ Seeing a human, `FUN_00489680` **[C]**:
 - **Script feed** (`Ai::script_state`, `ScriptRuntime::sync_ai`): it sets `e.alert` (0 calm,
   1 WONDERING/SEEKING, 2 ATTACKING or above **[inf]**) and `e.ai_state` (main state). Natives 121–126
   read these. Script-locked or disabled NPCs are not overwritten.
-- [C] REACTIONTIME 0x98/0x99 uses 20 / 5 ticks. Hero reach comes from the sword profile. [inf] Lost-target timing 75 ticks, body call 300 px. Sight call 100 px.
+- [C] REACTIONTIME 0x98/0x99 uses 20 / 5 ticks. Hero reach comes from the sword profile. [inf] Lost-target timing 75 ticks. [bin] Sight call 100 px.
 
 - **WONDERING-LOOKING chain (WP-8) [C]** (`FUN_00424d50`, case = substate − 4; names `0x6a9dc4..`):
   - Entering `(2, 0x1e)` LOOKING-1 always sets timer 30 (`FUN_00416710(0x1e)`; e.g. case 0, wasp-away `0x42d91f`).
@@ -1103,8 +1130,27 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 
 - `FUN_00433060` `0x4332d5` → `FUN_00439cb0(hero, 100)`: same-side soldiers **within 100 px of the caller**
   in DEFAULT / WONDERING / 0x52 / 0x53 get `CALL-LOOKTHERE` 0x27: `(2, 0x1d)`, facing the hero, 100 ticks.
-  Nobody is sent running (but a patrol goes as one); the engine's 300 px "combat alert" on sight (and to the whole `squad`) is gone.
-  They join once they see the hero themselves, hear a cry, or an officer sends them.
+  `0x439dce..0x439e27` uses a strict radius on raw XYZ feet, without stretching Y.
+  `0x439f0b` sets view mode 7, tracking a point. This turns the guard and leaves him
+  to identify the hero himself. Patrols can relay the stimulus through a visible chief.
+
+### Combat orders
+
+- **[bin]** The combat decision (`0x430601..0x43079d`, `0x430ead`) can choose case 7
+  for a non-archer officer (profile +0x58 = 1) who sees a rank-0 soldier in main 1..4.
+  `0x431625` sets the one-shot flag +0x172. `0x431667` calls `0x43c1a0`, the sender
+  of CALL-COMBAT-ALERT (0x23). Rank-0 soldiers must themselves have sight of the officer
+  (`0x48a130`, range and LOS in any direction) and be within 500 map px (`0x43c32c..0x43c49c`).
+- **[bin]** Main states 1..3 take the order (`0x42d56b`). A soldier already fighting keeps
+  his opponent. The others receive a point and turn toward it in mode 7
+  (`0x43a170`), (3, 0x8c) for T(50), then (3, 0x8d) to run within 50 px and search
+  around the point at radius 300 (`0x42a27d..0x42a2b2`). A sighting during this search can
+  turn into an attack immediately. No hero ID is broadcast.
+- **[eng]** The engine checks this decision as the officer finishes his initial combat
+  reaction with sight of a target. It approximates the giving-orders action and wait
+  (4, 0xbd/0xbe, `0x43c81a`, `0x42b7a9`) with two 20-tick phases. It uses bit 1 of
+  `idle_ticks` for +0x172. The two receiver IDs were reversed in older saves and can be
+  distinguished by the indefinite running timer.
 
 ### NLIP archery paths
 - Sector class 0x84 (`FUN_0057f360`) [bin]: `+0x5c` point vector, `+0x7c` first shooting point index

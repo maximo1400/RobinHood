@@ -152,7 +152,7 @@ fn radio_sub(s: u8) -> bool {
 impl Ai {
     pub(super) fn able(&self, scene: &Scene, j: usize) -> bool {
         let o = &self.npcs[j];
-        o.role == Role::Guard && !o.locked && !scene.npc_disabled(o.sprite) && !scene.sprites[o.sprite].hidden
+        o.role == Role::Guard && !o.napping() && !o.locked && !scene.npc_disabled(o.sprite) && !scene.sprites[o.sprite].hidden
     }
 
     /// [`Ai::able`], also while inside a house, where he is not drawn: a man searching a house is still at work.
@@ -162,7 +162,7 @@ impl Ai {
             && !scene.script_absent.contains(&si)
             && !self.has_left_map(si);
         let o = &self.npcs[j];
-        o.role == Role::Guard && !o.locked && !scene.npc_disabled(si) && (!scene.sprites[si].hidden || indoors)
+        o.role == Role::Guard && !o.napping() && !o.locked && !scene.npc_disabled(si) && (!scene.sprites[si].hidden || indoors)
     }
 
     pub(super) fn rank(&self, scene: &Scene, j: usize) -> u32 {

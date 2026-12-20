@@ -368,7 +368,7 @@ Keyset1 (Level.res TEXT [151..178]):
 | noise radius: bowstring | — | [bin] No `0x48cca0` call. [eng] Legacy save tag only. See [hearing](ai.md#hearing). |
 | noise radius: arrow impact | 50 | `FUN_0048cc20` type 2 (`0x4b82c7`, projectile type 5) [bin] |
 | noise radius: body drop | 70 | `FUN_0048cc20` type 1 (net `0x4b0a75`) / type 7 (cry) [bin] |
-| noise radius: sword clash | — | none in Game.exe (types 4/5/6 are the startled-animal calls of `0x46f290`) [bin] |
+| noise radius: PC sword action | 200 | Orders 59..79 at `0x47f364` → `0x47f101` use continuous PC noise. A hit can also produce a separate cry [bin]. |
 
   - Tied bodies never wake.
   - Carried bodies wake only after being put down.

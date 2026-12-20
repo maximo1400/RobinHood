@@ -14,7 +14,7 @@ type P3 = [f32; 3];
 
 /// `1 / sin 35°` (constant in `FUN_00489eb0`).
 pub const Y_STRETCH: f32 = 1.743_446_8;
-/// Squared distance under which the cone is the front half plane.
+/// Squared distance within which sight uses the nine forward facing sectors.
 pub const NEAR2: f32 = 3600.0;
 /// Squared distance under which a target is seen without line of sight (`FUN_00489680`).
 pub const TOUCH2: f32 = 400.0;
@@ -326,6 +326,29 @@ pub fn walk_noise(moving: bool, running: bool, material: u8) -> f32 {
     }
 }
 
+/// Continuous PC noise by current order (0x47ef70, tables 0x47f26c/32c/364) [bin].
+/// Use the mover during travel and the playing animation for stationary orders [inf].
+/// Sword actions use this channel even when no strike lands or separate cry is posted.
+pub fn action_noise(anim: u16, moving: bool, running: bool, material: u8) -> f32 {
+    if moving {
+        return walk_noise(true, running, material);
+    }
+    match anim {
+        0 | 1 | 3 | 14 | 85..=94 | 158..=160 | 292 | 293 => 15.0,
+        27 | 33 | 98 => 50.0,
+        30 => 80.0,
+        59..=79 | 96 | 100 => 200.0,
+        127 | 188 => match material {
+            0 | 2 | 7 | 10 => 50.0,
+            1 | 3 | 6 => 100.0,
+            4 => 30.0,
+            5 => 300.0,
+            _ => 0.0,
+        },
+        _ => 0.0,
+    }
+}
+
 /// Place of a noise stored as a map point and a height (`0x48ceec..0x48cf2b`) [bin].
 pub fn noise_point3(pos: P2, z: f32) -> P3 {
     [pos.0, pos.1 + z, z]
@@ -333,7 +356,7 @@ pub fn noise_point3(pos: P2, z: f32) -> P3 {
 
 /// Hearing strength (`FUN_0048cec0`): heard if > 0.
 pub fn hear(listener: P3, source: P3, radius: f32) -> f32 {
-    radius - dist3(listener, source)
+    (radius - dist3(listener, source)).trunc() // _ftol at 0x48cfe1
 }
 
 /// Marian's listen reach test (`FUN_004a05f0`) [bin].
@@ -346,7 +369,7 @@ pub fn dist3(a: P3, b: P3) -> f32 {
 }
 
 /// `FUN_005df550`.
-fn dist3_sq(a: P3, b: P3) -> f32 {
+pub(super) fn dist3_sq(a: P3, b: P3) -> f32 {
     let d = [b[0] - a[0], (b[1] - a[1]) * Y_STRETCH, b[2] - a[2]];
     d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
 }
@@ -456,6 +479,8 @@ pub fn line_of_sight(prisms: &[Prism], enabled: impl Fn(usize) -> bool, extra: &
 #[derive(Debug, Clone, Copy)]
 pub struct View {
     pub eye: P3,
+    /// Body direction used instead of the head within 60 px (0x48a0a6) [bin].
+    pub facing: u8,
     /// Ground direction of the head (radians clockwise from "up").
     pub angle: f32,
     pub half_angle: f32,
@@ -497,6 +522,9 @@ impl View {
     }
 
     pub(super) fn in_cone(&self, target: P3) -> Option<ConeDistance> {
+        if self.range <= 0.0 {
+            return None;
+        }
         let d = [target[0] - self.eye[0], (target[1] - self.eye[1]) * Y_STRETCH, target[2] - self.eye[2]];
         let ground_sq = d[0] * d[0] + d[1] * d[1];
         let space_sq = ground_sq + d[2] * d[2];
@@ -505,7 +533,9 @@ impl View {
         let in_cone = if space_sq < TOUCH2 {
             true
         } else if space_sq <= NEAR2 {
-            front >= 0.0
+            // 0x48a099..0x48a120: nearest of 16 directions relative to the sprite.
+            let dir = crate::anim::dir_from_vector(d[0], target[1] - self.eye[1]);
+            matches!(dir.wrapping_sub(self.facing) & 15, 0..=4 | 12..=15)
         } else {
             !(front < 0.0 && ground_sq > NEAR2)
                 && front / ground_sq.sqrt().max(1e-6) >= self.half_angle.cos()
@@ -550,14 +580,32 @@ mod tests {
 
     #[test]
     fn cone() {
-        let v = View { eye: [0.0, 0.0, 45.0], angle: 0.0, half_angle: HALF_ANGLE, range: 400.0 };
+        let v = View { eye: [0.0, 0.0, 45.0], facing: 0, angle: 0.0, half_angle: HALF_ANGLE, range: 400.0 };
         // Up = −y; `gy` in ground pixels.
         let sees = |x: f32, gy: f32| v.sees_point(&[], |_| true, &[], [x, gy / Y_STRETCH, 30.0], v.range).is_some();
         assert!(sees(0.0, -200.0), "in front");
         assert!(!sees(0.0, 200.0), "behind");
         assert!(!sees(150.0, -17.0), "outside the cone");
         assert!(!sees(0.0, -500.0), "out of range");
-        assert!(sees(40.0, -8.0), "near: front half plane");
+        assert!(sees(40.0, -8.0), "near: outside the usual cone");
+        assert!(sees(40.0, 5.0), "sector 4 reaches a little behind");
+        assert!(!sees(40.0, 10.0), "sector 5");
+        let turned = View { angle: std::f32::consts::PI, ..v };
+        assert!(turned.in_cone([0., -30., 45.]).is_some(), "near uses body facing");
+        assert!(turned.in_cone([0., 50., 45.]).is_some(), "far uses head");
+    }
+
+    #[test]
+    fn hearing_uses_the_current_order_and_whole_units() {
+        assert_eq!(action_noise(16, true, false, 1), 40., "crouch walk");
+        assert_eq!(action_noise(9, true, true, 1), 150.);
+        assert_eq!(action_noise(14, false, false, 1), 15.);
+        for anim in 59..=79 {
+            assert_eq!(action_noise(anim, false, false, 4), 200.);
+        }
+        assert_eq!(action_noise(85, false, false, 1), 15.);
+        assert_eq!(hear([0.; 3], [199.1, 0., 0.], 200.), 0.);
+        assert_eq!(hear([0.; 3], [199., 0., 0.], 200.), 1.);
     }
 
     #[test]

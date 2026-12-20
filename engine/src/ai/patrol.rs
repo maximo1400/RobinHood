@@ -98,7 +98,7 @@ impl Ai {
 
     pub(super) fn chief_able(&self, scene: &Scene, c: usize) -> bool {
         let n = &self.npcs[c];
-        !scene.npc_disabled(n.sprite) && self.outdoors(scene, c) && !n.helpless()
+        !scene.npc_disabled(n.sprite) && self.outdoors(scene, c) && !n.helpless() && !n.napping()
     }
 
     /// `FUN_0048a130`: `j` within `i`'s sight range with a free line of sight, in any direction [bin].

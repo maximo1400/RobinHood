@@ -437,7 +437,7 @@ fn initial_npc_actions_match_the_level_poses() {
             let (slot, main, substate, state) = match a.action {
                 0x30 => (0, NONE, SLEEPING_UNCONSCIOUS, NpcState::KnockedOut { until: 300 }),
                 0x9f => (1, DEFAULT, ONPOST, NpcState::Active),
-                0xa2 => (2, DEFAULT, if n.path.is_some() { GOTOROUTE } else { ONPOST }, NpcState::Active),
+                0xa2 => (2, NONE, SLEEPING_NAPPING, NpcState::Active),
                 0x10e => (3, DEFAULT, ONPOST, NpcState::Active),
                 _ => continue,
             };
@@ -449,6 +449,108 @@ fn initial_npc_actions_match_the_level_poses() {
         }
     }
     assert_eq!(counts, [1, 95, 26, 110]);
+}
+
+#[test]
+fn napper_stays_asleep_in_sight_but_hears_a_sword_behind_him() {
+    let Some(mut s) = load(S02) else { return };
+    let g = s.npcs(|n| n.napping() && n.path.is_some())[0];
+    let (gs, h) = (s.sp(g), s.hero());
+    s.hold_others(&[g]);
+    s.hide_heroes();
+    s.no_walls();
+    s.stand(h);
+    s.sprites[h].hidden = false;
+    let (area, layer) = (s.m(gs).area, s.m(gs).layer);
+    let ahead = s.ahead(g, 80.);
+    s.put(h, ahead, area, layer);
+    s.run(400);
+    assert_eq!((s.sub(g), s.sprites[gs].anim), (SLEEPING_NAPPING, 162));
+    assert_eq!(sub::name(s.sub(g)), "NAPPING");
+    assert_eq!((s.sees(g, h), s.npc(g).meter), (0., 0.));
+    assert!(overlay::cone_strips(&s, &s.ai, g).is_empty());
+    s.event(g, QueuedEvent::LookThere { pos: ahead });
+    s.event(g, QueuedEvent::CombatAlert { pos: ahead });
+    s.noise(ahead, 0., 100., nt::NET_LANDING);
+    s.step();
+    assert!(s.npc(g).napping());
+
+    let behind = s.ahead(g, -160.);
+    s.put(h, behind, area, layer);
+    for _ in 0..3 {
+        s.pose(h, 67);
+        s.step();
+        if !s.npc(g).napping() {
+            break;
+        }
+    }
+    assert_eq!(s.state(g), (SEEKING, SEEKING_HEARDSTEPS_PRE_REACTIONTIME));
+    assert_eq!(s.ai.npcs[g].until, s.t + 1);
+    assert_ne!(s.sprites[gs].anim, 162);
+    assert_eq!(s.npc(g).target, None);
+    assert!(s.until(40, |s| s.detected(g, h)), "turning toward the sound restores sight");
+}
+
+#[test]
+fn naps_end_on_running_cry_and_whistle() {
+    for ty in [nt::FOOTSTEPS, nt::CRY, nt::WHISTLE] {
+        let Some(mut s) = load(S02) else { return };
+        let g = s.npcs(|n| n.napping())[0];
+        let (gs, h) = (s.sp(g), s.hero());
+        s.hold_others(&[g]);
+        s.hide_heroes();
+        s.no_walls();
+        let pos = s.ahead(g, -35.);
+        if ty == nt::FOOTSTEPS {
+            s.sprites[h].hidden = false;
+            s.stand(h);
+            let (area, layer) = (s.m(gs).area, s.m(gs).layer);
+            s.put(h, pos, area, layer);
+            for _ in 0..3 {
+                s.tread(h, pos, true);
+                s.step();
+                if !s.npc(g).napping() { break; }
+            }
+        } else {
+            s.noise(pos, 0., 70., ty);
+            s.step();
+        }
+        assert_ne!(s.main(g), NONE, "noise {ty}");
+        assert_ne!(s.sprites[gs].anim, 162, "noise {ty}");
+    }
+}
+
+/// Each PC carries his own hearing edge in FUN_00488a40.
+#[test]
+fn second_hero_can_be_heard_while_the_first_is_still_audible() {
+    let Some(mut s) = load(EMB01) else { return };
+    let g = s.guards()[0];
+    let gs = s.sp(g);
+    s.hold_others(&[g]);
+    s.post(g);
+    s.no_walls();
+    let heroes = s.heroes();
+    let (area, layer) = (s.m(gs).area, s.m(gs).layer);
+    for (&h, d) in heroes.iter().zip([100., 170.]) {
+        let pos = s.ahead(g, -d);
+        s.put(h, pos, area, layer);
+        s.pose(h, 67);
+    }
+    let sample = |s: &mut Play, count: usize| {
+        s.ai(|ai, scene| {
+            let pcs: Vec<_> = heroes.iter().take(count).enumerate()
+                .map(|(k, &h)| ai.hero_stimulus(scene, h, k)).collect();
+            ai.hear_steps(scene, g, &pcs, 3 - gs as u64 % 3);
+        });
+    };
+    sample(&mut s, 1);
+    assert_eq!(s.ai.npcs[g].last_seen, s.feet_of(heroes[0]));
+    s.post(g);
+    sample(&mut s, 1);
+    assert_eq!(s.sub(g), ONPOST);
+    sample(&mut s, 2);
+    assert_eq!(s.sub(g), SEEKING_HEARDSTEPS_PRE_REACTIONTIME);
+    assert_eq!(s.ai.npcs[g].last_seen, s.feet_of(heroes[1]));
 }
 
 /// Every patrolling NPC walks its RAIL path and stays on walk areas for 60 s (perception off). Men
@@ -801,6 +903,64 @@ fn alerts_spread_across_guards() {
 }
 
 #[test]
+fn sight_call_uses_unstretched_xyz_and_only_turns_the_listener() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    let j = s.other_guard(&[g]);
+    let js = s.sp(j);
+    s.no_walls();
+    s.free(j);
+    s.post(j);
+    let (x, y) = s.pos(g);
+    let (area, layer) = (s.m(gs).area, s.m(gs).layer);
+    let at = (x + 250., y);
+    for (dy, expected) in [(100., ONPOST), (90., WONDERING_WATCHING)] {
+        s.put(js, (x, y + dy), area, layer);
+        s.ai(|ai, scene| ai.call_look_there(scene, g, at, SIGHT_CALL_RADIUS, 1));
+        assert_eq!(s.sub(j), expected);
+    }
+    assert_eq!(s.npc(j).target, None);
+    assert_eq!(s.npc(j).until, 1 + LOOK_THERE_TICKS);
+    let v = s.ai.view(&s, j);
+    assert_eq!((v.range, v.half_angle), (s.ai.range * TRACK_RANGE, HALF_ANGLE * TRACK_ANGLE));
+    assert!(!within_call([x, y, 0.], [x, y + 90., 60.], 100.));
+}
+
+#[test]
+fn officer_orders_visible_soldiers_to_investigate_once() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    let men: Vec<_> = s.guards().into_iter().filter(|&j| j != g).take(5).collect();
+    let [man, blocked, another_officer, asleep, fighting] = men[..] else { unreachable!() };
+    let (x, y) = s.pos(g);
+    let (area, layer) = (s.m(gs).area, s.m(gs).layer);
+    let at = (x, y - 100.);
+    s.no_walls();
+    s.ai.prisms.push(Prism::new(&wall((x - 50., y), (3., 0.), (0., 80.), 90.)));
+    for &j in &men {
+        let js = s.sp(j);
+        s.free(j);
+        s.post(j);
+        s.put(js, (x + if j == blocked { -200. } else { 200. }, y), area, layer);
+        s.mover(js).dir = 4; // faces away from officer
+        s.rank(j, u32::from(j == another_officer));
+    }
+    s.set(asleep, NONE, SLEEPING_NAPPING);
+    s.set(fighting, ATTACKING, SWORDFIGHT);
+    s.set(g, ATTACKING, ATTACKING_REACTIONTIME);
+    assert!(!s.ai(|ai, scene| ai.give_combat_orders(scene, g, at, 10)));
+    s.rank(g, 1);
+    assert!(s.ai(|ai, scene| ai.give_combat_orders(scene, g, at, 10)));
+    assert_eq!(s.state(g), (ATTACKING, OFFICER_GIVING_ORDERS));
+    assert_eq!(s.state(man), (SEEKING, 0x8c));
+    assert_eq!(s.npc(man).target, None);
+    assert_eq!(s.npc(man).last_seen, at);
+    let until = 10 + s.ai.reaction_ticks(&s, man, 50);
+    assert_eq!(s.npc(man).until, until);
+    assert_eq!((s.sub(blocked), s.sub(another_officer)), (ONPOST, ONPOST));
+    assert_eq!((s.sub(asleep), s.sub(fighting)), (SLEEPING_NAPPING, SWORDFIGHT));
+    assert!(!s.ai(|ai, scene| ai.give_combat_orders(scene, g, at, 80)));
+}
+
+#[test]
 fn alerted_guard_loses_hero_searches_then_returns() {
     let Some(mut s) = load(H01) else { return };
     let g = s.npcs(|n| n.role == Role::Guard && !n.ranged && n.path.is_some())[0];
@@ -1011,7 +1171,7 @@ fn meter_after_a_look(s: &mut Play, g: usize, h: usize, pos: Vec2, layer: u16, a
     s.sprites[h].anim = anim;
     s.set(g, DEFAULT, ONPOST);
     (s.npc(g).meter, s.npc(g).head) = (0.0, 0.0);
-    s.ai(|ai, s| ai.perceive(s, g, &[ai.hero_stimulus(s, h, 1)], 1));
+    s.ai(|ai, s| ai.perceive(s, g, &[ai.hero_stimulus(s, h, 0)], 1));
     s.npc(g).meter
 }
 
@@ -1300,7 +1460,7 @@ fn auto_melee_duel_turn_taking_hero_wins() {
     assert!(won && !s.hero_down(h) && by_hero > by_guard, "won {won}, hero {by_hero}, guard {by_guard}");
 }
 
-/// Game.exe has no sword-blow noise; landed blows make the victim cry.
+/// A sword order has continuous noise. A landed blow posts only the victim's cry.
 #[test]
 fn sword_strikes_post_no_noise_only_victim_cries() {
     let Some((mut s, gs, h)) = sword_duel() else { return };
