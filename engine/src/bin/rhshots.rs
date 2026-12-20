@@ -10,6 +10,7 @@
 //! (the actor walks straight there at 2 px/tick).
 //! `--walk-from X,Y` runs the mission to --time, places Robin (or the starting hero) and draws the Tab
 //! overlay. Add `--cursor X,Y` to show the context cursor or `--unlock` to clear door locks.
+//! `--cones` draws the enemy view cones on every still.
 //! `--patch N` opens a cutaway.
 //!
 //! For each mission it finds the character whose sprite loses the most pixels to FACE masks,
@@ -67,6 +68,7 @@ fn main() -> Result<()> {
     let mut pos = Vec::new();
     let (mut walk, mut cursor, mut patch) = (None, None, None);
     let mut unlock = false;
+    let mut cones = false;
     let mut hd: Option<PathBuf> = None;
     let (mut script, mut times, mut events) = (false, Vec::new(), Vec::new());
     while let Some(a) = args.next() {
@@ -75,6 +77,7 @@ fn main() -> Result<()> {
             "--walk-from" => walk = Some(coords(&val()?)?),
             "--cursor" => cursor = Some(coords(&val()?)?),
             "--unlock" => unlock = true,
+            "--cones" => cones = true,
             "--patch" => patch = Some(val()?.parse::<usize>()?),
             "--data" => data = val()?.into(),
             "--zoom" => zoom = val()?.parse()?,
@@ -223,6 +226,9 @@ fn main() -> Result<()> {
                 }
             }
             r.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default())?;
+            if cones {
+                rhviewer::ai::overlay::draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, true)?;
+            }
             if walk.is_some() {
                 rhviewer::render::draw_accessible_overlay(&mut canvas, &scene, &cam, &selected)?;
             }

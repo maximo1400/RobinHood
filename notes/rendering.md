@@ -364,9 +364,17 @@ reversed:
   vtable `0x677dfc` slot `+0x24` (`FUN_00491570`). **[unk]** How Game.exe orders characters each frame (and so
   whether layer takes precedence over y) remains open.
 
+### Masks cut the view cones [bin]
+Flag `0x04` (2,894 of the 3,027 masks; 259 have it without a `front` line) is what a mask needs to hide the
+ground under an enemy's view cone. The cone builder `FUN_0058ec60` (from the sight tick's `FUN_0058e7f0`,
+`0x487c9b`) takes, for every layer the cone reaches, the enabled masks with `flags & 4` intersecting the cone's box
+(`FUN_004ee470` → `FUN_004edcf0(.., 4)`) and clears their pixels from the cone bitmap (`FUN_0058f200` /
+`FUN_0058f6b0`). No `front` test: the mask's whole bitmap goes, only on floors of its own layer.
+
+Engine: `ai/overlay/cones.rs` (`masked_rows`, `unmasked`) does the same on its strips, sampling the pixel row under
+each 2-px strip **[eng]**. `rhshots --cones` shows it.
+
 ## Open questions
-- Mask flag bit 2 (0x04, present on most masks) — not read by any drawing code found; maybe used by the
-  sector / sight code. Masks with only bit 2 (no front) are never used for characters.
 - `sprite+0x8c == 9` state that switches to mask modes 1/2, and `level+0x3e9c`: posture 9 is set only by
   human action 0x12c with `+0x148` (`0x477349`); no issuer of that action was found (the many
   `push 0x12c` sites are KO = 300 via `vfunc +0xdc`) **[unk]**. Mask modes 1/2 stay unmodelled.

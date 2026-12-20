@@ -1,11 +1,18 @@
 //! Cones as horizontal strips in map pixels: the visible floor of each row is found once per patch change, then cut
-//! to each view and split wherever the line of sight changes.
+//! to each view, split wherever the line of sight changes and cut out where a FACE mask stands on that floor.
 use super::{Ai, Scene, Y_STRETCH};
 use crate::ai::perception::{NEAR2, Prism, TARGET_HEIGHT, TOUCH2, View};
+use crate::occlusion::DecodedMask;
 use std::sync::Mutex;
 
 pub(super) const STEP: f32 = 2.0;
 type Interval = (f32, f32);
+/// Masked stretches of one strip row as (layer, x), sorted and disjoint within a layer.
+type Masked = Vec<(u16, Interval)>;
+
+/// FACE flag bit 2: the mask is cut out of the view cones of its layer (`FUN_004ee470`, applied by `FUN_0058ec60`
+/// [bin]). Bit 0, which hides characters, is independent of it.
+pub const MASK_CUTS_CONE: u8 = 4;
 
 #[derive(Clone, Copy, Debug)]
 struct Floor {
@@ -17,7 +24,9 @@ struct Floor {
 #[derive(Debug, Default)]
 struct Cache {
     enabled: Vec<bool>,
+    masks: Vec<bool>,
     rows: Vec<Vec<Floor>>,
+    masked: Vec<Masked>,
     carts: Vec<(f32, f32)>,
     moving: Vec<Prism>,
     guards: Vec<Option<([f32; 7], Vec<Strip>)>>,
@@ -143,6 +152,61 @@ fn terrain(scene: &Scene, ai: &Ai) -> Vec<Vec<Floor>> {
     rows
 }
 
+fn masked_rows(scene: &Scene, rows: usize) -> Vec<Masked> {
+    let mut out = vec![Masked::new(); rows];
+    for (i, m) in scene.level.masks.iter().enumerate() {
+        if m.flags & MASK_CUTS_CONE == 0 || !scene.world.patches.is_mask_enabled(i) {
+            continue;
+        }
+        let Ok(bits) = DecodedMask::new(m) else { continue };
+        // The pixel row under each strip's centre line.
+        let step = STEP as i32;
+        let first = (bits.y.max(0) + step / 2 - 1) / step;
+        for j in first.. {
+            let y = j * step + step / 2 - bits.y;
+            if y >= bits.h || j as usize >= rows {
+                break;
+            }
+            let mut start = None;
+            for x in 0..=bits.w {
+                match (x < bits.w && bits.bit(x, y), start) {
+                    (true, None) => start = Some(x),
+                    (false, Some(a)) => {
+                        out[j as usize].push((m.layer, ((bits.x + a) as f32, (bits.x + x) as f32)));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for row in &mut out {
+        row.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.0.total_cmp(&b.1.0)));
+        row.dedup_by(|next, kept| {
+            let joined = next.0 == kept.0 && next.1.0 <= kept.1.1;
+            if joined {
+                kept.1.1 = kept.1.1.max(next.1.1);
+            }
+            joined
+        });
+    }
+    out
+}
+
+/// The parts of `x` that no mask of `layer` covers.
+fn unmasked(row: &[(u16, Interval)], layer: u16, (mut l, r): Interval, mut emit: impl FnMut(f32, f32)) {
+    let from = row.partition_point(|&(k, x)| (k, x.1) <= (layer, l));
+    for &(_, (a, b)) in row[from..].iter().take_while(|&&(k, x)| k == layer && x.0 < r) {
+        if a > l {
+            emit(l, a);
+        }
+        l = b;
+    }
+    if l < r {
+        emit(l, r);
+    }
+}
+
 // Blockers by direction around the eye: the ratio along each side of a diamond is monotone in angle, so a box covers
 // a contiguous range of bins (two if it straddles the seam on the positive X axis).
 const BINS: usize = 64;
@@ -188,7 +252,15 @@ fn buckets(eye: [f32; 3], blockers: &[(f32, &Prism)]) -> [Vec<usize>; BINS] {
 
 // Along a map row the lifted height is affine in x, even on stairs: the line is cut by the range sphere and the two
 // sides of the cone before the line of sight is tested.
-fn project(scene: &Scene, ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism], carts: &[Prism]) -> Vec<Strip> {
+fn project(
+    scene: &Scene,
+    ai: &Ai,
+    v: View,
+    rows: &[Vec<Floor>],
+    masked: &[Masked],
+    blockers: &[&Prism],
+    carts: &[Prism],
+) -> Vec<Strip> {
     let mut reaches = std::collections::HashMap::new();
     let bound = v.bound(scene);
     let [ex, ey, ez] = v.eye;
@@ -314,7 +386,12 @@ fn project(scene: &Scene, ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Pr
                 true
             };
             let prism = floor.prism;
-            let mut emit = |l, r| out.push(Strip { y, left: ex + l, right: ex + r, prism, arc, center_line });
+            let cuts = masked.get(j).map_or(&[][..], Vec::as_slice);
+            let mut emit = |l: f32, r: f32| {
+                unmasked(cuts, floor.layer, (ex + l, ex + r), |left, right| {
+                    out.push(Strip { y, left, right, prism, arc, center_line });
+                });
+            };
             if !near && blockers.is_empty() && z + slope * l >= 0. && z + slope * r >= 0. {
                 emit(l, r);
                 continue;
@@ -354,9 +431,12 @@ impl ConeCache {
     pub(super) fn with_strips<R>(&self, scene: &Scene, ai: &Ai, i: usize, v: View, f: impl FnOnce(&[Strip]) -> R) -> R {
         let cache = &mut *self.0.lock().unwrap();
         let enabled = &scene.world.patches.obstacle_enabled;
-        if cache.rows.is_empty() || cache.enabled != *enabled {
+        let masks = &scene.world.patches.mask_enabled;
+        if cache.rows.is_empty() || cache.enabled != *enabled || cache.masks != *masks {
             cache.rows = terrain(scene, ai);
+            cache.masked = masked_rows(scene, cache.rows.len());
             cache.enabled.clone_from(enabled);
+            cache.masks.clone_from(masks);
             cache.guards.clear();
         }
         let positions = || scene.world.carts.carts.iter().map(|c| c.pos);
@@ -383,7 +463,7 @@ impl ConeCache {
         };
         let fixed = ai.prisms.iter().enumerate().filter(in_place).map(|(_, p)| p);
         let blockers: Vec<_> = fixed.chain(&cache.moving).filter(near).collect();
-        let strips = project(scene, ai, v, &cache.rows, &blockers, &cache.moving);
+        let strips = project(scene, ai, v, &cache.rows, &cache.masked, &blockers, &cache.moving);
         f(&entry.insert((key, strips)).1)
     }
 }
@@ -417,7 +497,7 @@ mod tests {
         });
         for height in [30., 80.] {
             let wall = wall(height);
-            let strips = project(&scene, &scene.ai, v, &rows, &[&wall], &[]);
+            let strips = project(&scene, &scene.ai, v, &rows, &[], &[&wall], &[]);
             let drawn = |x, y| strips.iter().any(|s| s.contains((x, y)));
             assert!(drawn(100., 108.), "behind within 20");
             assert!(!drawn(100., 116.), "behind beyond 20");
@@ -425,5 +505,44 @@ mod tests {
             assert!(!drawn(170., 101.), "far side");
             assert_eq!(drawn(100., 20.), height < 45., "parapet height {height}");
         }
+    }
+
+    #[test]
+    fn view_cones_are_cut_where_a_mask_stands_on_the_floor() {
+        let Some(gd) = test_game_data() else { return };
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let masked = masked_rows(&scene, 2000);
+        let cut = |layer, x: f32, row: usize| masked[row].iter().any(|&(k, (a, b))| k == layer && a <= x && x < b);
+        let (mut cutting, mut other) = (0, 0);
+        for (i, m) in scene.level.masks.iter().enumerate() {
+            let bits = DecodedMask::new(m).unwrap();
+            // A pixel of the mask on a row a strip samples.
+            let Some((x, y)) = (0..bits.h)
+                .filter(|y| (bits.y + y) % 2 == 1 && bits.y + y >= 0)
+                .flat_map(|y| (0..bits.w).map(move |x| (x, y)))
+                .find(|&(x, y)| bits.bit(x, y))
+            else {
+                continue;
+            };
+            let (px, row) = ((bits.x + x) as f32, ((bits.y + y) / 2) as usize);
+            if m.flags & MASK_CUTS_CONE != 0 && scene.world.patches.is_mask_enabled(i) {
+                assert!(cut(m.layer, px, row), "mask {i}");
+                let mut kept = Vec::new();
+                unmasked(&masked[row], m.layer, (px - 100., px + 100.), |l, r| kept.push((l, r)));
+                assert!(!kept.iter().any(|&(l, r)| l <= px && px < r), "mask {i}: {kept:?}");
+                cutting += 1;
+            } else {
+                other += 1;
+            }
+        }
+        assert!(cutting > 100 && other > 0, "{cutting} {other}");
+    }
+
+    #[test]
+    fn unmasked_keeps_the_gaps_of_its_own_layer() {
+        let row = [(0, (10., 20.)), (0, (30., 40.)), (1, (0., 100.))];
+        let mut out = Vec::new();
+        unmasked(&row, 0, (15., 50.), |l, r| out.push((l, r)));
+        assert_eq!(out, [(20., 30.), (40., 50.)]);
     }
 }
