@@ -43,6 +43,7 @@ fn settings_round_trip() {
         comments_volume: 0.65,
         comments_frequency: 7,
         transparent_shadows: false,
+        stronger_shadows: true,
         alpha_fov: false,
         background_animations: false,
         effect_animations: false,
@@ -64,6 +65,7 @@ fn settings_round_trip() {
     assert_eq!(loaded.comments_frequency, orig.comments_frequency);
     assert_eq!((loaded.wide_zoom, loaded.ui_scale), (orig.wide_zoom, orig.ui_scale));
     assert_eq!(loaded.transparent_shadows, orig.transparent_shadows);
+    assert_eq!(loaded.stronger_shadows, orig.stronger_shadows);
     assert_eq!(loaded.alpha_fov, orig.alpha_fov);
     assert_eq!(loaded.background_animations, orig.background_animations);
     assert_eq!(loaded.effect_animations, orig.effect_animations);

@@ -33,6 +33,7 @@ pub fn encode_settings(s: &MenuSettings) -> String {
          comments_volume = {:.4}\n\
          comments_frequency = {}\n\
          transparent_shadows = {}\n\
+         stronger_shadows = {}\n\
          alpha_fov = {}\n\
          background_animations = {}\n\
          effect_animations = {}\n\
@@ -49,6 +50,7 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         s.comments_volume.clamp(0.0, 1.0),
         s.comments_frequency.min(MAX_COMMENTS_FREQUENCY),
         s.transparent_shadows,
+        s.stronger_shadows,
         s.alpha_fov,
         s.background_animations,
         s.effect_animations,
@@ -149,6 +151,9 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             }
             "transparent_shadows" => {
                 out.transparent_shadows = parse_bool(val, line_no + 1, "transparent_shadows")?;
+            }
+            "stronger_shadows" => {
+                out.stronger_shadows = parse_bool(val, line_no + 1, "stronger_shadows")?;
             }
             "alpha_fov" => {
                 out.alpha_fov = parse_bool(val, line_no + 1, "alpha_fov")?;

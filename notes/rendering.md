@@ -465,3 +465,7 @@ Findings (i5-1235U / Iris Xe, Hyprland, 1280x720, Dec 2026):
   temporary surface (`SDL_render_sw.c`), so zoomed-in tiles cost far more than what shows.
 - The accessible-areas overlay adds ~1 ms (thousands of one-row rects, then SDL GL's
   client-side vertex arrays in the flush); the enemy view cones ~0.3 ms.
+
+The engine's optional **Stronger shadows** setting uses a 133/255 modulation for translucent
+sprite shadows instead of the default 152/255 approximation of 153/256. It applies to both
+character and translucent map-element shadow pixels and is part of the texture cache key [eng].

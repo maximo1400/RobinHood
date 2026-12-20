@@ -508,6 +508,7 @@ impl<'tc, C> Session<'tc, C> {
         renderer.outlines = settings.display_outlines;
         renderer.occluded_outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
+        renderer.stronger_shadows = settings.stronger_shadows;
         if settings.hd_backgrounds {
             eprintln!("{}", renderer.set_hd_backgrounds(true, None));
         }
@@ -964,6 +965,7 @@ impl<'tc, C> Session<'tc, C> {
         self.renderer.outlines = s.display_outlines;
         self.renderer.occluded_outlines = s.display_outlines;
         self.renderer.transparent_shadows = s.transparent_shadows;
+        self.renderer.stronger_shadows = s.stronger_shadows;
         if s.hd_backgrounds != self.renderer.hd_requested() {
             eprintln!("{}", self.renderer.set_hd_backgrounds(s.hd_backgrounds, None));
         }
