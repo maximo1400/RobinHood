@@ -1252,7 +1252,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                 step_one(&mut scene, &mut script, t);
                 let sc = &scene.world.scrolls.scrolls[si];
                 let m = scene.sprites[h].motion.as_deref().unwrap();
-                if sc.collected || (scene.world.scrolls.pending.is_none() && !m.is_moving()) {
+                if sc.collected || (scene.world.scrolls.pending.is_empty() && !m.is_moving()) {
                     done = true;
                     break;
                 }

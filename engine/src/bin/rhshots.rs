@@ -3,6 +3,12 @@
 //! `rhshots OUT_DIR MISSION[@X,Y]... [--data DIR] [--zoom Z] [--size WxH] [--time S] [--hd PACK_ROOT]`
 //! (`@X,Y` = view centre; `--hd` also writes `<mission>_hd.png` with the HD backgrounds pack).
 //!
+//! `--script` plays the mission with its script instead, as the game loop does, and writes
+//! `<mission>_<x>_<y>_t<S>.png` at every `--time S` (comma-separated seconds). Events, applied at second `T`:
+//! `--use HERO:TARGET@T` (hero label prefix walks up to and uses the `BOOM` target whose script starts with
+//! `TARGET`), `--put WHO:X,Y@T` (script actor index or sprite label prefix placed at a point), `--walk WHO:X,Y@T`
+//! (the actor walks straight there at 2 px/tick).
+//!
 //! For each mission it finds the character whose sprite loses the most pixels to FACE masks,
 //! centres the view on it and writes `<mission>_before.png` (occlusion, tint and shadow blend off,
 //! the round-2 look), `<mission>_after.png` and `<mission>_outline.png` (silhouette option on).
@@ -21,19 +27,51 @@ use sdl3::pixels::PixelFormat;
 use sdl3::render::Canvas;
 use sdl3::surface::Surface;
 use png::write_png;
+use rhviewer::script::ScriptRuntime;
 use std::path::PathBuf;
+
+/// A `--script` event: what happens at which second.
+enum Event {
+    Use { hero: String, target: String },
+    Put { who: String, at: (f32, f32) },
+    Walk { who: String, to: (f32, f32) },
+}
+
+fn parse_event(kind: &str, v: &str) -> Result<(f64, Event)> {
+    let (what, t) = v.rsplit_once('@').context("event: ...@SECONDS")?;
+    let (who, rest) = what.split_once(':').context("event: WHO:...")?;
+    let point = || -> Result<(f32, f32)> {
+        let (x, y) = rest.split_once(',').context("X,Y")?;
+        Ok((x.parse()?, y.parse()?))
+    };
+    let ev = match kind {
+        "--use" => Event::Use { hero: who.into(), target: rest.into() },
+        "--put" => Event::Put { who: who.into(), at: point()? },
+        _ => Event::Walk { who: who.into(), to: point()? },
+    };
+    Ok((t.parse()?, ev))
+}
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut data, mut zoom, mut size, mut time) = (PathBuf::from("../game"), 2.0f32, (960u32, 600u32), 1.3f64);
     let mut pos = Vec::new();
     let mut hd: Option<PathBuf> = None;
+    let (mut script, mut times, mut events) = (false, Vec::new(), Vec::new());
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
         match a.as_str() {
             "--data" => data = val()?.into(),
             "--zoom" => zoom = val()?.parse()?,
-            "--time" => time = val()?.parse()?,
+            "--time" => {
+                times = val()?.split(',').map(str::parse).collect::<Result<Vec<f64>, _>>()?;
+                time = times[0];
+            }
+            "--script" => script = true,
+            "--use" | "--put" | "--walk" => {
+                let v = val()?;
+                events.push(parse_event(&a, &v)?);
+            }
             "--hd" => hd = Some(val()?.into()),
             "--size" => {
                 let v = val()?;
@@ -50,6 +88,9 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(&out)?;
     let gd = GameData::new(data)?;
     let bank = SpriteBank::open_game(&gd)?;
+    if script {
+        return scripted(&gd, &bank, &out, &pos, &times, &events, zoom, size);
+    }
     let tick = (time / TICK_SECONDS) as u64;
     for arg in &pos {
         // MISSION or MISSION@X,Y (explicit view centre).
@@ -150,4 +191,98 @@ fn layer_of(scene: &Scene, pos: (i32, i32)) -> u16 {
         .map(|h| h.layer)
         .or_else(|| scene.actors.iter().find(|a| (a.x as i32, a.y as i32) == pos).map(|a| a.layer))
         .unwrap_or(0)
+}
+
+/// `--script`: the mission played with its script (scene step, then script tick, as in the game loop).
+#[allow(clippy::too_many_arguments)]
+fn scripted(
+    gd: &GameData,
+    bank: &SpriteBank,
+    out: &std::path::Path,
+    missions: &[String],
+    times: &[f64],
+    events: &[(f64, Event)],
+    zoom: f32,
+    size: (u32, u32),
+) -> Result<()> {
+    let ticks = |s: f64| (s / TICK_SECONDS).round() as u64;
+    let last = times.iter().copied().fold(0.0, f64::max);
+    for arg in missions {
+        let (m, at) = arg.split_once('@').context("--script needs MISSION@X,Y")?;
+        let (x, y) = at.split_once(',').context("MISSION@X,Y")?;
+        let focus = (x.parse::<f32>()?, y.parse::<f32>()?);
+        let mut scene = Scene::load(gd, m)?;
+        let mut rt = ScriptRuntime::load(gd, &scene)?.context("mission has no script")?;
+        rt.popup_auto_close = Some(5);
+        rt.start(&scene);
+        rt.apply(&mut scene);
+        for t in 1..=ticks(last) {
+            for (_, ev) in events.iter().filter(|(s, _)| ticks(*s) == t) {
+                apply_event(&mut scene, &mut rt, ev)?;
+            }
+            rhviewer::script::runtime::step_scene(&mut scene, Some(&mut rt), t);
+            rt.tick(&mut scene);
+            rt.apply(&mut scene);
+            for e in rt.errors.drain(..) {
+                eprintln!("script error: {e}");
+            }
+            if let Some(&s) = times.iter().find(|&&s| ticks(s) == t) {
+                let cam = Camera::centered_on(focus, size, zoom);
+                let surface = Surface::new(size.0, size.1, PixelFormat::RGBA32)?;
+                let mut canvas = Canvas::from_surface(surface)?;
+                let creator = canvas.texture_creator();
+                let mut r = SceneRenderer::new(&creator, bank, &scene)?;
+                r.draw(&mut canvas, &scene, &cam, t, DrawOptions::default())?;
+                let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
+                write_png(&out.join(format!("{m}_{x}_{y}_t{s}.png")), &shot)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_event(scene: &mut Scene, rt: &mut ScriptRuntime, ev: &Event) -> Result<()> {
+    match ev {
+        Event::Use { hero, target } => {
+            let h = scene.heroes().into_iter().find(|&h| scene.sprites[h].label.starts_with(hero.as_str())).context("no such hero")?;
+            let targets = &scene.world.targets.targets;
+            let ti = targets.iter().position(|t| t.script.as_deref().is_some_and(|n| n.starts_with(target.as_str()))).context("no such target")?;
+            let kind = scene.target_interact_kind(h, ti).context("the hero cannot use this target")?;
+            let ok = scene.order_interact_target(h, ti, kind);
+            eprintln!("{}: {kind:?} {target}: {ok}", scene.sprites[h].label);
+        }
+        Event::Put { who, at } => {
+            let (entity, s) = resolve(scene, rt, who)?;
+            if let Some(e) = entity.map(|e| &mut rt.host.world.entities[e]) {
+                (e.pos, e.moving) = (*at, None);
+            }
+            let nav = scene.nav.as_ref().context("no nav mesh")?;
+            let area = nav.locate(*at, None);
+            let layer = area.map_or(0, |a| nav.areas[a].layer);
+            let sp = &mut scene.sprites[s];
+            let anchor = sp.object().anchor;
+            let m = sp.motion.as_deref_mut().context("does not move")?;
+            (m.pos, m.area, m.layer, m.next) = (*at, area, layer, 0);
+            m.path.clear();
+            sp.pos = m.feet();
+            sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
+        }
+        Event::Walk { who, to } => {
+            use rhviewer::script::world::{Arrival, Movement};
+            let e = resolve(scene, rt, who)?.0.context("not a script actor")?;
+            let mv = Movement { target: *to, near: 0.0, speed: 2.0, anim: 0, arrival: Arrival::Stand, delegated: false };
+            rt.host.world.entities[e].moving = Some(mv);
+        }
+    }
+    Ok(())
+}
+
+/// `(script entity, sprite)` of a script actor index or a sprite label prefix.
+fn resolve(scene: &Scene, rt: &ScriptRuntime, who: &str) -> Result<(Option<usize>, usize)> {
+    let world = &rt.host.world;
+    if let Ok(e) = who.parse::<usize>() {
+        return Ok((Some(e), world.entities.get(e).and_then(|e| e.sprite).context("actor without a sprite")?));
+    }
+    let s = scene.sprites.iter().position(|s| s.motion.is_some() && s.label.starts_with(who)).context("no such sprite")?;
+    Ok((world.entity_of_sprite(s), s))
 }

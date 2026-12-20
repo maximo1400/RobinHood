@@ -1924,3 +1924,126 @@ fn h01_h02_beggars_reveal_then_stop() {
         assert!(m.rt.take_ui_events().contains(&UiEvent::Popup { text: popup }), "{mission}");
     }
 }
+
+
+/// Debut's intro (`PostInitialize`): `RecordPlayAnimFreeze` on a `BOOM` target starts the animation and completes
+/// the element at once (`0x4bc33f..0x4bc362`), so the script timers alone pace the crash: `chariot05` (68) at 0,
+/// `chariot05_b2` (69) 100 ticks later, `_b3` (70) 73 after that, `_b4` (71) at 139. The cart (the horses) is off the
+/// map (`RecordDeactivateMobileElement`: `+0x12 = 0` on the cart and its elements, `0x4af1d0`) and does not move
+/// (`0x4ab600` tests `+0x12`) until `RecordActiveMobileElement` at 174, then gallops off along its rail [bin].
+#[test]
+fn embtut_crusher_and_horses_follow_the_script_timers() {
+    let Some(mut m) = running("EmbTut_FoC_EC", 1) else { return };
+    let cart = m.rt.host.world.slot_entity(EntityKind::Cart, 0).unwrap();
+    let parts: Vec<usize> = m.scene.world.carts.carts[0].parts.iter().map(|p| p.sprite).collect();
+    let start = m.scene.world.carts.carts[0].pos;
+    assert_eq!(m.entity(68).anim.as_ref().map(|a| a.id), Some(160));
+    let mut started = [Some(1), None, None, None];
+    let mut shown = None;
+    for _ in 0..400 {
+        m.run(1);
+        let t = m.rt.tick;
+        for (k, first) in started.iter_mut().enumerate() {
+            if first.is_none() && m.entity(68 + k).anim.as_ref().is_some_and(|a| a.id == 160) {
+                *first = Some(t);
+            }
+        }
+        let hidden = parts.iter().all(|&s| m.scene.sprites[s].hidden);
+        let c = &m.scene.world.carts.carts[0];
+        match shown {
+            None if hidden => assert_eq!(c.pos, start, "tick {t}: a cart off the map does not move"),
+            None => shown = Some(t),
+            Some(_) => assert!(!hidden && !m.entity(cart).removed, "tick {t}: the horses stay on the map"),
+        }
+    }
+    let started = started.map(Option::unwrap);
+    let near = |t: u64, want: u64| t.abs_diff(want) <= 3;
+    assert!(near(started[0], 1) && near(started[1], 101) && near(started[2], 174) && near(started[3], 140), "{started:?}");
+    assert!(shown.is_some_and(|t| near(t, 175)), "{shown:?}");
+    let c = &m.scene.world.carts.carts[0];
+    assert!(dist(c.pos, start) > 500.0, "the horses gallop away: {:?}", c.pos);
+}
+
+/// "A strong man should be able to push them": `rocher_b1` (`BOOM` 8, flags `0x10`) is used by kicking (skill 9,
+/// Little John) and its `ActivatedByLever` drops the boulder: `rocher_b2` (13, an unflagged double drawn on the same
+/// spot) plays 160, msg 2992 runs `tuage` on sector 46 (`InflictPain(a, 10, 1)`: element 0x26 with 10 HP and 100 KO,
+/// `0x57757c..0x5775e3`), msgs 2994 / 2993 open patches 21, 5 and 6. The double has no interaction flags, so it
+/// never takes the click (`0x4bb240` asks the flags before the pixel) [bin].
+#[test]
+fn embtut_little_john_pushes_the_boulder_onto_soldiers() {
+    let Some(mut m) = running("EmbTut_FoC_EC", 1100) else { return };
+    m.scene.ai.enabled = false;
+    let (rock, double) = (m.target("rocher_b1"), m.target("rocher_b2"));
+    let sprite = m.scene.world.targets.targets[rock].sprite.unwrap();
+    let (x, y, w, h) = crate::scene::sprite_rect_at(&m.scene.sprites[sprite], &m.scene.frame_sizes, m.rt.tick).unwrap();
+    let on_rock = (x + w / 2.0, y + h / 2.0);
+    assert_eq!(m.scene.target_at_tick(on_rock, m.rt.tick), Some(rock), "the double {double} hides the boulder");
+    let john = m.scene.heroes().into_iter().find(|&h| m.scene.sprites[h].label.starts_with("LittleJohn")).unwrap();
+    assert_eq!(m.scene.target_interact_kind(m.robin(), rock), None, "Robin is not strong enough");
+    assert_eq!(m.scene.target_interact_kind(john, rock), Some(TargetInteractKind::Kick));
+
+    let victim = m.sprite(46);
+    let zone = m.rt.host.world.locations[46].clone();
+    m.place(victim, (90.0, 510.0), 0);
+    assert!(zone.contains((90.0, 510.0)));
+    m.place(john, (60.0, 372.0), 1);
+    assert!(m.scene.order_interact_target(john, rock, TargetInteractKind::Kick));
+    let knocked = |m: &Run| matches!(m.scene.actions.npcs[&victim].state, NpcState::KnockedOut { .. });
+    assert!(m.run_until(150, |m| knocked(m)), "the boulder knocks the soldier out");
+    assert!(m.scene.sprites[sprite].hidden && !m.entity(67).present());
+    assert_eq!(m.entity(72).anim.as_ref().map(|a| a.id), Some(160));
+    assert!(m.scene.actions.npcs[&victim].health < 45);
+    m.run(100);
+    let patch = |m: &Run, i: usize| m.scene.is_patch_active(i) || m.scene.world.patches.patches[i].opening;
+    assert!(patch(&m, 21) && patch(&m, 5) && patch(&m, 6));
+}
+
+/// `trou01_v2.EnterZone` opens patch 12 and records msg 4003, whose `ejectage` takes every hostile walker still in
+/// sector 43 off the map. The covered pit's repulsive point (`SetTrap`: kind 1) is for PCs only (`0x4ecb96..0x4ecbd0`
+/// keeps a zone only for the walker's type bit), so a guard on an errand past it walks straight over it [bin]; the
+/// open pit (kind 2 | 4) then repels soldiers and civilians. The message leaves in the tick of the entry, before the
+/// guard walks on [inf].
+#[test]
+fn embtut_pit_swallows_a_guard_walking_over_it() {
+    let Some(mut m) = running("EmbTut_FoC_EC", 1100) else { return };
+    let pits = |m: &Run| m.scene.repulsive_points.iter().map(|p| p.3).collect::<Vec<_>>();
+    assert_eq!(pits(&m), [1, 1, 1]);
+    m.scene.ai.enabled = false;
+    let s = m.sprite(47);
+    m.place(s, (400.0, 722.0), 0);
+    m.entity_mut(47).pos = (400.0, 722.0);
+    assert!(crate::ai::Ai::walk_for_test(&mut m.scene, s, (550.0, 716.0)));
+    let zone = m.rt.host.world.locations[43].clone();
+    let mut entered = false;
+    m.run_until(150, |m| {
+        entered |= zone.contains(m.scene.feet_of(s));
+        !m.entity(47).present()
+    });
+    assert!(entered, "the guard walks over the covered pit");
+    assert!(!m.entity(47).present() && m.scene.sprites[s].hidden, "the guard falls into the pit");
+    assert_eq!(pits(&m), [1, 1, 1, 2 | 4]);
+}
+
+/// Each PC owns his walk-and-take elements (`0x4b26a0`): two heroes sent to two scrolls both read theirs, and
+/// another hero's order on the way cancels neither [bin].
+#[test]
+fn embtut_two_heroes_read_their_scrolls() {
+    let Some(mut m) = running("EmbTut_FoC_EC", 600) else { return };
+    m.scene.ai.enabled = false;
+    m.rt.take_ui_events();
+    let heroes = m.scene.heroes();
+    let (a, b, c) = (heroes[1], heroes[2], heroes[3]);
+    let (trous, merry) = (2, 3);
+    assert!(m.scene.order_collect_scroll(a, trous) && m.scene.order_collect_scroll(b, merry));
+    m.run(10);
+    assert_eq!(m.scene.order_move(&[c], m.scene.feet_of(a), false), 1);
+    let mut texts = BTreeSet::new();
+    m.run_until(1500, |m| {
+        texts.extend(m.rt.take_ui_events().into_iter().filter_map(|e| match e {
+            UiEvent::Popup { text } => Some(text),
+            _ => None,
+        }));
+        texts.len() == 2
+    });
+    assert_eq!(texts, BTreeSet::from([3, 4]));
+}

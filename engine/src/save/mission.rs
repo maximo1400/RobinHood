@@ -33,7 +33,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// nets, soldiers' arrows; 30 noise heights; 31 net taker, `Finish` / `PickUp`; 32 queued AI events; 33 attention
 /// ranks, queued shots, arrow origin and hits; 34 header CRC32 (payload unchanged); 35 patrol groups, relayed
 /// marks, stride; 36 `aimed_tick`, `bent`; 37 campaign in payload; 38 sword opponents; 39 examined bodies.
-pub const SAVE_VERSION: u16 = 39;
+/// 40 concurrent scroll and target orders (one per hero).
+pub const SAVE_VERSION: u16 = 40;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -654,7 +655,8 @@ part!(crate::world::beggars::BeggarSystem { holding, carried_scrolls, held, take
 
 fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
     w.vec(&wo.scrolls.scrolls, |w, s| s.save(w));
-    w.put(&wo.scrolls.pending);
+    w.put(&wo.scrolls.pending.first().copied());
+    w.since(40, |w| w.vec(wo.scrolls.pending.get(1..).unwrap_or_default(), |w, p| w.put(p)));
     w.put(&wo.scrolls.events);
     w.vec(&wo.carts.carts, |w, c| c.save(w));
     w.vec(&wo.patches.patches, |w, p| p.save(w));
@@ -668,7 +670,8 @@ fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
     w.vec(wo.bonuses.pending_action_effects(), |w, e| w.put(e));
 
     w.vec(&wo.targets.targets, |w, t| t.save(w));
-    w.put(&wo.targets.pending);
+    w.put(&wo.targets.pending.first().copied());
+    w.since(40, |w| w.vec(wo.targets.pending.get(1..).unwrap_or_default(), |w, p| w.put(p)));
     w.put(&wo.targets.events);
 
     // Beggars (v11): payments per beggar (`+0x704`), NPC-held scrolls and the take-scroll order.
@@ -679,7 +682,11 @@ fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
 
 fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects) -> Result<()> {
     load_each(r, &mut wo.scrolls.scrolls, "scroll", "scene")?;
-    wo.scrolls.pending = r.get()?;
+    let first: Option<(usize, usize)> = r.get()?;
+    wo.scrolls.pending = first.into_iter().collect();
+    if let Some(rest) = r.since(40, |r| r.get::<Vec<(usize, usize)>>())? {
+        wo.scrolls.pending.extend(rest);
+    }
     wo.scrolls.events = r.get()?;
     load_each(r, &mut wo.carts.carts, "cart", "scene")?;
     load_each(r, &mut wo.patches.patches, "patch", "scene")?;
@@ -694,7 +701,11 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
     wo.bonuses.restore_pending_action_effects(r.get()?);
 
     load_each(r, &mut wo.targets.targets, "target", "scene")?;
-    wo.targets.pending = r.get()?;
+    let first: Option<(usize, usize, crate::world::TargetInteractKind)> = r.get()?;
+    wo.targets.pending = first.into_iter().collect();
+    if let Some(rest) = r.since(40, |r| r.get::<Vec<(usize, usize, crate::world::TargetInteractKind)>>())? {
+        wo.targets.pending.extend(rest);
+    }
     wo.targets.events = r.get()?;
 
     let paid: Vec<usize> = r.get()?;
@@ -741,6 +752,7 @@ tagged!(WorldOp, "WorldOp" {
     5 => Noise { pos, area, layer, radius },
     6 => Stare { entity, at, ticks },
     7 => AlertPath { entity },
+    8 => Pain { entity, health, ko },
 });
 tagged!(SoundEvent, "SoundEvent" {
     0 => Play(s), 1 => Stop(s), 2 => Destroy(s), 3 => StopAll, 4 => RestartAmbient, 5 => Effect { id, pos },

@@ -165,6 +165,8 @@ lit doorways): almost all have modes = 4 (night) **[inf: purpose]**.
     gate 20 stays red after the west tower opens because StartUp locks it with #186. The floor in
     front stays green. #191 only affects mouse picking. Lifts/ladders are cyan and jumps gold **[eng]**.
 - `bin/rhshots.rs`: before/after/outline screenshots (`rhshots OUT MISSION[@X,Y]...`).
+  `--script --time 1,4.5,8` runs the mission script and shoots at each time (s); `--use HERO:TARGET@T`,
+  `--put WHO:X,Y@T` and `--walk WHO:X,Y@T` stage events (e.g. Little John kicking EmbTut's `rocher_b1`).
 
 ## Far zoom and readability from afar [eng]
 

@@ -446,6 +446,18 @@ impl ScriptRuntime {
         self.player.tick(&mut self.host, scene);
         step_movement(&mut self.host);
         self.update_zones(true);
+        // EnterZone can record an immediate message which tests the same polygon
+        // again (EmbTut pits). Start these sequences before the next movement
+        // tick, while the triggering character is still inside [inf].
+        if !self.host.new_sequences.is_empty() {
+            let mut entered = Player::default();
+            for seq in take(&mut self.host.new_sequences) {
+                entered.launch(seq);
+            }
+            entered.tick(&mut self.host, scene);
+            self.player.running.append(&mut entered.running);
+            self.player.finished += entered.finished;
+        }
         if self.tick.is_multiple_of(anim::TICKS_PER_SECOND) {
             let sec = (self.tick / anim::TICKS_PER_SECOND) as i32;
             self.call_startup("Hourglass", &[sec]);
@@ -695,6 +707,11 @@ impl ScriptRuntime {
         for op in take(&mut self.host.world_ops) {
             let sprite = |entity: usize| self.host.world.entities[entity].sprite;
             match op {
+                WorldOp::Pain { entity, health, ko } => {
+                    if let Some(s) = sprite(entity) {
+                        scene.on_hit(s, None, crate::actions::Hit { health, ko });
+                    }
+                }
                 WorldOp::Patch { patch, active: true } => {
                     scene.activate_patch(patch, self.tick);
                 }
@@ -1284,6 +1301,11 @@ impl ScriptRuntime {
             match e.kind {
                 EntityKind::Cart => {
                     scene.set_cart_active(e.slot, e.active && !e.removed);
+                    if let Some(cart) = scene.world.carts.carts.get(e.slot) {
+                        for part in &cart.parts {
+                            scene.sprites[part.sprite].hidden = e.removed;
+                        }
+                    }
                 }
                 EntityKind::Target => {
                     let targets = &mut scene.world.targets;
