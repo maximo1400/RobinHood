@@ -852,8 +852,20 @@ impl Scene {
         let Some(nav) = self.nav.as_ref() else {
             return 0;
         };
-        // FUN_004debf0 FUN_004e9760 FUN_004e9920 [bin]
+        // FUN_004debf0 -> FUN_004e9760 [bin]
         let Some((ta, tp)) = nav.resolve(target, None, 32) else {
+            return 0;
+        };
+        self.order_move_into(who, ta, tp, run)
+    }
+
+    /// `FUN_004debf0` (`0x4dec92..0x4decb6`) -> `FUN_004e9920` [bin]: move with "Go behind house"
+    /// held, skipping the topmost walk layer at `target` to land on the next layer underneath.
+    pub fn order_move_behind(&mut self, who: &[usize], target: (f32, f32), run: bool) -> usize {
+        let Some(nav) = self.nav.as_ref() else {
+            return 0;
+        };
+        let Some((ta, tp)) = nav.resolve_below_top(target, 32) else {
             return 0;
         };
         self.order_move_into(who, ta, tp, run)

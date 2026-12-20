@@ -1059,10 +1059,9 @@ impl NavMesh {
         (0..self.areas.len()).filter(|&i| !self.areas[i].interior && self.areas[i].contains(p)).collect()
     }
 
-    /// [inf]
+    /// Top-down layer scan (`FUN_004e9760`) [bin]: a preferred layer wins immediately, otherwise the
+    /// first area on the highest layer containing `p`.
     pub fn locate(&self, p: Vec2, prefer_layer: Option<u16>) -> Option<usize> {
-        // A preferred hit wins immediately. Otherwise retain the first area on
-        // the highest layer, including when several overlap on that same layer.
         let mut best = None;
         for (i, a) in self.areas.iter().enumerate() {
             if !a.interior && a.contains(p) {
@@ -1075,6 +1074,42 @@ impl NavMesh {
             }
         }
         best.map(|(i, _)| i)
+    }
+
+    /// `FUN_004e9920` (`Go behind house` held, `0x4dec92..0x4decb6`) [bin]: scans layers top-down,
+    /// skips the highest layer containing `p`, and returns the first area on the next-highest
+    /// hitting layer (falling back to the topmost hit when only one layer covers `p`).
+    pub fn locate_below_top(&self, p: Vec2) -> Option<usize> {
+        let mut first: Option<(usize, u16)> = None;
+        let mut second: Option<(usize, u16)> = None;
+        for (i, a) in self.areas.iter().enumerate() {
+            if a.interior || !a.contains(p) {
+                continue;
+            }
+            match first {
+                None => first = Some((i, a.layer)),
+                Some((_, top)) if a.layer > top => {
+                    second = first;
+                    first = Some((i, a.layer));
+                }
+                Some((_, top)) if a.layer < top => {
+                    if second.is_none_or(|(_, sec)| a.layer > sec) {
+                        second = Some((i, a.layer));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        second.or(first).map(|(i, _)| i)
+    }
+
+    pub fn resolve_below_top(&self, p: Vec2, radius: i32) -> Option<(usize, Vec2)> {
+        if let Some(a) = self.locate_below_top(p)
+            && let Some(q) = self.areas[a].nearest_free(p, self.half, radius)
+        {
+            return Some((a, q));
+        }
+        self.resolve(p, None, radius)
     }
 
     pub fn resolve(&self, p: Vec2, prefer_layer: Option<u16>, radius: i32) -> Option<(usize, Vec2)> {
