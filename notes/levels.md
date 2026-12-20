@@ -8,7 +8,7 @@ Tool: `tools/rhlevel.py` (`tags`, `dump FILE [--json OUT]`, `actors RHM [--json 
 `.rhm` parsing needs `DATA/Configuration/profile.cpf` (character type tables, see below) because the OILE record
 length depends on the civilian's class.
 
-Legend: **[obs]** seen in code or bytes, **[inf]** inferred, **[unk]** unknown.
+Legend: **[bin]** / **[obs]** seen in code or bytes, **[eng]** engine choice, **[unk]** unknown.
 
 ## Container / chunk walker [obs]
 Toolbox.cpp: `FUN_005e1d50` (open/expect chunk), `FUN_005e1d00` (peek tag), `FUN_005e2300` (skip), `FUN_005e20c0`
@@ -120,7 +120,7 @@ the same two lists for the active state, 4 polys (0x44,0x42,0x184,0x84), `u8,u8`
 The .rhm POUF chunk uses the same serializer. Patches start inactive. Switching swaps the associated
 door lock sets (`0x54fe10` → `0x51b660`) and changes the active masks and obstacles (`0x54fe50`)
 **[bin]**. See [world objects](world-objects.md) for animation timing and [rendering](rendering.md)
-for the inferred draw order of door facades.
+for the engine draw order of door facades.
 
 ### LOUD (sound sources) [obs]
 `u16 n` × {`u32 soundId`, `u8`, `u8 type` [type==2: `u16 min,max,count` timing], `u8 shape` [0: `u16 r0, u16 r1, u8`,

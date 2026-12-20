@@ -564,7 +564,7 @@ mod tests {
     }
 
     /// A click resolves to the highest layer with a floor (`0x4e9760`) [bin]: a treehouse floor sends a grounded
-    /// hero up the ladder.
+    /// hero up the ladder, while holding "Go behind house" (`0x4e9920`) skips the top layer to land underneath.
     #[test]
     fn click_on_treehouse_targets_the_platform() {
         let gd = game_data!();
@@ -575,10 +575,24 @@ mod tests {
         assert!(nav.areas_at(p).iter().any(|&a| nav.areas[a].layer == 0));
         let top = nav.locate(p, None).unwrap();
         assert_eq!(nav.areas[top].layer, 4);
+        let below = nav.locate_below_top(p).unwrap();
+        assert_eq!(nav.areas[below].layer, 0);
         let h = s.heroes().into_iter().find(|&h| s.sprites[h].motion.as_deref().is_some_and(|m| m.layer == 0)).unwrap();
+        // Single-layer ground point: `locate_below_top` falls back to that layer (`0x4e9972`).
+        let ground_only = s.feet_of(h);
+        if s.nav.as_ref().unwrap().areas_at(ground_only).len() == 1 {
+            assert_eq!(
+                s.nav.as_ref().unwrap().locate_below_top(ground_only),
+                s.nav.as_ref().unwrap().locate(ground_only, None),
+            );
+        }
         assert_eq!(s.order_move(&[h], p, false), 1);
         let m = s.sprites[h].motion.as_deref().unwrap();
         assert_eq!(m.path.last().map(|q| q.layer), Some(4));
+        // With "Go behind house" (`0x4e9920`), the hero walks on layer 0 underneath the deck.
+        assert_eq!(s.order_move_behind(&[h], p, false), 1);
+        let m = s.sprites[h].motion.as_deref().unwrap();
+        assert_eq!(m.path.last().map(|q| q.layer), Some(0));
     }
 
     fn place(s: &mut Scene, h: usize, area: usize, p: (f32, f32)) {

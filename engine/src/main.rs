@@ -297,30 +297,6 @@ fn ctrl_held(m: Mod) -> bool {
     m.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
 }
 
-fn door_target(scene: &Scene, heroes: &[usize], point: (f32, f32), radius: f32) -> Option<(f32, f32)> {
-    let nav = scene.nav.as_ref()?;
-    let area = heroes
-        .first()
-        .and_then(|&h| scene.sprites.get(h))
-        .and_then(|s| s.motion.as_deref())
-        .and_then(|m| m.area);
-    nav.links
-        .iter()
-        .filter(|link| matches!(link.kind, rhviewer::nav::LinkKind::Door | rhviewer::nav::LinkKind::BuildingDoor))
-        .filter_map(|link| link.door.map(|door| (link, door)))
-        .filter(|(_, door)| (door.0 - point.0).powi(2) + (door.1 - point.1).powi(2) <= radius * radius)
-        .min_by(|a, b| {
-            (a.1.0 - point.0)
-                .hypot(a.1.1 - point.1)
-                .total_cmp(&(b.1.0 - point.0).hypot(b.1.1 - point.1))
-        })
-        .map(|(link, door)| match area {
-            Some(a) if a == link.a.area => link.b.pos,
-            Some(a) if a == link.b.area => link.a.pos,
-            _ => door,
-        })
-}
-
 #[derive(Default, Clone, Copy)]
 struct Debug {
     keys: bool,
@@ -1844,13 +1820,6 @@ impl<'tc, C> Session<'tc, C> {
                 } else if let Some(h) = game::pick_hero(&self.scene, p, tick) {
                     self.armed = None;
                     self.select_hero(h, add, tick);
-                } else if self.armed.is_none() && (self.go_behind_house_held || add) && !self.sel.heroes.is_empty() {
-                    if let Some(target) = door_target(&self.scene, &self.sel.heroes, p, 96.0) {
-                        let who = self.sel.heroes.clone();
-                        if !self.plan_moves(&who, target, false) {
-                            self.move_group(&who, tick, |scene| scene.order_move(&who, target, false));
-                        }
-                    }
                 } else {
                     self.armed = None;
                 }
@@ -2021,28 +1990,49 @@ impl<'tc, C> Session<'tc, C> {
                             }
                         } else {
                             let run = self.clicks.click(now_ms, x, y);
-                            match game::movement_pick(&self.scene, &who, p) {
-                                game::MovePick::Landing((area, landing, _)) => {
-                                    if self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target: landing, run }) {
-                                        return None;
-                                    }
-                                    if !self.move_group(&who, tick, |scene| scene.order_move_into(&who, area, landing, run)) {
-                                        eprintln!("no path to {landing:?}");
-                                    }
+                            // `FUN_004debf0` (`0x4dec92..0x4decc6`) -> `FUN_004e9920` [bin]:
+                            // with "Go behind house" held, skip the topmost overlapping walk layer.
+                            let behind = if self.go_behind_house_held {
+                                self.scene.nav.as_ref().and_then(|n| {
+                                    let lower = n.locate_below_top(p)?;
+                                    (Some(lower) != n.locate(p, None))
+                                        .then(|| n.resolve_below_top(p, 32))
+                                        .flatten()
+                                })
+                            } else {
+                                None
+                            };
+                            if let Some((area, target)) = behind {
+                                if self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target, run }) {
+                                    return None;
                                 }
-                                game::MovePick::Door(link) => {
-                                    if self.plan_each(&who, |hero| QuickCommand::Door { hero, link, run }) {
-                                        return None;
-                                    }
-                                    if !self.move_group(&who, tick, |scene| scene.order_through_door(&who, link, run)) {
-                                        eprintln!("door {link}: locked or no path");
-                                    }
+                                if !self.move_group(&who, tick, |scene| scene.order_move_into(&who, area, target, run)) {
+                                    eprintln!("no path to {target:?}");
                                 }
-                                game::MovePick::Ground => {
-                                    if !self.plan_moves(&who, p, run)
-                                        && !self.move_group(&who, tick, |scene| scene.order_move(&who, p, run))
-                                    {
-                                        eprintln!("no path to {p:?}");
+                            } else {
+                                match game::movement_pick(&self.scene, &who, p) {
+                                    game::MovePick::Landing((area, landing, _)) => {
+                                        if self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target: landing, run }) {
+                                            return None;
+                                        }
+                                        if !self.move_group(&who, tick, |scene| scene.order_move_into(&who, area, landing, run)) {
+                                            eprintln!("no path to {landing:?}");
+                                        }
+                                    }
+                                    game::MovePick::Door(link) => {
+                                        if self.plan_each(&who, |hero| QuickCommand::Door { hero, link, run }) {
+                                            return None;
+                                        }
+                                        if !self.move_group(&who, tick, |scene| scene.order_through_door(&who, link, run)) {
+                                            eprintln!("door {link}: locked or no path");
+                                        }
+                                    }
+                                    game::MovePick::Ground => {
+                                        if !self.plan_moves(&who, p, run)
+                                            && !self.move_group(&who, tick, |scene| scene.order_move(&who, p, run))
+                                        {
+                                            eprintln!("no path to {p:?}");
+                                        }
                                     }
                                 }
                             }
@@ -4165,6 +4155,71 @@ mod tests {
         let host = &mut s.script.as_mut().unwrap().host;
         assert!(host.call(258, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc0))]).unwrap().as_bool());
         assert!(!host.call(258, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc1))]).unwrap().as_bool());
+    }
+
+    #[test]
+    fn go_behind_house_right_click_targets_lower_layer() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "Sherwood");
+        play(&mut s, 0.5);
+        let h = s
+            .scene
+            .heroes()
+            .into_iter()
+            .find(|&h| s.scene.sprites[h].motion.as_deref().is_some_and(|m| m.layer == 0))
+            .expect("grounded hero in Sherwood");
+        s.sel.heroes = vec![h];
+        let tick = s.tick();
+        // Find a clear overlapping point on the Sherwood treehouse (layer 4 over ground layer 0)
+        // away from any scroll/bonus/character/door so the right-click reaches the ground handler.
+        let p = {
+            let nav = s.scene.nav.as_ref().unwrap();
+            (680..920)
+                .step_by(6)
+                .flat_map(|x| (200..380).step_by(6).map(move |y| (x as f32, y as f32)))
+                .find(|&q| {
+                    let Some(top) = nav.locate(q, None) else { return false };
+                    let Some(low) = nav.locate_below_top(q) else { return false };
+                    nav.areas[top].layer == 4
+                        && nav.areas[low].layer == 0
+                        && s.scene.scroll_at_tick(q, tick).is_none()
+                        && s.scene.bonus_at_tick(q, tick).is_none()
+                        && s.scene.action_target_at(&[h], q, tick).is_none()
+                        && game::pick_npc(&s.scene, q, tick).is_none()
+                        && game::pick_hero(&s.scene, q, tick).is_none()
+                        && matches!(game::movement_pick(&s.scene, &[h], q), game::MovePick::Ground)
+                })
+                .expect("unobstructed overlapping treehouse point in Sherwood")
+        };
+        s.cam = game::camera_on(&s.scene, (1280, 720), 1.0, p);
+        let scr = ((p.0 - s.cam.x) * s.cam.zoom, (p.1 - s.cam.y) * s.cam.zoom);
+        // Plain right-click picks the topmost layer (layer 4, `FUN_004e9760`).
+        s.send(&sys, &click(MouseButton::Right, scr));
+        assert_eq!(
+            s.scene.sprites[h].motion.as_deref().and_then(|m| m.path.last()).map(|q| q.layer),
+            Some(4)
+        );
+        // Holding slot 16 (`GoBehindHouse`, LShift in default bindings) skips layer 4 (`FUN_004e9920`)
+        // and routes to layer 0 underneath.
+        s.send(&sys, [&key(Scancode::LShift, Keycode::LShift)]);
+        assert!(s.go_behind_house_held);
+        s.send(&sys, &click(MouseButton::Right, scr));
+        assert_eq!(
+            s.scene.sprites[h].motion.as_deref().and_then(|m| m.path.last()).map(|q| q.layer),
+            Some(0)
+        );
+        let key_up = Event::KeyUp {
+            timestamp: 0,
+            window_id: 0,
+            keycode: Some(Keycode::LShift),
+            scancode: Some(Scancode::LShift),
+            keymod: Mod::empty(),
+            repeat: false,
+            which: 0,
+            raw: 0,
+        };
+        s.send(&sys, [&key_up]);
+        assert!(!s.go_behind_house_held);
     }
 
     #[test]

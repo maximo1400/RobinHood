@@ -2,7 +2,7 @@
 
 Clean-room mapping of `DATA/Configuration/keyset1.cfg` and `DATA/Configuration/keyset2.cfg` into `engine/src/input/`.
 
-Confidence tags: **[obs]** observed in `Game.exe` code, **[data]** verified against shipped `.cfg` and `Level.res`, **[inf]** inferred / engine adaptation.
+Confidence tags: **[bin]** / **[obs]** observed in `Game.exe` code, **[data]** verified against shipped `.cfg` and `Level.res`, **[eng]** engine adaptation.
 
 ## 1. File Format (`RHKeyConfig`) **[obs+data]**
 
@@ -62,7 +62,7 @@ Serialized by `FUN_0051ec40` / `FUN_0051ece0` (`RHkeyconfig.cpp`):
 - **`F11` = cheat console** **[bin]**: `F11` opens the cheat console (`FUN_005138b0`). While locked, the pointer must be over an enabled Kneel button (`notes/hud-menus.md` §7). `rhviewer` has no console (cheats are in Options → Cheats); `F11` stays reserved and cannot be bound.
 - **Conflict resolution (`0x5cec03..0x5cec34`):** assigning a key already bound to another slot clears the previous slot to `0` (`TEXT[233]` `"Empty!"`).
 
-## 4. `rhviewer` Integration (`engine/src/input/`, `save/settings.rs`, `ui/menu.rs`) **[inf+eng]**
+## 4. `rhviewer` Integration (`engine/src/input/`, `save/settings.rs`, `ui/menu.rs`) **[eng]**
 
 - Decode DIK slots 0..=27 into SDL3 scancodes. The 29th word round-trips unchanged.
 
@@ -71,5 +71,5 @@ Serialized by `FUN_0051ec40` / `FUN_0051ece0` (`RHkeyconfig.cpp`):
 - [bin] See [QuickActions](actions.md) for planning and playback. [eng] Shift+Space starts playback because Space pauses.
 - [eng] Custom bindings (since v4): `key_set = "user_defined"`, `[custom_keys]` maps config names to DIK hex or "none" (0). Explicit QuickSave and QuickLoad bindings override preset keys. See [settings](save-format.md).
 - [eng] Built-in presets use F5/F9 for save/load (original slots 26/27 use F1/F5). F12 enables the F1 overlay. Both save keys can be rebound.
-- [inf] Go behind house + left click uses the nearest door’s opposite endpoint. Shift adds to selection or modifies right-click orders.
+- **[bin]** Slot 16 (`Go behind house`, `[ebp+0x16c]`, default `LSHIFT` / `RSHIFT`) sets `[mode+0x14]` (`0x517de4..0x517e1c` msg `0x0d` → `0x546b33`, release `0x517ead..0x517ee5` msg `0x10` → `0x546b3c`): in `FUN_004debf0` (`0x4dec92..0x4decc6`), the walk-area lookup calls `FUN_004e9920` instead of `FUN_004e9760`, scanning STAT layers top-down and skipping the highest hitting layer to pick the second-highest (falling back to the first if only one layer covers the point) so clicks pass through roofs/decks to ground behind them; it also acts as the hero multi-select modifier (`0x546561`, `0x4ccc5b`, `0x4cdd09`) and triggers the behind-house/building highlight (`0x4d0d5d` → `FUN_004da7a0`). **[eng]** The engine wires `GoBehindHouse` + right-click (its movement click) to `NavMesh::locate_below_top` / `Scene::order_move_behind` (without the `FUN_004da7a0` highlight), while Shift adds to selection or modifies right-click orders.
 - Convenient secondary keys preserved in `main.rs`: `=`/`+` and `-` also zoom, `0` goes to the default zoom (0.6×; pressed there, 1:1), and Numpad 2/4/6/8 scroll alongside the arrow keys. Zoom is smooth and runs 0.3×–2× by default (never further out than the whole level filling 80 % of the window), 0.75×–2× with Options "Zoom: classic" **[eng]** (`notes/rendering.md`, *Far zoom*).
