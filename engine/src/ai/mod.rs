@@ -3173,14 +3173,17 @@ impl Ai {
                     return;
                 }
                 if let Some(b) = beggar.filter(|_| d <= 120.0) {
-                    self.turn_to(scene, i, scene.feet_of(b));
-                    self.set(i, SEEKING, SEEKPOINT_IDENTIFYING_BEGGAR_1, tick + identify_ticks(scene, b));
+                    self.begin_identify(scene, i, b, tick);
                 } else {
                     self.npcs[i].body = None;
                     self.advance_seek(scene, i, tick);
                 }
             }
             SEEKPOINT_IDENTIFYING_BEGGAR_1 if timed_out => {
+                // He straightens up first.
+                if scene.npc_stoop(si, false) {
+                    return;
+                }
                 self.npcs[i].body = None;
                 // A disguised hero looked at for long enough is seen through (state 0x51) [inf].
                 if let Some(h) = body.filter(|&b| scene.is_disguised(b) && !scene.hero_down(b)) {
@@ -3965,6 +3968,16 @@ impl Ai {
         self.seek_queue.remove(&si);
     }
 
+    /// He faces `beggar` and looks at him for a while (`0x4280cb`), bent over unless it is a disguised hero, who
+    /// gets element 0x1d instead (`0x428098`) [bin].
+    fn begin_identify(&mut self, scene: &mut Scene, i: usize, beggar: usize, tick: u64) {
+        self.turn_to(scene, i, scene.feet_of(beggar));
+        if !scene.is_disguised(beggar) {
+            _ = scene.npc_stoop(self.npcs[i].sprite, true);
+        }
+        self.set(i, SEEKING, SEEKPOINT_IDENTIFYING_BEGGAR_1, tick + identify_ticks(scene, beggar));
+    }
+
     /// Next stop of a search (`FUN_0043d530`) [bin]: first the queued beggars (`0x43d593..0x43d6ae`), then the next
     /// point nobody holds, with its availability as chance. A stop without a path is skipped
     /// (`EVENT-COULDNT-REACHPOINT`, `0x42cdc8`).
@@ -3981,9 +3994,7 @@ impl Ai {
             let n = &mut self.npcs[i];
             (n.body, n.last_seen, n.head) = (Some(beggar), bp, 0.0);
             if dist(self.pos(scene, i), bp) <= 50.0 {
-                self.turn_to(scene, i, bp);
-                let until = tick + identify_ticks(scene, beggar);
-                self.set(i, SEEKING, SEEKPOINT_IDENTIFYING_BEGGAR_1, until);
+                self.begin_identify(scene, i, beggar, tick);
                 return;
             }
             if self.go_to(scene, i, bp, layer_of(&scene.sprites[beggar]), false) {

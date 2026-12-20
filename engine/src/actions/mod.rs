@@ -3899,6 +3899,7 @@ impl Scene {
                         // Bowed or kneeling again at his post: the idle of that posture (`0x4725ba`).
                         if r.anim == ids::BOW_DOWN_LOW && t.has(ids::BOWING_LOW) { return ids::BOWING_LOW; }
                         if r.anim == ids::KNEEL_DOWN && t.has(ids::KNEELING) { return ids::KNEELING; }
+                        if r.anim == ids::STOOP_DOWN && t.has(ids::STOOP_HOLD) { return ids::STOOP_HOLD; }
                         if t.has(anim::ids::STAND) || !t.has(anim::ids::IDLE_REST) { anim::ids::STAND } else { anim::ids::IDLE_REST }
                     });
                     self.play(i, idle, dir, false);
@@ -3974,6 +3975,17 @@ impl Scene {
                 return;
             }
         }
+    }
+
+    /// A soldier bends down to a beggar (element 0x8a), or stands up again (0x8b).
+    pub(crate) fn npc_stoop(&mut self, i: usize, down: bool) -> bool {
+        let stooped = self.sprites.get(i).is_some_and(|s| matches!(s.anim, ids::STOOP_DOWN | ids::STOOP_HOLD));
+        let anim = match (down, stooped) {
+            (true, false) => ids::STOOP_DOWN,
+            (false, true) => ids::STOOP_UP,
+            _ => return false,
+        };
+        self.npc_queue(i, &[NpcAct { anim, face: None, effect: NpcEffect::None }])
     }
 
     /// NPC `i` is bowed low (sprite posture 24).

@@ -124,7 +124,7 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 117 | bow_stance_get_up | binary | FUN_00483d90 queues 0x75 |
 | 118 | body_lifted | visual | played by the carried character: lying -> over the carrier shoulder (5 frames) |
 | 119 | body_carried | visual | carried character on the shoulder (1 frame) |
-| 120 | body_to_hanging | visual | carried character: shoulder -> hanging upright (purpose unknown) |
+| 120 | body_to_hanging | visual | carried character: shoulder -> hanging upright. Order 121 replaces 119 as the carried man's pose when `FUN_0049d560(0x19)` is false (PC, `0x498f47`) or the human's vfunc `+0xf8` is false (`0x47258f`); the conditions are not decoded |
 | 121 | body_hanging | visual | carried character hanging upright (1 frame; purpose unknown) |
 | 122 | search_body | binary | crouched search of a body; key frame takes the purse at +0x4f0 |
 | 123 | punch | binary+visual | FUN_00475bd0 case 0x2e (0x477a59): key frame FUN_00586210 KO hit 150 (item 3) / 80 / 40 (NPC) |
@@ -156,10 +156,11 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 149 | ready_run_start | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 9 plays this |
 | 150 | ready_turn | binary+data | order 50 (0x4a37d3 → 0x4a3819), zero stride. Run 10 keeps 10 (0x4a3705) |
 | 151 | ready_stairs_walk | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 7 plays this |
-| 152 | stoop_hold | visual | bent over, leaning on the weapon (pairs with 153 / 154); purpose unknown |
-| 153 | stoop_down | binary+visual | soldier 0x4a4016: ends (1, 15); purpose unknown |
-| 154 | stoop_up | binary+visual | soldier 0x4a4087: back to (1, 7) |
+| 152 | stoop_hold | visual+inferred | bent over, leaning on the weapon: the idle of posture 15 after 153 (the engine plays it until the soldier is done) |
+| 153 | stoop_down | binary+visual | soldier 0x4a4016: ends (1, 15). Element 0x8a (order 0x34, then 153; `0x4a2b44`) is posted at `0x4280f7` when a soldier inspects a real beggar (a disguised hero gets element 0x1d), and at `0x429f8f`, `0x42ad7c` |
+| 154 | stoop_up | binary+visual | soldier 0x4a4087: back to (1, 7). Element 0x8b (order 154; `0x4a2bc2`) is posted when the inspection ends (`0x42a1f2`) and when a man in posture 15 returns to his post (`0x412856`) |
 | 155 | shield_over_head | visual | soldier holds the shield over his head |
+| 156 | rider_charge | binary+visual | one cycle of a mounted knight's charge (`Knight01..03`; the art is in every sword-bearing soldier file). It is the movement animation of order 290 (`FUN_00481150`, `0x48162b`), which `FUN_0044b940` starts through `FUN_00412240` flag 0xc001 in the states `ATTACKING-RIDER-CHARGING-*` 0xd0..0xd3; at its last frame the order turns into 10 (run). Soldier case 10 of the order dispatcher (`0x4a3c42`, order 156 itself) is the foot soldier's turn-and-strike variant. See [ai](ai.md) |
 | 158 | kneel_down | visual | scripts play 158..160 (RecordPlayAnim*) Used by the engine for a guard kneeling by a body (SEEKING-BODY-AWAKENING-SLEEPER / LOOKING-DEAD-BODY) [inf]. |
 | 159 | kneeling | data+visual | initial action of 94 actors Used by the engine for a guard kneeling by a body (SEEKING-BODY-AWAKENING-SLEEPER / LOOKING-DEAD-BODY) [inf]. |
 | 160 | kneel_stand_up | visual |  Used by the engine for a guard kneeling by a body (SEEKING-BODY-AWAKENING-SLEEPER / LOOKING-DEAD-BODY) [inf]. |
@@ -214,6 +215,7 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 211 | flag_raise | data+visual | TG_York_flag: the new flag goes up |
 | 212 | flag_raised | visual | TG_York_flag: the new flag waving |
 | 215 | brandish | visual | in place: weapon levelled or fist raised, stamping |
+| 216 | officer_command | binary | element 0x8c (`0x4a2b00`, order 0xd8): the officer's gesture when he sends his men off (`0x43bf2a`, `0x43c782`); soldier case 20 (`0x4a4076`). The engine queues it with the officer's orders |
 | 217 | heal | binary | PC dispatcher case 217 (0x496510) |
 | 218 | throw_apple | binary | FUN_004df7b0 |
 | 219 | tied_lie | binary | 0x4725a3 |
@@ -242,6 +244,7 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 242 | beg | binary | disguise (actions/disguise.rs) |
 | 243 | throw_wasps | binary | FUN_004dfcf0 |
 | 244 | strangle | binary | FUN_004df330 |
+| 245 | unused | data | only `WillScarlet.rhs` has it (8 frames, a crouching motion, sfx 159, beside 244). The three order dispatchers send 245 to their default case, no element or order maker names it, and the immediates 0xf5 in Game.exe are AI states (`0x429efb`: `(3, 0xf5)`), an icon id (`0x4ddcea`), a resource id and a line number. Left-over art [inf] |
 | 246 | disguise_on | binary | order 246 (actions/disguise.rs) |
 | 247 | disguise_off | binary | order 247 |
 | 248 | pick_up_item_crouched | binary | crouched variant of 126 |
@@ -257,7 +260,9 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 265 | beggar_thanks | binary | order 0x109 after the hero gives money |
 | 266 | beggar_fidget_1 | visual | Mendicant only |
 | 267 | beggar_fidget_2 | visual | Mendicant only |
-| 270 | bow_down | data+visual | civilians bow deeply; mission initial action 270 |
+| 268 | reverence_down | binary+data | order 268 (human dispatcher case 55, `0x47868a`; element 0x90, `0x48d2ef`): standing → bent over (civilians, 4 frames) then posture 0x18; the soldiers' art is two standing frames |
+| 269 | reverence_up | binary+data | order 269 (case 56, `0x4786b2`): bent → standing, then posture 1. A move order in posture 0x18 first queues it (`0x4757d6`) |
+| 270 | reverence | binary+data | the bent-over loop of posture 0x18: mission start action 270 (`0x4147ae..0x4147cc`) and the idle of that posture (`0x4725ba`). Many soldiers and civilians start in it (H01, H02, H09, Tac06...). At its post a bower returns to it through 268 (`0x412240` flag 0x20) |
 | 271 | pick_lock_type2 | binary | 239 for type-2 doors (none is pickable) |
 | 272 | cloaked_bow_draw | binary+visual | same dispatcher case as 85; cloaked (disguised) archer |
 | 273 | cloaked_bow_put_away | binary+visual | same dispatcher case as 86; cloaked (disguised) archer |

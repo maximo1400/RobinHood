@@ -122,6 +122,11 @@ pub const KNEEL_DOWN: u16 = 158;
 /// [data+vis]
 pub const KNEELING: u16 = 159;
 pub const KNEEL_UP: u16 = 160;
+/// A soldier stoops to look at a beggar: element 0x8a plays 153, the posture's idle is 152, element 0x8b plays 154
+/// (`0x4280f7`, `0x42a1f2`, `0x412856`, `0x4a4016`, `0x4a4087`) [bin] (the idle is [inf]).
+pub const STOOP_HOLD: u16 = 152;
+pub const STOOP_DOWN: u16 = 153;
+pub const STOOP_UP: u16 = 154;
 /// The gallop of a charge with the lance or sword out (`0x48162b`) [bin].
 pub const CHARGE: u16 = 156;
 /// The civilians' and guards' deep bow (mission start action 270, sprite posture 24): 268 bows down, 270 holds it,

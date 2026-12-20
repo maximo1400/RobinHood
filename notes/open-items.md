@@ -10,4 +10,4 @@ notes; keep this list in sync when an item is closed or found.
 - Remaining `[inf]` tags across the notes (mostly engine-only choices, hud-menus.md, levels.md, and unverified action details).
 
 ## Format / data questions
-- Animation ids 145, 156, 216, 245, 268 and 269, and the use of a few visually named ones. → [anim-ids](anim-ids.md)
+- Use of the anim ids named only from how they look: 97-99, 120 / 121 / 179, 184, 215, 228, 231. → [anim-ids](anim-ids.md)

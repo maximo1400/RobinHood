@@ -2287,6 +2287,17 @@ fn seek_intel_soldier_inspects_visible_beggar() {
         let subs = s.subs(g, 199, |s| s.sub(g) == SEEKPOINT_IDENTIFYING_BEGGAR_1);
         assert_eq!(subs.last() == Some(&SEEKPOINT_IDENTIFYING_BEGGAR_1), clever, "{subs:x?}");
         assert!(clever || !subs.contains(&SEEKPOINT_APPROACHING_BEGGAR), "{subs:x?}");
+        if clever {
+            // He stoops to the beggar (element 0x8a: 153, idle 152) and straightens up (0x8b: 154) when done.
+            let mut anims = vec![s.sprites[gs].anim];
+            s.until(150, |s| {
+                note(&mut anims, s.sprites[gs].anim);
+                false
+            });
+            let pos = |a| anims.iter().position(|&x| x == a);
+            let (down, hold, up) = (pos(ids::STOOP_DOWN), pos(ids::STOOP_HOLD), pos(ids::STOOP_UP));
+            assert!(down < hold && hold < up && down.is_some() && up.is_some(), "{anims:?}");
+        }
     }
 }
 
