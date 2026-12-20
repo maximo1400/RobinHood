@@ -1750,12 +1750,15 @@ impl Scene {
             || self.actions.npcs.get(&sprite_idx).is_some_and(|n| matches!(n.state, crate::actions::NpcState::KnockedOut { .. }));
         let crouched = s.motion.as_deref().is_some_and(|m| m.crouched);
         let rider = self.actions.npcs.get(&sprite_idx).is_some_and(|n| n.rider);
-        // Posture 0x10 from 128 on (`0x498141`) and through 130 [bin]; 129 sets posture 1 at its frame 3, the
-        // engine's get-off counts as standing **[inf]**.
+        // Posture 0x10 is set at 128 (`0x498141`, `FUN_0046bcf0(0x10)` at `0x4981dd`) and kept through the get-off
+        // 129, whose case (`0x498367`) sets posture 1 only when `FUN_005b8050` returns 3, the animation's end
+        // (`0x498404` → `0x498416`) [bin]. So the whole get-off counts as on the hands.
         let on_hands = matches!(
             self.legup_of(sprite_idx),
             Some(crate::actions::legup::LegUp::Rider {
-                phase: crate::actions::legup::RiderPhase::Mount | crate::actions::legup::RiderPhase::OnHands,
+                phase: crate::actions::legup::RiderPhase::Mount
+                    | crate::actions::legup::RiderPhase::OnHands
+                    | crate::actions::legup::RiderPhase::GetOff,
                 ..
             })
         );

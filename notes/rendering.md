@@ -126,8 +126,9 @@ b = (((c & 0x1f)*keep)/100 + ((col & 0x1f)*q)/100) & 0x1f
 
 **DARK zones** (`FUN_004ebab0`): `u16 n` × {`u16 layer`, poly, `u32 modeMask`}; object type `0x4000`,
 only registered when `modeMask & mode`. `FUN_004e9570(pos, layer)` returns true when the point is inside
-one; then the character's tint is cancelled. Despite the tag name these are *lit* areas (torches, fires,
-lit doorways): almost all have modes = 4 (night) **[inf: purpose]**.
+one; then the character's tint is cancelled [bin]. Despite the tag name these are *lit* areas: almost all have
+modes = 4 (night) [data], so at night a character inside one is drawn untinted. That the polygons sit on torches,
+fires and lit doorways is **[inf]** from the map layout only: the zones were not overlaid on the backdrops.
 
 ## Engine implementation
 
@@ -271,7 +272,8 @@ he comes to."
   (`FUN_005bb180(group, frames, n, 2, 0, ..)`); each draw calls `FUN_005b7f60` → `FUN_005b7820` mode 0
   (tick + 1; next frame when tick > duration), so a frame lasts **3 ticks**; the counters are kept in the
   entry (`+0x10` frame, `+0x12` tick); the KO entry starts on `rand() % frames`; the freeze flag (`engine+0x4d84`, native #139)
-  freezes them. One draw per 40 ms tick **[inf]**.
+  freezes them. One draw per 40 ms tick [bin]: `FUN_0050f710` runs one update and one render per frame
+  and busy-waits each frame up to 0x28 = 40 ms (`notes/animation.md` §1).
 
 Engine: `render::ko_star_picc`, `ko_star_targets` (NPCs and heroes in `KnockedOut`, not carried or
 hidden), `draw_ko_stars` (called after the scene in `main.rs`, and in `rhui`). Titbits are centred
@@ -295,7 +297,7 @@ action is the tie pose 219, which `FUN_0047ac60` does not accept (`render::ko_st
   vanished for ~10 ticks); tested from the hang point 60 px below, none do [data].
 - Engine: during a key-frame `Play` (`from != to`) and the tick its last frame stays on screen, the masks
   are tested from its lower end, the hang point (`ClimbState::occlusion_feet`, used by
-  `SceneRenderer::draw`) **[inf: Game.exe's `sprite+0x24` during these anims not traced]**.
+  `SceneRenderer::draw`) **[inf: Game.exe's `sprite+0x24` during these anims not traced; the executor of a sequence element with a point is still open, `notes/movement.md` get-off positions]**.
 
 ### Cutaway patches (H01 drawbridge tower) [bin + data]
 Bug: on lincoln a hero entering the gate tower's room vanished, and the room was only visible
@@ -396,8 +398,8 @@ closed building has no visible cone: the walls and roof are painted over its flo
 0x13 (archer bent over a parapet, `0x478d6d`: the facing vector `FUN_004135b0` → `FUN_005fcd40(dir +0xd8,
 0.5736)` scaled by 40.0 and added to x/y, then `z + 45`) [bin]. Engine: `scene::HeadPose` (`OnHands`,
 `Bent(dir)`), `HEAD_Z_ON_HANDS`, `HEAD_BENT_AHEAD` (via `items::dir_offset`). `Scene::head_point` takes
-`OnHands` for the leg-up rider in `Mount` / `OnHands` (posture 0x10 is set at anim 128, `0x498141`; the
-get-off 129 counts as standing **[inf]**) and `Bent` for `npc_bent` archers.
+`OnHands` for the leg-up rider in `Mount` / `OnHands` / `GetOff` (posture 0x10 is set at anim 128, `0x4981dd`; the
+get-off 129 keeps it until `FUN_005b8050` returns 3, the animation's end, `0x498404` → `0x498416`: `FUN_0046bcf0(1, 0)`) [bin] and `Bent` for `npc_bent` archers.
 
 ## Options animation toggles
 `Level.res TEXT [49]` "Effect animations" and `[50]` "Background animations" (`[46]` "Special effects" is

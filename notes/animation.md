@@ -63,8 +63,12 @@ Confirmed names: **6 = walk** and **10 = run** (`RecordMove` native 0x5740b0: st
 `SetPathWalkingStyle` 0 walk / 1 run). 0 and 1 are alternating idles (`FUN_00464b20` cases 0 and 1 switch the order's
 action to each other). Posture side effects come from `FUN_0046bcf0(p)` (stores `p` at `+0x144` and calls vtable+0x44).
 After the anim ends, p = 1 for standing (2, 4, 5, 8, 12, 18, 23), 10 for crouched (13, 15, 17, 22) and 5 for
-climbing (19, 21, 24). That posture reading is **[inf]**: the values match the visuals, but the native
-GetPosture codes (0, 2, 4..16, 666) are a different encoding.
+climbing (19, 21, 24) [bin]. `p` is the human state `sprite+0x8c`: vtable `+0x44` (`0x485e90`) → `FUN_00462940`
+stores it (`0x462970`) unless the current state is 0xc / 0xd and `p != 7`, and it moves the character in or out of the
+"lying" set 3/0xc/0xd/0x11/0x12 for the area's body list (`FUN_004e39b0`). The native GetPosture (`0x5762d0`) reads the
+same `+0x8c` and maps it through the jump table `0x5763b0` to its own codes (0, 2, 4..16, 666), a different encoding
+of the same state (1 → 0, 4 → 4, 5 → 9, 6 → 5, 8 → 0x10, 9 → 8, 10 → 0xa, 11 → 0xb, 12 → 0xf, others → 666; 3 → 2 or 0x11 by the
+KO flag `+0x1ce`).
 Ladder actions 0x12a and 0x12b play anims 0x14 and 0x15 in mode 2. Actions 0x128 and 0x129 play 0x23 and 0x26.
 
 [Animation IDs](anim-ids.md) names every id of `Characters/*.rhs`, each with a
@@ -116,14 +120,17 @@ The group `point` is read into a float pair (facing vector / hot spot, not used 
   a blow lands, and so on. 76 % of groups have unk = n−1, which is "near the end". Mode 6 starts playing at this frame.
 - **frame `extra` = movement step.** When a frame starts (counter 0), a moving character advances |extra| × speed
   pixels (`FUN_005b86b0` via `FUN_005bdc20`; mode 3 doubles it). Negative values move the same distance.
-  The sign is dropped by the loader; **[inf]** it marks backward steps in the source data.
+  The sign is dropped by the loader; what it meant to the authoring tool is **[inf]** and cannot be told from
+  Game.exe, which only reads |extra|.
 - **frame `flags` = SFX id** played when the frame starts. `FUN_005bb5f0` returns it when the counter is 0 and it
   differs from the last one (`+0x18a`). Callers (`FUN_00486a80`, `FUN_00491570`, `FUN_004a6070`, `FUN_004a8300`)
   post it with the sprite position and `sprite+0xfc` (or 9) through `FUN_0045abf0` (event type 4). RHsoundcache
   `FUN_005ae380(sfx, material)` warns "Incorrect material type supplied (SFX id %d). Probably due an incorrect edition of
   the animation" when the material is > 8. Common ids: 150/159 (all footsteps), 95/104 (walk), 40/49 (run), 114/123
-  and 191/192 (ladder). **[inf]** `sprite+0xfc` is the ground material (0..8) for footsteps. It is the SCOT/actor field
-  NOTES calls `light`, which is capped at 8 with a level default — "light" is probably a misnomer.
+  and 191/192 (ladder). `sprite+0xfc` is the ground material (0..8) [bin]: the walk step queries the TEXT material zones into it
+  (`0x46ce13..0x46ce51`, default `+0x4188`), the sound event takes it as the material, and the footstep noise radius
+  `FUN_0047ef70` switches on it (`notes/ai.md`). The SCOT/actor field NOTES calls `light` (also the initial `+0xfc`)
+  is therefore the starting material, so "light" is a misnomer.
 
 ## 4. Heroes per SCOT slot [bin]
 
@@ -180,7 +187,7 @@ Full addresses in `notes/actions.md`.
 | 122, 282 | search a body (takes the purse) | binary |
 | 123 | punch / knock out (KO 150 with item 3, else 80) | binary+visual |
 | 126, 248 | pick up an item standing / crouched | binary |
-| 134–137 | hide in a bush (136 = in the bush) | inferred |
+| 134–137 | hide in a bush (134 / 136 held poses, 135 in, 137 out) | binary+data |
 | 138, 139 | fist blow / staff blow (post 149 / 148 to the target) | binary |
 | 67–75 | sword strikes: slots 0, 1, 4, 3, 8, 7, 6, 5, 2 of the fighting profile (`FUN_004820e0`) | binary |
 | 59, 60, 63, 64 | low sword strikes (case 0xb): strike 0xd (59, 63) / 0xc (60, 64) at a target in posture 7..11, 1 damage; nothing on a crouched (posture 10) victim. 63 / 64 when the striker stands 20+ higher | binary |
