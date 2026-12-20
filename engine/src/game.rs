@@ -1567,29 +1567,42 @@ pub fn hero_health(scene: &Scene, script: Option<&ScriptRuntime>, h: usize) -> (
     }
 }
 
-/// No hero both alive and free: the mission fails (`FUN_004c6ef0` `0x4c72bd`: `+0x4e8` alive, `+0x5e8` held)
-/// [bin]. "Held" is [`hero_held`]; tied heroes are out too [inf].
+/// Non-script mission defeat (`FUN_004c6ef0` `0x4c728a..0x4c73b7`) **[bin]**:
+/// 1. Any active named hero (`vfunc+0xf8` = `profile+0x35`) died without clovers (`RHPC::OnDie` `0x493c10` → msg
+///    `0x14` → `0x4dc91d` sets `game+0x4a40`, checked at `0x4c72fd`).
+/// 2. Any civilian (`type & 0x1f == 4`) not laid out dead (`+0x490 == 0`) died (`0x4c7331..0x4c73b7`).
+/// 3. No active PC (`+0x4e8 != 0`) is free (`+0x5e8 == 0`, [`hero_held`]) (`0x4c728a..0x4c72f8`); dead or tied
+///    heroes also count out **[eng]**.
 pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
     let Some(rt) = script else { return false };
-    let states: Vec<bool> = scene
-        .heroes()
-        .into_iter()
-        .filter(|&h| scene.sprites[h].kind == SpriteKind::Hero)
-        .filter_map(|h| {
-            let e = hero_entity(rt, h)?;
-            (e.active && !e.removed).then_some(
-                e.dead
-                    || e.tied
-                    || scene
-                        .actions
-                        .heroes
-                        .get(&h)
-                        .is_some_and(|hero| hero.health <= 0)
-                    || hero_held(scene, h),
-            )
-        })
-        .collect();
-    !states.is_empty() && states.iter().all(|&d| d)
+    // `0x4c7331..0x4c73b7`: any non-placed-dead civilian killed loses the mission.
+    let civilian_killed = scene.actions.npcs.iter().any(|(&s, npc)| {
+        npc.is_civilian
+            && !scene.placed_dead(s)
+            && (npc.state == crate::actions::NpcState::Dead || npc.health <= 0)
+    });
+    if civilian_killed {
+        return true;
+    }
+    let mut any_active = false;
+    let mut any_free = false;
+    for h in scene.heroes().into_iter().filter(|&h| scene.sprites[h].kind == SpriteKind::Hero) {
+        let Some(e) = hero_entity(rt, h) else { continue };
+        if !e.active || e.removed {
+            continue;
+        }
+        any_active = true;
+        let dead = e.dead || scene.actions.heroes.get(&h).is_some_and(|hero| hero.health <= 0);
+        // `0x4c72fd` / `0x4dc91d`: a named hero's death (without clover save) immediately ends the mission.
+        if dead && scene.named_hero(h) {
+            return true;
+        }
+        let out = dead || e.tied || hero_held(scene, h);
+        if !out {
+            any_free = true;
+        }
+    }
+    any_active && !any_free
 }
 
 /// A standing guard menaces the downed hero (PC `+0x5e8`, `0x42adaf` / `0x434e7b`) [bin; engine mapping inf].
@@ -2781,6 +2794,51 @@ mod tests {
         assert!(!party_down(&scene, Some(&rt)));
         // A lucky hero lying alone (no captor) is not held either.
         assert!(!hero_held(&scene, heroes[0]));
+    }
+
+    /// `0x4c72fd` (`0x4dc91d`): a named hero's death ends the mission even with a merry man alive,
+    /// whereas a merry man dying alone does not. `0x4c7331`: a non-placed-dead civilian dying ends
+    /// the mission, while `placed_dead` civilians do not.
+    #[test]
+    fn named_hero_or_living_civilian_death_fails_mission() {
+        let gd = game_data!();
+        // Two-hero mission: Robin (named) + MerryManA (unnamed).
+        let team = vec!["RobinHood".to_string(), "MerryManA".to_string()];
+        let mut scene = Scene::load_with_team(&gd, "H02_Not_EC", Some(&team)).unwrap();
+        let rt = script(&gd, &scene);
+        // H02 starts with a placed_dead civilian (hanged man); mission must NOT fail at start.
+        assert!(scene.actions.npcs.iter().any(|(&s, n)| n.is_civilian && scene.placed_dead(s)));
+        assert!(!party_down(&scene, Some(&rt)));
+
+        let active: Vec<usize> = scene
+            .heroes()
+            .into_iter()
+            .filter(|&h| hero_entity(&rt, h).is_some_and(|e| e.active && !e.removed))
+            .collect();
+        let named = active.iter().copied().find(|&h| scene.named_hero(h)).expect("named hero");
+        let unnamed = active.iter().copied().find(|&h| !scene.named_hero(h)).expect("merry man");
+
+        // Merry man dies: named hero still free -> mission continues (`0x4dc929`).
+        scene.actions.heroes.get_mut(&unnamed).unwrap().health = 0;
+        assert!(!party_down(&scene, Some(&rt)));
+        scene.actions.heroes.get_mut(&unnamed).unwrap().health = 100;
+
+        // Named hero dies with 0 clovers: mission fails even while merry man is alive (`0x4c72fd`).
+        scene.actions.heroes.get_mut(&named).unwrap().health = 0;
+        assert!(party_down(&scene, Some(&rt)));
+        scene.actions.heroes.get_mut(&named).unwrap().health = 100;
+        assert!(!party_down(&scene, Some(&rt)));
+
+        // A living civilian dies -> mission fails (`0x4c7331`).
+        let civ = scene
+            .actions
+            .npcs
+            .iter()
+            .find(|(s, n)| n.is_civilian && !scene.placed_dead(**s) && n.health > 0)
+            .map(|(&s, _)| s)
+            .expect("living civilian in H02");
+        scene.actions.npcs.get_mut(&civ).unwrap().health = 0;
+        assert!(party_down(&scene, Some(&rt)));
     }
 
     /// Robin walks into bow range and shoots the enemies around his H01 start, also on wall walks.

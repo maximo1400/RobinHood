@@ -12,7 +12,7 @@ use crate::formats::reader::{Reader, latin1};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Mission kinds (field +0x34) **[inf from the table: names and files]**.
+/// Mission kinds (field +0x34, `FUN_00566570` `0x56685d`, checked at `0x4c722a` & `0x50e0f0`) **[bin]**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissionType {
     Story,
