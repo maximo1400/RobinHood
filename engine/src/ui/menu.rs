@@ -916,7 +916,8 @@ impl Menu {
             Tab(i) => {
                 self.options_tab = i;
                 self.pressed = None;
-                self.hover = None;
+                // The tab under the pointer keeps the hover (it does not sound again); the controls below change.
+                self.hover = self.hover.filter(|&t| matches!(t, Target::Button(b) if b < TABS));
             }
             OkOptions => {
                 self.saved_settings = self.settings;

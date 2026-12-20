@@ -122,6 +122,8 @@ pub const KNEEL_DOWN: u16 = 158;
 /// [data+vis]
 pub const KNEELING: u16 = 159;
 pub const KNEEL_UP: u16 = 160;
+/// The gallop of a charge with the lance or sword out (`0x48162b`) [bin].
+pub const CHARGE: u16 = 156;
 /// The civilians' and guards' deep bow (mission start action 270, sprite posture 24): 268 bows down, 270 holds it,
 /// 269 straightens up (`0x4725ba`, `0x47868a`, `0x4786b2`) [bin] [data]
 pub const BOW_DOWN_LOW: u16 = 268;

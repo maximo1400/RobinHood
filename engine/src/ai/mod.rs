@@ -10,6 +10,7 @@
 
 pub mod ambush;
 pub mod archery;
+mod charge;
 pub mod dispatch;
 pub mod filter;
 pub mod flee;
@@ -120,6 +121,11 @@ pub mod sub {
     pub const ATTACKING_REACTIONTIME: u8 = 0x99;
     pub const RUNNING_TO_ENEMY: u8 = 0x9b;
     pub const SWORDFIGHT: u8 = 0xa0;
+    /// The mounted knights' charge, see `ai::charge`.
+    pub const RIDER_APPROACHING: u8 = 0xd0;
+    pub const RIDER_PASSING: u8 = 0xd1;
+    pub const RIDER_GETTING_DISTANCE: u8 = 0xd2;
+    pub const RIDER_RETURNING: u8 = 0xd3;
     pub const GOT_HIT: u8 = 0xa9;
     pub const BOW_SHOOTING: u8 = 0xb0;
     pub const BOW_LOADING: u8 = 0xb1;
@@ -449,6 +455,8 @@ pub struct Npc {
     pub next_act: u64,
     /// Purse before a search of a brawl victim (0x42611c).
     pub loot_before: u16,
+    /// A charging rider's still unstruck victims (`+0x20c`).
+    pub victims: Vec<usize>,
 }
 
 impl View {
@@ -2713,7 +2721,10 @@ impl Ai {
     pub fn on_enter_swordfight(&mut self, scene: &mut Scene, sprite: usize, h: usize) {
         let Some(i) = self.npc_of(sprite) else { return };
         let n = &self.npcs[i];
-        if n.locked || n.main == NONE || n.sub == SCRIPT_DRIVEN || n.role != Role::Guard {
+        if n.locked || n.main == NONE || n.sub == SCRIPT_DRIVEN || n.role != Role::Guard
+            // A charging rider rides on.
+            || (RIDER_APPROACHING..=RIDER_RETURNING).contains(&n.sub)
+        {
             return;
         }
         let hp = scene.feet_of(h);
@@ -3215,7 +3226,8 @@ impl Ai {
                     self.start_seek_search_with_flags(scene, i, at, BODY_SEARCH_RADIUS, SEEK_FLAG_LOOK_DIRECTED, tick);
                     return;
                 }
-                if timed_out {
+                // `0x432f9d`: a rider charges instead of closing on foot.
+                if timed_out && !self.start_charge(scene, i, heroes, tick) {
                     self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
                     self.npcs[i].next_repath = 0;
                     self.chase(scene, i, heroes, tick);
@@ -3231,6 +3243,9 @@ impl Ai {
             | ARCHER_RETIRE_TURN
             | ARCHER_RUN_ON_PATH
             | ARCHER_FINAL_SPRINT => self.chase(scene, i, heroes, tick),
+            RIDER_APPROACHING | RIDER_PASSING | RIDER_GETTING_DISTANCE | RIDER_RETURNING => {
+                self.behave_charge(scene, i, heroes, tick)
+            }
             PROTECTING_WITH_SHIELD
             | ADVANCING_WITH_SHIELD
             | BOW_RUNNING_BEHIND_SHIELD_BEARER

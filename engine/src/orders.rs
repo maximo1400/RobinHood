@@ -234,7 +234,9 @@ impl Mover {
         let target = self.path[self.next].pos;
         let mut mode2 = false;
         let mut fixed = None;
-        let base = self.move_anim(table);
+        // A charge keeps its own gallop until the AI ends it (`0x48162b`).
+        let charging = self.running && self.anim == crate::actions::ids::CHARGE;
+        let base = if charging { self.anim } else { self.move_anim(table) };
         let want = match self.climb.shaft.and_then(|s| crate::climb::shaft_anim(s, target.1 < self.pos.1, self.running, table)) {
             Some((a, m2, d)) => {
                 mode2 = m2;

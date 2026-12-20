@@ -4812,3 +4812,50 @@ fn bowing_man_straightens_up_to_walk_and_bows_again_at_his_post() {
     assert!(s.until(400, |s| s.sprites[si].anim == ids::BOWING_LOW), "does not bow again: {}", s.sprites[si].anim);
     assert!(dist(s.pos(i), home) <= 4.0);
 }
+
+/// `FUN_0044b940`: a mounted knight runs at his man, passes him at the charge (156) striking him, rides straight on
+/// and turns back.
+#[test]
+fn knight_charges_past_rides_on_and_turns_back() {
+    let Some(mut s) = load("H07_Not_MK") else { return };
+    let h = s.hero();
+    for o in s.heroes().into_iter().filter(|&o| o != h) {
+        s.sprites[o].hidden = true;
+    }
+    let nav = s.nav.as_ref().unwrap();
+    let (i, at, layer) = s
+        .npcs(|_| true)
+        .into_iter()
+        .filter(|&i| s.actions.npcs[&s.sp(i)].rider)
+        .find_map(|i| {
+            let m = s.m(s.sp(i));
+            let a = &nav.areas[m.area?];
+            let way = |v: Vec2, d: f32| (m.pos.0 + v.0 * d, m.pos.1 + v.1 * d);
+            let at = (0..16).map(|d| way(dir_vector(d), 250.0)).find(|&at| {
+                let facing = crate::anim::dir_from_vector(at.0 - m.pos.0, at.1 - m.pos.1);
+                let v = super::charge::pass(m.pos, facing, at).unwrap();
+                let r = super::charge::ride(v);
+                let end = (m.pos.0 + r.0, m.pos.1 + r.1);
+                a.point_free(at, nav.half) && a.segment_free(m.pos, end, nav.half)
+            })?;
+            Some((i, at, m.layer))
+        })
+        .expect("a knight with room to ride");
+    let ks = s.sp(i);
+    s.hold_others(&[i]);
+    s.place(h, at, layer);
+    let from = s.pos(i);
+    s.mover(ks).dir = crate::anim::dir_from_vector(at.0 - from.0, at.1 - from.1);
+    s.npc(i).target = Some(h);
+    s.set(i, ATTACKING, ATTACKING_REACTIONTIME);
+    s.npc(i).until = 0;
+    let health = s.health_of(h).unwrap();
+    let mut gallop = false;
+    let subs = s.subs(i, 600, |s| {
+        gallop |= s.sprites[ks].anim == ids::CHARGE;
+        s.sub(i) == RIDER_RETURNING
+    });
+    let charge = [RIDER_APPROACHING, RIDER_PASSING, RIDER_GETTING_DISTANCE, RIDER_RETURNING];
+    assert!(subs.ends_with(&charge), "{subs:x?}");
+    assert!(gallop && s.health_of(h).unwrap() < health, "gallop {gallop}, health {health}");
+}

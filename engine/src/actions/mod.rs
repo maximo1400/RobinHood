@@ -3110,7 +3110,6 @@ impl Scene {
     }
 
     fn strike(&mut self, a: usize, t: usize, slot: usize) {
-        let now = self.actions.now;
         let Some(ap) = self.sword_of(a).cloned() else {
             return;
         };
@@ -3118,9 +3117,24 @@ impl Scene {
             return;
         }
         let (pa, pt) = (self.feet_of(a), self.feet_of(t));
-        if ground_dist(pa, pt) > ap.reach(slot).1 + STRIKE_SLACK {
-            return; // swung at the air
+        if ground_dist(pa, pt) <= ap.reach(slot).1 + STRIKE_SLACK {
+            self.land_strike(a, t, slot, &ap);
+        } // else swung at the air
+    }
+
+    /// Strike `slot` of a rider's charge on whoever is beside him, whatever his reach (`0x481a70`) [bin].
+    pub(crate) fn ride_down(&mut self, a: usize, t: usize, slot: usize) {
+        if let Some(ap) = self.sword_of(a).cloned()
+            && !self.is_down(t)
+            && !self.sprites[t].hidden
+        {
+            self.land_strike(a, t, slot, &ap);
         }
+    }
+
+    fn land_strike(&mut self, a: usize, t: usize, slot: usize, ap: &sword::SwordProfile) {
+        let now = self.actions.now;
+        let (pa, pt) = (self.feet_of(a), self.feet_of(t));
         // FUN_00475bd0 [bin]
         if sword::LOW_STRIKES.contains(&slot) && !self.crouched_any(t) {
             return;
@@ -3153,10 +3167,10 @@ impl Scene {
                 .then(|| self.melee_skill(a)),
         };
         // FUN_00483d90 [bin]
-        let knock = sword::knocks_down(&ap, slot);
+        let knock = sword::knocks_down(ap, slot);
         let flat = ctx.victim_crouched && self.actions.heroes.contains_key(&t) && knock;
         let vp = self.sword_of(t).cloned();
-        let o = sword::resolve(&ap, vp.as_ref(), ctx, || self.actions.roll99());
+        let o = sword::resolve(ap, vp.as_ref(), ctx, || self.actions.roll99());
         self.actions.push(ActionEvent::Strike {
             tick: now,
             by: a,
