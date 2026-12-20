@@ -32,6 +32,22 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
   - `DATA/Sounds/Menu/menu.fxg`: 12 nodes (4 groups + 8 samples, 1-to-1 with `Menu/fx_*.wav` on disk).
   - Note: IDs in `menu.fxg` overlap with `Robin Hood.fxg` (e.g. `12` exists in both), so the two banks are kept separate.
   - In `Robin Hood.fxg`, all 24 `type=0` groups have 8 children and `param=0` — matching the ground material footstep slots (`FUN_005ae380`, `notes/animation.md`) **[obs]**. All 26 `type=1` groups have 1–6 children (`param` in `{0, 3, 5, 7}`): `param` is the number of **silent random slots** (`0x5ae40b..0x5ae43c` draws uniformly over `0 .. children.len() + param` and plays nothing when the index is `>= children.len()`) **[obs]**.
+- **Group types** (`FUN_005ae380`) **[bin]**: type 0 plays the child the caller names (ground material,
+  `< 9`, `0x5ae56d`), type 1 a random one (above), type 2 is the sample itself.
+- **`menu.fxg`** is 4 type-0 groups of 2 samples (2 → `fx_0003`/`0004`, 11 → `0012`/`0013`, 20 → `0021`/`0022`,
+  42 → `0043`/`0044`). The original does not choose at random: each widget class maps its event code to a
+  child (`0x5d5790(event, state, force)` → `0x5a9170((group << 16) | child)`) **[bin]**:
+
+  | Group | Widget constructor | event code → child |
+  |---|---|---|
+  | 2 | `0x5d1bf0`, `0x5d49b0` | 0 → 1, 2 → 0 |
+  | 42 | `0x5d25c0` | 0 → 1, 2 → 0 |
+  | 11 | `0x5d3cb0` | 0 → 1, 0x10 → 1, 2 → 0 |
+  | 20 | `0x5ccc00` | 0xe → 1, 0xf → 1, 2 → 0, 9 → 0 |
+
+  Code 0 comes from a handler taking an on/off flag (`0x5d2370`), code 2 from one without arguments
+  (`0x5d1de0`); 0xd / 0xc are list scrolling and 0xe a selection change (`0x532ec1..0x533565`). Which mouse
+  event is 0 and which is 2 is **[unk]**, so `play_menu_sfx` picks one of the two samples at random **[eng]**.
 - **`LOUD` (`engine/src/formats/loud.rs`)**:
   - Parsed from `Level::raw_chunk("LOUD")` across all 9 `.rhp` files.
   - Every `sound_id` maps to `DATA/Sounds/snd_{sound_id:03}.wav` (`72/72` unique IDs present) **[data]**.

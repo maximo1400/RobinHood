@@ -140,7 +140,10 @@ node: u32 type; u32 id (<0x10000, error "Found an invalid FX ID"); u16 a
   type 2  : u16 len; char name[len]      (".wav" appended if no extension)
 ```
 Sample ids equal their fx_%04d names [data]. Groups: type 0 (menu.fxg, 24 in Robin Hood.fxg) and type 1 (26),
-param 0/3/5/7 [unk: random vs sequence, weight/loop]. The loader then registers several hard-coded
+type 0 is **indexed**: the caller picks the child (ground material in `Robin Hood.fxg`, widget event in
+`menu.fxg`), and its `param` is not stored. Type 1 is **random** over `child_count + param` slots, silent
+when the slot has no child (`FUN_005ae380`, loader `0x5ab840`) [bin]; see [audio](audio.md). Field `a` is
+read and discarded [bin]. The loader then registers several hard-coded
 families of names (tables at 0x6b8100 (10 entries) and 0x6b8128 (12 entries)) [obs, not decoded].
 
 **SFPK `.sfk`** [data]: Sony Sound Forge peak file left next to some wavs; not referenced by Game.exe
@@ -163,8 +166,8 @@ See [key bindings](keys.md) for slot order and controls.
 ## Open questions
 - RDO/TOGL slot limits; BTTN slot meanings; CUR field a/d.
 - SBFONT fields 0x2e/0x36/0x3a exact meaning (font loader not located).
-- FXBK group type 0 vs 1 and `param`; field `a`.
+- `menu.fxg` widget event codes: which events are codes 0 / 2 (and 0xe / 0xf / 9 for group 20), see
+  [audio](audio.md).
 - Keyset action order (find the code that consumes RHKeyConfig+0 keys).
-- `.red` loader address; where the in-game menu strings come from (not in any .res; maybe Game.exe or
-  `2047/data/Interface/Start.sxt`).
+- `.red` loader address.
 - `Data/Configuration/profile.cpf` (30 KB) not examined.

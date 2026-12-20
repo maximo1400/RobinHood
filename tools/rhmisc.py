@@ -34,6 +34,8 @@ manager.cfg  text: "<FontRole> : <file.bfn|.fnt>, <file.tfn>" (bitmap font, opti
         type 0/1 (group): u16 param; u32 child_count   -> FUN_005ab840(type, id, param)
         type 2  (sample): u16 len; char name[len]       -> "<name>.wav" if no extension
     Group children are the next child_count nodes (recursive). Sample names are fx_%04d == id.
+    Playing (FUN_005ae380): type 0 = the child the caller names (ground material, menu widget
+    event; param unused), type 1 = random over child_count + param slots, silent past the children.
 
 .sfk  ("SFPK"): Sony Sound Forge peak file (authoring leftover, not read by the game; data)
     "SFPK"; u32 version 1; u32 header_size 64; u32 unk (timestamp/checksum?); u32 bits (16);

@@ -26,5 +26,7 @@ notes; keep this list in sync when an item is closed or found.
 - About 200 further `[inf]` tags across the notes (most in actions.md, ai.md, hud-menus.md, levels.md).
 
 ## Format / data questions
+- `menu.fxg` widget sounds: which widget event plays which of the two samples of a group (the engine picks
+  at random). → [audio](audio.md)
 - BORG `path2`, TUPO cell pairs, FACE flag bit 2, unidentified animations, `.fxg` group type 0/1, 20 native
   purposes, menu strings location. → [NOTES](../NOTES.md)

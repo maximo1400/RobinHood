@@ -28,11 +28,11 @@ RTTI mostly stripped (only std:: classes, `CSVFileError`, `CResDataBase::SSerial
 | `.rhp` | 9 | **decoded** (`tools/rhlevel.py`) | Level (`MEUH`): walk areas + pathfinding graph, sight obstacles, buildings/doors, placed sprites, sounds, shadows. Coords = backdrop pixels. 9/9 exact. → `notes/levels.md` |
 | `robinhood.dic` + `.bks` | 1+1 | **decoded** (`tools/rhsprites.py` + `rhsprites_raw.py`) | 404,855 frames: 394,721 paletted (4-px entries) + 10,134 raw row-span RGB565, all byte-exact. → "Sprite bank" below, `notes/rawsprites.md` |
 | `.rhs` | 233 | **decoded** (`tools/rhsprites.py rhs/sheet`) | Animation sets over the sprite bank; 1,076 objects. See "Animations" below |
-| `.RES` | 3(+1) | **decoded** (`tools/rhres.py`) | `SRES`: 10 entry types (PIC, PICC, CUR, BTTN, SLID, NPTF, RDO, TOGL, TEXT, WAVE); 1,294 images. English text in `2047/data/Text/Level.res`. Menu strings not found yet. → `notes/ui-text-audio.md` |
+| `.RES` | 3(+1) | **decoded** (`tools/rhres.py`) | `SRES`: 10 entry types (PIC, PICC, CUR, BTTN, SLID, NPTF, RDO, TOGL, TEXT, WAVE); 1,294 images. English text in `2047/data/Text/Level.res`. Menu strings are TEXT `0xF443B` in `Level.res`. → `notes/ui-text-audio.md` |
 | `.red` | 57 | **decoded** (`tools/rhres.py red`) | Level briefings: IDs into Level.res text (title, dialogue + speakers, hints, objectives) |
 | `.bfn` / `.tfn` | 10/16 | **decoded** (`tools/rhmisc.py`) | Bitmap font (18-byte glyph table + color/alpha strips) / TTF descriptor (face, size, bold, color) |
 | `.sfk` | 8 | n/a | Sony Sound Forge peak files left over from authoring; not used by the game |
-| `.fxg` | 2 | **decoded** (`tools/rhmisc.py`) | SFX groups → samples (`fx_NNNN` ids). Group type 0/1 meaning open |
+| `.fxg` | 2 | **decoded** (`tools/rhmisc.py`) | SFX groups → samples (`fx_NNNN` ids). Group type 0 = caller-indexed child, type 1 = random with `param` silent slots |
 | `.cfg` | 2 (+`manager.cfg`) | **decoded** (`tools/rhmisc.py`) | `keyset*.cfg`: MD5("RHKeyConfig") + keyset id + 29 DirectInput scan codes; action names likely Level.res TEXT 0xF443B [151..178]. `manager.cfg` is a different file |
 | `.wav` | 560 | standard | `Musics/*.wav` are Ogg Vorbis except `The_Last_Dance.wav` (RIFF); `Sounds/jingle_01..08`, `snd_075`, `snd_076` are also Ogg. Sniff the header, never trust the extension |
 
