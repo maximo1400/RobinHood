@@ -365,7 +365,7 @@ reversed:
   whether layer takes precedence over y) remains open.
 
 ### Masks cut the view cones [bin]
-Flag `0x04` (2,894 of the 3,027 masks; 259 have it without a `front` line) is what a mask needs to hide the
+Flag `0x04` (2,870 of the 3,027 masks; 259 have it without a `front` line) is what a mask needs to hide the
 ground under an enemy's view cone. The cone builder `FUN_0058ec60` (from the sight tick's `FUN_0058e7f0`,
 `0x487c9b`) takes, for every layer the cone reaches, the enabled masks with `flags & 4` intersecting the cone's box
 (`FUN_004ee470` → `FUN_004edcf0(.., 4)`) and clears their pixels from the cone bitmap (`FUN_0058f200` /
