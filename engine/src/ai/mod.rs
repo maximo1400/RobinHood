@@ -11,6 +11,7 @@
 pub mod ambush;
 pub mod archery;
 mod charge;
+pub mod charly;
 pub mod dispatch;
 pub mod filter;
 pub mod flee;
@@ -45,6 +46,8 @@ pub mod sub {
     pub const SLEEPING_NAPPING: u8 = 0x03;
     /// Coming round from a knockout (`0x42d5b6`, event `0xd`), view off until he is on his feet [bin].
     pub const SLEEPING_AWAKENING: u8 = 0x04;
+    /// Turning to the post's facing on arrival (`0x410e2c..0x410e52`) [bin].
+    pub const GOTOPOST_TURN: u8 = 0x08;
     pub const GOTOROUTE: u8 = 0x09;
     pub const ONPOST: u8 = 0x0b;
     pub const ONPOST_LOOKING_SIDEWARDS: u8 = 0x0c;
@@ -53,6 +56,10 @@ pub mod sub {
     pub const LOOKING_FOR_CHARLY: u8 = 0x13;
     pub const LOOKING_SIDEWARDS_FOR_CHARLY: u8 = 0x14;
     pub const DETECTED_CHARLY: u8 = 0x15;
+    pub const SYNCHRONIZING: u8 = 0x16;
+    pub const SEEKING_CHARLY: u8 = 0x80;
+    pub const SEEKING_CHARLY_WATCHING: u8 = 0x81;
+    pub const SEEKING_DETECTED_CHARLY: u8 = 0x82;
     pub const LOOKING_SHADOW: u8 = 0x19;
     /// A child waiting where a whistle came from (`0x40c370`).
     pub const CHILD_APPROACHED_WHISTLING: u8 = 0x1a;
@@ -166,6 +173,7 @@ pub mod sub {
     pub fn name(s: u8) -> &'static str {
         match s {
             GOTOROUTE => "GOTOROUTE",
+            GOTOPOST_TURN => "GOTOPOST-TURN",
             SLEEPING_NAPPING => "NAPPING",
             ONPOST => "ONPOST",
             ONPOST_LOOKING_SIDEWARDS => "ONPOST-LOOKING",
@@ -462,6 +470,10 @@ pub struct Npc {
     pub weapon_wanted: bool,
     /// A charging rider's still unstruck victims (`+0x20c`).
     pub victims: Vec<usize>,
+    /// `CheckFor` ([`charly`]).
+    pub charly: charly::Charly,
+    /// Last reaction to an enemy or missing-man report (AI `+0x2a8`, `0x43314a`, `0x43cf72`).
+    pub alarmed_at: Option<u64>,
 }
 
 impl View {
@@ -508,8 +520,8 @@ impl Npc {
         self.idle_ticks = (self.idle_ticks & !SIGHT_REGROW_MASK) | (u32::from(range) << SIGHT_REGROW_SHIFT);
     }
 
-    fn take_path(&mut self, path: usize, wp: usize) {
-        (self.path, self.cursor, self.posted, self.fails, self.goal) = (Some(path), Cursor::new(wp), false, 0, None);
+    fn take_path(&mut self, path: usize, cursor: Cursor) {
+        (self.path, self.cursor, self.posted, self.fails, self.goal) = (Some(path), cursor, false, 0, None);
         self.prog.clear();
         if self.main == DEFAULT {
             self.sub = GOTOROUTE;
@@ -898,12 +910,12 @@ impl Ai {
             let group = AnimTable::new(s.object()).group(s.object(), anim, a.facing).unwrap_or(s.group);
             (s.walk, s.anim, s.group) = (None, anim, group);
             s.motion = Some(Box::new(Mover::new(p, area, layer, a.facing, anim, group)));
-            let near = path.map(|path| ai.nearest_waypoint(path, p));
+            let near = path.map(|path| ai.reentry(path, p, None));
             let n = &mut ai.npcs[i];
             n.squad = a.squad.iter().filter_map(|b| borg_npc.get(&usize::from(*b)).copied()).collect();
             n.posted = near.is_none();
-            if let Some(wp) = near {
-                n.cursor = Cursor::new(wp);
+            if let Some(c) = near {
+                n.cursor = c;
             }
             // Civilian and soldier initial actions (FUN_00414550 [bin]).
             match a.action {
@@ -918,6 +930,27 @@ impl Ai {
             }
         }
         ai
+    }
+
+    /// Where the duty function `FUN_00411a00` puts him back on `path` (`0x411b06..0x411e4a`) [bin]: the nearest
+    /// waypoint k (`0x411be4..0x411cbe`, `FUN_005505b0`), or one step on (`FUN_005505c0`) when k is not the path's
+    /// last point and he stands within 10 px of it (`[0x677438]`) or the leg to the next point (`FUN_00550fd0`)
+    /// turns back towards him (`(k − p)·(next − k) < 0`, `[0x677488]`). A new path starts from waypoint 0, forward
+    /// (`FUN_00550f60`).
+    fn reentry(&self, path: usize, p: Vec2, from: Option<Cursor>) -> Cursor {
+        let k = self.nearest_waypoint(path, p);
+        let pts = &self.rails[path];
+        let mut c = from.unwrap_or_default();
+        c.goto(k);
+        if k + 1 < pts.len() {
+            let next = if k == 0 || c.forward { k + 1 } else { k - 1 };
+            let (a, b) = (pts[k].pos, pts[next].pos);
+            let dot = (a.0 - p.0) * (b.0 - a.0) + (a.1 - p.1) * (b.1 - a.1);
+            if dist(a, p) < 10.0 || dot < 0.0 {
+                c.advance(pts.len());
+            }
+        }
+        c
     }
 
     fn nearest_waypoint(&self, path: usize, p: Vec2) -> usize {
@@ -1042,12 +1075,12 @@ impl Ai {
     /// [bin]. On duty he sets out at once; otherwise it is the route he returns to.
     fn take_alert_path(&mut self, scene: &Scene, i: usize) -> bool {
         let Some(alert) = self.npcs[i].path2.take() else { return false };
-        let wp = self.nearest_waypoint(alert, self.pos(scene, i));
+        let c = self.reentry(alert, self.pos(scene, i), None);
         let n = &mut self.npcs[i];
         if n.main == DEFAULT {
-            n.take_path(alert, wp);
+            n.take_path(alert, c);
         } else {
-            (n.path, n.cursor, n.posted, n.fails) = (Some(alert), Cursor::new(wp), false, 0);
+            (n.path, n.cursor, n.posted, n.fails) = (Some(alert), c, false, 0);
         }
         true
     }
@@ -1559,7 +1592,7 @@ impl Ai {
             self.perceive_bodies(scene, i, bodies, tick);
             self.perceive_beggars(scene, i, tick);
             self.perceive_items(scene, i, tick);
-            self.check_squad(scene, i, tick);
+            self.perceive_charly(scene, i, tick);
         }
         if self.perception {
             self.perceive_foes(scene, i, tick);
@@ -2213,6 +2246,7 @@ impl Ai {
             return;
         }
         self.attention.insert(i, attention::ENEMY);
+        self.npcs[i].alarmed_at = Some(tick); // `0x43314a`
         let prev_main = self.npcs[i].main;
         if prev_main < ATTACKING {
             // `0x4332d5`: only the comrades next to him look there, before he changes state; the others learn of
@@ -2879,26 +2913,6 @@ impl Ai {
             || scene.sprites[s].hidden && scene.npc_disabled(s)
     }
 
-    /// Looks for squad mates gone from their post (`EVENT-MISSES-CHARLY`); every 25 ticks, within 400 px of the
-    /// mate's post [inf].
-    fn check_squad(&mut self, scene: &mut Scene, i: usize, tick: u64) {
-        let n = &self.npcs[i];
-        if !(tick + i as u64).is_multiple_of(25) || n.main != DEFAULT || n.role != Role::Guard {
-            return;
-        }
-        let me = self.pos(scene, i);
-        let missed = n.squad.iter().map(|&j| (j, &self.npcs[j])).find(|(j, o)| {
-            self.carried_or_gone(scene, *j) && !n.known.contains(&o.sprite) && dist(me, o.home.0) < 400.0
-        });
-        let Some((_, &Npc { sprite, home: (home, _), .. })) = missed else { return };
-        self.npcs[i].known.push(sprite);
-        self.npcs[i].last_seen = home;
-        self.set(i, DEFAULT, LOOKING_FOR_CHARLY, u64::MAX);
-        if !self.go(scene, i, home, false) {
-            self.set(i, DEFAULT, LOOKING_SIDEWARDS_FOR_CHARLY, tick + 50);
-        }
-    }
-
     // --- behaviour
 
     fn set(&mut self, i: usize, main: u8, s: u8, until: u64) {
@@ -3010,6 +3024,7 @@ impl Ai {
             || self.behave_radio(scene, i, tick)
             || self.behave_ambush(scene, i, tick)
             || self.behave_patrol(scene, i, tick)
+            || self.behave_check_for(scene, i, tick)
         {
             return;
         }
@@ -3030,6 +3045,7 @@ impl Ai {
                     }
                 }
             }
+            GOTOPOST_TURN if !scene.npc_busy(si) => self.on_post(scene, i),
             ONPOST | ONPOST_LOOKING_SIDEWARDS if timed_out => {
                 let n = &mut self.npcs[i];
                 n.head = 0.0;
@@ -3084,25 +3100,6 @@ impl Ai {
                 self.npcs[i].body = None;
                 self.events.push(AiEvent::Alert { npc: i, pos: at });
                 self.start_body_search(scene, i, at, tick);
-            }
-            LOOKING_FOR_CHARLY => {
-                if arrived {
-                    self.npcs[i].head = -LOOK_SIDE;
-                    self.set(i, DEFAULT, LOOKING_SIDEWARDS_FOR_CHARLY, tick + 50);
-                }
-            }
-            LOOKING_SIDEWARDS_FOR_CHARLY => {
-                let n = &mut self.npcs[i];
-                if timed_out {
-                    n.head = 0.0;
-                    self.set(i, DEFAULT, DETECTED_CHARLY, tick + 10);
-                } else if tick + 25 >= until && n.head < 0.0 {
-                    n.head = LOOK_SIDE;
-                }
-            }
-            DETECTED_CHARLY if timed_out => {
-                self.events.push(AiEvent::Alert { npc: i, pos: at });
-                self.missing_comrade_search(scene, i, tick);
             }
             RUN_TO_ALERT_SOLDIERS => self.flee(scene, i, tick),
             RUN_FOR_ARROWS => self.run_for_arrows(scene, i, arrived, tick),
@@ -3704,12 +3701,14 @@ impl Ai {
         known.chain(squad()).find(posted_there).or_else(|| squad().find(gone))
     }
 
-    /// `FUN_0043cec0` (`DETECTED-CHARLY`) [bin]: report kind 3 from the guard's own spot, with the missing man's
+    /// `FUN_0043cec0` (after `SEEKING-CHARLY-WATCHING` 0x81, or an officer who missed his man) [bin]: report kind 3 from the guard's own spot, with the missing man's
     /// route; else he searches around himself, radius 400 (200 with profile `+0x5c & 0x10`).
     fn missing_comrade_search(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let si = self.npcs[i].sprite;
         let me = self.pos(scene, i);
-        let missing = self.missing_comrade(scene, i);
+        // The man of his `CheckFor` (`+0x1fc` → `+0x2a4`, `0x43cf55..0x43cf62`), and the time (`+0x2a8`, `0x43cf72`).
+        let missing = self.npcs[i].charly.npc.or_else(|| self.missing_comrade(scene, i));
+        self.npcs[i].alarmed_at = Some(tick);
         let reported = self.npcs[i].role == Role::Guard
             && match scene.soldier_ai_role(si) {
                 0 => self.report_to_officer(scene, i, me, radio::REPORT_MISSING, missing, tick),
@@ -4102,11 +4101,16 @@ impl Ai {
 
     /// To his own route or post (the rest of `FUN_00411a00`).
     fn go_to_post(&mut self, scene: &mut Scene, i: usize) {
-        let n = &mut self.npcs[i];
-        n.sub = GOTOROUTE;
-        if !n.posted && n.path.is_some() {
+        let here = self.pos(scene, i);
+        let n = &self.npcs[i];
+        if let (false, Some(path)) = (n.posted, n.path) {
+            let c = self.reentry(path, here, Some(n.cursor));
+            let n = &mut self.npcs[i];
+            (n.sub, n.cursor) = (GOTOROUTE, c);
             return;
         }
+        let n = &mut self.npcs[i];
+        n.sub = GOTOROUTE;
         n.posted = true;
         let (home, dir) = n.home;
         let indoors = inside(&scene.sprites[n.sprite]);
@@ -4114,9 +4118,20 @@ impl Ai {
             return;
         }
         self.halt(scene, i);
+        // GOTOPOST REACHPOINT: turn to the post's facing a sector a tick (`0x410e42` → `FUN_00412f40`), on post at
+        // the turn's DONE (`0x410e57`) [bin].
+        if scene.npc_turn(self.npcs[i].sprite, dir) {
+            (self.npcs[i].sub, self.npcs[i].until) = (GOTOPOST_TURN, u64::MAX);
+            return;
+        }
         self.face(scene, i, dir);
-        let Npc { sprite, actor, .. } = self.npcs[i];
-        if !indoors
+        self.on_post(scene, i);
+    }
+
+    /// GOTOPOST-TURN DONE (`0x410e57..0x410ea4`): the post's pose (`+0x16f` / `+0x170`), then ONPOST.
+    fn on_post(&mut self, scene: &mut Scene, i: usize) {
+        let Npc { sprite, actor, home: (home, _), .. } = self.npcs[i];
+        if !inside(&scene.sprites[sprite])
             && dist(self.pos(scene, i), home) <= 4.0
             && let Some(action) = scene.actors.get(actor).map(|a| a.action)
         {
@@ -4176,7 +4191,24 @@ impl Ai {
             let n = &mut self.npcs[i];
             let (s, until) = match c {
                 Cmd::Wait(t) | Cmd::Bend(t) => (ONPOST, tick + u64::from(t)),
-                Cmd::CheckFor(..) | Cmd::CheckForSync(..) => (ONPOST, tick + 25), // a short pause [inf]
+                // Op 3 (`0x4102fe`): (DEFAULT, INMACRO-WAITING-FOR-DONE), then `FUN_00412f70(dir, 0)`; the program
+                // goes on at the turn's DONE [bin]. Already facing that way, or no turn anim: at once.
+                Cmd::Face(d) => {
+                    let si = n.sprite;
+                    if !scene.npc_turn(si, d as u8) {
+                        self.face(scene, i, d as u8);
+                        continue;
+                    }
+                    (ONPOST, tick)
+                }
+                Cmd::CheckFor(id, ticks) => match self.check_for(scene, i, id, ticks, None, tick) {
+                    Some(wait) => wait,
+                    None => continue,
+                },
+                Cmd::CheckForSync(id, ticks, wp) => match self.check_for(scene, i, id, ticks, Some(wp), tick) {
+                    Some(wait) => wait,
+                    None => continue,
+                },
                 // Ops 0xb / 0xc (`0x4103c9`, `0x41040f`): the look `FUN_0043d890` mode 0 / 1 (element 0x87 /
                 // 0x88, anim 203 / 202), then (DEFAULT, INMACRO-WAITING-FOR-DONE): the program goes on at
                 // its DONE [bin]. Without the anim, the old 25-tick look.
@@ -4203,7 +4235,7 @@ impl Ai {
                 }
                 Cmd::SetPath(p) if self.rails.get(usize::from(p)).is_some_and(|r| !r.is_empty()) => {
                     let p = usize::from(p);
-                    let cursor = Cursor::new(self.nearest_waypoint(p, here));
+                    let cursor = self.reentry(p, here, None);
                     let n = &mut self.npcs[i];
                     (n.path, n.cursor, n.advance) = (Some(p), cursor, 0);
                     break;
@@ -4214,7 +4246,6 @@ impl Ai {
                         Cmd::Reverse => n.cursor.forward = !n.cursor.forward,
                         Cmd::Run => n.running = true,
                         Cmd::Walk => n.running = false,
-                        Cmd::Face(d) => self.face(scene, i, d as u8),
                         Cmd::SetPath(_) => {}
                         _ => self.patrol_command(scene, i, c),
                     }
@@ -4256,8 +4287,8 @@ impl Ai {
         if self.rails.get(path).is_none_or(|r| r.is_empty()) || self.npcs[i].path == Some(path) {
             return false;
         }
-        let wp = self.nearest_waypoint(path, self.pos(scene, i));
-        self.npcs[i].take_path(path, wp);
+        let c = self.reentry(path, self.pos(scene, i), None);
+        self.npcs[i].take_path(path, c);
         true
     }
 
@@ -4388,7 +4419,9 @@ impl Ai {
         self.npcs[i].goal = None;
     }
 
-    /// Turns to facing `dir` at once; the game takes a few ticks (`FUN_00412f70`) [inf].
+    /// Turns to facing `dir` at once [eng]. The game turns one sector a tick (`FUN_00412d60` → `0x412f40` →
+    /// `FUN_00412f70`, element 0x1a) while the state's own timer runs; only waypoint op 3 waits for the turn
+    /// (`Scene::npc_turn`).
     fn face(&mut self, scene: &mut Scene, i: usize, dir: u8) {
         let s = &mut scene.sprites[self.npcs[i].sprite];
         let obj = &s.rhs.objects[s.object];
