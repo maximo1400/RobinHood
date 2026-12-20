@@ -1,15 +1,16 @@
 //! Cones as horizontal strips in map pixels: the visible floor of each row is found once per patch change, then cut
 //! to each view and split wherever the line of sight changes.
 use super::{Ai, Scene, Y_STRETCH};
-use crate::ai::perception::{Prism, View};
+use crate::ai::perception::{NEAR2, Prism, TARGET_HEIGHT, TOUCH2, View};
 use std::sync::Mutex;
 
-pub(super) const STEP: f32 = 3.0;
+pub(super) const STEP: f32 = 2.0;
 type Interval = (f32, f32);
 
 #[derive(Clone, Copy, Debug)]
 struct Floor {
     x: Interval,
+    layer: u16,
     prism: Option<usize>,
 }
 
@@ -19,7 +20,7 @@ struct Cache {
     rows: Vec<Vec<Floor>>,
     carts: Vec<(f32, f32)>,
     moving: Vec<Prism>,
-    guards: Vec<Option<([f32; 6], Vec<Strip>)>>,
+    guards: Vec<Option<([f32; 7], Vec<Strip>)>>,
 }
 
 #[derive(Default, Debug)]
@@ -60,7 +61,7 @@ fn crossings(poly: &[(f32, f32)], y: f32, xs: &mut Vec<f32>) {
 }
 
 // Higher faces come first and own their pixels, seen or not.
-fn add_floor(row: &mut Vec<Floor>, (mut l, r): Interval, prism: Option<usize>) {
+fn add_floor(row: &mut Vec<Floor>, (mut l, r): Interval, prism: Option<usize>, layer: u16) {
     let n = row.len();
     for i in 0..n {
         let (a, b) = row[i].x;
@@ -71,7 +72,7 @@ fn add_floor(row: &mut Vec<Floor>, (mut l, r): Interval, prism: Option<usize>) {
             break;
         }
         if l < a {
-            row.push(Floor { x: (l, a), prism });
+            row.push(Floor { x: (l, a), prism, layer });
         }
         l = b;
         if l >= r {
@@ -79,7 +80,7 @@ fn add_floor(row: &mut Vec<Floor>, (mut l, r): Interval, prism: Option<usize>) {
         }
     }
     if l < r {
-        row.push(Floor { x: (l, r), prism });
+        row.push(Floor { x: (l, r), prism, layer });
     }
     if row.len() > n {
         row.sort_unstable_by(|a, b| a.x.0.total_cmp(&b.x.0));
@@ -133,7 +134,7 @@ fn terrain(scene: &Scene, ai: &Ai) -> Vec<Vec<Floor>> {
                 for cut in cuts.chunks_exact(2) {
                     let x = (pair[0].max(cut[0]), pair[1].min(cut[1]));
                     if x.0 < x.1 {
-                        add_floor(row, x, prism);
+                        add_floor(row, x, prism, area.layer);
                     }
                 }
             }
@@ -187,7 +188,9 @@ fn buckets(eye: [f32; 3], blockers: &[(f32, &Prism)]) -> [Vec<usize>; BINS] {
 
 // Along a map row the lifted height is affine in x, even on stairs: the line is cut by the range sphere and the two
 // sides of the cone before the line of sight is tested.
-fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<Strip> {
+fn project(scene: &Scene, ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism], carts: &[Prism]) -> Vec<Strip> {
+    let mut reaches = std::collections::HashMap::new();
+    let bound = v.bound(scene);
     let [ex, ey, ez] = v.eye;
     let mut sorted: Vec<_> = blockers
         .iter()
@@ -200,7 +203,7 @@ fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<St
     sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let bins = buckets(v.eye, &sorted);
     let sy = ey - ez;
-    let pad = v.range * (1. + Y_STRETCH.recip().powi(2)).sqrt();
+    let pad = bound * (1. + Y_STRETCH.recip().powi(2)).sqrt();
     let start = ((sy - pad) / STEP) as usize;
     let end = ((sy + pad) / STEP).ceil() as usize;
     let (sl, cl) = (v.angle - v.half_angle).sin_cos();
@@ -211,7 +214,7 @@ fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<St
         let y = (j as f32 + 0.5) * STEP;
         for floor in row {
             let (mut l, mut r) = (floor.x.0 - ex, floor.x.1 - ex);
-            if l >= v.range || r <= -v.range {
+            if l >= bound || r <= -bound {
                 continue;
             }
             let (z, slope) = floor.prism.map_or((0., 0.), |k| {
@@ -231,13 +234,30 @@ fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<St
                     r = l;
                 }
             }
+            // Enclose the close-range sectors too. A standing target in this
+            // sphere can be visible beside or even behind the ordinary cone.
+            let dz = z + TARGET_HEIGHT - ez;
+            let a = 1. + m * m + slope * slope;
+            let center = -(dy * m + dz * slope) / a;
+            let near2 = center * center + (NEAR2 - dy * dy - dz * dz) / a;
+            let near = near2 > 0. && center + near2.sqrt() > floor.x.0 - ex
+                && center - near2.sqrt() < floor.x.1 - ex;
+            if near {
+                let left = (center - near2.sqrt()).max(floor.x.0 - ex);
+                let right = (center + near2.sqrt()).min(floor.x.1 - ex);
+                (l, r) = if l >= r { (left, right) } else { (l.min(left), r.max(right)) };
+            }
             if l >= r {
                 continue;
             }
-            let dz = z - ez;
-            let a = 1. + m * m + slope * slope;
-            let center = -(dy * m + dz * slope) / a;
-            let radius2 = center * center + (v.range * v.range - dy * dy - dz * dz) / a;
+            // As in visibility_from, range is measured on the target's plane.
+            let reach = *reaches.entry((floor.prism, floor.layer)).or_insert_with(|| {
+                ai.sight_reach(scene, v, floor.prism.map(|k| &ai.prisms[k]), floor.layer, carts)
+            });
+            let limit = if near { reach.max(v.range.min(TOUCH2.sqrt())) } else { reach };
+            let a = 1. + m * m;
+            let center = -dy * m / a;
+            let radius2 = center * center + (limit * limit - dy * dy) / a;
             if radius2 <= 0. {
                 continue;
             }
@@ -247,7 +267,7 @@ fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<St
             if l >= r {
                 continue;
             }
-            let mid = (radius2 - 0.75 * v.range * v.range / a).sqrt();
+            let mid = (radius2 - 0.75 * limit * limit / a).sqrt();
             let arc = [ex + center - mid, ex + center + mid];
             // The centre ray is cut by the full row so horizontal rays survive.
             let w = s.abs() * Y_STRETCH * STEP / 2.;
@@ -265,8 +285,18 @@ fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<St
             };
             let clear = |x: f32| {
                 let h = z + slope * x;
-                // Just above the receiving face: touching its top counts as a hit.
-                let target = [ex + x, y + h, h + 0.1];
+                // Show where standing feet are exposed. A parapet can hide
+                // the pavement while the ray to the hero still clears it.
+                let target = [ex + x, y + h, h + TARGET_HEIGHT];
+                if near {
+                    let Some(d) = v.in_cone(target) else { return false };
+                    if d.space_sq < TOUCH2 {
+                        return d.visible(&v, reach, || true);
+                    }
+                    if reach <= 0. || d.ground_sq > reach * reach {
+                        return false;
+                    }
+                }
                 if target[2] < 0. && ez > 0. {
                     return false;
                 }
@@ -285,13 +315,13 @@ fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<St
             };
             let prism = floor.prism;
             let mut emit = |l, r| out.push(Strip { y, left: ex + l, right: ex + r, prism, arc, center_line });
-            if blockers.is_empty() && z + slope * l >= 0. && z + slope * r >= 0. {
+            if !near && blockers.is_empty() && z + slope * l >= 0. && z + slope * r >= 0. {
                 emit(l, r);
                 continue;
             }
             let (mut x, mut from, mut open) = (l, l, clear(l));
             while x < r {
-                let next = (x + 12.).min(r);
+                let next = (x + if near { STEP } else { 8. }).min(r);
                 let visible = clear(next);
                 if visible != open {
                     let (mut lo, mut hi) = (x, next);
@@ -337,14 +367,14 @@ impl ConeCache {
         }
         cache.guards.resize_with(ai.npcs.len(), || None);
         let [x, y, z] = v.eye;
-        let key = [x, y, z, v.angle, v.half_angle, v.range];
+        let key = [x, y, z, v.angle, v.half_angle, v.range, f32::from(v.facing)];
         let entry = &mut cache.guards[i];
         if let Some((old, strips)) = entry
             && *old == key
         {
             return f(strips);
         }
-        let rx = v.range;
+        let rx = v.bound(scene);
         let ry = rx / Y_STRETCH;
         let in_place = |(k, p): &(usize, &Prism)| p.blocks_sight() && scene.world.patches.is_obstacle_enabled(*k);
         let near = |p: &&Prism| {
@@ -353,12 +383,47 @@ impl ConeCache {
         };
         let fixed = ai.prisms.iter().enumerate().filter(in_place).map(|(_, p)| p);
         let blockers: Vec<_> = fixed.chain(&cache.moving).filter(near).collect();
-        let strips = project(ai, v, &cache.rows, &blockers);
+        let strips = project(scene, ai, v, &cache.rows, &blockers, &cache.moving);
         f(&entry.insert((key, strips)).1)
     }
 }
 
 /// The strips the renderer draws, for headless geometry checks.
 pub fn cone_strips(scene: &Scene, ai: &Ai, i: usize) -> Vec<Strip> {
+    if super::cone_suppressed(scene, &ai.npcs[i]) {
+        return vec![];
+    }
     ai.cone_cache.with_strips(scene, ai, i, ai.view(scene, i), |s| s.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::perception::HALF_ANGLE;
+    use crate::formats::level::{SightObstacle, WOAW_SIGHT};
+    use crate::gamedata::test_game_data;
+
+    #[test]
+    fn strips_include_touch_sides_and_standing_sight_over_parapets() {
+        let Some(gd) = test_game_data() else { return };
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let v = View { eye: [100., 100., 45.], angle: 0., facing: 0, half_angle: HALF_ANGLE, range: 400. };
+        let rows = vec![vec![Floor { x: (0., 200.), layer: 0, prism: None }]; (200. / STEP) as usize];
+        let wall = |height| Prism::new(&SightObstacle {
+            area: None,
+            points: [(0., 70.), (200., 70.), (200., 75.), (0., 75.)]
+                .map(|(x, y)| [x, y, 0., height]).to_vec(),
+            min: [0.; 3], max: [0.; 3], areas: vec![], flags: WOAW_SIGHT,
+        });
+        for height in [30., 80.] {
+            let wall = wall(height);
+            let strips = project(&scene, &scene.ai, v, &rows, &[&wall], &[]);
+            let drawn = |x, y| strips.iter().any(|s| s.contains((x, y)));
+            assert!(drawn(100., 108.), "behind within 20");
+            assert!(!drawn(100., 116.), "behind beyond 20");
+            assert!(drawn(145., 101.), "close side sector");
+            assert!(!drawn(170., 101.), "far side");
+            assert_eq!(drawn(100., 20.), height < 45., "parapet height {height}");
+        }
+    }
 }

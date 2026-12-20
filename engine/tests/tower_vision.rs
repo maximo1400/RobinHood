@@ -300,7 +300,7 @@ fn drawn_view_cone_is_clipped_by_tower_walls() {
 }
 
 #[test]
-fn lower_floor_cones_follow_surface_sightlines() {
+fn lower_floor_cones_follow_standing_target_sightlines() {
     let Some(gd) = test_game_data() else { return };
     for (id, mission, low, high) in [
         ("P09", "H01_Lin_VL", 79, 90),
@@ -356,7 +356,7 @@ fn lower_floor_cones_follow_surface_sightlines() {
                     let distance = (hx - gx).hypot((hy - gy) * Y_STRETCH);
                     let truth = !hidden
                         && distance <= reach
-                        && perception::line_of_sight(&scene.ai.prisms, enabled, &carts, eye, [hx, hy, hz + 0.1]);
+                        && perception::line_of_sight(&scene.ai.prisms, enabled, &carts, eye, [hx, hy, hz + perception::TARGET_HEIGHT]);
                     total += 1;
                     covered += usize::from(hidden);
                     visible += usize::from(truth);

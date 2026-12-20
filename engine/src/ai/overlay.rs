@@ -115,10 +115,11 @@ pub fn draw_with_alpha<T: RenderTarget>(
         {
             let v = ai.view(scene, i);
             // A lower floor can project below the old feet-centred bounding box.
-            let pad = v.range * (1. + Y_STRETCH.recip().powi(2)).sqrt();
+            let bound = v.bound(scene);
+            let pad = bound * (1. + Y_STRETCH.recip().powi(2)).sqrt();
             let y = v.eye[1] - v.eye[2];
-            let tl = cam.to_screen(v.eye[0] - v.range, y - pad);
-            let br = cam.to_screen(v.eye[0] + v.range, y + pad);
+            let tl = cam.to_screen(v.eye[0] - bound, y - pad);
+            let br = cam.to_screen(v.eye[0] + bound, y + pad);
             if br.x >= 0.0 && br.y >= 0.0 && tl.x <= vw && tl.y <= vh {
                 ai.cone_cache.with_strips(scene, ai, i, v, |strips| {
                     draw_strips(canvas, cam, strips, state_color(n.main, n.role), alpha_fov)
