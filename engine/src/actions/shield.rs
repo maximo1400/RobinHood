@@ -37,8 +37,12 @@ pub const SHIELD_WALK_SIDE: u16 = 176;
 pub const SHIELD_WALK_SIDE2: u16 = 177;
 /// FUN_00588530 [bin]
 pub const ESCORT_DIST: f32 = 50.0;
-/// 0x20000 [inf]
-pub const COVER_DIST: f32 = 30.0;
+/// Flag 0x20000: normalize the projected vector with scale 1 (0x46c440), then ×50 (0x46c44e) [bin].
+fn cover_spot(p: (f32, f32), point: (f32, f32)) -> Option<(f32, f32)> {
+    let (x, y) = (point.0 - p.0, point.1 - p.1);
+    let length = x.hypot(y);
+    (length > 0.0).then(|| (p.0 + x / length * ESCORT_DIST, p.1 + y / length * ESCORT_DIST))
+}
 /// PCs (`0x49fcd0`): origin = feet + [`SHIELD_ORIGIN_PC`] × facing; Will's shield (item 7, `FUN_0049d4f0(7)`)
 /// 40 × 5 × 50 from z + 10, otherwise (MerryManA, item 6) 30 × 5 × 40 from z + 20.
 /// FUN_005a4680 [bin] 0x4a5a50
@@ -199,7 +203,7 @@ impl Scene {
         Some((s.dir, crate::anim::dir_vector(s.dir)))
     }
 
-    /// FUN_0046dae0 [inf: `+0x98` default]
+    /// Speed starts at 1.0 (0x58843e, 0x5885b6) and changes while following (0x46de1d) [bin].
     pub fn shield_walkers(&self) -> BTreeMap<usize, ShieldWalk> {
         self.actions
             .shields
@@ -565,7 +569,7 @@ impl Scene {
             (l >= 1.0).then(|| (g.0 / l, g.1 / l / Y_STRETCH))
         };
         let spot = match point {
-            Some(pt) => unit(pp, pt).map(|u| (pp.0 + u.0 * COVER_DIST, pp.1 + u.1 * COVER_DIST)),
+            Some(pt) => cover_spot(pp, pt),
             None if ground_dist(me, pp) > ESCORT_DIST + 10.0 => {
                 unit(pp, me).map(|u| (pp.0 + u.0 * ESCORT_DIST, pp.1 + u.1 * ESCORT_DIST))
             }
@@ -768,6 +772,12 @@ mod tests {
         s.step(2);
         assert_eq!(s.shield_protege(w), None);
         assert!(s.shield_raised(w));
+    }
+
+    #[test]
+    fn directed_cover_uses_fifty_projected_pixels() {
+        assert_eq!(cover_spot((10., 5.), (70., 85.)), Some((40., 45.)));
+        assert_eq!(cover_spot((10., 5.), (10., 5.)), None);
     }
 
     #[test]

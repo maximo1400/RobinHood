@@ -1099,8 +1099,7 @@ impl<'tc, C> Session<'tc, C> {
         }
         self.hud.paused = self.paused;
         let q = &self.quick_actions;
-        let heroes = &self.scene.actions.heroes;
-        self.hud.sync_quick_actions(|h| q.icons(h, |i| heroes.contains_key(&i)), q.planning(), q.any_first(), q.is_playing());
+        self.hud.sync_quick_actions(|h| q.icons(h, &self.scene), q.planning(), q.any_first(), q.is_playing());
         self.hud.crouching = self.sel.heroes.first().is_some_and(|&h| self.scene.crouched(h));
         if let Some(rt) = self.script.as_ref() {
             self.hud.sync_objectives(&rt.host.objectives, sys);
@@ -1930,7 +1929,7 @@ impl<'tc, C> Session<'tc, C> {
                         (tp_scr.x - hp_scr.x, tp_scr.y - hp_scr.y),
                     ) {
                         self.sel.pan_from = None;
-                        // Planned as a plain sword attack on the target **[inf]**.
+                        // [eng] Store a plain attack when planning a drag outside a fight.
                         if self.plan_or_direct(QuickCommand::Action { hero: drag.hero, order: Order::Sword, target: drag.target }) {
                             return None;
                         }
@@ -4747,8 +4746,12 @@ mod tests {
         let marks = s.quick_actions.markers(&s.scene, &s.sel.heroes, None, 0);
         assert!(marks.iter().any(|m| m.hero == robin && m.slot == 0));
         assert!(s.quick_actions.markers(&s.scene, &[], None, 0).is_empty(), "not selected, not hovered");
-        let blink: Vec<usize> = (0..10).map(|t| s.quick_actions.markers(&s.scene, &[], Some((None, 0)), t).len()).collect();
-        assert!(blink.contains(&0) && blink.iter().any(|&n| n > 0), "horn hover (msg 0xa) blinks: {blink:?}");
+        for t in 0..32 {
+            for selected in [&[][..], &[robin][..]] {
+                let on = !s.quick_actions.markers(&s.scene, selected, Some((None, 0)), t).is_empty();
+                assert_eq!(on, t % 16 < 11, "horn hover at {t}, selected {selected:?}");
+            }
+        }
 
         s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
         assert_eq!(s.quick_actions.planning(), None);

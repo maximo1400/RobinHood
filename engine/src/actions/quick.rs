@@ -58,7 +58,7 @@ impl QuickCommand {
     pub fn icon(&self, is_hero: impl Fn(usize) -> bool) -> u16 {
         use icon::*;
         match *self {
-            // [inf]
+            // 0x4d7880 [bin]
             Self::Move { run, .. } | Self::MoveInto { run, .. } | Self::Door { run, .. } => {
                 if run {
                     RUN
@@ -80,12 +80,21 @@ impl QuickCommand {
             Self::Collect { .. } => SCROLL,
             Self::Drop { .. } => CARRY,
             Self::Interact { .. } => INTERACT,
-            Self::Mount { .. } => LEG_UP,
+            Self::Mount { .. } => WALK, // 0x4910f3, unlike entering the stance
         }
     }
 }
 
 impl QuickCommand {
+    fn scene_icon(&self, scene: &Scene) -> u16 {
+        if let Self::Interact { hero, target } | Self::ShootTarget { hero, target, .. } = *self
+            && let Some(t) = scene.world.targets.targets.get(target)
+        {
+            return target_icon(t.flags, scene.hero_has_skill(hero, 0x17), scene.named_hero(hero));
+        }
+        self.icon(|i| scene.actions.heroes.contains_key(&i))
+    }
+
     /// [bin: `FUN_005c2ec0` actor / point arguments of the handlers]
     pub fn anchor(&self, scene: &Scene) -> Option<MarkerAnchor> {
         let sprite = |i: usize| (i < scene.sprites.len()).then_some(MarkerAnchor::Sprite(i));
@@ -131,19 +140,19 @@ pub mod icon {
     pub const GET_UP: u16 = 4;
     /// 0x4d21b0 [bin]
     pub const CROUCH: u16 = 5;
-    /// [inf]
-    pub const SCROLL: u16 = 6;
-    /// FUN_004bb0a0 [inf]
+    /// 0x4b28d0 [bin]
+    pub const SCROLL: u16 = 0x27;
+    /// [eng] Fallback for a missing target.
     pub const INTERACT: u16 = 7;
     /// FUN_004e0030 [bin]
     pub const ALE: u16 = 8;
     /// FUN_004dfb50 [bin]
     pub const CATAPULT: u16 = 10;
-    /// FUN_004e0550 [bin] [inf]
+    /// FUN_004e0550 [bin]
     pub const PUNCH: u16 = 0xc;
-    /// [inf]
+    /// [eng]
     pub const SWORD: u16 = 0xd;
-    /// FUN_004df070 [bin] [inf]
+    /// FUN_004df070 [bin]
     pub const SHOOT: u16 = 0xe;
     /// FUN_004e0fb0 [bin]
     pub const SHIELD: u16 = 0x15;
@@ -157,8 +166,8 @@ pub mod icon {
     pub const WASPS: u16 = 0x1d;
     /// FUN_004df950 [bin]
     pub const PURSE: u16 = 0x1e;
-    /// [inf]
-    pub const BONUS: u16 = 0x1f;
+    /// 0x4b1d17 [bin]
+    pub const BONUS: u16 = 0x27;
     /// 0x48c209 [bin]
     pub const FINISH: u16 = 0x0b;
     /// 0x48be40 [bin]
@@ -167,11 +176,11 @@ pub mod icon {
     pub const EAT: u16 = 0x21;
     /// FUN_004e09d0 [bin]
     pub const BEGGAR: u16 = 0x22;
-    /// FUN_00483500 [bin] [inf]
+    /// FUN_00483500 [bin]
     pub const CARRY: u16 = 0x27;
     /// FUN_004df7b0 [bin]
     pub const APPLE: u16 = 0x25;
-    /// [inf]
+    /// [eng]
     pub const PICKPOCKET: u16 = 0x26;
     /// 0x48c065 [bin]
     pub const SEARCH: u16 = 0x33;
@@ -183,10 +192,29 @@ pub mod icon {
     pub const CLICK_NPC: u16 = 0x31;
     /// FUN_00483500 [bin]
     pub const REVIVE: u16 = 0x28;
-    /// FUN_004e0d80 [bin] [inf]
+    /// FUN_004e0d80 [bin]
     pub const LEG_UP: u16 = 0x34;
     /// 0x4ccad0 [bin]
     pub const CLICK_PC: u16 = 0x35;
+}
+
+/// BOOM titbit selector 0x4bb0a0, called at 0x4bb78c. The flag priority differs
+/// from that used to choose an action, even when several actions are possible.
+fn target_icon(flags: u32, skill17: bool, named: bool) -> u16 {
+    use crate::world::targets::*;
+    match flags {
+        f if skill17 && f & TARGET_FLAG_SKILL17 != 0 => 0x33,
+        f if f & TARGET_FLAG_LEVER != 0 => 0x30,
+        f if f & TARGET_FLAG_SEARCH != 0 => 0x2f,
+        f if f & TARGET_FLAG_TAKE != 0 => 0x27,
+        f if named && f & TARGET_FLAG_NAMED_HANDLE != 0 => 0x24,
+        f if f & TARGET_FLAG_ARROW != 0 => icon::SHOOT,
+        f if f & TARGET_FLAG_KICK != 0 => if named { 0x1f } else { 0x36 },
+        f if f & TARGET_FLAG_STONE != 0 => icon::CATAPULT,
+        f if f & TARGET_FLAG_APPLE != 0 => icon::APPLE,
+        f if f & TARGET_FLAG_HEAL != 0 => icon::HEAL,
+        _ => 3,
+    }
 }
 
 fn order_icon(order: Order) -> u16 {
@@ -232,8 +260,8 @@ pub enum MarkerAnchor {
 pub const MARKER_ABOVE_FEET: f32 = 50.0;
 /// FUN_005fc3c0 [bin]
 pub const MARKER_SHADOW_DX: f32 = 3.0;
-/// [bin] [inf]
-pub const MARKER_BLINK_PERIOD: u64 = 10;
+/// 0x5c3b5d, 0x5c72a4..0x5c72bb: +0xa4 counts from 15 down to 0 [bin].
+pub const MARKER_BLINK_PERIOD: u64 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QuickMarker {
@@ -286,9 +314,9 @@ impl QuickActions {
     }
 
     /// 0x5c7fb0 [bin] [eng]
-    pub fn icons(&self, h: usize, is_hero: impl Fn(usize) -> bool) -> [Option<u16>; QUICK_SLOTS] {
+    pub fn icons(&self, h: usize, scene: &Scene) -> [Option<u16>; QUICK_SLOTS] {
         std::array::from_fn(|s| {
-            self.slots.get(&h).and_then(|sl| sl[s].last()).map(|c| c.icon(&is_hero))
+            self.slots.get(&h).and_then(|sl| sl[s].last()).map(|c| c.scene_icon(scene))
         })
     }
 
@@ -303,26 +331,26 @@ impl QuickActions {
 
     /// FUN_005c3fc0 [bin]
     pub fn markers(&self, scene: &Scene, selected: &[usize], hover: Option<(Option<usize>, usize)>, tick: u64) -> Vec<QuickMarker> {
-        let blink_on = tick % MARKER_BLINK_PERIOD >= MARKER_BLINK_PERIOD / 2;
-        let is_hero = |i: usize| scene.actions.heroes.contains_key(&i);
+        let blink_on = MARKER_BLINK_PERIOD - 1 - tick % MARKER_BLINK_PERIOD >= 5; // 0x5c5709
         let mut out = Vec::new();
         for &hero in selected {
             for (i, c) in self.playback.get(&hero).into_iter().flatten().enumerate() {
                 if let Some(anchor) = c.anchor(scene) {
-                    out.push(QuickMarker { hero, slot: 0, sequence: Some(i + 1), icon: c.icon(is_hero), anchor, shadow: false });
+                    out.push(QuickMarker { hero, slot: 0, sequence: Some(i + 1), icon: c.scene_icon(scene), anchor, shadow: false });
                 }
             }
         }
         for (&h, slots) in &self.slots {
             for (s, list) in slots.iter().enumerate() {
                 let hovered = hover.is_some_and(|(hh, hs)| hs == s && hh.is_none_or(|hh| hh == h));
-                if !(selected.contains(&h) || (hovered && blink_on)) {
+                let visible = if hovered { blink_on } else { selected.contains(&h) };
+                if !visible {
                     continue;
                 }
                 for c in list {
                     if let Some(anchor) = c.anchor(scene) {
                         let shadow = matches!(c, QuickCommand::MoveInto { run: true, .. });
-                        out.push(QuickMarker { hero: h, slot: s, sequence: None, icon: c.icon(is_hero), anchor, shadow });
+                        out.push(QuickMarker { hero: h, slot: s, sequence: None, icon: c.scene_icon(scene), anchor, shadow });
                     }
                 }
             }
@@ -746,12 +774,21 @@ mod tests {
         assert_eq!(c(QuickCommand::Action { hero: 1, order: Shoot, target: 20 }), 0xe);
         assert_eq!(c(QuickCommand::ActionAt { hero: 1, order: Whistle, at: (0.0, 0.0) }), 0x2c);
 
+        assert_eq!(c(QuickCommand::Mount { hero: 1, base: 2 }), 0);
+        assert_eq!(c(QuickCommand::Collect { hero: 1, scroll: 2 }), 0x27);
+        assert_eq!(c(QuickCommand::Bonus { hero: 1, bonus: 2 }), 0x27);
+        assert_eq!(target_icon(0x103, true, false), 0x33);
+        assert_eq!(target_icon(0x103, false, false), 0x30);
+        assert_eq!(target_icon(0x10, false, true), 0x1f);
+        assert_eq!(target_icon(0x10, false, false), 0x36);
+
+        let Some(scene) = Scene::test_load("H01_Lin_VL") else { return };
         let mut q = QuickActions::default();
         q.plan_slot(1);
         q.plan(QuickCommand::Crouch { hero: 1, crouch: true });
         q.settle();
-        assert_eq!(q.icons(1, hero), [None, Some(icon::CROUCH), None]);
-        assert_eq!(q.icons(2, hero), [None; 3]);
+        assert_eq!(q.icons(1, &scene), [None, Some(icon::CROUCH), None]);
+        assert_eq!(q.icons(2, &scene), [None; 3]);
     }
 
     #[test]
