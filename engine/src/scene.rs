@@ -194,11 +194,11 @@ impl Sprite {
     }
 
     /// FUN_00478e50 FUN_00478c20 [bin] FUN_005bdd30 FUN_005bfef0 [bin + data] [inf]
-    pub fn head_point_at(&self, tick: u64, lying: bool, crouched: bool, rider: bool) -> Option<(f32, f32)> {
+    pub fn head_point_at(&self, tick: u64, pose: HeadPose) -> Option<(f32, f32)> {
         let (o, g) = self.canvas_at(tick)?;
         let a = self.object().anchor;
         let feet = ((o.0 + a.0 as i32) as f32, (o.1 + a.1 as i32) as f32);
-        if lying {
+        if pose == HeadPose::Lying {
             let authored = |g: &RhsGroup| g.point != (0, 0) && g.point != a;
             // FUN_0047ac60 [inf]
             let lying_group = || {
@@ -213,19 +213,41 @@ impl Sprite {
             }
             return Some((feet.0, feet.1 - HEAD_Z_LYING));
         }
-        let z = if crouched {
-            HEAD_Z_CROUCHED
-        } else if rider {
-            HEAD_Z_RIDER
-        } else {
-            HEAD_Z_STANDING
+        let (ahead, z) = match pose {
+            HeadPose::Crouched => ((0.0, 0.0), HEAD_Z_CROUCHED),
+            HeadPose::Rider => ((0.0, 0.0), HEAD_Z_RIDER),
+            HeadPose::OnHands => ((0.0, 0.0), HEAD_Z_ON_HANDS),
+            HeadPose::Bent(dir) => (crate::actions::items::dir_offset(dir, HEAD_BENT_AHEAD), HEAD_Z_STANDING),
+            HeadPose::Standing | HeadPose::Lying => ((0.0, 0.0), HEAD_Z_STANDING),
         };
-        Some((feet.0, feet.1 - z))
+        Some((feet.0 + ahead.0, feet.1 + ahead.1 - z))
     }
+}
+
+/// The posture cases of the head point `FUN_00478c20` (jump table `0x478de4` on `sprite+0x8c`) [bin].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadPose {
+    /// 1, 4, 5, 6, 9, 0xb, 0xe, 0xf, 0x15, 0x17, 0x18 (`0x478c78`).
+    Standing,
+    /// The same postures with vfunc `+0xf4` (rider) true.
+    Rider,
+    /// 8, 10, 0x14, 0x16 (`0x478cde`).
+    Crouched,
+    /// 3, 0xc, 0xd, 0x11, 0x12 (`0x478cfd`; `FUN_00478e50` takes the group point instead).
+    Lying,
+    /// 0x10, on Little John's hands (`0x478cbf`).
+    OnHands,
+    /// 0x13, an archer bent over the parapet, facing `dir` (`0x478d6d`).
+    Bent(u8),
 }
 
 /// FUN_00478c20 0x478c20 [bin]
 pub const HEAD_Z_STANDING: f32 = 45.0;
+/// Posture 0x10 (on Little John's hands): `z + 85` (`0x478cbf`, `[0x677b44]`) [bin].
+pub const HEAD_Z_ON_HANDS: f32 = 85.0;
+/// Posture 0x13 (bent archer): 40 px along the facing (`0x478d77`: `FUN_005fc580(FUN_004135b0(), 40.0)`, the
+/// facing vector of `FUN_005fcd40(dir, 0.5736)`), then `z + 45` [bin].
+pub const HEAD_BENT_AHEAD: f32 = 40.0;
 /// Standing head height of a rider (`vfunc +0xf4` true, `0x478c20` tail: `z + 60` instead of 45) [bin].
 pub const HEAD_Z_RIDER: f32 = 60.0;
 pub const HEAD_Z_CROUCHED: f32 = 25.0;
@@ -1717,7 +1739,29 @@ impl Scene {
             || self.actions.npcs.get(&sprite_idx).is_some_and(|n| matches!(n.state, crate::actions::NpcState::KnockedOut { .. }));
         let crouched = s.motion.as_deref().is_some_and(|m| m.crouched);
         let rider = self.actions.npcs.get(&sprite_idx).is_some_and(|n| n.rider);
-        s.head_point_at(tick, lying, crouched, rider)
+        // Posture 0x10 from 128 on (`0x498141`) and through 130 [bin]; 129 sets posture 1 at its frame 3, the
+        // engine's get-off counts as standing **[inf]**.
+        let on_hands = matches!(
+            self.legup_of(sprite_idx),
+            Some(crate::actions::legup::LegUp::Rider {
+                phase: crate::actions::legup::RiderPhase::Mount | crate::actions::legup::RiderPhase::OnHands,
+                ..
+            })
+        );
+        let pose = if lying {
+            HeadPose::Lying
+        } else if crouched {
+            HeadPose::Crouched
+        } else if on_hands {
+            HeadPose::OnHands
+        } else if self.npc_bent(sprite_idx) {
+            HeadPose::Bent(s.motion.as_deref().map_or(0, |m| m.dir))
+        } else if rider {
+            HeadPose::Rider
+        } else {
+            HeadPose::Standing
+        };
+        s.head_point_at(tick, pose)
     }
 
     /// Bank frames to draw at `tick`, back to front (walkers are re-sorted by their current feet).
@@ -2420,5 +2464,20 @@ mod tests {
         let ride = s.head_point(g, 0).unwrap();
         assert_eq!(foot.0, ride.0);
         assert!((foot.1 - ride.1 - (HEAD_Z_RIDER - HEAD_Z_STANDING)).abs() < 1e-3, "{foot:?} vs {ride:?}");
+    }
+
+    /// `0x478c20` cases 0x10 (`z + 85`) and 0x13 (40 px along the squashed facing, `z + 45`).
+    #[test]
+    fn head_point_on_the_hands_and_bent_over_the_parapet() {
+        let Some(s) = Scene::test_load("H01_Lin_VL") else { return };
+        let g = s.actions.npcs.keys().copied().find(|&g| s.sprites[g].motion.is_some()).unwrap();
+        let p = |pose| s.sprites[g].head_point_at(0, pose).unwrap();
+        let stand = p(HeadPose::Standing);
+        let hands = p(HeadPose::OnHands);
+        assert_eq!(hands, (stand.0, stand.1 - (HEAD_Z_ON_HANDS - HEAD_Z_STANDING)));
+        for (dir, (dx, dy)) in [(4, (40.0, 0.0)), (8, (0.0, 40.0 * crate::anim::ISO_Y)), (0, (0.0, -40.0 * crate::anim::ISO_Y))] {
+            let bent = p(HeadPose::Bent(dir));
+            assert!((bent.0 - stand.0 - dx).abs() < 1e-3 && (bent.1 - stand.1 - dy).abs() < 1e-3, "{dir}: {bent:?} {stand:?}");
+        }
     }
 }
