@@ -519,7 +519,8 @@ Seeing a human, `FUN_00489680` **[C]**:
   (`FUN_0048a980`, dead men included) puts him on the body list of every NPC (`FUN_0048c4d0`). Nothing treats
   DEAD apart. A man killed after his knock-out is listed again, so he is noticed again (`Ai::forget_body`).
 - A man shot by his own side (`+0x748`) is noticed only from more than 700 px away. Game.exe does not list bodies
-  nobody of the heroes felled; the engine's guards do notice them **[eng]**.
+  felled by other NPCs. Engine guards notice these bodies except for coin brawl victims, who go
+  on a separate loot list **[eng]**.
 - A lying body is looked at 2 px above the ground.
 
 ## Engine integration
@@ -730,8 +731,26 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - `0x445d40` selects the nearest remembered coin with a 300 penalty across walk areas.
     `0x425ec9..0x425f03` goes back to 0x29 with a one-tick timer. The engine uses `Npc::known`
     to retain sightings across turns and pickups. It infers the prop's area on the observer's layer
-    and resumes duty when the list empties **[eng]**. The brawl, further watching and
-    looting states (`0x2d..0x34`) are unimplemented.
+    **[inf]**.
+  - **Brawl** **[bin]**. Before the pickup key frame, `0x425e26..0x425e6c` sends event 0x11
+    to other collectors. `0x4461a0` tests sight of the taker, the coin being sought or remembered,
+    and profile check 9 (also +0x54). Table `0x4463f0` sends 0x29..0x2c to 0x2d, the rest
+    add the claimant to their rival list. At `0x4468a0` rank 0 with greed below 100 stops
+    when the integer percentage of visible brawl victims among victims and collectors (self included)
+    reaches greed. Rivals are ranked by distance with 300 added across areas (`0x446400`).
+  - `0x4262c8..0x42661c`: after 30 ticks, bark 0x2a and run (0x2e) to 30 px, update when the target
+    moves over 3 px, accept within 33. Element 0x56 (0x2f) punches for 40 KO (`0x477a59`).
+    A conscious victim goes through 0x30 and 0x31 and retaliates (`0x42ec9b`, `0x426834`,
+    `0x4267bc`). Repeat after 30 ticks, or 10 on switching rivals. `0x4469e0` returns to a remaining
+    coin at a run. **[eng]** The engine uses the shared collector sight approximation, normal hit
+    recovery and a fresh scan for loot after each body.
+  - **Watching and looting** **[bin]**. No more money → 0x32, left then right
+    (`0x425eae`, vfunc +4(2) → `0x43d988`). `0x473749..0x473793` marks a same-side knockout
+    (+0x748, unclaimed +0x749). `0x446a70` sorts visible victims by distance. Claim before walking
+    (0x33, `0x425fbe`) to 20 px. Within 100 px search (0x34, element 0x55), transferring the
+    entire purse (`0x48d690`). Bark 0x2b on a gain or 0x2c otherwise (`0x42619b..0x4261d6`),
+    then try the next. Save v43 records rivals, claims and pending punch and loot effects
+    (tags 8 and 9) **[eng]**.
 - **Net** **[C]**: a caught soldier gets AI message 0x1d EVENT-NET → (2, 0x3a WONDERING-UNDER-NET), view mode 0 (off, `0x410bde`); base AI pre-filter (`0x4109b7`) drops all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1e` (`EVENT-NET-AWAY`). Comrades free him through (3, 0x6f SEEKING-NET), (3, 0x70 SEEKING-TAKING-NET; no timer, orders 4 × 122 then 169, see `actions.md`), then `EVENT-NET-AWAY` 0x1e (`0x42d930` → view mode 1, `(2, 0x1e WONDERING-LOOKING-1)`, timer 30).
   - **Rescue trigger** [bin]: a netted human is noticed like a body. `FUN_0044a750` (body
     reaction) tests the body's net counter `human+0x23c` (incremented per catch by `FUN_004b0e50`
@@ -926,7 +945,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   and point `idx` of his `+0x4cc` list (`FUN_0042c730` count `n`, `FUN_0042c830` short x/y/area/layer),
   `idx` starting at 0 and advancing by `step = (n − 1) / (count − 1)` (0 for one member) mod `n`
   (`0x428d1b..0x428e0c`) [bin]. Engine: `radio::spread_route_targets`; the missing man is found by
-  `missing_comrade_route` and `+0x4cc` is read as his `RAIL` **[inf]**.
+  `missing_comrade` and `+0x4cc` is read as his `RAIL` **[inf]**.
 - **Radio barks (WP-3) [bin]**: `0x60` report start `FUN_00418c40(bark, 0x102)` via jump table
   `0x42c64c` on kind: 0/1 → `0x0f`, 2/4 → `0x0d`, 3 → `0x10`, 5 → `0x0e`, > 5 (6) → no bark; timer
   150 (`0x429625`); `0x102` = interrupt `0x02` + `0x100` "post `0x3b` at bark end". `0x61` (event 7 /
@@ -1147,8 +1166,18 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   himself: 0 on duty, 2 a body noticed, 3 missing comrade, 4 body examined, 5 enemy. He takes a report above his own
   kind and at least 3, else listens (`0x59`) and goes back to duty. The reporter points only for kinds 1 / 3 at 0,
   2 / 4 up to 1, 5 up to 4 (table `0x42c664`). Officers in `0x58` / `0x69` take reports too (`0x42d423`).
-- **Not modelled**: after a search for a missing comrade the officer also waits while that man walks back (`0x85` /
-  `0x86`, `0x428fcc`); a man whose officer left goes to duty at once, not when he comes in sight **[eng]**.
+- **[bin]** A searcher who spots the missing soldier calls out (0x83, bark 0x17). At bark end
+  (event 0x3b), he sends the man to the officer (call 0x2a, `0x444ceb..0x444da9`, `0x429ce5`).
+  The missing man waits 30 ticks (0x85), walks to 40 px (0x86) and
+  checks every 10 ticks (`0x42d68f`, `0x429d60`). Even with no searchers left the officer checks
+  this particular soldier (+0x2a4) every 30 ticks in 0x69 while he is in 0x85 or 0x86
+  (`0x428f95..0x428fe4`). Call 0x2b → 0x87 / 0x89, arrival → 0x88 / 0x8a, answer and point
+  back to route or post (0xf5 / 0x8b, `0x429e4f..0x42a278`). Fixed speech times **[eng]**.
+- **[bin]** The dispatched soldier remembers his officer's position (+0x174, `0x428883`, `0x429216`).
+  He returns there even if the officer has moved on (`0x435625`). Every 20 ticks in 0x5e, if the
+  officer is outside 0x58 / 0x69 / 0x82, go to duty within sight *range of that spot* (no ray test).
+  On arrival report only in 0x58 / 0x69 (`0x4288e3..0x428a11`). Save v43 keeps the position and
+  the missing soldier's identity in the report chain.
 - Every noise (`actions::Noise::z`, `Heard::z`, script `MakeNoise`
   via `Scene::height_at`, save v30) now carries its source height `z` and `perception::hear` compares
   against `perception::noise_point3(pos, z) = [pos.0, pos.1 + z, z]`, matching `FUN_0048cca0` /
@@ -1162,9 +1191,22 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 - Same building: `0x489680` gives a fixed score 0.5, whatever the target does, except in a doorway. VIEW
   indoors (`0x433060` / `0x42e450` → `0x41b220` → `0x41b5c0`) starts no fight inside: both sides come out by the
   nearest house door open to heroes and soldiers (no such door: nothing happens) and the soldiers attack.
-- **[eng]**: no 10-tick stagger between several soldiers. Civilians inside flee (`0x41b423`).
-- Group-call variant `0x65` (`0x43b1b0`: an officer calls while himself in a house) is not modelled: practically
-  unreachable **[inf]**.
+- **[bin]** Civilians inside flee (`0x41b423`). The stagger is on **exit** after an encounter.
+  Smaller side first (heroes on ties, `0x41b42c`), delays 10, 20, … ticks. The other side follows
+  at `10 × (smaller count + 2 + index)` (`0x41b7b2`, `0x41ba5f`, `0x41bc85..0x41bcc3`).
+  Extra men get random opponents. The engine saves the queue in v43 and moves each participant
+  to the doorway when due **[eng]**. No corresponding stagger found in the door traversal
+  handlers at `0x51abe0` and `0x51b2a0` **[inf]**.
+- **[bin]** An officer inside (area flag 0x2000) needs a door at +0x1d0 (`0x43b8a0..0x43b904`).
+  With a valid exterior formation, skip bark 0x43, enter 0x65 for 50 ticks (`0x43be64`, `0x43c06f`),
+  walk out (0x66), turn and enter 0x64 for one tick (`0x428fee..0x429060`). Men accept 0x64..0x66
+  while gathering (`0x42910b`).
+  - Try 16 headings at the door, then move the formation out in 30 px steps (`0x43ba21..0x43bc3c`).
+    The first row starts 50 px ahead. Add 30 px per row and alternate sides in 50 px steps.
+    Start with three columns and widen to avoid a lone last man (`0x443fa0`, `0x44401d..0x4440bc`).
+  - **[inf]** No ordinary mission trigger confirmed. The engine infers the stored door from the
+    nearest open soldier exit and checks slots against the exterior walk area.
+
 ### The call on sighting an enemy **[bin]**
 
 - `FUN_00433060` `0x4332d5` → `FUN_00439cb0(hero, 100)`: same-side soldiers **within 100 px of the caller**

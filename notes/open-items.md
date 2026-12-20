@@ -4,11 +4,6 @@ One place for what the engine still does not do, or does only approximately. Det
 notes; keep this list in sync when an item is closed or found.
 
 ## Gameplay not modelled
-- Guard brawl, further watching and looting states after picking up a dropped prop (`0x2d..0x34`). → [ai](ai.md)
-- Officer waiting while a man walks back after a missing-comrade search (`0x85` / `0x86`, `0x428fcc`); a man whose
-  officer left returns to duty at once. → [ai](ai.md)
-- Officer group call from inside a house (`0x65`, `0x43b1b0`), practically unreachable. → [ai](ai.md)
-- No 10-tick stagger between several soldiers entering a house. → [ai](ai.md)
 - Disguise: HUD events 0x16 / 0x17, the immediate queueing of `FUN_0048c620`, the `+0x148` listen reset. → [actions](actions.md)
 - `SetPosture(Robin, 100)` (state 0x17) has no effect on perception. → [ai](ai.md)
 - Head points for postures 0x10 (`z + 85`) and 0x13 (40 px ahead). → [rendering](rendering.md)

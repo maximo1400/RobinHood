@@ -13,6 +13,21 @@ const INDOOR_SCORE: f32 = 0.5;
 /// Tries for a free place in front of the house (`0x41b5c0`) [bin].
 const PLACE_TRIES: usize = 10;
 
+/// One scheduled emergence (0x41ba2e, 0x41bcb4). Keys and opponents are sprite indices.
+#[derive(Debug, Clone)]
+pub struct Exit {
+    pub door: usize,
+    pub at: u64,
+    pub place: Vec2,
+    pub opponent: Option<usize>,
+}
+
+pub(super) struct Formation {
+    pub officer: Vec2,
+    pub dir: u8,
+    pub places: Vec<Vec2>,
+}
+
 fn gap(a: Vec2, b: Vec2) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
@@ -65,6 +80,54 @@ impl Ai {
         })
     }
 
+    /// 0x43ba21..0x43bc3c: try all 16 headings at the door, then at 30 px intervals
+    /// outwards. Infer the stored door (+0x1d0) from the nearest open soldier exit [inf].
+    pub(super) fn house_formation(&self, scene: &Scene, i: usize, count: usize) -> Option<Formation> {
+        let house = house_of(scene, self.npcs[i].sprite)?;
+        let nav = scene.nav.as_ref()?;
+        let me = self.pos(scene, i);
+        let (_, door) = nav.links.iter().enumerate()
+            .filter(|(k, l)| l.kind == LinkKind::BuildingDoor && l.b.area == house && l.start_ok[1]
+                && nav.is_link_open(*k, crate::nav::DoorUser::Soldier))
+            .min_by(|(_, a), (_, b)| gap(a.b.pos, me).total_cmp(&gap(b.b.pos, me)))?;
+        let through = door.door.unwrap_or(door.b.pos);
+        let out = dir_from_vector(door.a.pos.0 - through.0, door.a.pos.1 - through.1);
+        let area = &nav.areas[door.a.area];
+        // 0x44401d..0x4440bc: avoid a lone soldier in the last row.
+        let mut width = 3;
+        while count > 1 && count % width == 1 {
+            width += 1;
+        }
+        let mut officer = door.a.pos;
+        for _ in 0..PLACE_TRIES {
+            let step = dir_offset(out, 30.0);
+            let next = (officer.0 + step.0, officer.1 + step.1);
+            if !area.segment_free(door.a.pos, next, nav.half) {
+                break;
+            }
+            for k in 0..16 {
+                let dir = (out + k) & 15;
+                let mut places = Vec::with_capacity(count);
+                for n in 0..count {
+                    let col = n % width;
+                    let side = if col % 2 == 0 { -(col as f32) / 2.0 } else { (col + 1) as f32 / 2.0 };
+                    let f = dir_offset(dir, 50.0 + 30.0 * (n / width) as f32);
+                    let r = dir_offset(dir + 4, side * 50.0);
+                    let p = (officer.0 + f.0 + r.0, officer.1 + f.1 + r.1);
+                    if !area.segment_free(officer, p, nav.half) {
+                        break;
+                    }
+                    places.push(p);
+                }
+                if places.len() == count {
+                    return Some(Formation { officer: next, dir, places });
+                }
+            }
+            officer = next;
+        }
+        None
+    }
+
     /// Sight of a guard indoors: only the heroes in the same building. True when they met and left.
     pub(super) fn perceive_indoors(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
         if !self.sheriff_side(scene, i) {
@@ -74,6 +137,7 @@ impl Ai {
         let heroes: Vec<usize> = (0..scene.sprites.len())
             .filter(|&h| {
                 scene.sprites[h].kind == SpriteKind::Hero
+                    && !self.house_exits.contains_key(&h)
                     && house_of(scene, h) == Some(house)
                     && !scene.hero_down(h)
                     && !self.invisible.contains(&h)
@@ -107,21 +171,26 @@ impl Ai {
     }
 
     /// `0x41b5c0`: everybody in the house comes out in front of its door; the guards attack, civilians flee
-    /// (`0x41b423`) [bin]. Here all come out at once, in the game pair after pair [eng].
+    /// (`0x41b423`) [bin]. Smaller party first (heroes on ties), then the other from
+    /// (smaller count + 2) × 10 ticks (0x41b42c, 0x41b7b2, 0x41ba5f, 0x41bc85..0x41bcc3).
     fn leave_house_fighting(&mut self, scene: &mut Scene, i: usize, house: usize, heroes: &[usize], tick: u64) -> bool {
         let me = self.pos(scene, i);
         let Some(nav) = scene.nav.as_ref() else { return false };
         let Some(door) = exit_door(nav, house, me) else { return false };
         let l = nav.links[door].clone();
         let inside = |n: &Npc, role: Role| {
-            n.role == role && !n.locked && house_of(scene, n.sprite) == Some(house) && !scene.npc_disabled(n.sprite)
+            n.role == role && !n.locked && !self.house_exits.contains_key(&n.sprite)
+                && house_of(scene, n.sprite) == Some(house) && !scene.npc_disabled(n.sprite)
         };
         let guards: Vec<usize> = (0..self.npcs.len()).filter(|&j| inside(&self.npcs[j], Role::Guard)).collect();
+        if guards.is_empty() {
+            return false;
+        }
         let civilians: Vec<usize> = (0..self.npcs.len()).filter(|&j| inside(&self.npcs[j], Role::Civilian)).collect();
         let out = dir_from_vector(l.a.pos.0 - l.b.pos.0, l.a.pos.1 - l.b.pos.1);
-        let (layer, half) = (nav.areas[l.a.area].layer, nav.half);
+        let half = nav.half;
         let mut places = Vec::new();
-        for _ in heroes {
+        for _ in 0..heroes.len().max(guards.len()) {
             let mut place = l.a.pos;
             for _ in 0..PLACE_TRIES {
                 let dir = (i32::from(out) + i32::from(self.next_rand() % 7) - 3).rem_euclid(16) as u8;
@@ -135,31 +204,71 @@ impl Ai {
             }
             places.push(place);
         }
-        for s in heroes.iter().copied().chain(guards.iter().map(|&j| self.npcs[j].sprite)) {
+        for j in civilians {
+            self.flee_from(scene, j, None, flee::RUNS, tick);
+        }
+        let guards: Vec<_> = guards.into_iter().map(|j| {
+            self.halt(scene, j);
+            self.release_seek_sprite(self.npcs[j].sprite);
+            self.npcs[j].meter = 0.0;
+            self.npcs[j].sprite
+        }).collect();
+        let (first, second) = if heroes.len() <= guards.len() {
+            (heroes, guards.as_slice())
+        } else {
+            (guards.as_slice(), heroes)
+        };
+        for (k, &s) in first.iter().enumerate() {
+            self.house_exits.insert(s, Exit { door, at: tick + 10 * (k as u64 + 1), place: places[k], opponent: None });
+        }
+        for (k, &s) in second.iter().enumerate() {
+            let j = if k < first.len() { k } else { self.next_rand() as usize % first.len() };
+            let at = tick + 10 * (first.len() + k + 2) as u64;
+            self.house_exits.insert(s, Exit { door, at, place: places[k], opponent: Some(first[j]) });
+        }
+        true
+    }
+
+    pub(super) fn step_house_exits(&mut self, scene: &mut Scene, tick: u64) {
+        if self.house_exits.is_empty() {
+            return;
+        }
+        let due: Vec<_> = self.house_exits.iter().filter(|(_, e)| tick >= e.at).map(|(&s, _)| s).collect();
+        for s in due {
+            let Exit { door, place, opponent, .. } = self.house_exits.remove(&s).unwrap();
+            let Some(nav) = scene.nav.as_ref() else { continue };
+            let Some(l) = nav.links.get(door) else { continue };
+            if s >= scene.sprites.len() || house_of(scene, s) != Some(l.b.area) || scene.is_down(s)
+                || self.is_locked(s) || !l.enabled || !l.door_active || l.door_flags[0] || l.door_flags[1]
+            {
+                continue;
+            }
+            let (a, layer) = (l.a, nav.areas[l.a.area].layer);
             let sp = &mut scene.sprites[s];
             let rhs = sp.rhs.clone();
             let obj = &rhs.objects[sp.object];
-            let table = AnimTable::new(obj);
             let Some(m) = sp.motion.as_deref_mut() else { continue };
-            m.stop(obj, &table);
-            (m.pos, m.area, m.layer) = (l.a.pos, Some(l.a.area), layer);
+            m.stop(obj, obj.anim_table());
+            (m.pos, m.area, m.layer) = (a.pos, Some(a.area), layer);
             m.climb.inside = false;
             m.climb.vis_change = None;
             sp.hidden = false;
             sync(sp);
+            if let Some(j) = self.npc_of(s) {
+                if let Some(h) = opponent.filter(|&h| h < scene.sprites.len() && hero_up(scene, h)) {
+                    self.engage(scene, j, h, tick);
+                } else {
+                    self.resume(scene, j);
+                }
+            } else {
+                scene.order_move_into(&[s], a.area, place, true);
+                if let Some(j) = opponent.and_then(|o| self.npc_of(o))
+                    && self.able(scene, j) && self.npcs[j].main != ATTACKING
+                {
+                    self.engage(scene, j, s, tick);
+                }
+            }
         }
-        for j in civilians {
-            self.flee_from(scene, j, None, flee::RUNS, tick);
-        }
-        for (&h, &p) in heroes.iter().zip(&places) {
-            scene.order_move_into(&[h], l.a.area, p, true);
-        }
-        for (k, &j) in guards.iter().enumerate() {
-            self.release_seek_sprite(self.npcs[j].sprite);
-            self.npcs[j].meter = 0.0;
-            self.engage(scene, j, heroes[k % heroes.len()], tick);
-        }
-        true
     }
 }
 

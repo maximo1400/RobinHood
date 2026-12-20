@@ -15,6 +15,7 @@ pub mod filter;
 pub mod flee;
 pub mod house;
 pub mod informer;
+mod money;
 pub mod names;
 pub mod overlay;
 pub mod patrol;
@@ -64,6 +65,14 @@ pub mod sub {
     pub const APPROACHING_MONEY: u8 = 0x2a;
     pub const RUNNING_FOR_MONEY: u8 = 0x2b;
     pub const TAKING_MONEY: u8 = 0x2c;
+    pub const BRAWL_REACTIONTIME: u8 = 0x2d;
+    pub const BRAWL_APPROACHING: u8 = 0x2e;
+    pub const BRAWL_HITTING: u8 = 0x2f;
+    pub const BRAWL_GOTHIT: u8 = 0x30;
+    pub const BRAWL_RECOVERING: u8 = 0x31;
+    pub const WATCHING_FOR_MORE_MONEY: u8 = 0x32;
+    pub const APPROACHING_TO_LOOT: u8 = 0x33;
+    pub const LOOTING: u8 = 0x34;
     pub const ALE_REACTIONTIME: u8 = 0x35;
     pub const APPROACHING_ALE: u8 = 0x36;
     pub const DRINKING_ALE: u8 = 0x37;
@@ -429,6 +438,8 @@ pub struct Npc {
     pub body_meter: f32,
     /// Next tick a strike / shot may start.
     pub next_act: u64,
+    /// Purse before a search of a brawl victim (0x42611c).
+    pub loot_before: u16,
 }
 
 impl View {
@@ -544,6 +555,12 @@ pub struct Ai {
     pub fights: BTreeSet<(usize, usize)>,
     /// Dead or tied bodies looked at, `(NPC index, body sprite)` (`+0x230`) [bin].
     pub examined: BTreeSet<(usize, usize)>,
+    /// Coin claimants remembered by each rival, indexed by NPC (+0x1dc).
+    pub brawl_rivals: BTreeMap<usize, Vec<usize>>,
+    /// Same-side brawl knockouts by sprite, true once claimed for looting (+0x748, +0x749).
+    pub brawl_victims: BTreeMap<usize, bool>,
+    /// Participants still waiting inside after an indoor encounter, by sprite.
+    pub house_exits: BTreeMap<usize, house::Exit>,
     /// Chief currently relaying an event.
     active_relay: Option<usize>,
     pub archery: archery::Archery,
@@ -964,9 +981,11 @@ impl Ai {
     /// A placed unconscious guard starts off duty. A combat KO keeps its previous AI state.
     pub(crate) fn on_wake(&mut self, sprite: usize) {
         self.forget_known(sprite);
+        let brawl = self.brawl_victims.remove(&sprite).is_some();
         if let Some(i) = self.npc_of(sprite)
-            && matches!(self.npcs[i].sub, SLEEPING_UNCONSCIOUS | SLEEPING_NAPPING)
+            && (brawl || matches!(self.npcs[i].sub, SLEEPING_UNCONSCIOUS | SLEEPING_NAPPING))
         {
+            self.npcs[i].body = None;
             let duty = if self.npcs[i].posted { ONPOST } else { GOTOROUTE };
             self.set(i, DEFAULT, duty, 0);
         }
@@ -1331,6 +1350,11 @@ impl Ai {
             .filter(|&(_, h)| hero_up(scene, h))
             .map(|(slot, h)| self.hero_stimulus(scene, h, slot))
             .collect();
+        self.brawl_rivals.retain(|&i, _| self.npcs.get(i).is_some_and(|n| {
+            (BRAWL_REACTIONTIME..=BRAWL_RECOVERING).contains(&n.sub) && !scene.npc_disabled(n.sprite)
+        }));
+        self.brawl_victims.retain(|&s, _| knocked_out(scene, s));
+        self.step_house_exits(scene, tick);
         self.form_patrols(scene, tick);
         self.update_fights(scene);
         self.stimuli(scene, tick);
@@ -1355,6 +1379,9 @@ impl Ai {
 
     fn step_npc(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], bodies: &[usize], tick: u64) {
         let si = self.npcs[i].sprite;
+        if self.house_exits.contains_key(&si) {
+            return;
+        }
         // Hidden, but still on his way through a building (`FUN_0051b2a0` [bin]).
         let indoors = inside(&scene.sprites[si]);
         if scene.sprites[si].hidden && !indoors {
@@ -2245,6 +2272,18 @@ impl Ai {
             if knocked_out(scene, victim) && self.unconscious.insert(victim) {
                 self.allow(i, source, event::LOSE_CONSCIOUSNESS);
             }
+            if let Some(j) = source.and_then(|s| self.npc_of(s))
+                && self.npcs[j].sub == BRAWL_HITTING
+                && self.npcs[j].body == Some(victim)
+            {
+                if knocked_out(scene, victim) {
+                    self.brawl_victims.insert(victim, false);
+                } else if hit_ok && !self.npcs[i].script_locked() {
+                    self.npcs[i].body = source;
+                    self.set(i, WONDERING, BRAWL_GOTHIT, tick);
+                }
+                continue;
+            }
             // A conscious guard struck by a hero fights back at once.
             let Some(src) = source.filter(|_| hit_ok) else { continue };
             let n = &self.npcs[i];
@@ -2326,7 +2365,9 @@ impl Ai {
     /// (`FUN_0044a750`, net counter `+0x23c`) [bin].
     fn perceive_bodies(&mut self, scene: &mut Scene, i: usize, bodies: &[usize], tick: u64) {
         // Worth nothing to an observer on the heroes' side (`0x489559..0x489582`) [bin].
-        if self.npcs[i].main >= ATTACKING || self.npcs[i].body.is_some() || !self.sheriff_side(scene, i) {
+        if self.npcs[i].main >= ATTACKING || self.npcs[i].body.is_some()
+            || (MONEY_REACTIONTIME..=LOOTING).contains(&self.npcs[i].sub) || !self.sheriff_side(scene, i)
+        {
             return;
         }
         let mut best: Option<(f32, usize)> = None;
@@ -2339,6 +2380,7 @@ impl Ai {
                 || scene.sprites[b].hidden
                 || self.npcs[i].known.contains(&b)
                 || scene.placed_dead(b)
+                || self.brawl_victims.contains_key(&b)
             {
                 continue;
             }
@@ -2425,7 +2467,7 @@ impl Ai {
         if !(tick + i as u64).is_multiple_of(4) || n.role != Role::Guard || n.main >= ATTACKING || n.helpless() {
             return;
         }
-        let collecting = (MONEY_REACTIONTIME..=TAKING_MONEY).contains(&n.sub);
+        let collecting = (MONEY_REACTIONTIME..=LOOTING).contains(&n.sub);
         if n.body.is_some() && !collecting {
             return;
         }
@@ -2472,23 +2514,17 @@ impl Ai {
     /// 0x425b83..0x425bda and 0x4460f0 [bin]: seeing another collector makes him run.
     /// Use the engine's all-around sight with the forward test beyond 50 px [inf].
     fn sees_coin_rival(&self, scene: &Scene, i: usize) -> bool {
-        let me = self.pos(scene, i);
-        let f = self.view(scene, i).forward();
         self.npcs.iter().enumerate().any(|(j, other)| {
-            if i == j || !(APPROACHING_MONEY..=TAKING_MONEY).contains(&other.sub)
-                || self.sheriff_side(scene, i) != self.sheriff_side(scene, j)
-            {
-                return false;
-            }
-            let p = self.pos(scene, j);
-            let front = f.0 * (p.0 - me.0) + f.1 * (p.1 - me.1) * Y_STRETCH;
-            (front >= 0.0 || dist(me, p) < 50.0) && self.patrol_sees(scene, i, j)
+            i != j && (APPROACHING_MONEY..=LOOTING).contains(&other.sub)
+                && self.sheriff_side(scene, i) == self.sheriff_side(scene, j)
+                && self.sees_collector(scene, i, j)
         })
     }
 
     /// Nearest remembered coin, even behind him (0x445d40). The original adds 300
     /// for another walk area. Placed props have no area, so locate it on his layer [inf].
     fn next_coin(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let after_brawl = (BRAWL_REACTIONTIME..=BRAWL_RECOVERING).contains(&self.npcs[i].sub);
         self.halt(scene, i);
         let n = &self.npcs[i];
         let me = self.pos(scene, i);
@@ -2506,9 +2542,14 @@ impl Ai {
             self.face_point(scene, i, pos);
             let n = &mut self.npcs[i];
             (n.body, n.last_seen) = (Some(sprite), pos);
-            self.set(i, WONDERING, MONEY_REACTIONTIME, tick + 1); // 0x425ef2..0x425f03
+            if after_brawl {
+                self.set(i, WONDERING, RUNNING_FOR_MONEY, tick); // 0x4469e0
+                self.go(scene, i, pos, true);
+            } else {
+                self.set(i, WONDERING, MONEY_REACTIONTIME, tick + 1); // 0x425ef2..0x425f03
+            }
         } else {
-            self.resume(scene, i);
+            self.watch_for_money(scene, i, tick);
         }
     }
 
@@ -2573,6 +2614,7 @@ impl Ai {
         let timed_out = tick >= until;
         let arrived = !self.moving(scene, i);
         match cur {
+            BRAWL_REACTIONTIME..=LOOTING => self.behave_money(scene, i, tick),
             TAKING_MONEY => self.next_coin(scene, i, tick), // pickup animation finished
             MONEY_REACTIONTIME if !timed_out => {}
             MONEY_REACTIONTIME if !scene.soldier_takes_money(si) => {
@@ -2596,6 +2638,7 @@ impl Ai {
                     // Walk to within 20 (0x425acc), accept arrival below 25 (0x425d06) [bin].
                     self.turn_to(scene, i, at);
                     if d < 25.0 && scene.npc_pick_up_coin(si, coin) {
+                        self.coin_claimed(scene, i, coin, tick);
                         self.set(i, WONDERING, TAKING_MONEY, tick);
                     } else {
                         self.resume(scene, i);
@@ -3430,18 +3473,16 @@ impl Ai {
         self.start_seek_search_with_flags(scene, i, at, scene.soldier_search_radius(si), flags, tick);
     }
 
-    fn missing_comrade_route(&self, scene: &Scene, i: usize) -> Option<usize> {
+    fn missing_comrade(&self, scene: &Scene, i: usize) -> Option<usize> {
         let n = &self.npcs[i];
-        let walks = |j: usize| self.npcs[j].path.is_some();
-        let posted_there = |&j: &usize| walks(j) && dist(self.npcs[j].home.0, n.last_seen) <= 4.0;
+        let posted_there = |&j: &usize| dist(self.npcs[j].home.0, n.last_seen) <= 4.0;
         let gone = |&j: &usize| {
             let s = self.npcs[j].sprite;
-            walks(j) && (self.carried_or_gone(scene, j) || scene.npc_disabled(s) || scene.sprites[s].hidden)
+            self.carried_or_gone(scene, j) || scene.npc_disabled(s) || scene.sprites[s].hidden
         };
         let squad = || n.squad.iter().copied();
         let known = n.known.iter().rev().filter_map(|&s| self.npc_of(s)).filter(|j| n.squad.contains(j));
-        let j = known.chain(squad()).find(posted_there).or_else(|| squad().find(gone))?;
-        self.npcs[j].path
+        known.chain(squad()).find(posted_there).or_else(|| squad().find(gone))
     }
 
     /// `FUN_0043cec0` (`DETECTED-CHARLY`) [bin]: report kind 3 from the guard's own spot, with the missing man's
@@ -3449,11 +3490,11 @@ impl Ai {
     fn missing_comrade_search(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let si = self.npcs[i].sprite;
         let me = self.pos(scene, i);
-        let route = self.missing_comrade_route(scene, i);
+        let missing = self.missing_comrade(scene, i);
         let reported = self.npcs[i].role == Role::Guard
             && match scene.soldier_ai_role(si) {
-                0 => self.report_to_officer(scene, i, me, radio::REPORT_MISSING, route, tick),
-                1 => self.officer_call_group(scene, i, me, radio::REPORT_MISSING, route, tick),
+                0 => self.report_to_officer(scene, i, me, radio::REPORT_MISSING, missing, tick),
+                1 => self.officer_call_group(scene, i, me, radio::REPORT_MISSING, missing, tick),
                 _ => false,
             };
         if !reported {

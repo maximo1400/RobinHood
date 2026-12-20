@@ -741,3 +741,65 @@ fn nottingham_rampart_cursor_depends_on_the_takeoff_area() {
     assert_eq!(context_cursor(&s, &hud, &[robin], None, low, 0), CursorKind::JumpDown);
     assert_eq!(movement_pick(&s, &[robin], (1000., 1600.)), MovePick::Landing((bridge, (1001.5, 1526.5), false)));
 }
+
+#[test]
+fn guards_follow_the_hero_out_of_the_house_ten_ticks_apart() {
+    let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+    let li = house_door(&s);
+    set_flags(&mut s, li, [false; 4]);
+    let (g, gs) = isolate_guard(&mut s);
+    let j = s.ai.npcs.iter().position(|n| n.sprite != gs && n.role == Role::Guard && !s.npc_disabled(n.sprite)).unwrap();
+    let (h, js) = (s.heroes()[0], s.ai.npcs[j].sprite);
+    s.ai.set_locked(js, false);
+    for sprite in [h, gs, js] {
+        put(&mut s, sprite, li, 1);
+    }
+    for i in [g, j] {
+        let n = &mut s.ai.npcs[i];
+        (n.main, n.sub, n.until) = (main_state::SEEKING, sub::SEEKPOINT, u64::MAX);
+    }
+    s.ai.perception = true;
+    for t in 1..=41 {
+        s.step(t);
+        assert_eq!(s.sprites[h].hidden, t < 11, "hero at {t}");
+        assert_eq!(s.sprites[gs].hidden, t < if g < j { 31 } else { 41 }, "first guard at {t}");
+        assert_eq!(s.sprites[js].hidden, t < if j < g { 31 } else { 41 }, "second guard at {t}");
+    }
+}
+
+#[test]
+fn officer_calls_from_inside_then_comes_out_to_instruct() {
+    use crate::ai::radio::*;
+    let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+    let li = house_door(&s);
+    set_flags(&mut s, li, [false; 4]);
+    let (o, os) = isolate_guard(&mut s);
+    let j = s.ai.npcs.iter().position(|n| n.sprite != os && n.role == Role::Guard && !s.npc_disabled(n.sprite)).unwrap();
+    let js = s.ai.npcs[j].sprite;
+    s.ai.set_locked(js, false);
+    s.actions.set_soldier_rank(os, 1);
+    s.actions.set_soldier_rank(js, 0);
+    put(&mut s, os, li, 1);
+    put(&mut s, js, li, 0);
+    let at = s.feet_of(js);
+    let n = &mut s.ai.npcs[o];
+    (n.main, n.sub, n.last_seen, n.until) = (main_state::SEEKING, sub::ARROW_JUST_WATCHING, at, 1);
+    s.step(1);
+    assert_eq!(s.ai.npcs[o].sub, OFFICER_WAIT_INSIDE);
+    assert!(!s.ai.radio_barks.iter().any(|b| b.bark == BARK_OFFICER_CALL));
+    for t in 2..=50 {
+        s.step(t);
+        assert_eq!(s.ai.npcs[o].sub, OFFICER_WAIT_INSIDE);
+    }
+    s.step(51);
+    assert_eq!(s.ai.npcs[o].sub, OFFICER_LEAVING_HOUSE);
+    for t in 52..=400 {
+        s.step(t);
+        if s.ai.npcs[o].sub == OFFICER_INSTRUCT_GROUP {
+            assert!(!s.sprites[os].hidden);
+            assert_eq!(s.ai.npcs[j].sub, GROUP_GET_INSTRUCTED);
+            return;
+        }
+    }
+    panic!("officer and man ended in {:x} {:x}", s.ai.npcs[o].sub, s.ai.npcs[j].sub);
+}

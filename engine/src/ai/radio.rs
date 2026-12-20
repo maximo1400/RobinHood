@@ -23,12 +23,24 @@ pub const GIVE_ALERTING_REPORT_POINT: u8 = 0x61;
 pub const GIVE_ALERTING_REPORT_END: u8 = 0x62;
 pub const OFFICER_CALL_GROUP: u8 = 0x63;
 pub const OFFICER_WAIT_FOR_GROUP: u8 = 0x64;
+pub const OFFICER_WAIT_INSIDE: u8 = 0x65;
+pub const OFFICER_LEAVING_HOUSE: u8 = 0x66;
 pub const OFFICER_INSTRUCT_GROUP: u8 = 0x67;
 pub const OFFICER_INSTRUCT_GROUP_POINTING: u8 = 0x68;
 pub const OFFICER_WAIT_FOR_INSTRUCTED_GROUP: u8 = 0x69;
 pub const RUNNING_TO_OFFICER: u8 = 0x79;
 pub const RUNNING_TO_OFFICER_SEEN: u8 = 0x7a;
 pub const OFFICER_WAIT_FOR_ALERTING_SOLDIER: u8 = 0x7b;
+pub const SEND_CHARLY: u8 = 0x83;
+pub const LOOKING_AT_CHARLY: u8 = 0x84;
+pub const CHARLY_SENT: u8 = 0x85;
+pub const CHARLY_RETURNING: u8 = 0x86;
+pub const CHARLY_SEEN: u8 = 0x87;
+pub const CHARLY_LISTENING: u8 = 0x88;
+pub const OFFICER_WAIT_CHARLY: u8 = 0x89;
+pub const OFFICER_LECTURE: u8 = 0x8a;
+pub const OFFICER_LECTURE_POINT: u8 = 0x8b;
+pub const CHARLY_ANSWER: u8 = 0xf5;
 
 /// Report kinds (`+0x27c`): missing comrade (`0x43cec0`), body (`0x43ccc0`), look there (`0x43a080`) [bin].
 pub const REPORT_MISSING: u8 = 3;
@@ -110,6 +122,12 @@ pub struct Radio {
     pub kind: u8,
     /// RAIL path of the missing comrade (`+0x2a4` → `+0x4cc`) [inf].
     pub route: Option<usize>,
+    /// Missing soldier (+0x2a4), even when he has no patrol route.
+    pub missing: Option<usize>,
+    /// Outside rendezvous during a house call, then the officer's position at dispatch (+0x174).
+    pub meeting: Option<Vec2>,
+    /// Facing at the exterior position for an indoor group call (+0x14c).
+    pub facing: Option<u8>,
     /// An officer's group (NPC indices).
     pub group: Vec<usize>,
     /// Tick the officer started gathering.
@@ -143,8 +161,8 @@ fn radio_sub(s: u8) -> bool {
     matches!(
         s,
         OFFICER_GET_ALERTING_REPORT
-            | GIVE_ALERTING_REPORT_START..=OFFICER_WAIT_FOR_GROUP
-            | OFFICER_INSTRUCT_GROUP..=GROUP_GET_INSTRUCTED
+            | GIVE_ALERTING_REPORT_START..=GROUP_GET_INSTRUCTED
+            | SEND_CHARLY..=OFFICER_LECTURE_POINT | CHARLY_ANSWER
             | RUNNING_TO_OFFICER..=OFFICER_WAIT_FOR_ALERTING_SOLDIER
     )
 }
@@ -177,25 +195,37 @@ impl Ai {
         self.radio_barks.push(RadioBark { sprite, bark, flags });
     }
 
-    /// Event `0x3b`: a reporter still in `0x60` moves on at the next step (`0x42963e`) [bin].
+    /// Event 0x3b advances a report or the call to a missing comrade (0x42963e, 0x429ce5) [bin].
     pub fn radio_bark_ended(&mut self, sprite: usize, tick: u64) {
         if let Some(i) = self.npc_of(sprite) {
             let n = &mut self.npcs[i];
-            if (n.main, n.sub) == (SEEKING, GIVE_ALERTING_REPORT_START) {
+            if n.main == SEEKING && matches!(n.sub, GIVE_ALERTING_REPORT_START | SEND_CHARLY) {
                 n.until = n.until.min(tick);
             }
         }
     }
 
-    /// `FUN_0043c960`: a rank-0 soldier runs to the nearest free officer to report `at` (`route`: of a missing
-    /// comrade). False when no officer is in reach or another soldier is already reporting.
+    /// Saves before v43 carry the missing man's route alone. Keep it across a
+    /// change of officer and when the officer passes the report to his group.
+    fn report_route(&self, i: usize, kind: u8, missing: Option<usize>) -> Option<usize> {
+        if kind != REPORT_MISSING {
+            return None;
+        }
+        match missing {
+            Some(j) => self.npcs.get(j)?.path,
+            None => self.radio.get(&i).filter(|r| r.kind == REPORT_MISSING)?.route,
+        }
+    }
+
+    /// `FUN_0043c960`: a rank-0 soldier runs to the nearest free officer to report `at`.
+    /// False when no officer is in reach or another soldier is already reporting.
     pub(super) fn report_to_officer(
         &mut self,
         scene: &mut Scene,
         i: usize,
         at: Vec2,
         kind: u8,
-        route: Option<usize>,
+        missing: Option<usize>,
         tick: u64,
     ) -> bool {
         if self.npcs[i].role != Role::Guard || self.rank(scene, i) != 0 {
@@ -232,7 +262,8 @@ impl Ai {
         let si = self.npcs[i].sprite;
         scene.npc_cancel_glance(si);
         self.release_seek_sprite(si);
-        self.radio.insert(i, Radio { link: Some(o), pos: at, kind, route, group: Vec::new(), since: tick });
+        let route = self.report_route(i, kind, missing);
+        self.radio.insert(i, Radio { link: Some(o), pos: at, kind, missing, route, since: tick, ..Default::default() });
         self.npcs[i].attend(at);
         self.attention.insert(i, attention::ORDERS);
         self.set(i, SEEKING, RUNNING_TO_OFFICER, tick + RUN_REPATH_TICKS);
@@ -246,7 +277,7 @@ impl Ai {
         if r.kind < REPORT_MISSING || r.kind <= ro.kind {
             return false;
         }
-        (ro.pos, ro.kind, ro.route) = (r.pos, r.kind, r.route);
+        (ro.pos, ro.kind, ro.route, ro.missing) = (r.pos, r.kind, r.route, r.missing);
         self.npcs[o].last_seen = r.pos;
         self.set(o, SEEKING, OFFICER_GET_ALERTING_REPORT, tick + OFFICER_REPORT_TICKS);
         true
@@ -260,7 +291,7 @@ impl Ai {
         o: usize,
         at: Vec2,
         kind: u8,
-        route: Option<usize>,
+        missing: Option<usize>,
         tick: u64,
     ) -> bool {
         let op = self.pos(scene, o);
@@ -269,7 +300,8 @@ impl Ai {
                 || n.main == SEEKING && (dispatch::GIVE_REPORT..=GIVE_ALERTING_REPORT_END).contains(&n.sub)
         };
         let mut cands: Vec<(f32, usize)> = (0..self.npcs.len())
-            .filter(|&j| j != o && self.able(scene, j) && self.rank(scene, j) == 0 && free(&self.npcs[j]))
+            .filter(|&j| j != o && Some(j) != missing && self.able(scene, j) && self.same_side(scene, o, j)
+                && self.rank(scene, j) == 0 && free(&self.npcs[j]))
             .map(|j| (dist(self.pos(scene, j), op), j))
             .filter(|&(d, _)| d < GROUP_RADIUS)
             .collect();
@@ -279,19 +311,36 @@ impl Ai {
         cands.sort_by(|a, b| a.0.total_cmp(&b.0));
         cands.truncate(GROUP_MAX);
         let group: Vec<usize> = cands.iter().map(|c| c.1).collect();
-        for &j in &group {
+        let route = self.report_route(o, kind, missing);
+        let formation = if inside(&scene.sprites[self.npcs[o].sprite]) {
+            let Some(f) = self.house_formation(scene, o, group.len()) else { return false };
+            Some(f)
+        } else {
+            None
+        };
+        let facing = formation.as_ref().map(|f| f.dir);
+        let meeting = formation.as_ref().map(|f| f.officer);
+        for (k, &j) in group.iter().enumerate() {
             self.drop_task(scene, j, op);
-            self.radio.insert(j, Radio { link: Some(o), pos: at, kind, route, group: Vec::new(), since: tick });
+            self.radio.insert(j, Radio {
+                link: Some(o), pos: at, kind, route, missing, since: tick,
+                meeting: formation.as_ref().map(|f| f.places[k]), facing: facing.map(|d| d ^ 8),
+                ..Default::default()
+            });
             let n = &mut self.npcs[j];
             (n.body, n.body_meter, n.head) = (None, 0.0, 0.0);
             self.attention.insert(j, attention::ORDERS);
             self.set(j, SEEKING, GROUP_CALLED_BY_OFFICER, tick + GROUP_WAIT_TICKS);
         }
         self.drop_task(scene, o, op);
-        self.radio.insert(o, Radio { link: None, pos: at, kind, route, group, since: tick });
-        self.emit_radio_bark(self.npcs[o].sprite, BARK_OFFICER_CALL, BARK_FLAGS_PLAIN);
+        self.radio.insert(o, Radio { link: None, pos: at, kind, route, group, missing, meeting, facing, since: tick });
         self.attention.insert(o, attention::ORDERS);
-        self.set(o, SEEKING, OFFICER_WAIT_FOR_GROUP, tick + GROUP_WAIT_TICKS);
+        if meeting.is_some() {
+            self.set(o, SEEKING, OFFICER_WAIT_INSIDE, tick + 50); // 0x43c06f..0x43c0b6
+        } else {
+            self.emit_radio_bark(self.npcs[o].sprite, BARK_OFFICER_CALL, BARK_FLAGS_PLAIN);
+            self.set(o, SEEKING, OFFICER_WAIT_FOR_GROUP, tick + GROUP_WAIT_TICKS);
+        }
         true
     }
 
@@ -323,6 +372,9 @@ impl Ai {
     pub(super) fn behave_radio(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
         let Npc { sub: cur, until, sprite: si, .. } = self.npcs[i];
         if !radio_sub(cur) {
+            if self.seek_flags.get(&si).is_some_and(|f| f & SEEK_FLAG_QUIET != 0) {
+                return self.found_missing_man(scene, i, tick);
+            }
             self.radio.remove(&i);
             return false;
         }
@@ -349,9 +401,8 @@ impl Ai {
                 };
                 let Some(o) = partner.filter(takes_reports) else {
                     // `0x426a1d`: another officer, else back to duty.
-                    self.radio.remove(&i);
-                    if !self.report_to_officer(scene, i, r.pos, r.kind, r.route, tick) {
-                        self.resume(scene, i);
+                    if !self.report_to_officer(scene, i, r.pos, r.kind, r.missing, tick) {
+                        self.drop_radio(scene, i);
                     }
                     return true;
                 };
@@ -417,9 +468,23 @@ impl Ai {
                 }
             }
             OFFICER_GET_ALERTING_REPORT | OFFICER_CALL_GROUP if timed_out => {
-                self.radio.remove(&i);
-                if !self.officer_call_group(scene, i, r.pos, r.kind, r.route, tick) {
-                    self.resume(scene, i);
+                if !self.officer_call_group(scene, i, r.pos, r.kind, r.missing, tick) {
+                    self.drop_radio(scene, i);
+                }
+            }
+            OFFICER_WAIT_INSIDE if timed_out => {
+                let Some(p) = r.meeting else { self.drop_radio(scene, i); return true };
+                self.set(i, SEEKING, OFFICER_LEAVING_HOUSE, tick);
+                self.go(scene, i, p, false);
+            }
+            OFFICER_LEAVING_HOUSE if !self.moving(scene, i) => {
+                if inside(&scene.sprites[si]) {
+                    self.drop_radio(scene, i);
+                } else {
+                    if let Some(dir) = r.facing {
+                        self.face(scene, i, dir);
+                    }
+                    self.set(i, SEEKING, OFFICER_WAIT_FOR_GROUP, tick + 1); // 0x42904f, 0x429032
                 }
             }
             // No time limit in the game: checked on the timer and on each arrival (`0x28`).
@@ -455,7 +520,7 @@ impl Ai {
                         flags |= SEEK_FLAG_LOOK_DIRECTED;
                     }
                     let at = spread.as_ref().map_or(r.pos, |v| v[k]);
-                    self.radio.remove(&j);
+                    self.radio.entry(j).or_default().meeting = Some(me);
                     self.npcs[j].last_seen = at;
                     self.start_seek_search_with_flags(scene, j, at, GROUP_SEARCH_RADIUS, flags, tick);
                 }
@@ -466,7 +531,10 @@ impl Ai {
                 group.retain(|&j| {
                     self.able_indoors(scene, j) && self.npcs[j].main == SEEKING && group_member_busy(self.npcs[j].sub)
                 });
-                if group.is_empty() {
+                // 0x428f95..0x428fe4 tests this man separately from the search party.
+                let returning = r.kind == REPORT_MISSING && r.missing.and_then(|j| self.npcs.get(j))
+                    .is_some_and(|n| matches!(n.sub, CHARLY_SENT | CHARLY_RETURNING));
+                if group.is_empty() && !returning {
                     self.drop_radio(scene, i);
                 } else {
                     self.radio.entry(i).or_default().group = group;
@@ -479,25 +547,149 @@ impl Ai {
                     n.main == SEEKING
                         && (OFFICER_WAIT_FOR_GROUP..=OFFICER_INSTRUCT_GROUP_POINTING).contains(&n.sub)
                 };
-                let Some(o) = partner.filter(gathers) else {
+                let Some(o) = r.link.filter(|&o| self.able_indoors(scene, o)).filter(gathers) else {
                     self.drop_radio(scene, i);
                     return true;
                 };
-                let op = self.pos(scene, o);
-                let near = dist(me, op) <= REPORT_DIST;
+                let op = r.meeting.unwrap_or_else(|| self.pos(scene, o));
+                let near = dist(me, op) <= if r.meeting.is_some() { 3.0 } else { REPORT_DIST };
                 let called = cur == GROUP_CALLED_BY_OFFICER && timed_out;
                 if called && (near || !self.go(scene, i, op, true))
                     || cur == GROUP_GO_TO_OFFICER && (near || !self.moving(scene, i))
                 {
                     self.turn_to(scene, i, op);
+                    if let Some(dir) = r.facing {
+                        self.face(scene, i, dir);
+                    }
                     self.set(i, SEEKING, GROUP_GET_INSTRUCTED, u64::MAX);
                 } else if called {
                     self.set(i, SEEKING, GROUP_GO_TO_OFFICER, u64::MAX);
                 }
             }
+            SEND_CHARLY..=OFFICER_LECTURE_POINT | CHARLY_ANSWER => {
+                self.behave_charly(scene, i, &r, tick);
+            }
             _ => {}
         }
         true
+    }
+
+    /// A member who finds the missing soldier stops his search, calls and points him
+    /// back to the officer (0x444ceb..0x444da9, 0x429ce5) [bin].
+    fn found_missing_man(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
+        let Some(r) = self.radio.get(&i) else { return false };
+        let Some(j) = r.missing.filter(|&j| j < self.npcs.len()) else { return false };
+        if !self.perception || self.rank(scene, j) != 0 || !self.able(scene, j)
+            || self.visibility(scene, i, self.npcs[j].sprite) <= 0.0
+        {
+            return false;
+        }
+        if matches!(self.npcs[j].sub, CHARLY_SENT..=CHARLY_LISTENING | CHARLY_ANSWER) {
+            self.drop_radio(scene, i);
+        } else if self.npcs[j].main == DEFAULT {
+            self.drop_task(scene, i, self.pos(scene, j));
+            self.emit_radio_bark(self.npcs[i].sprite, 0x17, 0x100);
+            let wait = if self.bark_end_feedback { REPORT_BARK_TIMEOUT } else { GROUP_WAIT_TICKS };
+            self.set(i, SEEKING, SEND_CHARLY, tick + wait);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The missing man's return and the officer's lecture. Fixed speech lengths as
+    /// in dispatch [eng], calls and timers at 0x42d66f, 0x429d60..0x42a278 [bin].
+    fn behave_charly(&mut self, scene: &mut Scene, i: usize, r: &Radio, tick: u64) {
+        let Npc { sub, sprite: si, until, .. } = self.npcs[i];
+        let Some(j) = r.link.filter(|&j| j < self.npcs.len() && self.able(scene, j)) else {
+            self.drop_radio(scene, i);
+            return;
+        };
+        let other = self.npcs[j].sub;
+        let at = self.pos(scene, j);
+        let due = tick >= until;
+        match sub {
+            SEND_CHARLY if due => {
+                if let Some(m) = r.missing.filter(|&m| self.able(scene, m) && self.npcs[m].main == DEFAULT)
+                    && self.allow(m, Some(self.npcs[j].sprite), 0x2a)
+                {
+                    self.drop_task(scene, m, self.pos(scene, i));
+                    self.radio.insert(m, Radio { link: Some(j), ..Default::default() });
+                    self.set(m, SEEKING, CHARLY_SENT, tick + 30);
+                    self.emit_radio_bark(si, 0x18, 0x200);
+                    self.point_at(scene, i, r.meeting.unwrap_or(at), LOOKING_AT_CHARLY, tick);
+                } else {
+                    self.drop_radio(scene, i);
+                }
+            }
+            LOOKING_AT_CHARLY if due => self.drop_radio(scene, i),
+            CHARLY_SENT if due => {
+                self.set(i, SEEKING, CHARLY_RETURNING, tick + 10);
+                self.go(scene, i, at, false);
+            }
+            CHARLY_RETURNING if due => {
+                if self.visibility(scene, i, self.npcs[j].sprite) <= 0.0 {
+                    if self.moving(scene, i) {
+                        self.npcs[i].until = tick + 10;
+                    } else {
+                        self.drop_radio(scene, i);
+                    }
+                } else if (self.npcs[j].main == DEFAULT
+                    || matches!(other, dispatch::WAIT_FOR_INSTRUCTED_SOLDIER | OFFICER_WAIT_FOR_INSTRUCTED_GROUP))
+                    && self.allow(j, Some(si), 0x2b)
+                {
+                    self.drop_task(scene, j, self.pos(scene, i));
+                    self.emit_radio_bark(self.npcs[j].sprite, 0x17, 0);
+                    self.radio.insert(j, Radio { link: Some(i), ..Default::default() });
+                    self.set(j, SEEKING, OFFICER_WAIT_CHARLY, tick + 20);
+                    self.set(i, SEEKING, CHARLY_SEEN, tick + 10);
+                } else {
+                    self.drop_radio(scene, i);
+                }
+            }
+            CHARLY_SEEN if other != OFFICER_WAIT_CHARLY => self.drop_radio(scene, i),
+            CHARLY_SEEN if !self.moving(scene, i) || dist(self.pos(scene, i), at) <= 40.0 => {
+                self.turn_to(scene, i, at);
+                self.face_point(scene, j, self.pos(scene, i));
+                self.emit_radio_bark(self.npcs[j].sprite, 0x46, 0x100);
+                self.set(j, SEEKING, OFFICER_LECTURE, tick + REPORT_TICKS);
+                self.set(i, SEEKING, CHARLY_LISTENING, u64::MAX);
+            }
+            OFFICER_WAIT_CHARLY if due => {
+                if matches!(other, CHARLY_SENT..=CHARLY_SEEN) {
+                    self.face_point(scene, i, at);
+                    self.npcs[i].until = tick + 20;
+                } else {
+                    self.drop_radio(scene, i);
+                }
+            }
+            OFFICER_LECTURE if due && other == CHARLY_LISTENING => {
+                self.emit_radio_bark(self.npcs[j].sprite, 0x14, 0x100);
+                self.set(j, SEEKING, CHARLY_ANSWER, u64::MAX);
+                self.npcs[i].until = tick + REPORT_TICKS;
+            }
+            OFFICER_LECTURE if due && other == CHARLY_ANSWER => {
+                let me = self.pos(scene, i);
+                let man = &self.npcs[j];
+                let post = man.path.and_then(|p| self.rails.get(p))
+                    .and_then(|path| path.iter().min_by_key(|p| dist(me, p.pos) as u32))
+                    .map_or(man.home.0, |p| p.pos);
+                self.emit_radio_bark(si, 0x47, 0x200);
+                self.point_at(scene, i, post, OFFICER_LECTURE_POINT, tick);
+                self.emit_radio_bark(si, 0x40, 0x400);
+            }
+            OFFICER_LECTURE if due => self.drop_radio(scene, i),
+            OFFICER_LECTURE_POINT if due => {
+                if other == CHARLY_ANSWER {
+                    self.drop_radio(scene, j);
+                }
+                self.drop_radio(scene, i);
+            }
+            CHARLY_LISTENING | CHARLY_ANSWER if !matches!(other, OFFICER_LECTURE | OFFICER_LECTURE_POINT) => {
+                self.drop_radio(scene, i);
+            }
+            _ => {}
+        }
     }
 
     /// The report chain and the bush memory ([`ambush`]) for the save file.
