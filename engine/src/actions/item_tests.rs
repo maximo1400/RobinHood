@@ -258,8 +258,11 @@ fn net_catches_a_guard_until_freed() {
     assert!(s.sprites[net].hidden);
     assert!(s.actions.items.nets.is_empty());
     assert!(s.world.bonuses.bonuses.iter().all(|b| b.collected || b.sprite != Some(net)));
-    // 0x4b12d0 FUN_00464630
+    // 0x4b12d0 FUN_00464630 + 0x42d930..0x42d97c (`EVENT-NET-AWAY 0x1e` -> `(2, 0x1e WONDERING_LOOKING_1)`, 30 ticks)
     assert_eq!(s.sprites[v].anim, ids::GET_UP);
+    if let Some(k) = s.ai.npc_of(v) {
+        assert_eq!(s.ai.npcs[k].sub, sub::WONDERING_LOOKING_1);
+    }
     run(&mut s, &mut t, 60, &[st, v], &mut seen);
     assert!(!s.ai.is_locked(v));
 }

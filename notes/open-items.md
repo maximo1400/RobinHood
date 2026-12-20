@@ -21,11 +21,7 @@ notes; keep this list in sync when an item is closed or found.
 - A placed walker replans from the new spot instead of walking on along its old waypoints (deliberate). → [script-runtime](script-runtime.md)
 
 ## Approximate (inferred values)
-- Visibility multipliers: carry ×4 and bush factors not verified; the engine samples visibility every tick
-  instead of the original cadence. → [ai](ai.md)
-- Soldier combat: closing distance re-path cadence, 5..24-tick wait between strikes, combat-lock timings. → [ai](ai.md)
-- Sword noise for scripted poses and special movement without an explicit order. → [ai](ai.md)
-- About 200 further `[inf]` tags across the notes (most in actions.md, ai.md, hud-menus.md, levels.md).
+- Remaining `[inf]` tags across the notes (mostly engine-only choices, hud-menus.md, levels.md, and unverified action details).
 
 ## Format / data questions
 - `menu.fxg` widget sounds: which widget event plays which of the two samples of a group (the engine picks

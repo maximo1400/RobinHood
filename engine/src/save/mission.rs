@@ -35,7 +35,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// marks, stride; 36 `aimed_tick`, `bent`; 37 campaign in payload; 38 sword opponents; 39 examined bodies.
 /// 40 concurrent scroll and target orders (one per hero); 41 concurrent bonus orders.
 /// 42 officer turn and point directions (NpcEffect tag 7).
-pub const SAVE_VERSION: u16 = 42;
+/// 43 perception item cache (`FUN_00488f60` `item+0x10`).
+pub const SAVE_VERSION: u16 = 43;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -506,6 +507,7 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
     if s.ai.npcs.iter().any(|n| n.sprite >= n_sprites)
         || s.ai.fights.iter().any(|&(h, g)| h >= n_sprites || g >= n_sprites)
         || s.ai.examined.iter().any(|&(_, b)| b >= n_sprites)
+        || s.ai.sight_cache.keys().any(|&(o, t)| o >= n_sprites || t >= n_sprites)
     {
         bail!("AI references a missing sprite");
     }
@@ -572,9 +574,10 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     w.put(&ai.script_hold);
     ai.serialize_script_watch(w);
     w.since(35, |w| w.put(&ai.patrols));
-    // v38 sword opponents, v39 bodies looked at.
+    // v38 sword opponents, v39 bodies looked at, v43 perception item cache.
     w.since(38, |w| w.put(&ai.fights));
     w.since(39, |w| w.put(&ai.examined));
+    w.since(43, |w| w.put(&ai.sight_cache));
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
@@ -592,6 +595,7 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     ai.patrols = r.since(35, |r| r.get())?.unwrap_or_default();
     ai.fights = r.since(38, |r| r.get())?.unwrap_or_default();
     ai.examined = r.since(39, |r| r.get())?.unwrap_or_default();
+    ai.sight_cache = r.since(43, |r| r.get())?.unwrap_or_default();
     ai.rebuild_sprite_index();
     Ok(())
 }

@@ -1252,3 +1252,33 @@ fn h02_beggar_clover_survives_reload() {
     assert!(restored.pick_up_bonus(h, bonus.index));
     assert_eq!(restored.clovers(), before + 1);
 }
+
+#[test]
+fn v42_compat_and_v43_sight_cache_round_trip() {
+    let gd = game_data!();
+    let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = scene.ai.npcs[0].sprite;
+    let h = scene.heroes()[0];
+    scene.ai.sight_cache.insert((g, h), (1.25, 0.8));
+    let hdr = header(&scene, 10);
+    let st = session(10);
+
+    // v43 preserves sight_cache.
+    let bytes = encode_mission_save(&hdr, &st, &scene, None).unwrap();
+    let (restored, _, _) = reload(&gd, &bytes);
+    assert_eq!(restored.ai.sight_cache, scene.ai.sight_cache);
+
+    // v42 loads cleanly with an empty sight_cache.
+    let bytes_v42 = mission::encode_old_save(42, &hdr, &st, &scene, None).unwrap();
+    let dec_v42 = decode_mission_save(&bytes_v42).unwrap();
+    assert_eq!(dec_v42.header.version, 42);
+    let mut scene_v42 = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    dec_v42.restore(&mut scene_v42, None).unwrap();
+    assert!(scene_v42.ai.sight_cache.is_empty());
+
+    // Out-of-bounds sprite indices in sight_cache are rejected.
+    let oob = scene.sprites.len();
+    scene.ai.sight_cache.insert((g, oob), (1.0, 1.0));
+    let bad_bytes = encode_mission_save(&hdr, &st, &scene, None).unwrap();
+    assert!(decode_mission_save(&bad_bytes).unwrap().restore(&mut scene_v42, None).is_err());
+}

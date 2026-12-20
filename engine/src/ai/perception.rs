@@ -31,8 +31,12 @@ pub const TARGET_HEIGHT: f32 = 45.0;
 pub const TARGET_CROUCHED: f32 = 25.0;
 pub const TARGET_LYING: f32 = 2.0;
 
-/// Visibility multiplier of a target's posture and movement (`FUN_00489680`) [bin]; which anims are the sword
-/// stance is [inf].
+/// Visibility multiplier of a target's posture and movement (`FUN_00489680` `0x48997b..0x489acc`, table
+/// `0x489afc`) [bin]: posture 10 (crouched) → ×0.5; else `+0x144` (set by `FUN_0046bcf0`/`FUN_0046e980`):
+/// `{2, 8, 0xe}` walk (incl. carry `187`, leg-up `201`, shield `305`) → ×3; `{3, 9}` run → ×20;
+/// `{4, 5, 6}` bow stance (`0x475c94..0x477c76`, `0x4a41ce`) → ×2; `{7, 10, 11}` sword stance (idle/draw/strikes,
+/// parries `76..=79`, finishing blow `100`: `0x476163..0x4772ef`) → ×1.5; else ×1 (idle, carry idle `186`,
+/// shield hold `171`).
 pub fn movement_vis_mult(crouched: bool, moving: bool, running: bool, anim: u16, in_melee: bool) -> f32 {
     if crouched {
         return 0.5;
@@ -43,7 +47,7 @@ pub fn movement_vis_mult(crouched: bool, moving: bool, running: bool, anim: u16,
     match HitPosture::from_anim(anim, false) {
         HitPosture::Bow => 2.0,
         HitPosture::Sword => 1.5,
-        _ if in_melee || matches!(anim, 52..=54) => 1.5,
+        _ if in_melee || matches!(anim, 52..=54 | 76..=79 | 100) => 1.5,
         _ => 1.0,
     }
 }
@@ -371,8 +375,8 @@ pub(super) fn dist3_sq(a: P3, b: P3) -> f32 {
     d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
 }
 
-/// Stuteley disguised as a beggar does not feed the sight meter of an `observer` who has not seen him change
-/// (`+0x7e4`) [inf: the exemption itself].
+/// Stuteley disguised as a beggar (order `0xf2`) does not feed the sight meter of an `observer` who has not seen
+/// him change (`FUN_00488f60` `0x489126..0x489184`, observer `+0x7e4`) [bin].
 pub fn disguise_hides(scene: &Scene, observer: usize, hero: usize) -> bool {
     scene.is_disguised(hero) && !scene.disguise_witnessed(observer, hero)
 }
@@ -617,7 +621,12 @@ mod tests {
             (false, false, false, BOW_SHOOT, false, 2.0),
             (false, false, false, SWORD_STRIKE_FIRST, false, 1.5),
             (false, false, false, 54, false, 1.5),
+            (false, false, false, 76, false, 1.5),
+            (false, false, false, 77, false, 1.5),
+            (false, false, false, 100, false, 1.5),
             (false, false, false, STAND, true, 1.5),
+            (false, false, false, 171, false, 1.0),
+            (false, false, false, 186, false, 1.0),
             (false, false, false, STAND, false, 1.0),
         ] {
             assert_eq!(movement_vis_mult(crouched, moving, running, anim, in_melee), mult, "{anim} {in_melee}");
