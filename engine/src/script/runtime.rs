@@ -998,7 +998,7 @@ impl ScriptRuntime {
                 Some(id) => id,
                 None if e.kind.is_pc() && !walking => 0,
                 // `MakeRandomSwordTraining` (`sherwood.scb`) starts a bout only while `GetAction(trainer) == 54`
-                // **[inf: how Game.exe puts him there was not traced]**.
+                // (`0x4423c4` → `0x42a5ea` order `0x36` = 54 in Game.exe [bin]; animation-only here [eng]).
                 None if e.kind.is_npc() && e.combat_trainer && e.moving.is_none() && !walking => SPAR_STANCE,
                 None if !walking && sp.anim == anim::ids::STAND => 0,
                 None => sp.anim,

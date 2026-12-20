@@ -246,8 +246,16 @@ fn h12_archer_starts_lying_and_wakes_without_a_fall() {
     assert_eq!(s.sprites[body].label, "SDBW Archer03");
     let k = s.ai.npc_of(body).unwrap();
     s.ai.perception = false;
-    for t in 0..300 {
-        assert_eq!(s.npc_state(body), Some(NpcState::KnockedOut { until: 300 }));
+    // `FUN_00414550` (`0x4146fb`) calls `vfunc+0xdc(300, 0, 0)` (`FUN_00471c00`): KO meter = 300, countdown = ko_period.
+    let (meter, countdown, period) = {
+        let n = &s.actions.npcs[&body];
+        (n.ko_meter, n.ko_countdown, n.ko_period)
+    };
+    assert_eq!((meter, countdown), (KO_METER_MAX, period));
+    let expected_until = ko_recovery_ticks(KO_METER_MAX, period, period);
+    assert_eq!(s.npc_state(body), Some(NpcState::KnockedOut { until: expected_until }));
+    for t in 0..expected_until {
+        assert_eq!(s.npc_state(body), Some(NpcState::KnockedOut { until: expected_until }));
         assert_eq!(s.sprites[body].anim, ids::KO_LIE);
         s.step(t + 1);
     }
@@ -256,8 +264,8 @@ fn h12_archer_starts_lying_and_wakes_without_a_fall() {
     // Unconscious (0, 2) comes round through SLEEPING-AWAKENING (`0x42d5b6`), then looks round before going back
     // on post.
     assert_eq!((s.ai.npcs[k].main, s.ai.npcs[k].sub), (0, 4));
-    assert!(s.drain_action_events().contains(&ActionEvent::WokeUp { target: body, tick: 300 }));
-    for t in 301..=1_500 {
+    assert!(s.drain_action_events().contains(&ActionEvent::WokeUp { target: body, tick: expected_until }));
+    for t in (expected_until + 1)..=(expected_until + 1_200) {
         s.step(t);
     }
     assert!(!s.ai.is_locked(body));

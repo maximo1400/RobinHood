@@ -756,7 +756,7 @@ def mission_actors(parsed, prof):
         code = c["code"].strip("\0") or None
         team = None
         if table is getattr(prof, "soldiers", None):
-            team = "ally" if code in ("SDMD", "SDTM") else "enemy"
+            team = "ally" if (c["b5c"] & 1) == 0 else "enemy"
         return {"rhs": c["rhs"], "class_code": code, "class_kind": c.get("kind", c.get("hero")), "team": team}
 
     for i, h in enumerate(subs.get("SCOT", [])):

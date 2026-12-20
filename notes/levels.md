@@ -45,21 +45,20 @@ on the same 2D image (ground, rock tops, wall walks, tower floors…). Polygons 
   If the file is missing it falls back to `\Day\`, then to `Levels\`. That explains why `Fog/` only contains some
   `.map` files (e.g. Fog Leicester uses the Day map but has its own `.min`). H07_Not_MK uses mode 0x10 → `Custom1/Nottingham.map`.
   The mode also sets the ambient colour: fog = RGB565(0x55,0x4d,0x5a), night = black, otherwise (0x2d,0x2d,0x23). It also sets
-  `+0x4cc0` (400 for day/custom, 300 for fog/night; probably sight range **[inf]**).
+  `+0x4cc0` (400 for day/custom `0x4c1b00`, 300 for fog/night `0x4c1b0b`): the level's default sight range in pixels, copied to soldier AI `+0x6c0`/`+0x6c2`/`+0x6cc` (`0x4865d3..0x486612`, `0x48ebe0`, changed by `#225 SetSightRange` `0x57ae60`) **[bin]**.
 - Lighting masks: `DARK.modes`, `LOUD.modes` and the sprite-patch masks are ANDed with `FOOT.mode`, so objects only exist in some
   lighting variants (e.g. DARK modes=4 → night only) **[obs]**.
 - Sprites: elements and patches name an `.rhs` file stem plus an object name inside it (e.g. `Linriver` / `Lincoln - Riviere_b1`,
-  `Treecr01` / `Croisement01 - Arbre01`). These exist in `DATA/Animations/{Day,Fog,Night}/`. The engine prefixes
-  `Data\Animations` (0x6a72bc). It presumably picks the lighting subdirectory the same way as for maps **[inf]**.
+  `Treecr01` / `Croisement01 - Arbre01`). These exist in `DATA/Animations/{Day,Fog,Night}/`. `RHSpriteScriptor.cpp` (`0x5bf46e..0x5bf568`) prefixes `Data\Animations` (`0x6a72bc` → `0x6c0630` at `0x40a541`) and appends the same `[level+0x4ad0]` lighting subdirectory (`\Day\`, `\Fog\`, `\Night\`, `\Attack\`, `\Custom1\`..`\Custom4\`) **[bin]**.
 - Script hooks: many names carry a script-object id suffix, e.g. hero `hidden_pc01_800000c1`, sector `ZP06Sud_80000170`,
-  `BOOM` target `Cible1_800001bb`. These are probably references into the `.scb` symbol table **[inf]**.
+  `BOOM` target `Cible1_800001bb`. `0x46e90c` binds the full name directly to a class in the `.scb` VM (`SBSimpleVirtualMachine::Bind` `0x639a30` → `0x639280`, logging `"Bind failed, unable to find the class %s"`) **[bin]**.
 
 ## .rhp chunks (`MEUH` v2), fixed order
 | Tag | ver | Loader (Game.exe) | Meaning | Status |
 |---|---|---|---|---|
 | SPOK | 3 | FUN_004c38d0 "misc info" | `u32 proto_id, u8 flag(+0x4aa8), u32 (+0x42a4)`. flag=1 for Croisement*/sherwood (forest), 0 for cities | obs |
 | STAT | 2 | FUN_004c3630 → FUN_004eb120 + FUN_00558670 "motion info" | walk areas + pathfinder graph | full parse |
-| TEXT | 2 | FUN_004eb830 "material" | `u16 n; n×{u8 material, poly}`: ground material zones (footstep sounds? **[inf]**) | obs |
+| TEXT | 2 | FUN_004eb830 "material" | `u16 n; n×{u8 material, poly}`: ground material zones (`0..8`, else default `+0x4188`); queried into mover `+0xfc` (`0x46ce13..0x46ce51`) for walk/run noise (`FUN_0047ef70`), arrow ground impact and `.fxg` type-0 footsteps **[bin]** | obs |
 | WOAW | 3 | FUN_004ef340 / FUN_005a3810 (RHsightobstacle.cpp) "sight info" | sight obstacles (3D boxes) | full parse |
 | `007 ` | 2 | FUN_004ed9b0 / FUN_0051faf0 "bond info" | `u16 n; n×{s16 x0,y0,x1,y1; s16 a,b (-1 none); u16 layer}`: connections between WOAW sight obstacles (`level+0x4144`, `0x4eda1a`), not walk areas (review r2) | obs |
 | FACE | 2 | FUN_004fbc30 / FUN_00523df0 (RHmask.cpp) "mask and sector info" | occlusion masks (the largest chunk) | parse, mask bytes opaque |
@@ -77,7 +76,7 @@ u16 nLayers
   per layer: u16 nAreas
     per area: u8 kind (0 → class 0xf0 FUN_0057d490, else 0x108 FUN_0057dc80 = lift-capable area)
               u32 id(+0x54) ; poly outline
-              u16 nSeg; nSeg × (s16 x0,y0,x1,y1)        // edges (exits/borders) [inf]
+              u16 nSeg; nSeg × (s16 x0,y0,x1,y1)        // blocking border segments tested by straight-line path check FUN_00557e70 (0x4eb50a, 0x5548c6) [bin]
               u32 flag(+0xec != 0)
               u16 nHoles; nHoles × {u32 id; poly}     // obstacles inside the area (rocks, trunks, houses)
 u16 n; n × (f32, f32)                                // always 1 × (6.0, 4.0) [unk; grid step?]
@@ -87,12 +86,12 @@ u16 nEdge; nEdge × {u16 from[4] (layer,area,B,node), u16 to[4], u32, u32, u16 m
 u16 nEdge (same count); nEdge × { u8 c; if c!=0xFF: u8, u16 k, u8[k], u16 k2, u8[k2] }
 ```
 Layer counts: Croisement 2, derby 12, leicester 7, lincoln 14, nottingham 9, sherwood 9, york 7. The global area index
-used everywhere else (`area` fields, `DAT_006c0a9c+0x4064` list) is the running index over all layers' areas **[inf]**.
+used everywhere else (`area` fields, `DAT_006c0a9c+0x4064` list) is the running index over all layers' areas and holes (each pushed via `0x4e8bd0` at `0x4eb4d3` and `0x4eb743`, followed by the default area at `0x4eb7c8`) **[bin]**.
 
 ### WOAW (sight obstacles) [obs]
 `u16 n; u16 areaIdx[n]` (areas marked as sight-relevant), then `u16 nObs` × {`u16 k; k×(f32 x, f32 y, f32 z(<0.1→0), f32 h)`;
 `f32 min[3], max[3]`; `u8 hasLink [u16,u16]`; `u8 ×5 flags`; `u16 m, u16 areaIdx[m]`}. Box corners are the 4 ground points.
-`h` looks like the screen-space height (y − top) **[inf]**.
+`z` is the bottom elevation (`< 0.1 → 0`, bottom plane `+0x100`) and `h` is the top elevation (`top` plane `+0xa8`; `0x5a38fe` computes `min/max(y − h)` for the 2D screen-Y bounds in `FUN_005a3810`) **[bin]**.
 
 ### FACE (masks) [obs]
 `u16 n` × {`u16 layer`, `u8 flags`, `[flags&1] poly front`, `[flags&2] poly back`, `s16 pos.x,pos.y`, `s16 size.w,size.h`,
@@ -102,8 +101,8 @@ used everywhere else (`area` fields, `DAT_006c0a9c+0x4064` list) is the running 
 - **Draw modes 1/2 (`FUN_004ee120`, 3D elevated sprites)**: masks with `flags & 2 != 0` are registered on the level's special layer (`level+0x3e9c`, `FUN_004eddb0`) and tested against `back` (`FUN_00524530`, same `y_back > py` check).
 
 ### FLIM / element (RHelement, vtable+0x38 = 0x4a9ec0) [obs]
-`str16 rhs, str16 object, s16 x, s16 y, u16 z, u8 flag(+0xa8), u8 (+0x12), u8 (+0xd0), poly`. The poly is usually 2 points,
-a horizontal line: the depth-sort baseline **[inf]**.
+`str16 rhs, str16 object, s16 x, s16 y, u16 z, u8 flag(+0xa8), u8 (+0x12), u8 (+0xd0), poly`. The poly (`+0xd4`, usually 2 points)
+is the piecewise-linear depth-sort baseline tested against another actor's `(x, y)` in `0x4aa9a0..0x4aab15` (falling back to sprite Y `+0x50+0x28` if empty) **[bin]**.
 
 ### FARM (buildings) [obs]
 `u16 n` × {`u8 kind` (0 = door group, else building object 0x11c FUN_0057e4d0 whose vfunc+0x10 = FUN_0057e710); `u16 m`; m × door}.
@@ -172,8 +171,8 @@ links to preserve saved path indices.
   H09 RobinTown) and bring them in with `SetActorLocation` + `Activate` (+ `AddPCToGang`).
   Engine [eng]: `Scene::load` makes TOTO sprites `SpriteKind::Hero` (label `<rhs> (<class>)`, own
   `Mover`), `World::from_scene` binds them by that label; `ScriptRuntime::release_idle_npcs` also
-  hands an idle script-placed PC (no `LockAI`, no loop/freeze anim) back to the player **[inf: Game.exe
-  has no "scripted" hold]**. Previously they were NPC `Actor` sprites, so S01's untied merry men never
+  hands an idle script-placed PC (no `LockAI`, no loop/freeze anim) back to the player **[eng]** (Game.exe
+  has no separate "scripted" hold on PCs). Previously they were NPC `Actor` sprites, so S01's untied merry men never
   became controllable ("after untying the heroes nothing changes").
 
 #### Common character header (30 bytes) [obs: same read order in all three readers]
@@ -197,7 +196,7 @@ The engine already selects the matching animation for each of the four poses 48,
 |---|---|---|
 | 0, 1, 3 | (1, 0xb) | Normal duty. Other unsupported ids log “Initial action %u not supported by AI” and act like 3 in the original. |
 | 0x2d, 0x2f | (0, 1) | Dead, zero health via vfunc `+0xc4`, actor `+0x490 = 1`. `Scene::placed_dead` covers 68 bodies including H02's hanged man and Str02's battlefield. |
-| 0x30 | (0, 2) | Unconscious, vfunc `+0xdc(300, 0, 0)`. The hero switch sets posture 3 (lying). H12_Not_MP sprite 67, SDBW Archer03, starts in the lying loop. The engine interprets 300 as ticks to wake **[inf]** and seeds the ordinary KO meter and countdown. |
+| 0x30 | (0, 2) | Unconscious: `FUN_00414550` (`0x4146fb`) calls `vfunc +0xdc(300, 0, 0)` (`FUN_00471c00`), which sets the KO meter `+0x1c8 = 300` (`KO_METER_MAX`), sets KO flag `+0x1ce = 1` (`>= 70`) and seeds countdown `+0x1ca = ko_period` (`vfunc +0xc0`, `0x471e3b`) **[bin]**. The hero switch sets posture 3 (lying). H12_Not_MP sprite 67, SDBW Archer03, starts in the lying loop with full KO meter 300. |
 | 0x9f | (1, 0xb) | Kneeling, posture set and `+0x16f = 1`. 41 civilians and 54 soldiers, including H12 sprite 249 with a route. |
 | 0xa2 | (0, 3) | `SLEEPING-NAPPING` (`FUN_0041c130`), then `FUN_00486f60` and `FUN_00419fb0(4)`. 26 soldiers. AI starts off duty, with no KO meter or KO timer. |
 | 0x10e | (1, 0xb) | `+0x170 = 1`. 21 civilians and 89 soldiers. |
@@ -206,20 +205,18 @@ The engine already selects the matching animation for each of the four poses 48,
 start on post and take up their routes on duty **[eng]**. For action 0xa2 see
 [sleeping sentries](ai.md#sleeping-sentries). The sentry stays asleep until interrupted, even if assigned a path.
 
-SCOT uses the same first 26 bytes (`a`=dir, `b`=action, `c`=sight_area) without `type`. Facing **[obs+inf]**:
-.rhs character groups come 16 per animation and the group points trace an ellipse starting at (0,−r) and going
-clockwise, so dir 0 = up/north, 4 = east (screen right), 8 = south, 12 = west.
+SCOT uses the same first 26 bytes (`a`=dir, `b`=action, `c`=sight_area) without `type`. Facing **[bin]** (`0x5fcd40`, tables `0x67a7a0`/`0x67a7e0`):
+dir `0..15` indexes `(sin(d·π/8), -cos(d·π/8))` clockwise from `(0, -1)` (0 = up/north, 4 = east/right, 8 = south/down, 12 = west/left).
 
 Per class, after the header:
 - **TOTO** [obs]: `u32 u3c` (read, unused in loader) · `u8 hasName [str16 script]`.
   The PC's profile byte `hero` (+0x35) selects a full hero vs a helper object.
 - **OILE** [obs]: `s16 path` (RAIL index, vbase+0x4a4, -1 none) · `u32 wealth` (+0x4f0, summed into the mission
-  total +0x4a68; money to steal **[inf]**) · if the civilian class `kind == 4` (beggar, FUN_00470ca0):
+  total +0x4a68; carried money stolen/searched at `0x48d686..0x48d6ae`, confiscated at `0x5729fc..0x572a17`, added to on pouch pickup `0x4a3fce..0x4a400f` **[bin]**) · if the civilian class `kind == 4` (beggar, FUN_00470ca0):
   10 × {`u16 n`, `n × u16`} (FUN_00470a10 → `+0x700`: `SKRO` scroll indices, payment n reveals list n via FUN_00471090 **[obs]**; `world-objects.md` §7) · `u8 hasName [str16 script]`.
   Civilian kind 5 (VIPs) gets a tinted colour (FUN_00470ce0).
 - **BORG** [obs]: `u8 b_a38` · `u32 u_a20` (stored u16; 0..100) · `u32 u_4c0` (always 0) · `u32 wealth` (as OILE)
-  · `u16 n, n × u16 squad` (vbase+0x7c0; BORG indices; 63 non-empty lists, nearly all on SDOF officers or squad
-  leaders → **[inf]** the soldiers this officer commands) · `s16 path` (RAIL index, vbase+0x4a4) · `s16 path2`
+  · `u16 n, n × u16 squad` (AI `+0x320` = `vbase+0x7bc` at `0x4a1fa7..0x4a1ff9`, resolved from `[level+0x4d4c]` into subordinate list `AI+0x2fc` at `0x41ab78..0x41ac10` for patrol grouping `FUN_0041ac50` **[bin]**) · `s16 path` (RAIL index, vbase+0x4a4) · `s16 path2`
   (vbase+0x4a6; the **alert route**, -1 none, see [ai](ai.md#alert-route-path2) **[bin]**) · `u8 hasName [str16 script]`.
 - **BOOM** [obs]: `s16 x, y, z` (z<0: none) · `u32 dir` · `u32 anim` (FUN_005b76e0 with dir) · `s16 sight_area,
   s16 area, u16 layer` · `str16 rhs, str16 object` (sprite; rhs may be in Characters/ e.g. `TG_BowTarget` or
@@ -257,7 +254,7 @@ names like `ParchArcherDebut_80000258`, `Info_biere_80000143`: readable info/hin
 `u16 n` × { nested chunk `FLIM` v2 (`u16 n` × element, same as .rhp FLIM, coords relative to the cart), nested chunk
 `WOAW` v3 (`u16 n` × sight obstacle, same record as .rhp WOAW, n=0 in all files), `poly` footprint (area object
 +0xec vfunc+4), `s16 x, y` position, `u8 [s16,s16]`, `u8 [s16,s16]` optional points, `u16 path` (RAIL index the cart
-follows, FUN_00550f60), `u32 path_start` (+0x184, FUN_005505b0; **[inf]** waypoint index), `u32`, `s16 sight_area` }.
+follows, FUN_00550f60), `u32 path_start` (+0x184, `0x4adab2` → `FUN_005505b0` sets current waypoint byte stepped by `FUN_005505c0` **[bin]**), `u32`, `s16 sight_area` }.
 10 entries (one `chariotNN` cart per Emb*/Tac* convoy mission).
 
 ### HIRN sub-chunks [obs]
@@ -276,7 +273,7 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 |---|---|
 | `kind` | `hero` (SCOT), `pc` (TOTO), `civilian` (OILE), `soldier` (BORG), `target` (BOOM), `scroll` (SKRO), `cart` (TING) |
 | `chunk`, `index` | source sub-chunk tag and index inside it (BORG `squad` refers to BORG indices; which list CAVE indices use is **[unk]**) |
-| `team` | `player` (hero/pc), `neutral` (civilian), `enemy`/`ally` (soldier; ally = class SDMD/SDTM) **[inf]**; null otherwise |
+| `team` | `player` (hero/pc), `neutral` (civilian), `enemy`/`ally` (soldier; `RHSoldier::vfunc+0x130` `0x4a5d30`: `profile+0x5c & 1 == 0` → ally: `SDMD`, `*05` green soldiers, `Knight02`; `SDTM` `Trainer` has bit 0 = 1) **[bin]**; null otherwise |
 | `x`, `y` | backdrop pixels (cart: its position field) |
 | `facing` | `dir & 15`, 0 = up, clockwise (null for carts) |
 | `area`, `layer`, `sight_area` | walk-area index (-1 default), walk layer, projection-area index (-1 none) |
@@ -287,7 +284,7 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 | `script`, `script_id` | script object name and its 8-hex-digit .scb object id suffix (e.g. `80000042`) |
 | `path`, `path2` | RAIL path indices (null = none) |
 | `squad` | BORG indices commanded (soldiers only) |
-| `wealth` | money carried (civilians/soldiers) **[inf]** |
+| `wealth` | money carried (`+0x4f0`, civilians/soldiers; looted at `0x48d686` / `0x5729fc`) **[bin]** |
 
 ### Actor placement [obs]
 - On a walk area: heroes 218/218, PCs 27/27, civilians 425/427, soldiers 2431/2463 (98.7 %), scrolls 240/242,
@@ -323,6 +320,6 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 - Field names in door (`FUN_0051b2a0`), patch, and WOAW flags.
 - Actor field meanings still open: `action` id → behaviour names, BORG `b_a38`/`u_a20`, BOOM `u2`, TING second u32.
 - Remaining unnamed PC and soldier profile fields.
-- Inventory/equipment is not stored per actor in the mission; it seems to come from the profile class and scripts **[inf]**.
+- Inventory/equipment is not stored per actor in the mission: soldiers load sword/ranged profile IDs from `profile.cpf` (`0x4a208d` → `0x47ab00`), and PCs load slots/starting ammo from `profile.cpf` (`0x565490`) via campaign `RHHumanStatus` (`0x4a0f2d` / `0x4a1053`) plus script commands **[bin]**.
 - FOOT trailing u32 and SPOK's last u32.
 - The RAIL waypoint `isScript` payload is RHD script text ("Structural error in RHD: a Waypoint…"); not decoded here.

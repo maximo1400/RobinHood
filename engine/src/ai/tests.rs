@@ -435,7 +435,14 @@ fn initial_npc_actions_match_the_level_poses() {
         for n in &s.ai.npcs {
             let a = &s.actors[n.actor];
             let (slot, main, substate, state) = match a.action {
-                0x30 => (0, NONE, SLEEPING_UNCONSCIOUS, NpcState::KnockedOut { until: 300 }),
+                0x30 => {
+                    let n = &s.actions.npcs[&n.sprite];
+                    assert_eq!((n.ko_meter, n.ko_countdown), (crate::actions::KO_METER_MAX, n.ko_period));
+                    let until = u64::from(n.ko_period) + 1
+                        + u64::from(crate::actions::KO_METER_MAX - crate::actions::KO_UP_THRESHOLD)
+                            * (u64::from(n.ko_period) + 1);
+                    (0, NONE, SLEEPING_UNCONSCIOUS, NpcState::KnockedOut { until })
+                }
                 0x9f => (1, DEFAULT, ONPOST, NpcState::Active),
                 0xa2 => (2, NONE, SLEEPING_NAPPING, NpcState::Active),
                 0x10e => (3, DEFAULT, ONPOST, NpcState::Active),

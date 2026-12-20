@@ -1293,13 +1293,11 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                         npc.state = NpcState::Dead;
                     }
                     Some(0x30) => {
-                        // FUN_00414550 [bin]: +0xdc(300, 0, 0), already lying (anim 48).
-                        // Read 300 as ticks [inf]. Invert ko_recovery_ticks so the normal
-                        // meter handles tying, carrying and early waking without a hit.
-                        const TICKS: u16 = 300;
-                        let cycle = ko_period.saturating_add(1);
-                        npc.ko_meter = KO_UP_THRESHOLD + (TICKS - 1) / cycle;
-                        npc.ko_countdown = (TICKS - 1) % cycle;
+                        // FUN_00414550 (`0x4146fb`) → `FUN_00471c00(300, 0, 0)` [bin]: `300` is the KO meter
+                        // (`+0x1c8 = KO_METER_MAX`), sets KO flag `+0x1ce = 1` (`>= 70`) and seeds the decay
+                        // countdown `+0x1ca = ko_period` (`vfunc+0xc0`, `0x471e3b`).
+                        npc.ko_meter = KO_METER_MAX;
+                        npc.ko_countdown = ko_period;
                         npc.state = NpcState::KnockedOut {
                             until: ko_recovery_ticks(npc.ko_meter, npc.ko_countdown, ko_period),
                         };
