@@ -182,21 +182,90 @@ fn main() -> Result<()> {
         }
     }
     let size = (1024, 768);
-    for (pick, hover, name) in [(7, 1, "city"), (1, 7, "forest")] {
-        let mission = campaign.map_marks().into_iter().find(|m| m.location == pick).context("missing map mission")?.mission;
-        let mouse = mark_rect(&sys, size, hover).context("missing map location")?.mid();
+    let marks = campaign.map_marks();
+    let mission_at = |loc: u32| -> Result<usize> {
+        marks.iter().find(|m| m.location == loc).map(|m| m.mission).context("missing map mission")
+    };
+    for (pick, hover, name) in [
+        (None, None, "none"),
+        (None, Some(7), "hover_city"),
+        (None, Some(1), "hover_forest"),
+        (Some(7), Some(1), "city"),
+        (Some(1), Some(7), "forest"),
+    ] {
+        let pick_m = pick.map(mission_at).transpose()?;
+        let mouse = match hover {
+            Some(loc) => mark_rect(&sys, size, loc).context("missing map location")?.mid(),
+            None => (16.0, 16.0),
+        };
         let surf = Surface::new(size.0 as u32, size.1 as u32, PixelFormat::ABGR8888)?;
         let mut canvas = Canvas::from_surface(surf)?;
         let tc = canvas.texture_creator();
         let mut tex = UiTextures::new(&tc);
         let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys };
-        draw_campaign_map(&mut ui, &campaign, Some(mission), true, Some(false), mouse, 12)?;
+        draw_campaign_map(&mut ui, &campaign, pick_m, true, Some(false), mouse, 12)?;
         let path = out_dir.join(format!("ui_campaign_{name}.png"));
         save_canvas_png(&canvas, &path)?;
         println!("wrote {}", path.display());
     }
 
+    // In-mission scroll/hint message box at 800x600 and a large window (1920x1080), plus dialogue buttons.
+    for (size, with_buttons, name) in [
+        ((800u32, 600u32), false, "ui_popup_800x600.png"),
+        ((1920, 1080), false, "ui_popup_1920x1080.png"),
+        ((1920, 1080), true, "ui_dialogue_1920x1080.png"),
+    ] {
+        let path = out_dir.join(name);
+        render_popup_png(&gd, &bank, &mut sys, &day_scene, size, with_buttons, &path)?;
+        println!("wrote {}", path.display());
+    }
+
     Ok(())
+}
+
+fn render_popup_png(
+    gd: &GameData,
+    bank: &SpriteBank,
+    sys: &mut TextSystem,
+    scene: &Scene,
+    size: (u32, u32),
+    with_buttons: bool,
+    out_path: &Path,
+) -> Result<()> {
+    let surf = Surface::new(size.0, size.1, PixelFormat::ABGR8888).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut canvas = Canvas::from_surface(surf).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let tc = canvas.texture_creator();
+    let mut sr = SceneRenderer::new(&tc, bank, scene)?;
+    let mut hud = Hud::new(gd, sys, scene)?;
+    sys.set_mission(&scene.mission_name);
+    let mut tex = UiTextures::new(&tc);
+    let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys };
+
+    let f = scene.default_focus();
+    let mut cam = Camera::centered_on((f.0 as f32, f.1 as f32), size, 1.0);
+    cam.clamp((scene.backdrop.width, scene.backdrop.height), size);
+    sr.draw(ui.canvas, scene, &cam, 0, DrawOptions::default())?;
+
+    hud.set_view_size(size.0, size.1);
+    hud.draw_cursor = false;
+    let all: Vec<usize> = hud.heroes.iter().map(|h| h.sprite_idx).collect();
+    hud.sync_from_scene(scene, &all, 0);
+    hud.sync_action_slots(scene, &all, None);
+
+    let popup = Popup {
+        text_id: 0,
+        speaker: with_buttons.then(|| "Robin Hood".to_string()),
+        ..Popup::default()
+    };
+    let reserve = if with_buttons { rhviewer::ui::dialogue::BUTTON_ROW_RESERVE } else { 0 };
+    if let Some(b) = ui.popup(&popup, reserve)?
+        && with_buttons
+    {
+        rhviewer::ui::dialogue::draw(&mut ui, b, &rhviewer::ui::dialogue::LABELS, Some(0), false)?;
+    }
+
+    hud.draw(&mut ui, &cam, 0)?;
+    save_canvas_png(&canvas, out_path).map(drop)
 }
 
 fn render_hud_png(

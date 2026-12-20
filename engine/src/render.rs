@@ -251,8 +251,10 @@ struct Scratch {
     scenery: Vec<(usize, Placement)>,
 }
 
-/// `SHADOW_FACTOR / 256` as an 8-bit modulate value (closest to the original 153/256).
+/// `SHADOW_FACTOR / 256` as an 8-bit modulate value (closest to the original 153/256 ≈ 60 % brightness).
 const SHADOW_MOD: u8 = ((occlusion::SHADOW_FACTOR * 255 + 128) / 256) as u8;
+/// Optional higher-contrast shadow modulate value (~45 % brightness, 55 % shadow vs original 40 %) **[eng]**.
+pub const STRONGER_SHADOW_MOD: u8 = 115;
 
 /// The renderer's own texture format: the first it lists (the software renderer lists its target
 /// surface's format first). The creator's default format when SDL gives none.
@@ -758,7 +760,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             };
             rgba.extend_from_slice(&out);
             if any_shadow {
-                let s = if c == KEY_SHADOW { if key.stronger_shadows { 133 } else { SHADOW_MOD } } else { 255 };
+                let s = if c == KEY_SHADOW { if key.stronger_shadows { STRONGER_SHADOW_MOD } else { SHADOW_MOD } } else { 255 };
                 shadow.extend_from_slice(&[s, s, s, 255]);
             }
         }
@@ -1967,6 +1969,73 @@ mod tests {
             DrawOptions { transparent_shadows: false, ..Default::default() },
         );
         assert_eq!(hard_px, hard_via_opts);
+    }
+
+    #[test]
+    fn stronger_shadows_darkens_character_and_element_shadows_live() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+
+        let check = |label: &str, scene: &Scene, idx: usize| {
+            let p = scene.sprite_placement_at(idx, 0).unwrap();
+            let (fw, fh, _) = bank.decode_565(p.bank_frame).unwrap();
+            let focus = (p.x as f32 + fw as f32 * 0.5, p.y as f32 + fh as f32 * 0.5);
+            let cam = Camera::centered_on(focus, (160, 160), 1.0);
+            let mut canvas = Canvas::from_surface(Surface::new(160, 160, PixelFormat::RGBA32).unwrap()).unwrap();
+            let creator = canvas.texture_creator();
+            let mut renderer = SceneRenderer::new(&creator, &bank, scene).unwrap();
+            assert!(!renderer.stronger_shadows);
+
+            renderer.draw(&mut canvas, scene, &cam, 0, DrawOptions::default()).unwrap();
+            let normal = read_canvas_rgba(&mut canvas).2;
+
+            renderer.stronger_shadows = true;
+            renderer.draw(&mut canvas, scene, &cam, 0, DrawOptions::default()).unwrap();
+            let stronger = read_canvas_rgba(&mut canvas).2;
+
+            let mut darker = 0usize;
+            for (a, b) in normal.chunks_exact(4).zip(stronger.chunks_exact(4)) {
+                if a != b {
+                    assert!(b[0] <= a[0] && b[1] <= a[1] && b[2] <= a[2], "{label}: pixel got brighter {a:?} -> {b:?}");
+                    if b[0] < a[0] || b[1] < a[1] || b[2] < a[2] {
+                        darker += 1;
+                    }
+                }
+            }
+            assert!(darker > 0, "{label}: stronger_shadows did not darken any pixels");
+
+            renderer.stronger_shadows = false;
+            renderer.draw(&mut canvas, scene, &cam, 0, DrawOptions::default()).unwrap();
+            let reverted = read_canvas_rgba(&mut canvas).2;
+            assert_eq!(normal, reverted, "{label}: toggling stronger_shadows back off must restore pixels");
+        };
+
+        let has_shadow = |scene: &Scene, i: usize| {
+            !scene.sprites[i].hidden
+                && scene
+                    .sprite_placement_at(i, 0)
+                    .is_some_and(|p| bank.decode_565(p.bank_frame).is_ok_and(|(_, _, px)| px.contains(&KEY_SHADOW)))
+        };
+
+        // City mission: both an unblipped hero shadow and a blipped guard silhouette follow stronger_shadows.
+        let h01 = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let h01_infos = sprite_infos(&h01);
+        let hero_idx = (0..h01.sprites.len())
+            .find(|&i| h01_infos[i].style == Style::Character && !h01.is_blipped(i) && has_shadow(&h01, i))
+            .expect("H01_Lin_VL has an unblipped character with shadow pixels");
+        let blip_idx = (0..h01.sprites.len())
+            .find(|&i| h01_infos[i].style == Style::Character && h01.is_blipped(i) && has_shadow(&h01, i))
+            .expect("H01_Lin_VL has a blipped silhouette with shadow pixels");
+        check("character", &h01, hero_idx);
+        check("blipped", &h01, blip_idx);
+
+        // Soft-shadow map element / cart / target (e.g. cart or element in Emb01_FoA_EC).
+        let emb = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        let emb_infos = sprite_infos(&emb);
+        let elem_idx = (0..emb.sprites.len())
+            .find(|&i| matches!(emb_infos[i].style, Style::ElementSoft | Style::Target) && has_shadow(&emb, i))
+            .expect("Emb01_FoA_EC has a map element/cart/target with shadow pixels");
+        check("element", &emb, elem_idx);
     }
 
     #[test]

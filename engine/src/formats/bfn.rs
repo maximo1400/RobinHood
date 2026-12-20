@@ -159,6 +159,108 @@ impl BitmapFont {
     pub fn measure_line(&self, text: &str) -> i32 {
         text.chars().map(|c| self.advance(c)).sum()
     }
+
+    /// Return a scaled copy of this bitmap font at `scale` **[eng]**. Each glyph is resampled
+    /// strictly within its own bounds (exact pixel doubling at integer scales, premultiplied-alpha
+    /// bilinear at fractional scales) with a 1 px transparent gap so adjacent glyphs never bleed.
+    pub fn scaled(&self, scale: f32) -> Self {
+        if (scale - 1.0).abs() < 0.01 || scale <= 0.0 {
+            return self.clone();
+        }
+        let scale_pct = (scale * 100.0).round() as u32;
+        let dst_h = ((self.height as f32 * scale).round() as u32).max(1);
+        let nearest = scale.fract() == 0.0;
+        let mut sorted: Vec<Glyph> = self.glyphs.values().copied().collect();
+        sorted.sort_unstable_by_key(|g| g.codepoint);
+
+        let mut glyphs = HashMap::with_capacity(sorted.len());
+        let mut placed: Vec<(Glyph, u32, u32)> = Vec::with_capacity(sorted.len());
+        let mut cursor_x = 0u32;
+        for g in sorted {
+            let gw = if g.width == 0 { 0 } else { ((g.width as f32 * scale).round() as u32).max(1) };
+            let scaled_g = Glyph {
+                codepoint: g.codepoint,
+                x: cursor_x,
+                width: gw,
+                pre: (g.pre as f32 * scale).round() as i32,
+                post: (g.post as f32 * scale).round() as i32,
+            };
+            glyphs.insert(g.codepoint, scaled_g);
+            if gw > 0 {
+                placed.push((g, cursor_x, gw));
+                cursor_x += gw + 1;
+            }
+        }
+        let strip_width = cursor_x.max(1);
+        let mut strip_rgba = vec![0u8; (strip_width * dst_h * 4) as usize];
+        let src_w = self.strip_width as usize;
+        let src_h = self.height;
+
+        let sample = |gx: u32, sx: u32, sy: u32| -> [f32; 4] {
+            let idx = (sy as usize * src_w + (gx + sx) as usize) * 4;
+            let p = &self.strip_rgba[idx..idx + 4];
+            let a = p[3] as f32;
+            [p[0] as f32 * a, p[1] as f32 * a, p[2] as f32 * a, a]
+        };
+
+        for (g, dst_x, gw) in placed {
+            let max_sx = (g.width - 1) as f32;
+            let max_sy = (src_h - 1) as f32;
+            for dy in 0..dst_h {
+                for dx in 0..gw {
+                    let out_idx = (dy as usize * strip_width as usize + (dst_x + dx) as usize) * 4;
+                    if nearest {
+                        let sx = ((dx as f32 / scale).floor() as u32).min(g.width - 1);
+                        let sy = ((dy as f32 / scale).floor() as u32).min(src_h - 1);
+                        let src_idx = (sy as usize * src_w + (g.x + sx) as usize) * 4;
+                        strip_rgba[out_idx..out_idx + 4].copy_from_slice(&self.strip_rgba[src_idx..src_idx + 4]);
+                    } else {
+                        let fx = ((dx as f32 + 0.5) / scale - 0.5).clamp(0.0, max_sx);
+                        let fy = ((dy as f32 + 0.5) / scale - 0.5).clamp(0.0, max_sy);
+                        let x0 = fx.floor() as u32;
+                        let y0 = fy.floor() as u32;
+                        let x1 = (x0 + 1).min(g.width - 1);
+                        let y1 = (y0 + 1).min(src_h - 1);
+                        let tx = fx - x0 as f32;
+                        let ty = fy - y0 as f32;
+                        let p00 = sample(g.x, x0, y0);
+                        let p10 = sample(g.x, x1, y0);
+                        let p01 = sample(g.x, x0, y1);
+                        let p11 = sample(g.x, x1, y1);
+                        let mut acc = [0.0f32; 4];
+                        let w00 = (1.0 - tx) * (1.0 - ty);
+                        let w10 = tx * (1.0 - ty);
+                        let w01 = (1.0 - tx) * ty;
+                        let w11 = tx * ty;
+                        for c in 0..4 {
+                            acc[c] = p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11;
+                        }
+                        let a = acc[3].round().clamp(0.0, 255.0) as u8;
+                        if a > 0 {
+                            let inv = 1.0 / acc[3];
+                            strip_rgba[out_idx] = (acc[0] * inv).round().clamp(0.0, 255.0) as u8;
+                            strip_rgba[out_idx + 1] = (acc[1] * inv).round().clamp(0.0, 255.0) as u8;
+                            strip_rgba[out_idx + 2] = (acc[2] * inv).round().clamp(0.0, 255.0) as u8;
+                            strip_rgba[out_idx + 3] = a;
+                        }
+                    }
+                }
+            }
+        }
+
+        Self {
+            version: self.version,
+            name: format!("{}@{scale_pct}", self.name),
+            style: self.style,
+            height: dst_h,
+            unk: self.unk,
+            baseline: (self.baseline as f32 * scale).round() as u32,
+            spacing: (self.spacing as f32 * scale).round() as i32,
+            strip_width,
+            strip_rgba,
+            glyphs,
+        }
+    }
 }
 
 /// `SBTTFT` TrueType font descriptor (`.tfn`, 90 bytes).
@@ -267,6 +369,37 @@ mod tests {
             if let Some(tfn) = &r.ttf_font {
                 assert!(gd.find(&["DATA", "Interface", "Fonts", tfn]).is_some(), "missing {tfn}");
             }
+        }
+    }
+
+    #[test]
+    fn scaled_bitmap_font_preserves_glyphs_and_separators() {
+        let gd = game_data!();
+        let data = gd.read(&["DATA", "Interface", "Fonts", "Scroll.bfn"]).unwrap();
+        let base = BitmapFont::parse(&data).unwrap();
+        for scale in [1.25f32, 1.5, 2.0] {
+            let scaled = base.scaled(scale);
+            assert_eq!(scaled.glyph_count(), base.glyph_count());
+            assert_eq!(scaled.height, (base.height as f32 * scale).round() as u32);
+            assert!(scaled.measure_line("Robin Hood") > base.measure_line("Robin Hood"));
+            // Every non-empty glyph has opaque pixels and a 1 px transparent separator after it.
+            let g = scaled.glyph('R').unwrap();
+            assert!(g.width > base.glyph('R').unwrap().width);
+            let mut non_zero_alpha = 0usize;
+            for y in 0..scaled.height {
+                for dx in 0..g.width {
+                    let a = scaled.strip_rgba[((y * scaled.strip_width + g.x + dx) * 4 + 3) as usize];
+                    if a > 0 {
+                        non_zero_alpha += 1;
+                    }
+                }
+                let sep_x = g.x + g.width;
+                if sep_x < scaled.strip_width {
+                    let sep_a = scaled.strip_rgba[((y * scaled.strip_width + sep_x) * 4 + 3) as usize];
+                    assert_eq!(sep_a, 0, "scale {scale}: separator column leaked at y={y}");
+                }
+            }
+            assert!(non_zero_alpha > 0);
         }
     }
 }

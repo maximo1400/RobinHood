@@ -26,7 +26,22 @@ const MAP_PIC: u32 = 0x7b;
 const MAP_SIZE: (i32, i32) = (629, 480);
 
 const GOLD: Rgba = (230, 200, 120, 255);
-const YELLOW: Rgba = (250, 210, 60, 255);
+const YELLOW: Rgba = (255, 224, 72, 255);
+const DARK_EDGE: Rgba = (28, 16, 6, 245);
+const HOVER_EDGE: Rgba = (36, 22, 8, 220);
+
+/// Marker shield scale when hovered (not selected) **[eng]**.
+const HOVER_MARKER_SCALE: f32 = 1.16;
+
+/// Gentle pulse factor in `[-1.0, 1.0]` for the selected mission cue **[eng]**.
+fn selection_pulse(tick: u64) -> f32 {
+    (tick as f32 * 0.16).sin()
+}
+
+/// Enlarged, gently pulsing shield scale for the selected mission **[eng]**.
+pub fn selected_marker_scale(tick: u64) -> f32 {
+    1.45 + 0.08 * selection_pulse(tick)
+}
 
 /// One location of the map: button and position, marker and position, position of Richard's banner.
 #[derive(Debug, Clone, Copy)]
@@ -136,12 +151,48 @@ fn info_panel(view: (i32, i32)) -> RectI {
     RectI::new(x, y, MAP_SIZE.0, (view.1 - y - 8).clamp(0, 240))
 }
 
-/// Button of `location` on a map drawn into `view`.
-pub fn mark_rect(sys: &TextSystem, view: (i32, i32), location: u32) -> Option<RectI> {
+/// Location button rect on a map drawn into `view`.
+fn bttn_rect(sys: &TextSystem, view: (i32, i32), location: u32) -> Option<RectI> {
     let s = slot(location)?;
     let (x, y) = map_origin(view);
     let (w, h) = bttn_size(sys, s.bttn);
     Some(RectI::new(x + s.at.0, y + s.at.1, w, h))
+}
+
+/// Shield marker rect on a map drawn into `view`, scaled about its centre by `scale`.
+pub fn marker_pic_rect(sys: &TextSystem, view: (i32, i32), location: u32, scale: f32) -> Option<RectI> {
+    let s = slot(location)?;
+    let (ox, oy) = map_origin(view);
+    let img = sys.pic(s.marker.0)?;
+    let (pw, ph) = (i32::from(img.width), i32::from(img.height));
+    let (sw, sh) = ((pw as f32 * scale).round() as i32, (ph as f32 * scale).round() as i32);
+    let cx = ox + s.marker.1 + pw / 2;
+    let cy = oy + s.marker.2 + ph / 2;
+    Some(RectI::new(cx - sw / 2, cy - sh / 2, sw, sh))
+}
+
+/// Full clickable rect of `location` on a map drawn into `view`: union of its button and shield
+/// marker (forest shields hang below their crossroads arrow) **[eng]**.
+pub fn mark_rect(sys: &TextSystem, view: (i32, i32), location: u32) -> Option<RectI> {
+    let br = bttn_rect(sys, view, location)?;
+    Some(marker_pic_rect(sys, view, location, 1.0).map_or(br, |mr| br.union(mr)))
+}
+
+/// Dark-edged gold frame so hover and selection stay readable on light parchment **[eng]**.
+fn draw_location_frame<T: RenderTarget>(ui: &mut Ui<T>, bounds: RectI, picked: bool) -> Result<()> {
+    let pad = if picked { 5 } else { 3 };
+    let outline = bounds.shrink(-pad);
+    if picked {
+        ui.frame(outline.shrink(-1), DARK_EDGE)?;
+        ui.frame(outline, YELLOW)?;
+        ui.frame(outline.shrink(1), GOLD)?;
+        ui.frame(outline.shrink(2), (28, 16, 6, 205))?;
+    } else {
+        ui.frame(outline.shrink(-1), HOVER_EDGE)?;
+        ui.frame(outline, (242, 204, 96, 250))?;
+        ui.frame(outline.shrink(1), (36, 22, 8, 165))?;
+    }
+    Ok(())
 }
 
 fn kind_label(k: MissionType) -> &'static str {
@@ -225,25 +276,54 @@ pub fn draw_campaign_map<T: RenderTarget>(
     for (x, y) in banner_towns(c.level).iter().filter_map(|&town| slot(town)?.banner) {
         ui.pic(BANNER_PIC, ox + x, oy + y)?;
     }
+    let pulse = selection_pulse(tick);
+    let pick_scale = selected_marker_scale(tick);
+    let glow_alpha = (220.0 + 28.0 * pulse).round() as u8;
+    let shine_alpha = (135.0 + 30.0 * pulse).round() as u8;
+    // Draw unselected markers first, then hovered, then selected so the active glow and enlarged
+    // shield always sit cleanly on top.
+    let mut ordered: Vec<(u8, &MapMark, MapSlot, RectI, bool, bool)> = Vec::with_capacity(marks.len());
     for mk in &marks {
-        let (Some(s), Some(r)) = (slot(mk.location), mark_rect(sys, view, mk.location)) else { continue };
+        let (Some(s), Some(br)) = (slot(mk.location), bttn_rect(sys, view, mk.location)) else { continue };
         let picked = pick == Some(mk.mission);
-        ui.bttn(s.bttn, WidgetState::of(picked || r.contains(mouse.0, mouse.1), picked), r.x, r.y)?;
-        // Keep selection and hover visible even during the last-turn blink.
-        let hover = r.contains(mouse.0, mouse.1);
+        let base_mr = marker_pic_rect(sys, view, mk.location, if picked { pick_scale } else { 1.0 });
+        let test_rect = base_mr.map_or(br, |mr| br.union(mr));
+        let hover = test_rect.contains(mouse.0, mouse.1);
+        let priority = if picked { 2 } else if hover { 1 } else { 0 };
+        ordered.push((priority, mk, s, br, picked, hover));
+    }
+    ordered.sort_by_key(|(priority, ..)| *priority);
+    for (_, mk, s, br, picked, hover) in ordered {
+        let m_scale = if picked { pick_scale } else if hover { HOVER_MARKER_SCALE } else { 1.0 };
+        let drawn_mr = marker_pic_rect(sys, view, mk.location, m_scale);
+        let bounds = drawn_mr.map_or(br, |mr| br.union(mr));
+        let bttn_state = WidgetState::of(picked || hover, picked);
+        if picked {
+            ui.bttn_glow(s.bttn, WidgetState::Pressed, br.x, br.y, 12, glow_alpha)?;
+        } else if hover {
+            ui.bttn_glow(s.bttn, WidgetState::Hover, br.x, br.y, 8, 155)?;
+        }
+        ui.bttn(s.bttn, bttn_state, br.x, br.y)?;
+        if picked {
+            ui.bttn_shine(s.bttn, WidgetState::Pressed, br.x, br.y, shine_alpha)?;
+        } else if hover {
+            ui.bttn_shine(s.bttn, WidgetState::Hover, br.x, br.y, 60)?;
+        }
         if picked || hover {
-            let pad = if picked { 4 } else { 2 };
-            let outline = FRect::new((r.x - pad) as f32, (r.y - pad) as f32, (r.w + 2 * pad) as f32, (r.h + 2 * pad) as f32);
-            ui.frame(outline, if picked { YELLOW } else { GOLD })?;
+            draw_location_frame(ui, bounds, picked)?;
+        }
+        // Last turn on offer: the marker blinks (kept visible while hovered or selected).
+        if (!mk.last_turn || blink || picked || hover)
+            && let Some(mr) = drawn_mr
+        {
             if picked {
-                ui.frame(FRect::new(outline.x - 1.0, outline.y - 1.0, outline.w + 2.0, outline.h + 2.0), GOLD)?;
+                ui.pic_glow(s.marker.0, mr, 8, glow_alpha)?;
+            } else if hover {
+                ui.pic_glow(s.marker.0, mr, 5, 135)?;
             }
+            ui.pic_scaled(s.marker.0, mr)?;
         }
-        // Last turn on offer: the marker blinks.
-        if !mk.last_turn || blink || picked || hover {
-            ui.pic(s.marker.0, ox + s.marker.1, oy + s.marker.2)?;
-        }
-        hits.push(Hit { rect: r.into(), action: MapHit::Mission(mk.mission) });
+        hits.push(Hit { rect: bounds.into(), action: MapHit::Mission(mk.mission) });
     }
     if let Some(unread) = report.filter(|_| can_camp) {
         let label = if unread { "Production report (new)" } else { "Production report" };
@@ -824,5 +904,57 @@ mod tests {
         let long = "Robin Hood and his Merry Men ride across Sherwood Forest toward Nottingham Castle. ".repeat(12);
         let clipped = wrap(&long, font.height as i32 * 2 + 1);
         assert!(clipped.len() == 2 && clipped[1].ends_with("..."), "{clipped:?}");
+    }
+
+    #[test]
+    fn campaign_map_hitboxes_cover_whole_drawn_marker_and_selection_changes_render() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.offer.clear();
+        for loc in [1u32, 2, 3, 4, 5, 6, 7, 9] {
+            let br = bttn_rect(&sys, (1024, 768), loc).unwrap();
+            let mr = marker_pic_rect(&sys, (1024, 768), loc, 1.0).unwrap();
+            let full = mark_rect(&sys, (1024, 768), loc).unwrap();
+            assert!(full.x <= br.x && full.y <= br.y && full.x + full.w >= br.x + br.w && full.y + full.h >= br.y + br.h);
+            assert!(full.x <= mr.x && full.y <= mr.y && full.x + full.w >= mr.x + mr.w && full.y + full.h >= mr.y + mr.h);
+            if matches!(loc, 1..=3) {
+                assert!(mr.y + mr.h > br.y + br.h, "forest loc {loc} shield hangs below button");
+            }
+        }
+        for town in [7, 1, 3] {
+            if let Some(i) = c.missions.iter().position(|m| m.location_id == town) {
+                c.offer.push(i);
+            }
+        }
+        let forest_m = c.map_marks().into_iter().find(|m| m.location == 1).unwrap().mission;
+        let city_m = c.map_marks().into_iter().find(|m| m.location == 7).unwrap().mission;
+
+        let (hits_none, px_none) = headless(&sys, (1024, 768), |ui| {
+            draw_campaign_map(ui, &c, None, true, Some(false), (0.0, 0.0), 12)
+        });
+        // Clicking the bottom pixel of the forest shield (below the button) hits the forest mission.
+        let forest_shield = marker_pic_rect(&sys, (1024, 768), 1, 1.0).unwrap();
+        let shield_bottom = ((forest_shield.x + forest_shield.w / 2) as f32, (forest_shield.y + forest_shield.h - 1) as f32);
+        assert_eq!(hit_test(&hits_none, shield_bottom.0, shield_bottom.1), Some(MapHit::Mission(forest_m)));
+
+        let (_, px_hover) = headless(&sys, (1024, 768), |ui| {
+            draw_campaign_map(ui, &c, None, true, Some(false), shield_bottom, 12)
+        });
+        let (hits_sel, px_sel_forest) = headless(&sys, (1024, 768), |ui| {
+            draw_campaign_map(ui, &c, Some(forest_m), true, Some(false), (0.0, 0.0), 12)
+        });
+        let (_, px_sel_city) = headless(&sys, (1024, 768), |ui| {
+            draw_campaign_map(ui, &c, Some(city_m), true, Some(false), (0.0, 0.0), 12)
+        });
+        // Selected enlarged shield is also completely covered by its hit box.
+        let big_shield = marker_pic_rect(&sys, (1024, 768), 1, selected_marker_scale(12)).unwrap();
+        let big_bottom = ((big_shield.x + big_shield.w / 2) as f32, (big_shield.y + big_shield.h - 1) as f32);
+        assert_eq!(hit_test(&hits_sel, big_bottom.0, big_bottom.1), Some(MapHit::Mission(forest_m)));
+
+        assert_ne!(px_none, px_hover, "hover must visibly change the map");
+        assert_ne!(px_none, px_sel_forest, "selecting forest must visibly change the map");
+        assert_ne!(px_hover, px_sel_forest, "selected forest must differ from hovered forest");
+        assert_ne!(px_none, px_sel_city, "selecting city must visibly change the map");
     }
 }

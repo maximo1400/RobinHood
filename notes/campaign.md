@@ -443,5 +443,9 @@ Mission saves rewind the campaign (`FUN_00511340`). See [save format](save-forma
 - How the original wounds / captures band members after a defeat.
 - `BlazonBar` resource unused (coat-of-arms boxes are engine-drawn).
 
-The engine highlights offered locations on hover and gives the selected location a double gold
-frame. Hovered and selected markers remain visible during the last-turn blink [eng].
+The engine highlights offered locations on hover (warm aura, subtle sheen, dark-edged gold frame,
+and lifted shield) and makes the selected location stand out with a pulsing golden silhouette glow,
+brightened city sheen, double gold frame with dark edge, and enlarged pulsing shield marker.
+Every location's hit box covers the union of its button and drawn shield (including forest shields
+hanging below their crossroads arrow), and hovered/selected markers stay visible during the
+last-turn blink [eng].

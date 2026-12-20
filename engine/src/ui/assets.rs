@@ -92,6 +92,15 @@ impl RectI {
     pub fn overlaps(self, o: Self) -> bool {
         self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
     }
+
+    /// Smallest rectangle containing both `self` and `other`.
+    pub fn union(self, o: Self) -> Self {
+        let x0 = self.x.min(o.x);
+        let y0 = self.y.min(o.y);
+        let x1 = (self.x + self.w).max(o.x + o.w);
+        let y1 = (self.y + self.h).max(o.y + o.h);
+        Self::new(x0, y0, x1 - x0, y1 - y0)
+    }
 }
 
 impl From<RectI> for FRect {
