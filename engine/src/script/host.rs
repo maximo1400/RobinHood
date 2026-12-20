@@ -43,6 +43,7 @@ pub enum WorldOp {
     Noise { pos: (f32, f32), area: i16, layer: u16, radius: f32 },
     Stare { entity: usize, at: (f32, f32), ticks: u64 },
     AlertPath { entity: usize },
+    Pain { entity: usize, health: u16, ko: u16 },
 }
 
 /// Sound requests of scripts for `crate::audio`; `usize` = LOUD source index (`FUN_005b4e00`).
@@ -446,11 +447,13 @@ impl EngineHost {
             29 => self.end_check_requested = true,
             92 => _ = self.edit(h[0], |e| e.posture = i[1]),
             102 => {
-                self.edit(h[0], |e| {
-                    let life = e.properties.entry(2).or_insert(100);
-                    *life -= i[1];
-                    e.dead |= *life <= 0;
-                });
+                // InflictPain posts element 0x26 with HP damage and optionally 100 KO
+                // (0x57757c..0x5775e3). The victim handles it like any other hit [bin].
+                if let Some(entity) = self.ent(h[0]).filter(|&e| self.world.entities[e].kind.is_character()) {
+                    let health = i[1].clamp(0, u16::MAX as i32) as u16;
+                    let ko = if i[2] != 0 { 100 } else { 0 };
+                    self.world_ops.push(WorldOp::Pain { entity, health, ko });
+                }
             }
             109 | 110 => {
                 let target = self.ent(h[0]);

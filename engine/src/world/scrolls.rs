@@ -78,8 +78,8 @@ pub enum ScrollEvent {
 #[derive(Debug, Clone, Default)]
 pub struct ScrollSystem {
     pub scrolls: Vec<Scroll>,
-    /// `(hero_sprite_idx, scroll_idx)` of an in-flight walk-to-collect order.
-    pub pending: Option<(usize, usize)>,
+    /// One walk-to-collect order per hero, in issue order.
+    pub pending: Vec<(usize, usize)>,
     /// Walk point `(nav area, point)` per scroll, on its own area and layer (`0x4b26a0`) [bin].
     pub approach: Vec<Option<(usize, (f32, f32))>>,
     pub events: Vec<ScrollEvent>,
@@ -154,7 +154,7 @@ impl ScrollSystem {
         }
         Self {
             scrolls,
-            pending: None,
+            pending: Vec::new(),
             approach: Vec::new(),
             events: Vec::new(),
         }
@@ -263,18 +263,13 @@ impl ScrollSystem {
                 apply_scroll_status(sp, s.status, s.facing);
             }
         }
-        if self
-            .pending
-            .is_some_and(|(h, sc)| h == hero && sc == scroll_idx)
-        {
-            self.pending = None;
-        }
         let ev = ScrollEvent::Collected {
             scroll: scroll_idx,
             hero,
             text_id: s.primary_text_id(),
             consumable: s.consumable,
         };
+        self.cancel_pending(hero);
         self.events.push(ev.clone());
         Some(ev)
     }
@@ -295,36 +290,38 @@ impl ScrollSystem {
         true
     }
 
-    /// Advance pending hero walk-to-collect orders.
+    pub fn cancel_pending(&mut self, hero: usize) {
+        self.pending.retain(|&(h, _)| h != hero);
+    }
+
+    pub fn order_pickup(&mut self, hero: usize, scroll: usize) {
+        self.cancel_pending(hero);
+        self.pending.push((hero, scroll));
+    }
+
+    /// Each PC owns his walk and take elements (0x4b26a0) [bin]. Another PC can be
+    /// sent to a second hint while the first is still walking off screen.
     pub fn step(&mut self, sprites: &mut [Sprite]) {
-        let Some((hero, scroll_idx)) = self.pending else {
-            return;
-        };
-        let Some(s) = self.scrolls.get(scroll_idx) else {
-            self.pending = None;
-            return;
-        };
-        if s.collected && s.consumable {
-            self.pending = None;
+        if self.pending.is_empty() {
             return;
         }
-        let Some(hs) = sprites.get(hero) else {
-            self.pending = None;
-            return;
-        };
-        let moving = hs.motion.as_deref().is_some_and(|m| m.is_moving());
-        // A hero is hidden while crossing a building door (Sherwood treehouses): only a hidden one who stopped
-        // drops the order [eng].
-        if (hs.hidden && !moving) || s.sprite.and_then(|i| sprites.get(i)).is_some_and(|sp| sp.hidden) {
-            self.pending = None;
-            return;
-        }
-        if self.in_reach(scroll_idx, hs) {
-            self.collect_now(hero, scroll_idx, sprites);
-        } else if !moving {
-            // Hero stopped short or was redirected elsewhere.
-            self.pending = None;
-        }
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.retain(|&(hero, index)| {
+            let (Some(s), Some(hs)) = (self.scrolls.get(index), sprites.get(hero)) else {
+                return false;
+            };
+            let moving = hs.motion.as_deref().is_some_and(|m| m.is_moving());
+            // A hero is temporarily hidden crossing a building door.
+            if (s.collected && s.consumable) || s.sprite.and_then(|i| sprites.get(i)).is_some_and(|sp| sp.hidden) {
+                return false;
+            }
+            if !hs.hidden && self.in_reach(index, hs) {
+                self.collect_now(hero, index, sprites);
+                return false;
+            }
+            moving
+        });
+        self.pending = pending;
     }
 
     pub fn drain_events(&mut self) -> Vec<ScrollEvent> {

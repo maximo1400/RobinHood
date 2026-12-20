@@ -905,6 +905,7 @@ impl Scene {
             }
         }
         for i in moved {
+            self.world.scrolls.cancel_pending(i);
             self.world.targets.cancel_pending(Some(i));
             if self.world.bonuses.pending.is_some_and(|(bh, _)| bh == i) {
                 self.world.bonuses.pending = None;
@@ -1089,7 +1090,7 @@ impl Scene {
             if self.order_move_into(&[hero], a, q, false) == 0 {
                 return false;
             }
-            self.world.scrolls.pending = Some((hero, scroll_idx));
+            self.world.scrolls.order_pickup(hero, scroll_idx);
             return true;
         }
         if self.sprites.get(hero).is_some_and(|h| self.world.scrolls.in_reach(scroll_idx, h)) {
@@ -1103,7 +1104,7 @@ impl Scene {
                 .collect_now(hero, scroll_idx, &mut self.sprites)
                 .is_some(),
             Some(false) => {
-                self.world.scrolls.pending = Some((hero, scroll_idx));
+                self.world.scrolls.order_pickup(hero, scroll_idx);
                 true
             }
             None => false,
@@ -1333,7 +1334,7 @@ impl Scene {
     pub fn order_take_npc_scroll(&mut self, hero: usize, npc: usize) -> Result<(), &'static str> {
         let scroll = self.npc_scroll_for(hero, npc).ok_or("holds no scroll to take")?;
         self.world.targets.cancel_pending(Some(hero));
-        self.world.scrolls.pending = None;
+        self.world.scrolls.cancel_pending(hero);
         let Some(ns) = self.sprites.get(npc) else { return Err("not a character") };
         let target = ns.motion.as_deref().map_or((ns.pos.0 as f32, ns.pos.1 as f32), |m| m.pos);
         let hero_pos = self.feet_of(hero);
