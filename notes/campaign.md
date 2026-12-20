@@ -1,7 +1,7 @@
 # Campaign map, Sherwood HQ and the band
 
-Mission table / offer rules: `notes/game-flow.md`. **[c]** = confirmed in Game.exe, **[inf]** =
-inferred, **[eng]** = engine choice.
+Mission table / offer rules: `notes/game-flow.md`. **[c]** / **[bin]** / **[obs]** = confirmed in
+Game.exe, **[data]** = shipped files, **[eng]** = engine choice.
 
 ## Campaign object (`DAT_006c07fc`) [c]
 
