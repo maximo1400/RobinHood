@@ -278,6 +278,8 @@ fn closed_building_interior_blocks_sight_and_shadow_reveals() {
 fn drawn_view_cone_is_clipped_by_tower_walls() {
     let Some(gd) = test_game_data() else { return };
     let mut scene = Scene::load(&gd, "S02_Lei_MP").unwrap();
+    // Sight geometry only: the FACE masks that hide cone pixels afterwards are tested in `ai/overlay/cones.rs`.
+    scene.world.patches.mask_enabled.fill(false);
     let nav = scene.nav.as_ref().unwrap().clone();
     // Place a guard inside Leicester Prison Tower L4 (fa=84, z=120) facing the solid tower wall.
     let area = nav.flat[84].unwrap();
@@ -308,6 +310,8 @@ fn lower_floor_cones_follow_standing_target_sightlines() {
         ("P22", "Sherwood", 0, 31),
     ] {
         let mut scene = Scene::load(&gd, mission).unwrap();
+        // Sight geometry only, without the FACE masks that hide cone pixels on screen.
+        scene.world.patches.mask_enabled.fill(false);
         let nav = scene.nav.as_ref().unwrap().clone();
         let (a, b) = (nav.flat[low].unwrap(), nav.flat[high].unwrap());
         let (g, gs) = watcher(&mut scene, true);

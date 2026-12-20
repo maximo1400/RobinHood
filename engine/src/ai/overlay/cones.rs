@@ -1,5 +1,5 @@
 //! Cones as horizontal strips in map pixels: the visible floor of each row is found once per patch change, then cut
-//! to each view, split wherever the line of sight changes and cut out where a FACE mask stands on that floor.
+//! to each view, split wherever the line of sight changes and cut out where a FACE mask covers that floor.
 use super::{Ai, Scene, Y_STRETCH};
 use crate::ai::perception::{NEAR2, Prism, TARGET_HEIGHT, TOUCH2, View};
 use crate::occlusion::DecodedMask;
@@ -7,11 +7,11 @@ use std::sync::Mutex;
 
 pub(super) const STEP: f32 = 2.0;
 type Interval = (f32, f32);
-/// Masked stretches of one strip row as (layer, x), sorted and disjoint within a layer.
+/// Masked stretches of one strip row as (layer, x), sorted by left edge.
 type Masked = Vec<(u16, Interval)>;
 
-/// FACE flag bit 2: the mask is cut out of the view cones of its layer (`FUN_004ee470`, applied by `FUN_0058ec60`
-/// [bin]). Bit 0, which hides characters, is independent of it.
+/// FACE flag bit 2: the mask is cut out of view cones (`FUN_004ee470`, applied by `FUN_0058ec60` [bin]). Bit 0,
+/// which hides characters, is independent of it.
 pub const MASK_CUTS_CONE: u8 = 4;
 
 #[derive(Clone, Copy, Debug)]
@@ -181,22 +181,22 @@ fn masked_rows(scene: &Scene, rows: usize) -> Vec<Masked> {
         }
     }
     for row in &mut out {
-        row.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.0.total_cmp(&b.1.0)));
-        row.dedup_by(|next, kept| {
-            let joined = next.0 == kept.0 && next.1.0 <= kept.1.1;
-            if joined {
-                kept.1.1 = kept.1.1.max(next.1.1);
-            }
-            joined
-        });
+        row.sort_unstable_by(|a, b| a.1.0.total_cmp(&b.1.0));
     }
     out
 }
 
-/// The parts of `x` that no mask of `layer` covers.
-fn unmasked(row: &[(u16, Interval)], layer: u16, (mut l, r): Interval, mut emit: impl FnMut(f32, f32)) {
-    let from = row.partition_point(|&(k, x)| (k, x.1) <= (layer, l));
-    for &(_, (a, b)) in row[from..].iter().take_while(|&&(k, x)| k == layer && x.0 < r) {
+/// The parts of `x`, on a floor of `layer`, that stay uncovered. The original writes each mask's layer into the cone
+/// bitmap, for the layers the cone reaches, and draws a floor pixel only where that layer is below the floor's
+/// (`0x58f200`, `0x58c960` [bin]): a mask also hides the floors under its own.
+fn unmasked(row: &[(u16, Interval)], reached: &[u16], layer: u16, (mut l, r): Interval, mut emit: impl FnMut(f32, f32)) {
+    for &(k, (a, b)) in row {
+        if a >= r {
+            break;
+        }
+        if k < layer || b <= l || !reached.contains(&k) {
+            continue;
+        }
         if a > l {
             emit(l, a);
         }
@@ -281,7 +281,7 @@ fn project(
     let (sl, cl) = (v.angle - v.half_angle).sin_cos();
     let (sr, cr) = (v.angle + v.half_angle).sin_cos();
     let (s, c) = v.angle.sin_cos();
-    let mut out = Vec::new();
+    let mut drawn = Vec::new();
     for (j, row) in rows.iter().enumerate().take(end).skip(start) {
         let y = (j as f32 + 0.5) * STEP;
         for floor in row {
@@ -386,11 +386,9 @@ fn project(
                 true
             };
             let prism = floor.prism;
-            let cuts = masked.get(j).map_or(&[][..], Vec::as_slice);
             let mut emit = |l: f32, r: f32| {
-                unmasked(cuts, floor.layer, (ex + l, ex + r), |left, right| {
-                    out.push(Strip { y, left, right, prism, arc, center_line });
-                });
+                let (left, right) = (ex + l, ex + r);
+                drawn.push((j, floor.layer, Strip { y, left, right, prism, arc, center_line }));
             };
             if !near && blockers.is_empty() && z + slope * l >= 0. && z + slope * r >= 0. {
                 emit(l, r);
@@ -423,6 +421,16 @@ fn project(
                 emit(from, r);
             }
         }
+    }
+    let mut reached: Vec<u16> = drawn.iter().map(|&(_, layer, _)| layer).collect();
+    reached.sort_unstable();
+    reached.dedup();
+    let mut out = Vec::new();
+    for (j, layer, strip) in drawn {
+        let cuts = masked.get(j).map_or(&[][..], Vec::as_slice);
+        unmasked(cuts, &reached, layer, (strip.left, strip.right), |left, right| {
+            out.push(Strip { left, right, ..strip });
+        });
     }
     out
 }
@@ -528,7 +536,7 @@ mod tests {
             if m.flags & MASK_CUTS_CONE != 0 && scene.world.patches.is_mask_enabled(i) {
                 assert!(cut(m.layer, px, row), "mask {i}");
                 let mut kept = Vec::new();
-                unmasked(&masked[row], m.layer, (px - 100., px + 100.), |l, r| kept.push((l, r)));
+                unmasked(&masked[row], &[m.layer], m.layer, (px - 100., px + 100.), |l, r| kept.push((l, r)));
                 assert!(!kept.iter().any(|&(l, r)| l <= px && px < r), "mask {i}: {kept:?}");
                 cutting += 1;
             } else {
@@ -539,10 +547,21 @@ mod tests {
     }
 
     #[test]
-    fn unmasked_keeps_the_gaps_of_its_own_layer() {
-        let row = [(0, (10., 20.)), (0, (30., 40.)), (1, (0., 100.))];
-        let mut out = Vec::new();
-        unmasked(&row, 0, (15., 50.), |l, r| out.push((l, r)));
-        assert_eq!(out, [(20., 30.), (40., 50.)]);
+    fn masks_cut_the_floors_of_their_layer_and_below() {
+        let row = [(1_u16, (0.0_f32, 100.)), (0, (10., 20.)), (2, (30., 40.))];
+        let mut row = row.to_vec();
+        row.sort_unstable_by(|a, b| a.1.0.total_cmp(&b.1.0));
+        let kept = |reached: &[u16], layer| {
+            let mut out = Vec::new();
+            unmasked(&row, reached, layer, (5., 50.), |l, r| out.push((l, r)));
+            out
+        };
+        // The cone reaches no layer above the ground: only its own mask cuts it.
+        assert_eq!(kept(&[0], 0), [(5., 10.), (20., 50.)]);
+        // Reaching layer 2 as well, that layer's mask cuts the ground too.
+        assert_eq!(kept(&[0, 2], 0), [(5., 10.), (20., 30.), (40., 50.)]);
+        // A lower layer's mask never cuts a higher floor.
+        assert_eq!(kept(&[0, 1, 2], 2), [(5., 30.), (40., 50.)]);
+        assert_eq!(kept(&[0, 1, 2], 1), []);
     }
 }

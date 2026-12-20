@@ -97,7 +97,7 @@ used everywhere else (`area` fields, `DAT_006c0a9c+0x4064` list) is the running 
 ### FACE (masks) [obs]
 `u16 n` × {`u16 layer`, `u8 flags`, `[flags&1] poly front`, `[flags&2] poly back`, `s16 pos.x,pos.y`, `s16 size.w,size.h`,
 `u16 len, u8 mask[len]`, `[flags&0x10] u16 m, u16 obstacle[m]`}. `mask` is a row-RLE 1-bit occlusion mask (`FUN_005bbf20`).
-`flags & 4`: the mask is also cut out of the enemy view cones on its layer ([rendering](rendering.md#masks-cut-the-view-cones-bin)).
+`flags & 4`: the mask is also cut out of the enemy view cones, on floors of its layer and below ([rendering](rendering.md#masks-cut-the-view-cones-bin)).
 - **Draw mode 0 (`FUN_004ede00`, normal characters)**: tests `layer == m.layer`, `flags & 1 != 0`, rect intersection, and `FUN_005243a0` (`front` polyline, `y_front > feet.y`). **Never tests `back`.**
 - **Draw modes 1/2 (`FUN_004ee120`, 3D elevated sprites)**: masks with `flags & 2 != 0` are registered on the level's special layer (`level+0x3e9c`, `FUN_004eddb0`) and tested against `back` (`FUN_00524530`, same `y_back > py` check).
 

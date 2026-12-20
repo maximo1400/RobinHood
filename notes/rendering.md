@@ -368,11 +368,16 @@ reversed:
 Flag `0x04` (2,870 of the 3,027 masks; 259 have it without a `front` line) is what a mask needs to hide the
 ground under an enemy's view cone. The cone builder `FUN_0058ec60` (from the sight tick's `FUN_0058e7f0`,
 `0x487c9b`) takes, for every layer the cone reaches, the enabled masks with `flags & 4` intersecting the cone's box
-(`FUN_004ee470` → `FUN_004edcf0(.., 4)`) and clears their pixels from the cone bitmap (`FUN_0058f200` /
-`FUN_0058f6b0`). No `front` test: the mask's whole bitmap goes, only on floors of its own layer.
+(`FUN_004ee470` → `FUN_004edcf0(.., 4)`). `FUN_0058f200` / `FUN_0058f6b0` write each one's **layer number** into
+the cone bitmap, which `FUN_0058fe30` fills with `0xFF` first. The blitters (`0x58c960` and siblings) then draw a
+floor pixel only where that byte, signed, is below the floor's layer (`[floor +0x15a]`). So a mask hides the floors
+of its own layer **and of the layers under it**, never a higher floor. No `front` test: the mask's whole bitmap
+counts.
 
 Engine: `ai/overlay/cones.rs` (`masked_rows`, `unmasked`) does the same on its strips, sampling the pixel row under
-each 2-px strip **[eng]**. `rhshots --cones` shows it.
+each 2-px strip, with "reaches" taken as the layers of the sight-clipped strips and overlapping masks keeping the
+highest layer (the original keeps the last one written) **[inf]**. `rhshots --cones` shows it. A guard inside a
+closed building has no visible cone: the walls and roof are painted over its floor.
 
 ## Open questions
 - `sprite+0x8c == 9` state that switches to mask modes 1/2, and `level+0x3e9c`: posture 9 is set only by

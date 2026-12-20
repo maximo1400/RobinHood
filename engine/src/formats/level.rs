@@ -307,7 +307,7 @@ pub struct FaceMask {
     /// Walk layer the mask is registered on (`FUN_004eda80`).
     pub layer: u16,
     /// `0x01`: has `front`, `0x02`: has `back` (level layer `+0x3e9c`, draw modes 1/2), `0x04`: cut out of the view
-    /// cones of its layer (`FUN_004ee470`) [bin], `0x10`: has `obstacles`.
+    /// cones over floors of its layer and below (`FUN_004ee470`) [bin], `0x10`: has `obstacles`.
     pub flags: u8,
     /// Polyline sorted by x: a point is behind the mask when it lies strictly above it
     /// (`FUN_005243a0`, object `+0x28`).
