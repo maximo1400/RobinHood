@@ -1,7 +1,7 @@
 //! Interactive `BOOM` targets (`RHElementTarget`, `0x4baf40..0x4bc600`): arrow targets, mechanisms, kickable logs
 //! and rocks, handles, take targets.
 //! `target_flags` (`+0x168`) [bin]: `0x1` arrow target, `0x2` mechanism (`ActivatedBySword`), `0x4` handle
-//! (`ByHand`), `0x8` armoured handle, `0x10` kick/push (PC skill 9, `ByLever`), `0x20` stone, `0x40` apple, `0x80`
+//! (`ByHand`), `0x8` named-hero handle, `0x10` kick/push (PC skill 9, `ByLever`), `0x20` stone, `0x40` apple, `0x80`
 //! heal, `0x100` skill 0x17, `0x200` listen, `0x400` take (from 0x4 via #247, `0x57b450`).
 
 use crate::formats::level::{Point, point_in_poly, read_poly};
@@ -23,7 +23,7 @@ pub fn target_reach(crouched: bool) -> f32 {
 pub const TARGET_FLAG_ARROW: u32 = 0x0001;
 pub const TARGET_FLAG_LEVER: u32 = 0x0002;
 pub const TARGET_FLAG_SEARCH: u32 = 0x0004;
-pub const TARGET_FLAG_ARMOUR_HANDLE: u32 = 0x0008;
+pub const TARGET_FLAG_NAMED_HANDLE: u32 = 0x0008;
 pub const TARGET_FLAG_KICK: u32 = 0x0010;
 pub const TARGET_FLAG_STONE: u32 = 0x0020;
 pub const TARGET_FLAG_APPLE: u32 = 0x0040;
@@ -41,8 +41,8 @@ pub const SKILL_KICK: u32 = 0x09;
 pub const SKILL_SPECIAL_17: u32 = 0x17;
 
 /// Target flags a PC can use with the plain action cursor (pick mode 3, `0x4baeb0`): mechanism, handle and take
-/// (`0x406`), `0x100` with skill `0x17`, kick `0x10` with skill 9, the armoured handle `0x8` when PC vfunc `+0xf8`
-/// holds [bin]. The other bits belong to the item cursors (`0x4baf00`: mode 4 arrow `0x1`, 7 apple `0x40`, 8 stone
+/// (`0x406`), `0x100` with skill `0x17`, kick `0x10` with skill 9, the handle `0x8` when PC vfunc `+0xf8` holds: on a
+/// PC that is `0x48f9e0`, profile `+0x35`, the named heroes (all but the merry men) [bin]. The other bits belong to the item cursors (`0x4baf00`: mode 4 arrow `0x1`, 7 apple `0x40`, 8 stone
 /// `0x20`, 9 `0x10`, 10 heal `0x80`).
 pub fn action_mask(has_skill: impl Fn(u32) -> bool, vfunc_f8: bool) -> u32 {
     let mut mask = TARGET_FLAG_LEVER | TARGET_FLAG_SEARCH | TARGET_FLAG_TAKE;
@@ -53,7 +53,7 @@ pub fn action_mask(has_skill: impl Fn(u32) -> bool, vfunc_f8: bool) -> u32 {
         mask |= TARGET_FLAG_KICK;
     }
     if vfunc_f8 {
-        mask |= TARGET_FLAG_ARMOUR_HANDLE;
+        mask |= TARGET_FLAG_NAMED_HANDLE;
     }
     mask
 }
@@ -71,8 +71,9 @@ pub enum TargetInteractKind {
     Search,
     /// `0x0400` (action `0x74`, take target after `#247 TransformHandleTargetToTakeTarget`).
     Take,
-    /// `0x0008` + armoured PC (`vfunc +0xf8`, action `0x71`).
-    ArmourHandle,
+    /// `0x0008` + a named hero (PC `vfunc +0xf8` = `0x48f9e0`, profile `+0x35`; action `0x71`). No shipped `BOOM`
+    /// has the flag and no native sets it [data]; Game.exe's word for it is not known, the engine says "named".
+    NamedHandle,
 }
 
 impl TargetInteractKind {
@@ -85,7 +86,7 @@ impl TargetInteractKind {
             Self::Lever => 0x70,
             Self::Search => 0x6f,
             Self::Take => 0x74,
-            Self::ArmourHandle => 0x71,
+            Self::NamedHandle => 0x71,
         }
     }
 
@@ -93,7 +94,7 @@ impl TargetInteractKind {
         match self {
             Self::Lever => "ActivatedBySword",
             Self::Kick => "ActivatedByLever",
-            Self::Search | Self::Take | Self::ArmourHandle | Self::Skill17 => "ActivatedByHand",
+            Self::Search | Self::Take | Self::NamedHandle | Self::Skill17 => "ActivatedByHand",
         }
     }
 }
@@ -316,13 +317,13 @@ impl TargetSystem {
             .is_some_and(|t| t.active && t.flags & TARGET_FLAG_ARROW != 0)
     }
 
-    /// Walk-up interaction by skill predicate and armour flag, in the order of `0x4baf50..0x4bafea`: Skill17 >
-    /// Kick > Lever > Search > Take > ArmourHandle.
+    /// Walk-up interaction by skill predicate and named-hero flag, in the order of `0x4baf50..0x4bafea`: Skill17 >
+    /// Kick > Lever > Search > Take > NamedHandle.
     pub fn interact_kind(
         &self,
         target: usize,
         has_skill: impl Fn(u32) -> bool,
-        is_armoured: bool,
+        named: bool,
     ) -> Option<TargetInteractKind> {
         let t = self.targets.get(target)?;
         if !t.active {
@@ -339,8 +340,8 @@ impl TargetSystem {
             Some(TargetInteractKind::Search)
         } else if f & TARGET_FLAG_TAKE != 0 {
             Some(TargetInteractKind::Take)
-        } else if f & TARGET_FLAG_ARMOUR_HANDLE != 0 && is_armoured {
-            Some(TargetInteractKind::ArmourHandle)
+        } else if f & TARGET_FLAG_NAMED_HANDLE != 0 && named {
+            Some(TargetInteractKind::NamedHandle)
         } else {
             None
         }
@@ -599,12 +600,12 @@ mod tests {
             Some(TargetInteractKind::Take)
         );
 
-        // Armour handle requires is_armoured.
-        let sys = dummy_target(TARGET_FLAG_ARMOUR_HANDLE);
+        // The handle wants a named hero.
+        let sys = dummy_target(TARGET_FLAG_NAMED_HANDLE);
         assert_eq!(sys.interact_kind(0, |_| false, false), None);
         assert_eq!(
             sys.interact_kind(0, |_| false, true),
-            Some(TargetInteractKind::ArmourHandle)
+            Some(TargetInteractKind::NamedHandle)
         );
     }
 

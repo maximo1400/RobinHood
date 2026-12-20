@@ -266,7 +266,7 @@ fn h01_intro_sequence() {
     assert_eq!(m.scene.placements(0).count(), drawn);
 }
 
-/// Every mission for 3 minutes with every system on: no VM errors, no stub native, typed handles of the right
+/// Every mission for 3 minutes with every system on: no VM errors, typed handles of the right
 /// kind; every script class is bound to an actor, a script sector or a RAIL waypoint.
 #[test]
 fn all_missions_full_systems() {
@@ -289,7 +289,6 @@ fn all_missions_full_systems() {
                     }
                     m.rt.popup_auto_close = Some(50);
                     m.run_until(25 * 180, |m| m.rt.outcome().is_some());
-                    assert!(m.rt.host.stub_calls.is_empty(), "{name}: stub natives {:?}", m.rt.host.stub_calls);
                     // Script mistakes of the shipped files: #229 on BOOM targets (Tac03/Tac21), #128 on patches (Emb09's
                     // `ejectage` loops over every actor; `0x575f00` logs it and returns 0).
                     let mut bad = m.rt.host.kind_mismatches.clone();
@@ -476,12 +475,11 @@ fn recorded_actions_and_diagnostics() {
     m.run(5);
     assert!(!m.rt.host.anim_replacements.contains_key(&(pc, 3)));
 
+    // #238 GetDifficulty reads the profile's difficulty (`0x57b150`) and logs nothing.
     let before = m.rt.host.diagnostics.len();
-    for _ in 0..2 {
-        m.rt.host.call(238, &[]).unwrap();
-    }
-    assert_eq!(m.rt.host.stub_calls.get(&238), Some(&2));
-    assert_eq!(m.rt.host.diagnostics.len(), before + 1);
+    m.rt.host.difficulty = 2;
+    assert_eq!(m.rt.host.call(238, &[]).unwrap(), rhvm::Value(2));
+    assert_eq!(m.rt.host.diagnostics.len(), before);
 
     let ours = |a: &RecordedAction| matches!(a, RecordedAction::Action { actor, .. } if *actor == h);
     m.sequence((0..=20).map(|a| action(a, 0)).collect());
@@ -2154,9 +2152,10 @@ fn embtut_boulder_is_pickable_only_for_little_john() {
     assert_eq!(m.scene.action_target_at(&[robin], on_rock, m.rt.tick), None, "Robin cannot kick");
     assert_eq!(m.scene.action_target_at(&[john, robin], on_rock, m.rt.tick), None, "two PCs selected");
     let cursor = |sel: &[usize]| crate::game::context_cursor(&m.scene, &hud, sel, None, on_rock, m.rt.tick);
-    assert_eq!(cursor(&[john]), crate::ui::CursorKind::TargetKick);
+    // Little John is a named hero (PC `vfunc+0xf8` = profile `+0x35`), so his kick cursor is the fist `0xb6`.
+    assert_eq!(cursor(&[john]), crate::ui::CursorKind::TargetPush);
     for sel in [&[robin][..], &[robin, john]] {
-        assert!(!matches!(cursor(sel), crate::ui::CursorKind::TargetKick | crate::ui::CursorKind::Cancel), "{sel:?}");
+        assert!(!matches!(cursor(sel), crate::ui::CursorKind::TargetPush | crate::ui::CursorKind::Cancel), "{sel:?}");
     }
 }
 
@@ -2334,4 +2333,41 @@ fn h07_contest_posture_hides_robin_and_keeps_his_bow_on_the_targets() {
     m.scene.order_move(&[robin], (at.0 + 60.0, at.1), false);
     m.run_until(10, |_| false);
     assert!(!m.scene.contest_posture(robin), "a walk ends it");
+}
+
+/// #25 `ForceEmergencyBox` (`0x578c70` → `0x57ff70`) takes an unnamed sector off the zone tracker, so its member
+/// list (#204, #205) keeps whoever was inside; #153 (`0x57fdb0`) still takes a member out. A named sector is
+/// refused [bin].
+#[test]
+fn force_emergency_box_freezes_a_sector_and_remove_actor_still_works() {
+    let Some(mut m) = running("H02_Not_EC", 5) else { return };
+    let w = &m.rt.host.world;
+    let sector = |named: bool| {
+        w.locations.iter().position(|l| matches!(&l.kind, LocationKind::Sector { name, .. } if name.is_some() == named))
+    };
+    let (Some(zone), Some(named)) = (sector(false), sector(true)) else { panic!("H02 has both kinds of sector") };
+    let LocationKind::Sector { poly, .. } = &w.locations[zone].kind else { unreachable!() };
+    let (x0, x1) = (poly.iter().map(|p| p.0).min().unwrap(), poly.iter().map(|p| p.0).max().unwrap());
+    let (y0, y1) = (poly.iter().map(|p| p.1).min().unwrap(), poly.iter().map(|p| p.1).max().unwrap());
+    let inside = (y0..y1)
+        .flat_map(|y| (x0..x1).map(move |x| (f32::from(x), f32::from(y))))
+        .find(|&p| w.locations[zone].contains(p))
+        .expect("a point in the sector");
+    let pc = w.pcs[0];
+    let z = handle(tag::LOCATION, zone) as i32;
+    m.entity_mut(pc).pos = inside;
+    let count = m.call(204, &[z]);
+    assert!(count >= 1);
+
+    m.call(25, &[z, 3]);
+    m.entity_mut(pc).pos = (-1000.0, -1000.0);
+    assert_eq!(m.call(204, &[z]), count, "the member list is frozen");
+    assert_eq!(m.call(153, &[actor(pc), z]), 1);
+    assert_eq!(m.call(204, &[z]), count - 1, "#153 takes him out");
+    assert_eq!(m.call(153, &[actor(pc), z]), 0, "he is no longer inside");
+
+    let before = m.rt.host.frozen_zones.len();
+    m.call(25, &[handle(tag::LOCATION, named) as i32, 3]);
+    assert_eq!(m.rt.host.frozen_zones.len(), before, "a named sector is not a motion area");
+    assert!(m.has_diagnostic("not a motion area"));
 }

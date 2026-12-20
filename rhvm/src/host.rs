@@ -3,7 +3,7 @@
 use core::fmt;
 use std::collections::HashMap;
 
-use crate::error::HostError;
+use crate::error::{HostError, VmError};
 use crate::natives_table::native_sig;
 use crate::sequence::{RecordedAction, Sequence};
 use crate::value::{NativeArg, Value};
@@ -25,6 +25,26 @@ pub trait NativeHost {
 
     /// The VM enters a handler.
     fn enter_handler(&mut self, _class_name: &str, _object_id: Option<u32>, _handler_name: &str) {}
+
+    /// `Some`: native `index` runs that script handler instead of [`Self::call`] (#108 `CallFilterAIEvent`,
+    /// `0x578690` → `FUN_004032a0`). The VM runs it before the calling handler goes on and hands its outcome to
+    /// [`Self::nested_return`].
+    fn nested_call(&mut self, _index: u16, _args: &[NativeArg]) -> Option<NestedCall> {
+        None
+    }
+
+    /// The result of native `index` from the handler [`Self::nested_call`] asked for.
+    fn nested_return(&mut self, _index: u16, _result: Result<Option<Value>, VmError>) -> Value {
+        Value::ZERO
+    }
+}
+
+/// A script handler run by a native: class, function and arguments (padded or cut to its parameters).
+#[derive(Debug, Clone)]
+pub struct NestedCall {
+    pub class_index: usize,
+    pub func_name: &'static str,
+    pub args: Vec<Value>,
 }
 
 /// One native call logged by [`TraceHost`].

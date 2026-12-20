@@ -110,10 +110,10 @@ _TABLE = r"""
  19 CameraMoveTo                         I location,float     bool     O bool 404d20 571330  Move camera to location at given speed
  20 CameraJumpTo                         I location           bool     O bool 404d50 5713f0  Jump camera to location ("Trying to move the camera to NULL")
  21 SetZoom                              I float              bool     O bool 404d80 571200  Set map zoom (0.5 / 1.0 / 2.0)
- 22 SetScreenFade                        I bool               bool     ? bool 404db0 5714b0  Toggles a display effect FUN_0054b150(p,0) (same as sequence order 9); fade guess
- 23 PostUIEvent24                        I -                  void     ? void 404de0 576170  Posts UI event 0x24; purpose unknown
+ 22 ShowMinimap                          I bool               bool     O bool 404db0 5714b0  Shows (1) or hides (0) the minimap with its slide, FUN_0054b150(p,0) on 0x6c0c50; returns 1. The immediate form of RecordDisplayMap
+ 23 OpenCheatConsole                     I -                  void     O void 404de0 576170  game+0xdc 0x5ef380(1), then posts option message 0x24, whose listener (0x512876) opens the cheat console FUN_005138b0 like F11; engine has no console
  24 SetMinimapDisplay                    I actor,int          void     O void 404df0 5788a0  Minimap dot code for actor (0,1,100-102,111,200-202,222,300-302,333,500,666)
- 25 ForceEmergencyBox                    I zone,int           void     I void 404e20 578c70  Force emergency box on a zone; int converted to float
+ 25 ForceEmergencyBox                    I zone,int           void     O void 404e20 578c70  Zone must be a sector without a name (+0xb8); 0x57ff70 sets flags +0x30 = 0x20000 and +0xf0 = n. Losing bit 8 takes it off the tracker 0x46ea20, so its member list freezes
  26 AddObjective                         I text,bool          void     I void 404e50 5785b0  Add mission objective (text id, primary flag) to engine+0x42f4
  27 CompleteObjective                    I text               void     I void 404e80 5785d0  Mark objective done (FUN_005a2df0)
  28 SetMissionEndState                   I int                void     I void 404eb0 570a30  Mission result 0 running / 1 / 2 (0x6c0fa8+0x4a58); used by CheckVictoryCondition
@@ -192,11 +192,11 @@ _TABLE = r"""
 101 GetAction                            E actor              action   O int  405b70 578060  Current action of actor
 102 InflictPain                          I actor,int,bool     void     I void 405b90 577500  Damage actor by amount
 103 StopActor                            I actor              bool     O bool 405bc0 571b30  Stop current movement/orders
-104 NPCSees                              I npc,human          bool     O bool 405bf0 578160  NPC can see character
-105 EnableViewCone                       I npc                void     O void 405c20 5786b0  Enable view cone display
-106 GetUIFlag17                          I -                  bool     ? bool 405c50 578820  Reads a UI flag (+0x17); unknown
-107 SetUIFlag17                          I bool               void     ? void 405c60 578830  Sets that UI flag and posts UI event 0x27; unknown
-108 CallFilterAIEvent                    I any,int,int        bool     I bool 405c90 578690  Invokes script handler FilterAIEvent(arg2,arg3)
+104 NPCSees                              I npc,human          bool     O bool 405bf0 578160  NPC can see character: FUN_00489e80, visibility FUN_00489680 > 0
+105 EnableViewCone                       I npc                void     O void 405c20 5786b0  Sets game+0xd4, the NPC whose view cone is drawn (with debug flag 0x6c068d: kills him instead)
+106 GetDisplayOutlines                   I -                  bool     O bool 405c50 578820  Reads options+0x17, the Display outlines option
+107 SetDisplayOutlines                   I bool               void     O void 405c60 578830  If different, posts option message 0x27, which toggles options+0x17 (the CapsLock key)
+108 CallFilterAIEvent                    I any,int,int        bool     O bool 405c90 578690  Runs the actor's script handler FilterAIEvent(arg2,arg3) (FUN_004032a0 on actor+0x108); result != 0
 109 SendMessage                          I actor,msg          void     O void 405cc0 578d80  Call ProcessMessage(msg,0,0) on actor script (NULL = StartUp)
 110 SendMessageWithArguments             I actor,msg,int,int  void     O void 405cf0 578f20  ProcessMessage(msg,a1,a2)
 111 GetNullActor                         I -                  actor    O int  405d20 579a20  Returns 0 (shared thunk with #159)
@@ -224,12 +224,12 @@ _TABLE = r"""
 133 SetPost                              I npc,location,dir   void     O void 406080 576cc0  Guard post and facing
 134 LockAI                               I actor,bool         void     O void 4060b0 576d80
 135 UnlockAI                             I actor              void     O void 4060e0 576e00
-136 ForceBattleDecision                  I soldier,int        void     I void 406110 576eb0
+136 ForceBattleDecision                  I soldier,int        void     O void 406110 576eb0  Soldier +0xa14 = n+3 (n 0..16, 99 = 0, +100 = flag in +0xa18); nothing reads +0xa14/+0xa18
 137 MakeNoise                            E location,int       void     O void 406140 571160  Noise at location (0/1 loudness)
 138 Freeze                               I human,bool         void     O void 406170 576bb0
 139 SetActorsFrozen                      I bool               void     O void 4061a0 576c30  engine+0x4d84: skips actor AI and sight updates and sprite animation while set
 140 SetPathWalkingStyle                  I npc,style          void     O void 4061d0 5780d0  0 walk / 1 run
-141 GetRank                              I soldier            int      O int  406200 579a30
+141 GetRank                              I soldier            int      O int  406200 579a30  Soldier AI role: [+0xa1c]+0x58
 142 IsAnimationActive                    E anim               bool     O bool 406220 570d00
 143 SetAnimationState                    E anim,bool          bool     O bool 406250 570d80
 144 IsPatchActive                        I patch              bool     O bool 406280 570e20  First byte of patch
@@ -241,11 +241,11 @@ _TABLE = r"""
 150 StopSoundSource                      I sound              bool     I bool 406360 575590
 151 DestroySoundSource                   I sound              bool     I bool 406390 5755c0
 152 RemoveActorFromBuilding              I actor              bool     O bool 4063c0 577150
-153 RemoveActorFromScriptZone            I actor,zone         bool     O bool 4063f0 577220
-154 AddActorToScriptZone                 I actor,zone         bool     O bool 406420 577390
+153 RemoveActorFromScriptZone            I actor,zone         bool     O bool 4063f0 577220  Takes an actor that is inside a script zone (+0xbc==2) out of its member list and runs ExitZone if the zone is named (0x57fdb0)
+154 AddActorToScriptZone                 I actor,zone         bool     O bool 406420 577390  Wants the actor already inside; warns "entering a script sector twice" and runs EnterZone again (0x57fcc0)
 155 Stub155                              I any                void     O void 406450 578c50  No-op
 156 PutActorInBuilding                   I actor,building     void     O void 406480 5781f0
-157 SetZoneFlag                          I zone,bool          void     ? void 4064b0 5782a0  Sets a flag on zone and its actors; unknown
+157 SetSectorActive                      I zone,bool          void     O void 4064b0 5782a0  Sets zone+0x34 and byte +8 of its grid entries; only the grid queries 0x4e89d0/0x4e8fc0 read them
 158 GetFirstActorInSector                I zone               actor    O int  4064e0 571ea0  First actor inside zone (0 if empty)
 159 GetNullLocation                      I -                  location O int  405d20 579a20  Returns 0 (shared thunk with #111)
 160 GetDistance                          E location,location  int      O int  406500 571b80
@@ -264,7 +264,7 @@ _TABLE = r"""
 173 IsSelectingTeam                      I -                  bool     O bool 4066a0 5795b0  Game object +0x57: the map's "Select team" mode
 174 HQMissionMethod                      I -                  int      O int  4066b0 579300  HQ only: deployment count of the chosen mission (+0x72), 5 if none
 175 SetBeamMeLocation                    I int,location       void     I void 4066c0 579000  Pairs with GetBeamMe
-176 SetCompanyNumber                     I soldier,int        void     O void 4066f0 5790b0
+176 SetCompanyNumber                     I soldier,int        void     O void 4066f0 5790b0  Soldier +0xa20 = company; its one reader 0x430737 compares it with AI+0x338, always 0
 177 SetAlwaysAttentive                   E npc,bool           void     O void 406720 5790f0
 178 WinBlazon                            E actor              void     O void 406750 5795c0
 179 LoseBlazon                           E actor              void     O void 406780 5796d0
@@ -278,7 +278,7 @@ _TABLE = r"""
 187 SetGateFlag8f                        I gate,bool          void     I void 406900 579870  gate+0x8f
 188 SetGateFlag8e                        I gate,bool          void     I void 406930 579880  gate+0x8e
 189 SetGateFlag8d                        I gate,bool          void     I void 406960 5798a0  gate+0x8d
-190 SetObjectFieldB4                     I any,any,any        void     ? void 406990 5786f0  Sets +0xb4; unknown
+190 SetAreaCacheValid                    I any,any,any        void     I void 406990 5786f0  obj+0xb4 = 1 via 0x57dea0, args 2 and 3 unused; on a walk area the valid flag of its third list cache
 191 SetDoorActivation                    I bool,gate          void     O void 4069c0 5787f0  "Door for activation not found"
 192 GetSelfObject                        I -                  object   O int  4069f0 5798c0  *0x6c09ec (current object; used as scroll)
 193 GetScrollStatus                      E scroll             int      O int  406a00 5798f0  0..3
@@ -313,7 +313,7 @@ _TABLE = r"""
 222 IsUnblipped                          E actor              bool     O bool 406ee0 570ec0
 223 IsBlazonWon                          I actor              bool     I bool 406f10 579730  Error text mentions LoseBlazon
 224 CreateRepulsivePoint                 I location,float,float,int repulsor I int  406f40 57adf0
-225 SetEngineValue4cc0                   I int                void     ? void 406f70 57ae60  Stores short in engine+0x4cc0 and updates NPCs; unknown
+225 SetSightRange                        I int                void     O void 406f70 57ae60  game+0x4cc0 = n; every NPC gets 0x48ebe0: +0x6c0 = +0x6c2 = n (sight range, 400 day / 300 night)
 226 RecordFreezeAll                      E bool               void     O void 406fa0 577df0
 227 RemoveRepulsivePoint                 I repulsor           void     I void 406fd0 57ae40  FUN_004eca10
 228 SetEmoticon                          I npc,int,int        void     O void 407000 57aed0  type, duration
@@ -326,7 +326,7 @@ _TABLE = r"""
 235 IsBonusItemPickedUp                  E object             bool     O bool 407130 57b080
 236 GetRansomMoney                       E -                  int      O int  407160 57b0f0
 237 SetRansomMoney                       E int                void     O void 407170 57b120
-238 GetScreenValue1c                     I -                  int      ? int  4071a0 57b150  Reads screen/camera +0x1c; unknown
+238 GetDifficulty                        I -                  int      O int  4071a0 57b150  Current profile ([0x6c0e48+0x28]) +0x1c, the difficulty
 239 Debrief                              I -                  void     O void 4071b0 57b160  Invokes script handler "Debrief"
 240 IsActorActive                        E actor              bool     O bool 4071c0 570d40
 241 SetProfileExperiences                I int,int,int        void     I void 4071f0 57b2b0  Profile variant of #242

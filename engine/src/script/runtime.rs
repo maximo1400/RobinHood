@@ -23,7 +23,7 @@ use crate::ui::stats as score;
 use crate::world::bonuses::{ReservePile, reserve_bonus_kind};
 use crate::world::{BonusEffect, TargetEvent, bonus_effect};
 use anyhow::{Context, Result};
-use rhvm::{MissionVm, Script, Value};
+use rhvm::{Instruction, MissionVm, Script, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::mem::take;
 
@@ -257,6 +257,10 @@ impl ScriptRuntime {
         let filter_entities = (0..entity_class.len())
             .filter(|&e| entity_class[e].is_some_and(|ci| vm.script.classes[ci].func("FilterAIEvent").is_some()))
             .collect();
+        host.entity_class = entity_class.clone();
+        // #104 asks the AI; the table is only kept for a script that calls it (none of the shipped ones).
+        let calls_npc_sees = vm.script.classes.iter().flat_map(|c| &c.quads).any(|q| *q == Instruction::NativeCall(104));
+        host.sight = calls_npc_sees.then(BTreeSet::new);
         ScriptRuntime {
             vm,
             host,
@@ -329,11 +333,28 @@ impl ScriptRuntime {
         let n = self.vm.script.classes.get(ci)?.func(handler)?.nparams();
         self.host.context = context;
         self.handler_calls += 1;
-        match self.vm.call_handler(ci, handler, &arguments(args, n), &mut self.host, HANDLER_BUDGET) {
+        let r = match self.vm.call_handler(ci, handler, &arguments(args, n), &mut self.host, HANDLER_BUDGET) {
             Ok(r) => Some(r.return_value.unwrap_or(Value::ZERO)),
             Err(e) => {
                 self.errors.push(format!("tick {}: {e}", self.tick));
                 None
+            }
+        };
+        self.fire_zone_ops();
+        r
+    }
+
+    /// #153 / #154 of the handler that just ran: ExitZone after taking the actor out of the zone (the next
+    /// [`Self::update_zones`] puts him back and runs EnterZone if he is still inside, as the tracker `0x46ea20`
+    /// does), or EnterZone again. Game.exe runs them inside the native **[eng: after the handler]**.
+    fn fire_zone_ops(&mut self) {
+        for (zone, e, enter) in take(&mut self.host.zone_ops) {
+            let Some(z) = self.zones.iter().position(|&(l, _)| l == zone) else { continue };
+            let ci = self.zones[z].1;
+            if enter {
+                self.call(ci, "EnterZone", &[actor_arg(Some(e))], Some(e));
+            } else if self.occupancy[z].remove(&e) {
+                self.call(ci, "ExitZone", &[actor_arg(Some(e))], Some(e));
             }
         }
     }
@@ -383,6 +404,10 @@ impl ScriptRuntime {
                     }
                 }
                 refresh = false;
+            }
+            // #25 takes a zone off the tracker (`0x46ea20` tests flag 8) [bin].
+            if self.host.frozen_zones.contains_key(&self.zones[z].0) {
+                continue;
             }
             let loc = &self.host.world.locations[self.zones[z].0];
             members.clear();
@@ -455,6 +480,7 @@ impl ScriptRuntime {
         self.host.tick = self.tick;
         self.sync_actions(scene);
         self.sync_from_scene(scene);
+        self.sync_profile_values(scene);
         self.sync_ai(scene);
         self.action_changes();
         self.spy_unblips(scene);
@@ -514,6 +540,9 @@ impl ScriptRuntime {
         self.delegate_moves(scene);
         self.apply_world_ops(scene);
         self.apply_ai_state_writes(scene);
+        if let Some(range) = self.host.sight_range.take() {
+            scene.ai.set_sight_range(range);
+        }
         self.drop_carried_scrolls(scene);
         self.sync_beggars(scene);
         self.step_spars(scene);
@@ -805,6 +834,38 @@ impl ScriptRuntime {
         }
         let points = self.host.repulsive_points.values();
         scene.repulsive_points = points.map(|rp| (rp.pos, rp.radius, rp.strength, rp.kind)).collect();
+    }
+
+    /// Values natives read from the scene: difficulty (#238), soldier ranks (#141) and, for a script that calls
+    /// #104, who sees whom (`FUN_00489680` through [`crate::ai::Ai::visibility`]).
+    fn sync_profile_values(&mut self, scene: &Scene) {
+        let host = &mut self.host;
+        host.difficulty = scene.actions.difficulty;
+        host.soldier_ranks.clear();
+        let mut npcs = Vec::new();
+        let mut humans = Vec::new();
+        for (e, en) in host.world.entities.iter().enumerate() {
+            let Some(s) = en.sprite.filter(|_| en.kind.is_character()) else { continue };
+            if en.kind == EntityKind::Soldier {
+                host.soldier_ranks.insert(e, scene.soldier_ai_role(s) as i32);
+            }
+            if let Some(i) = scene.ai.npc_of(s).filter(|_| en.kind.is_npc()) {
+                npcs.push((e, i));
+            }
+            if en.present() {
+                humans.push((e, s));
+            }
+        }
+        if let Some(sight) = host.sight.as_mut() {
+            sight.clear();
+            for &(npc, i) in &npcs {
+                for &(human, s) in humans.iter().filter(|&&(h, _)| h != npc) {
+                    if scene.ai.visibility(scene, i, s) > 0.0 {
+                        sight.insert((npc, human));
+                    }
+                }
+            }
+        }
     }
 
     /// `SetAIState` (#125) requests of this tick's handlers and of the filters during the scene step.

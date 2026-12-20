@@ -2063,7 +2063,7 @@ pub fn context_cursor_with_modifier(
     if let Some(ti) = scene.action_target_at(selected, p, tick)
         && let Some(kind) = scene.target_interact_kind(selected[0], ti)
     {
-        return target_cursor(kind);
+        return target_cursor(kind, scene.named_hero(selected[0]));
     }
     let Some(nav) = scene.nav.as_ref() else {
         return Default;
@@ -2097,17 +2097,20 @@ fn lock_picker_alone(scene: &Scene, selected: &[usize]) -> bool {
 }
 
 /// `BOOM` target cursor by kind (`0x4bb320` → `0x4baff0`): gate mechanisms `0xc5`, handles `0xc6`, kickables
-/// `0x112`, skill `0x17` `0x70`, take `0x5b`, armoured handle `0x67` [bin]. The original wants one PC selected;
+/// `0x112`, or `0xb6` for a named hero (PC `vfunc +0xf8`, `0x4bb034..0x4bb042`: Little John's fist, the boot is
+/// MerryManC's), skill `0x17` `0x70`, take `0x5b`, the named-hero handle `0x67` [bin]. The original wants one PC
+/// selected;
 /// here the first who can use it **[eng]**.
-pub fn target_cursor(kind: crate::world::TargetInteractKind) -> CursorKind {
+pub fn target_cursor(kind: crate::world::TargetInteractKind, named: bool) -> CursorKind {
     use crate::world::TargetInteractKind as K;
     match kind {
         K::Skill17 => CursorKind::TargetSkill,
+        K::Kick if named => CursorKind::TargetPush,
         K::Kick => CursorKind::TargetKick,
         K::Lever => CursorKind::TargetMechanism,
         K::Search => CursorKind::TargetHandle,
         K::Take => CursorKind::Interact,
-        K::ArmourHandle => CursorKind::GiveMoney,
+        K::NamedHandle => CursorKind::GiveMoney,
     }
 }
 
@@ -3555,7 +3558,8 @@ mod tests {
             }
         }
 
-        // 3. Kickable rock (`0x0010`) shows the boot (`CUR 0x112`) for Little John, Cancel for Robin.
+        // 3. Kickable rock (`0x0010`) shows the pushing fist (`CUR 0xb6`) for Little John, a named hero
+        // (`0x4bb034`: PC `vfunc+0xf8` takes `0x5c` off the boot `0x112`), and nothing for Robin.
         let mut s = Scene::load_with_team(
             &gd,
             "Sherwood",
@@ -3580,11 +3584,11 @@ mod tests {
             {
                 assert_eq!(
                     context_cursor(&s, &hud_s, &[john], None, p, 0),
-                    CursorKind::TargetKick
+                    CursorKind::TargetPush
                 );
                 // Not his target: ground for Robin (`0x4bb240` checks the PC's flags first).
                 let c = context_cursor(&s, &hud_s, &[robin2], None, p, 0);
-                assert!(!matches!(c, CursorKind::TargetKick | CursorKind::Cancel), "{c:?}");
+                assert!(!matches!(c, CursorKind::TargetPush | CursorKind::TargetKick | CursorKind::Cancel), "{c:?}");
             }
         } else {
             // Synthetic fallback: turn target 0 into a 0x0010 rock if Sherwood has none.
@@ -3599,11 +3603,11 @@ mod tests {
             if s.target_at_tick(p, 0) == Some(0) {
                 assert_eq!(
                     context_cursor(&s, &hud_s, &[john], None, p, 0),
-                    CursorKind::TargetKick
+                    CursorKind::TargetPush
                 );
                 // Not his target: ground for Robin (`0x4bb240` checks the PC's flags first).
                 let c = context_cursor(&s, &hud_s, &[robin2], None, p, 0);
-                assert!(!matches!(c, CursorKind::TargetKick | CursorKind::Cancel), "{c:?}");
+                assert!(!matches!(c, CursorKind::TargetPush | CursorKind::TargetKick | CursorKind::Cancel), "{c:?}");
             }
         }
     }

@@ -11,7 +11,7 @@ pub mod value;
 pub mod vm;
 
 pub use error::{Fault, HostError, LoadError, VmError};
-pub use host::{NativeHost, TraceHost};
+pub use host::{NativeHost, NestedCall, TraceHost};
 pub use natives_table::{ArgKind, NATIVES, native_sig};
 pub use scb::{Instruction, Operand, Script};
 pub use sequence::{RecordedAction, Sequence, SequenceStep};

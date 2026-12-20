@@ -686,6 +686,10 @@ impl<'tc, C> Session<'tc, C> {
                 if let Some(show) = rt.host.map_displayed.take() {
                     self.hud.show_minimap = show != 0;
                 }
+                // #107 works like the Display outlines key (HUD message 0x27).
+                if let Some(on) = rt.host.outlines_request.take() {
+                    (self.renderer.outlines, self.renderer.occluded_outlines) = (on, on);
+                }
                 for ev in rt.take_ui_events() {
                     eprintln!("script @{:.2}s: {ev:?}", rt.tick as f64 * TICK_SECONDS);
                     self.pending_ui_events.push(ev);
@@ -828,6 +832,7 @@ impl<'tc, C> Session<'tc, C> {
             .map_or(0, |k| 1i32 << k.min(30));
         rt.host.selected_mask = selected_mask;
         rt.host.armed_mask = armed_mask;
+        rt.host.outlines = self.renderer.outlines;
     }
 
     fn consume_script_ui(&mut self, sys: &TextSystem) {

@@ -1335,7 +1335,7 @@ impl Scene {
     }
 
     /// True if `hero` is a named hero (`vfunc +0xf8`) who may deal with beggars.
-    pub(crate) fn named_hero(&self, hero: usize) -> bool {
+    pub fn named_hero(&self, hero: usize) -> bool {
         self.actions
             .heroes
             .get(&hero)

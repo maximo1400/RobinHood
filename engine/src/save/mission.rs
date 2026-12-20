@@ -37,7 +37,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 42 officer turn and point directions (NpcEffect tag 7).
 /// 43 perception item cache (`FUN_00488f60` `item+0x10`).
 /// 44 heroes in posture 0x17 (`SetPosture(pc, 100)`).
-pub const SAVE_VERSION: u16 = 44;
+/// 45 zones frozen by `ForceEmergencyBox` (#25).
+pub const SAVE_VERSION: u16 = 45;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -612,7 +613,7 @@ part!(Bonus { collected, sprite, value });
 record!(BonusEvent => Self::Collected { bonus, hero, kind, value });
 part!(Target { flags, active, sprite });
 tagged!(TargetInteractKind, "TargetInteractKind" {
-    0 => Skill17, 1 => Kick, 2 => Lever, 3 => Search, 4 => Take, 5 => ArmourHandle,
+    0 => Skill17, 1 => Kick, 2 => Lever, 3 => Search, 4 => Take, 5 => NamedHandle,
 });
 tagged!(TargetEvent, "TargetEvent" {
     0 => Interact { target, hero, kind },

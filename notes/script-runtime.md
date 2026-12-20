@@ -289,10 +289,68 @@ patch on/off, door state and cart positions back, so the query natives see the s
   `apply`), so `EnterGame` + `UnlockAI` in one tick hands the AI the entered position (Tac03).
 
 ## Native coverage
-248 of 265 natives are real (`host::is_real` = `!host::is_stub`), including Game.exe no-ops
-(#58, #127 obsolete error, #129, #155). 17 remain stubs returning 0 (counted in
-`EngineHost::stub_calls`): 22, 23, 25, 104–108, 136, 141, 153, 154, 157, 176, 190, 225, 238. None is
-called by shipped scripts. #229 has a kind mismatch. SherwoodOutro returns victory on its first poll.
+All 265 natives are modelled; none is a stub. Some are Game.exe no-ops (#58, #127 obsolete error, #129, #155)
+and some do nothing the engine shows (below). No shipped script calls any of the 17 decoded last (22, 23, 25,
+104–108, 136, 141, 153, 154, 157, 176, 190, 225, 238). #229 has a kind mismatch. SherwoodOutro returns victory
+on its first poll.
+
+The last 17, by what they do in Game.exe and in the engine:
+- **Modelled.**
+  - #22 `ShowMinimap(show)` (`0x5714b0`): `FUN_0054b150(show, 0)` on the minimap `0x6c0c50` (a slide; `(x, 1)`
+    would be instant); returns 1 [bin]. It drives `map_displayed` like `RecordDisplayMap`.
+  - #25 `ForceEmergencyBox(zone, n)` (`0x578c70`): errors unless the zone has no name (`+0xb8`, the `hasName` byte
+    of a GULP sector, loader `0x57f8c0`). `0x57ff70`, called only from here, sets flags `+0x30 = 0x20000`
+    (constructor `0x57f680` wrote `0x88`) and `+0xf0 = (float)n` [bin]. Without bit 8 the zone tracker `0x46ea20`
+    (`test [sector+0x30], 8`) skips the zone, so its member list `+0xcc` (#158, #204, #205) freezes. A `.text`
+    scan finds no reader of `0x20000` on sectors and none of `+0xf0` [bin]. The engine keeps the occupants of the
+    moment in `EngineHost::frozen_zones` (save v45), and #158, #204, #205 and #153/#154 see that list. #153 can
+    still take an actor out. An unnamed zone has no script class, so no EnterZone/ExitZone is lost.
+  - #104 `NPCSees(npc, human)` (`0x578160`): `FUN_00489e80` = visibility `FUN_00489680(human) > 0` [bin]. The
+    runtime builds a per-tick table of NPC × character pairs from `Ai::visibility`. It builds it only if the
+    script calls #104.
+  - #106 `GetDisplayOutlines()` / #107 `SetDisplayOutlines(b)` (`0x578820` / `0x578830`): options `+0x17`, the
+    Display outlines option. #107 posts option message `0x27`, the same toggle as CapsLock (`0x517fce`), and
+    only when the value changes [bin]. The engine reads and writes `SceneRenderer::outlines` (and the occluded
+    outlines with it).
+  - #108 `CallFilterAIEvent(actor, a, b)` (`0x578690`): `FUN_004032a0` on the actor's script object (`+0x108`)
+    runs its `FilterAIEvent(a, b)`; the result is `!= 0` [bin]. The VM runs the handler nested
+    (`NativeHost::nested_call` / `nested_return`, at most 8 deep [eng]) with `self` and the context of the
+    actor. A class without the handler gives 0.
+  - #141 `GetRank(soldier)` (`0x579a30`): `[+0xa1c]+0x58`, the soldier's AI role [bin]; `Scene::soldier_ai_role`.
+  - #153 `RemoveActorFromScriptZone(actor, zone)` (`0x577220` → `0x57fdb0`) needs a script zone (`+0xbc == 2`)
+    and an actor inside it ("wasn't inside" otherwise). It takes the actor out of the member list and runs
+    ExitZone if the zone is named (`0x408af0`) [bin]. The tracker lists him again on the next tick, with an
+    EnterZone, if he is still inside. A carried body (`+0x5cc`) goes with it. `PC+0x5f0 = 0xc` runs only when zone `+0xf4 != 0xe`,
+    and every GULP zone has `0xe`.
+  - #154 `AddActorToScriptZone` (`0x577390` → `0x57fcc0`) has the same checks, so the actor is already inside.
+    It warns "entering a script sector twice" and runs EnterZone again; it never adds anyone [bin]. Both
+    return 1. The engine fires the handler after the calling handler returns [eng].
+  - #225 `SetSightRange(n)` (`0x57ae60`): level `+0x4cc0 = (u16)n`, then `0x48ebe0` on every NPC of `+0x495c`:
+    `+0x6c0 = +0x6c2 = n` (maximum and current sight range, 400 by day, 300 by fog or night) [bin].
+    `Ai::set_sight_range`.
+  - #238 `GetDifficulty()` (`0x57b150`): `0x6c0e48` → `0x55dbb0` (current profile, `+0x28`) → `+0x1c` [bin], the
+    difficulty that the Hard punch `0x477bab` also reads. From `Actions::difficulty`.
+- **No effect the engine can show.**
+  - #23 `OpenCheatConsole()` (`0x576170`): `game+0xdc` → `0x5ef380(1)` and `0x5e5260`, then option message
+    `0x24` through `0x546050` → `0x5460c0` [bin]. That message changes no option. The listener's jump table
+    sends it to `0x512876` → `FUN_005138b0`, the cheat console that F11 opens (`0x517ca2`) [bin]. The engine
+    has no console.
+  - #105 `EnableViewCone(npc)` (`0x5786b0`): `game+0xd4 = npc`, the one NPC whose cone the original draws. The
+    cursor code sets the same field in field-of-view mode (`0x4dd499`). With the debug flag `0x6c068d` (only
+    the developer cheat at `0x45db20` sets it) it kills the NPC instead (element `0x26`, 10000) [bin]. The
+    engine draws every cone.
+  - #136 `ForceBattleDecision(soldier, n)` (`0x576eb0`) writes soldier `+0xa14` (`n + 3`, or 0 for 99) and `+0xa18`;
+    only `0x576f91` and `0x576f9a` touch them [bin].
+  - #157 `SetSectorActive(zone, b)` (`0x5782a0`): zone `+0x34` and byte `+8` of its grid entries (`+0x60`, count
+    `+0x64`). Only the grid queries `0x4e89d0` and `0x4e8fc0` read them, not the tracker or #97, #158, #204, #205 [bin].
+  - #176 `SetCompanyNumber(soldier, n)` (`0x5790b0`): soldier `+0xa20` (also loaded from BORG, `0x4a1f99`). Its
+    only reader, `0x430737`, compares it with AI `+0x338`. The constructors set that to 0 and nothing changes it
+    ([ai.md](ai.md)) [bin].
+  - #190 `SetAreaCacheValid(obj, _, _)` (`0x5786f0` → `0x57dea0`): `obj+0xb4 = 1`, which on a walk area is the
+    valid flag of its third cached list (`0x57d52d`) [bin]. The engine has no such cache.
+
+The engine checks the arguments of the no-ops as Game.exe does. For example, #105 still needs an NPC and #176
+a soldier.
 
 ### Redundant script calls
 - Mission → `.red` file mapping; popup / dialog layout (agent N renders text).
