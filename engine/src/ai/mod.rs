@@ -23,6 +23,7 @@ pub mod perception;
 pub mod phalanx;
 pub mod radio;
 pub mod rail;
+mod weapon;
 
 use crate::actions::legup::{LegUp, RiderPhase};
 use crate::actions::{HeardKind, NpcState, STRIKE_SLACK, noise_type};
@@ -449,6 +450,10 @@ pub struct Npc {
     pub next_act: u64,
     /// Purse before a search of a brawl victim (0x42611c).
     pub loot_before: u16,
+    /// SetAlwaysAttentive (#177), soldier +0xa2e [bin].
+    pub attentive: bool,
+    /// Requested stance (+0xa2d). The mover carries the actual stance (+0xa2c).
+    pub weapon_wanted: bool,
 }
 
 impl View {
@@ -965,11 +970,11 @@ impl Ai {
 
     /// Alert level `human+0x658` (`SetState` `0x4351be..0x435309`, `FUN_00413640` `0x413640..0x413795`) [bin]:
     /// 0 for `NONE`, `DEFAULT`, and `(WONDERING, UNDER_NET)`; 1 for `WONDERING` (other), `SEEKING`, `MENACING`,
-    /// `FLEEING`; 2 for `ATTACKING`.
+    /// `FLEEING`; 2 for `ATTACKING`. AlwaysAttentive floors the result at 1 (0x41376e).
     pub(crate) fn alert_level(n: &Npc) -> i32 {
         match n.main {
-            NONE | DEFAULT => 0,
-            WONDERING if n.sub == UNDER_NET => 0,
+            NONE | DEFAULT => i32::from(n.attentive),
+            WONDERING if n.sub == UNDER_NET => i32::from(n.attentive),
             ATTACKING => 2,
             _ => 1,
         }
@@ -1441,6 +1446,9 @@ impl Ai {
         if bent {
             self.step_back_from_parapet(scene);
         }
+        for n in &self.npcs {
+            n.step_weapon(scene, tick);
+        }
     }
 
     fn step_npc(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], bodies: &[usize], tick: u64) {
@@ -1473,6 +1481,7 @@ impl Ai {
                 self.release_seek_sprite(si);
                 let n = &mut self.npcs[i];
                 (n.sub, n.main, n.goal, n.tracking, n.head) = (SCRIPT_DRIVEN, DEFAULT, None, false, 0.0);
+                n.weapon_wanted = n.attentive;
                 n.prog.clear();
             }
             // Held by a script, he still watches and hears (`FUN_00487d00` + `FUN_00410620`).
@@ -1837,7 +1846,10 @@ impl Ai {
 
     fn glance(&mut self, scene: &mut Scene, i: usize, left: bool, alert: bool, tick: u64) -> u64 {
         self.npcs[i].head = if left { -LOOK_SIDE } else { LOOK_SIDE };
-        if scene.npc_side_glance(self.npcs[i].sprite, left, alert) { 0 } else { tick + SEEK_LOOK_TICKS }
+        // Elements 0x87/88 read the actual stance at 0x4a271a / 0x4a276d [bin].
+        let si = self.npcs[i].sprite;
+        let alert = scene.sprites[si].motion.as_deref().map_or(alert, |m| m.weapon_ready);
+        if scene.npc_side_glance(si, left, alert) { 0 } else { tick + SEEK_LOOK_TICKS }
     }
 
     /// Noise substates (`FUN_00424d50`, case label = substate − 4) [bin]; true when handled. A soldier who sees an
@@ -2900,6 +2912,7 @@ impl Ai {
             n.tracking = false;
         }
         (n.main, n.sub, n.until) = (main, s, until);
+        n.request_weapon();
     }
 
     /// `FilterAIEvent` verdict on internal event `ev` from sprite `src` (`0x410620` → `FUN_004032a0`, [`filter`]);
@@ -4054,6 +4067,7 @@ impl Ai {
         let n = &mut self.npcs[i];
         (n.main, n.head, n.tracking, n.target, n.goal, n.until, n.body, n.body_meter) =
             (DEFAULT, 0.0, false, None, None, 0, None, 0.0);
+        n.weapon_wanted = n.attentive;
         n.prog.clear();
         if !self.patrol_duty(scene, i) {
             self.go_to_post(scene, i);
@@ -4185,6 +4199,7 @@ impl Ai {
         }
         n.prog.clear();
         (n.main, n.sub, n.goal) = (DEFAULT, ENROUTE, None);
+        n.weapon_wanted = n.attentive;
     }
 
     /// Script `SwitchToAlertPath` (#220, `FUN_0044cae0`): see [`Ai::take_alert_path`].

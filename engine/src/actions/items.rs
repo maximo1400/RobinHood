@@ -655,6 +655,7 @@ impl Scene {
         n.acts.clear();
         n.running = None;
         n.recover_at = None;
+        self.drop_weapon(v);
         self.play(v, ids::NETTED, dir, false);
         self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::UNDER_NET, u64::MAX);
     }
@@ -859,6 +860,7 @@ impl Scene {
         let n = self.actions.npcs.get_mut(&t).unwrap();
         n.acts.clear();
         n.running = None;
+        self.drop_weapon(t);
         let len = self.play(t, ids::STUNG, dir, false).max(1);
         let n = self.actions.npcs.get_mut(&t).unwrap();
         n.recover_at = Some(now + len * times);

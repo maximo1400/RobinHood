@@ -195,19 +195,65 @@ Little John lacks 118/119/178, so he cannot be carried. The earlier guess that 1
 carrier's side was wrong: these are the victim's frames, drawn at the carrier's feet.
 
 ## Soldier weapon-ready stance [bin]
-Soldiers keep a flag `+0xa2c` (weapon ready). Order 141 (element 0x83) sets it, orders 142 / 233 (elements 0x84 /
-0x85) clear it. While it is set the soldier dispatcher `0x4a3040` plays another animation for the plain move orders:
+Soldier AI starts at human +0x6e8. The constructor zeroes three consecutive bytes at AI +0x344..346
+(`0x424810..0x42481c`). They are actual weapon stance (+0xa2c), requested stance (+0xa2d) and
+`SetAlwaysAttentive` (+0xa2e). These are separate from the numeric alert level (+0x658).
 
-| order | 5 | 6 walk | 7 stairs | 8 | 9 | 10 run | 11 | 12 |
-|---|---|---|---|---|---|---|---|---|
-| anim | 144 | 143 | 151 | 146 | 149 | 150 | 147 | 148 |
+**Requests.** Soldier SetState (`0x434e20`) saves AlwaysAttentive at `0x434e33`. The tables at
+`0x43542c`, `0x435454` and `0x43548c` pass the following requests to `0x4a5230`.
 
-Element 0x83 is posted on a stand order while a second flag `+0xa2d` is set, and by `FUN_004a5230` (callers: the
-object reaction `0x434710`, `0x444440`, `0x45ccc0`); `0x410620` clears both flags. **[unk]** which situations set
-them in play. **The engine does not model the stance**: guards keep 6 / 10.
+| Main | Raise | Use AlwaysAttentive (normally lower) | Exceptions |
+|---|---|---|---|
+| NONE / DEFAULT | | all | |
+| WONDERING | watching 1d, money / brawl / loot 29..34, watching whistling 43 | all others | wasps and net reset both bytes |
+| SEEKING / FLEEING | all others | ordinary report / instructions 5b..5f, 6c and Charly 85..88, f5 (short lower), 84 and footsteps pre-reaction f8 (normal lower) | STOP fc skips the call, preserving the request |
+| ATTACKING | all others | | too proud bf, c0, c3 force lower even if attentive |
+| MENACING | all | | |
+
+Only a change posts an element. A raise posts 0x83, a normal lower 0x84, a short lower 0x85 if
+the table entry for anim 233 is present (`0x4a529d`), else 0x84. `0x4a5320` stores the request.
+Script #177 (`0x57914d` → `0x444440`) requests a raise immediately when enabled. Disabling it just
+changes the default for subsequent state changes. The debug console command ROTER ALARM
+(`0x45b0f8` → `0x45dd40`) requests a raise on all soldiers.
+
+**Actual stance.** Element 0x83 queues order 141 when standing and unready, 0x84 queues 142
+when standing. The element completion / skip paths also set or clear +0xa2c (`0x4a2644`,
+`0x4a26a6`). Element 0x85 queues 233. Order 141 sets the byte at `0x4a390d`, orders 142 and 233
+clear it at `0x4a3994`, on animation return 0 or 3. There is no independent stance timer. The
+animation length comes from the facing's RHS frames. Stand 3 and ready idle 140 retry a missing
+raise / lower (`0x4a309b`, `0x4a387a`). Order preparation (`0x46b210`) can also insert a raise
+(third mask & 0x80, `0x4a5340`) or lower (first mask & 0x81 == 1, `0x4a53d0`). Loss of consciousness
+(event 0xf), wasps (0x1a) and net (0x1d) immediately clear both bytes at `0x410b56/5c`,
+`0x410bad/b3` and `0x410bf8/fe`.
+
+The order masks come from vfunc +0x7c (`0x4a2e00` → `0x48d390` → `0x475430` → `0x46aea0`).
+Sword entry (element 0x32) and bow (0x1d/1f) require a ready weapon. Kneeling (0x7a), wasps
+(0x89) and beggar reactions (0x8f/90) require it put away. The side glances (0x87/88) use
+the actual byte to choose 203/202 or 205/204 (`0x4a271a`, `0x4a276d`). Elements 0xa0, 0xa1
+and 0xa9 test it for idle 140 (`0x4a27f7`).
+
+**Orders.** Soldier dispatcher `0x4a3040`, jump tables `0x4a4344` and `0x4a43dc`.
+
+| Order | 5 | 6 walk | 7 stairs | 8 | 9 | 10 run | 11 | 12 | 50 turn | 51 | 0x126 stairs |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Ready anim | 144 | 143 | 151 | 146 | 149 | 10 | 147 | 148 | 150 | 145 | 7 / 151 |
+
+Order 10 goes to `0x4a3705` and delegates to `0x48d510`. **150 is a turn**, reached by comparison
+with 0x32 at `0x4a307d` (push 0x96 at `0x4a3819`). Its eight frames have zero stride [data].
+11 slows a run to a walk (`0x46b875`, `0x4a3478`), 12 stops it (`0x46b660`). The ladder builder
+also substitutes 227, 229, 230, 232 for 34, 36, 37, 39 (`0x46994c..0x469e70`). Ladder travel
+keeps 35 and 38 (`0x4699eb`, `0x469a3e`, `0x469d81`, `0x469e0b`). Stair order 0x126 steps
+twice in mode 2, using 151 with order +0x88 mask 0x04 set (`0x4a3acd`), otherwise 7 (`0x4a3b27`).
+
+Engine [eng] — `ai/weapon.rs` tracks the request and commits the stance at animation completion.
+A pending path waits through the draw / lower. Combat, script poses and other actions can take
+over the sprite. Movement uses the ready strides and falls back to the ordinary sequence for
+missing groups. Walking on stairs uses 151, running on stairs still uses 10. Bow and kneel
+actions check stance on entry. The engine has no general three-mask order planner or debug console. Its AI
+usually changes facing instantly and it stops on the destination before playing the stop pose.
 
 ## Open questions
-- Ids 145, 156, 216, 245, 268 and 269, and the use of those marked "unknown" in [anim-ids](anim-ids.md). The order
+- Ids 156, 216, 245, 268 and 269, and the use of those marked "unknown" in [anim-ids](anim-ids.md). The order
   dispatchers: `FUN_00475bd0` (byte table 0x47881c, ids 0x28..0x145), `FUN_00464b20` (below that), PC `0x496510`
   (byte table 0x49af28, ids from 0xe), soldier `0x4a3040` (byte table 0x4a43dc, ids from 0x33).
 - Real patrol behaviour (pauses at waypoints, waypoint scripts, `path2`) and walk vs run choice per soldier.

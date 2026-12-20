@@ -142,13 +142,13 @@ Skill names: table at `0x56c700` pairs names with ids: **0x15 "climb"**, **0x16 
 
 AZ data **[data]**: every lift is a walk area of its own (the stair flight / ladder shaft, `area` = flat index); stop type 5 is at the bottom (inner point above the doorway), type 4 at the top. Stop `a` = outside (other layer), `c` = inside the shaft.
 
-- **Stairs (type 1)**: the move action 6 → **7** (stairs walk, 12 frames, 5 px/tick), run 10 → 0x126 (not present in any `.rhs`; the engine keeps run) on the stair side.
+- **Stairs (type 1)**: the move action 6 → **7** (stairs walk, 12 frames, 5 px/tick), ready soldiers walk with 151. Run 10 → order 0x126 on the stair side (the engine keeps run).
 - **Ladder (type 2) / climbing wall (type 3)**, anim ids ladder (wall):
   - bottom stop, from the ground: walk to doorway (stopping short by the mount anim's length), **34 (19)** mount, 0x127, **35 (20)** climb up into the shaft;
   - bottom stop, from the shaft: **38 (21)** climb down to the doorway, **39 (23)** step off, 0x127, walk out;
   - top stop, from the top: walk, 0x32 turn, 0xd crouch (PCs), **37 (24)** mount, 0x127, **38 (21)** climb down;
   - top stop, from the shaft: **35 (20)** climb up to the doorway (distance 45 / 60), **36 (22)** get off, 0x12 stand up (PCs), 0x127, walk out.
-  - Climb anims play in mode 2 (one frame per tick): 36 px per 12 frames = 3 px/tick. Soldier variants 0xe3–0xe8 for class 0x14 with `+0xa2c` set **[obs, not used]**.
+  - Climb anims play in mode 2 (one frame per tick): 36 px per 12 frames = 3 px/tick. With `+0xa2c` set, soldiers mount and dismount with 227, 229, 230 and 232, still climbing with 35 / 38 **[bin]**. See [weapon stance](animation.md#soldier-weapon-ready-stance-bin).
 - **Jumps (`FUN_0049dbc0`)**: take-off = actor projected on the near jump line, heights interpolated; world point = `(x, y + h, h)`, screen y = world y − z. Threshold 60 (100 in state 0x10).
   - `kind` 0, Δh ≥ 60 (up): 25 take-off (faces the target, `FUN_005fcc50(1.0)`), 26 flight to 60 below the landing point, 27 pull up, 0x12.
   - `kind` 0, Δh ≤ −60 (down): 28 hang, 29 fall, 30 land.

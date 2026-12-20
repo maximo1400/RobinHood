@@ -1017,7 +1017,7 @@ impl Scene {
             };
             let hero = self.actions.heroes.get(&i);
             let down = hero.is_some_and(|h| h.down());
-            if !down && !m.is_moving() {
+            if !down && (!m.is_moving() || m.changing_weapon()) {
                 m.ticks = tick;
                 continue;
             }

@@ -725,6 +725,58 @@ fn materials_parse() {
     assert!(any);
 }
 
+/// The weapon change is a one-shot, even with a path pending when the game is saved.
+/// The ready walk has its own stride. A run still uses the moving cycle, not turn 150.
+#[test]
+fn soldier_weapon_changes_finish_before_the_next_gait() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    s.set(g, SEEKING, BODY_REACTIONTIME);
+    let to = s.ahead(g, 120.0);
+    s.ai(|ai, scene| assert!(ai.go_direct(scene, g, to, false)));
+    let origin = s.pos(g);
+    s.step();
+    assert_eq!(s.sprites[gs].anim, 141);
+    let len = crate::anim::group_ticks(s.sprites[gs].group());
+    let mut s = s.reloaded();
+    s.run(len - 1);
+    assert_eq!(s.pos(g), origin);
+    assert!(!s.m(gs).weapon_ready);
+    s.step();
+    assert!(s.m(gs).weapon_ready);
+    assert_eq!(s.sprites[gs].anim, 144);
+    assert!(s.until(10, |s| s.sprites[gs].anim == 143));
+    s.ai(|ai, scene| assert!(ai.go_direct(scene, g, to, true)));
+    assert_eq!(s.m(gs).anim, 149);
+    assert!(s.until(10, |s| s.sprites[gs].anim == 10));
+    assert!(s.until(60, |s| s.sprites[gs].anim == 140));
+    assert_eq!(s.pos(g), to);
+    s.set(g, DEFAULT, ONPOST);
+    s.step();
+    assert_eq!(s.sprites[gs].anim, 142);
+    assert!(s.m(gs).weapon_ready);
+    assert!(s.until(50, |s| !s.m(gs).weapon_ready));
+    assert!(matches!(s.sprites[gs].anim, 0 | STAND));
+}
+
+#[test]
+fn attentive_soldier_keeps_weapon_for_reports_but_drops_it_on_ko() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    s.ai.set_attentive(gs, true);
+    assert!(s.until(50, |s| s.m(gs).weapon_ready));
+    s.set(g, SEEKING, dispatch::CALLED_BY_OFFICER);
+    assert!(s.npc(g).weapon_wanted);
+    s.ai.set_attentive(gs, false);
+    assert!(s.npc(g).weapon_wanted);
+    s.set(g, SEEKING, dispatch::GO_TO_OFFICER);
+    assert!(!s.npc(g).weapon_wanted);
+    let tick = s.t + 1;
+    s.ai(|ai, scene| ai.npcs[g].step_weapon(scene, tick));
+    assert_eq!(s.sprites[gs].anim, 233);
+    assert!(s.m(gs).weapon_ready);
+    s.hit(gs, 0, 1000);
+    assert!(!s.m(gs).weapon_ready && !s.npc(g).weapon_wanted);
+}
+
 #[test]
 fn guard_detects_standing_hero_chases_and_hits() {
     let hits = |s: &mut Play, from: usize, at: usize| {
@@ -1592,11 +1644,15 @@ fn known_clears_for_recycled_items_and_renetted_redowned_comrades() {
     s.sprites[st].hidden = true;
     s.beside(bs, gs, 100.0, f);
     s.beside(st, bs, 120.0, back(f));
+    let (post, layer) = (s.pos(g), s.m(gs).layer);
     for round in 1..=2 {
         let at = s.feet_of(bs);
         s.order_at(st, Order::ThrowNet, at).unwrap();
         assert!(s.until(500, |s| s.net_of(bs).is_some()), "round {round}: not caught");
         assert!(s.until(500, |s| s.net_of(bs).is_none() && s.main(g) == DEFAULT), "round {round}: not freed");
+        // The ready run can leave the rescuer inside the next throw's radius.
+        // Restore the original separation so only the intended victim is caught.
+        s.place(gs, post, layer);
         face(&mut s, g, bs);
     }
 }
@@ -2899,7 +2955,8 @@ fn shield_soldier_shields_against_a_bow_and_lowers_it_for_melee() {
         assert_eq!(s.npc(g).target, Some(h));
     }
     assert!(held && dist(s.feet_of(gs), s.feet_of(h)) > 120.0);
-    let down = (0..50).any(|_| {
+    // If the shield went up before he drew, the advance now includes the draw and first strides.
+    let down = (0..75).any(|_| {
         s.stand(h);
         s.sprites[h].anim = STAND;
         s.step();

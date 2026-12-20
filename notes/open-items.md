@@ -4,8 +4,6 @@ One place for what the engine still does not do, or does only approximately. Det
 notes; keep this list in sync when an item is closed or found.
 
 ## Gameplay not modelled
-- Soldier weapon-ready stance: the `+0xa2c` walk / run set (143, 144, 146..151) and raising / lowering the weapon
-  (141, 142, 233). The situations that raise it are not traced. → [animation](animation.md#soldier-weapon-ready-stance-bin)
 - A placed walker replans from the new spot instead of walking on along its old waypoints (deliberate). → [script-runtime](script-runtime.md)
 
 ## Approximate (inferred values)

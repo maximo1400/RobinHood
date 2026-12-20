@@ -1095,6 +1095,7 @@ impl ScriptRuntime {
             let able = e.present() && !e.hs();
             let held = e.ai_locked || e.scripted || e.moving.is_some() || !able;
             scene.ai.set_locked(s, held);
+            scene.ai.set_attentive(s, e.attentive);
             let watch = if e.ai_locked {
                 if e.ai_lock_queues { ScriptWatch::Queue } else { ScriptWatch::Drop }
             } else if e.moving.is_some() {
