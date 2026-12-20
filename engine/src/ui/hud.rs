@@ -33,6 +33,10 @@ pub enum CursorKind {
     Attack,
     AttackRed,
     Knockout,
+    Revive,
+    Mount,
+    SelfAction,
+    Shield { small: bool, over_hero: bool },
     Bow,
     Interact,
     Tie,
@@ -90,6 +94,12 @@ impl CursorKind {
             Self::AttackRed | Self::TargetMechanism => 0xc5,
             Self::TargetHandle => 0xc6,
             Self::Knockout => 0x5e,
+            Self::Mount => 0x63, // 0x490ede [bin]
+            Self::Revive => 0x5d, // 0x483846 [bin]
+            Self::SelfAction => 0x16, // 0x4ddeff [bin]
+            // Item 6 / 7 before selecting a protégé (0x4ddca9..0x4ddd10) [bin].
+            Self::Shield { small, over_hero: true } => if small { 0xf5 } else { 0x62 },
+            Self::Shield { small, over_hero: false } => 0x10c + u32::from(small),
             Self::Bow | Self::Target | Self::TargetWalk => 0x34,
             Self::TargetRed => 0x35,
             Self::Interact => 0x5b,
@@ -134,7 +144,7 @@ pub fn item_cursor(order: Order) -> Option<u32> {
         Order::ThrowWasps => 0xaf,
         Order::ThrowApple => 0xb1,
         Order::Catapult => 0xb3,
-        Order::EatMeat => 0xb6,
+        Order::Punch => 0x5e,
         _ => return None,
     })
 }

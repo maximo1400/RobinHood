@@ -179,8 +179,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
       character is a PC (or `type & 0x1f == 0x14` on the same side, `+0x130`), its KO flag `+0x1ce` is set, and the
       acting PC has **skill 24** (`FUN_0049d560(0x18)`, which scans the skills at `+0x5c..+0x68`).
     - It then calls `FUN_0049ffe0(element, …, 0x28)`: approach to **40** px **[bin: value; inf: meaning]**.
-    - The cursor comes from table offset 0x17a, a separate cursor from the take-body one (0x172) **[cursor art not
-      identified]**.
+    - [bin] PC cursor vfunc +0x1c (`0x490e39` → `0x4837f0`) returns CUR 0x5d at `0x483846` for KO + skill 24. Offset 0x17a at `0x4835d8` is 2 × animation 189 in the action lookup, not a cursor id.
     - Skill-24 holders: Little John, Marian, MerryManB [data]. Robin, Tuck, Stuteley, Will and MerryManA/C
       cannot revive.
     - Otherwise the same function offers take-body (element 0x65, 39 px) to PCs with skill 25 or 26.
@@ -253,7 +252,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 | fist / staff blow | 138 / 139 | post 149 / 148 to the target | [bin] |
 | pick up an item | 126 / 248 crouched | | [bin] |
 | sword | 67–75 strikes, 59–66 low strikes | 0x27 element resolved by the victim, see §6 | [bin] |
-| jump / vault | 25–33 | PC case 3 sets z velocity 15 / 20 / 8 | [bin] / [inf] order |
+| jump / vault | 25–33 | up 25→26→27, down 28→29→30, hop 31→32→33 | [bin] `0x49df87..0x49e62b` (32 at `0x49e585`) |
 
 Arrow [bin]:
 - Object 0x168 bytes, constructor `FUN_004a6670`, vtable 0x678288, projectile type 5.
@@ -282,7 +281,7 @@ Arrow [bin]:
 - **Arrow hit callback (`0x4a68e0`, vtable `0x678288` `+0x78`)** [bin]: calls `ranged_profile->0x4502e0(is_arc)` (`profile.cpf` section 2, `FUN_00569f40` `0x56a0b4`: 4 × 81-byte records; file offset `+0x26` -> memory `[+0x02]` direct damage, file `+0x4f` -> memory `[+0x2a]` arc damage) and posts element `0x28` (`0x586160` -> `FUN_00472070` case `0x28` at `0x473976`). Direct damage: Robin `100` (record 0), Marian / MerryManA / MerryManBow `75` (record 1), enemy Archer `10` (record 2), enemy Crossbowman `20` (record 3). (`FUN_004a6450` / `0x1c` — that is the **apple** hit callback posting `EVENT-APPLE`!)
 - A projectile that lands near an actor posts order 0x6c (108).
 - Sprite: `Characters/ACCESSORIES_Arrow.rhs`, object "ACCESSOIRES Fleche", anim 95, 16 directions × 9 frames.
-  - Frame 4 = level, by look [inf].
+  - [bin] Level flight selects frame 4. At `0x4a6da5..0x4a6dd7` the index is `4 + trunc(degrees / 15 + 0.5)` (doubles `0x678320`, `0x6774b8`), as in `arrow_pose`.
 
 Player character records, profile.cpf section 3 (`FUN_00565490`). After the three str16:
 
@@ -428,7 +427,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - Right click on a standing enemy = punch. On a body = pick it up; with Shift = tie it up. On the ground while
     carrying = put the body down. Otherwise = stop.
   - The pathfinder-graph toggle moved to Shift+G.
-  - **[inf]** The original cursor modes are not decoded.
+  - [bin] HUD `+0xa2` indexes the cursor table `0x4ddf50` (`0x4dd453..0x4dd52a`), mode 0 calls `0x4cc100`. See Armed item cursor below.
 
 ## 5. Open questions
 
@@ -660,8 +659,7 @@ Keyset1 (Level.res TEXT [151..178]):
     (not for herself) and plays 217 / 238 facing the target. Key frame (`Scene::heal`): health + 75 capped at
     100, KO meter 0 (a knocked-out target is woken through `wake_character`), one charge used, event
     `Healed { target, by, amount }` [bin]. Only heroes are healed **[bin]** (`0x4df588 → 0x4e04c0 → 0x4c7d80` at `0x4c7d9a` iterates only the PC vector `[engine+0x48fc]`). In the viewer the armed click on a hero (the healer included) fires it (`main.rs`), and
-    `context_cursor` shows `Interact` / `Cancel` over heroes while it is armed **[inf: the original heal
-    cursor]**. The engine keeps the item at 0 charges and refuses ("no charges").
+    [bin] `context_cursor` uses `Item(Heal, ok)`, CUR 0x69 / 0x6a (`0x4ddb50..0x4ddb86`, picker mode 10). The engine keeps the item at 0 charges and refuses ("no charges").
   - Crouching stays allowed during a fight (no check found in the order code) [bin; input layer unknown].
 - Heroes:
   - `Order::Sword` walks to 0.8 × the strike's reach and plays the strike.
@@ -682,8 +680,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - It needs skill 24 and anim 189. The hero stands up if crouched, walks to `REVIVE_REACH` 40, and plays 189
     facing the body.
   - In the viewer, a right click on a downed teammate orders the first other selected hero (`main.rs`).
-  - `context_cursor` shows `Interact` over a downed teammate the lead can revive, and `Cancel` if it cannot
-    **[inf: the original revive cursor, table offset 0x17a, is not mapped]**.
+  - [bin] `Revive` (CUR 0x5d, `0x483846`) for a revivable teammate. [eng] A rescue from a net keeps Interact. When revive is unavailable the viewer uses Cancel, while `0x48384a` also tries carry (CUR 0x5b/0x5c).
 
 ### Knockdown and automatic attacks
 - [bin] `FUN_00472070` case `0x27` at `0x4732ce`: standing knockdown requires health or KO damage. Sweeps still floor crouched victims.
@@ -966,9 +963,10 @@ All projectiles share the trajectory solver `FUN_004b4260`.
 
 **Save**: version 6. New: `Npc::{netted, apple_until, drunk}`, `Items` (pool, nets, wasps, nests, ales, coins), missile tags 4–6, effect tags 14–15, NPC effect tags 4–5, armed-order tags 14–17.
 
-**Armed item cursor** (`engine/src/game.rs::context_cursor`) **[inf]**:
-- Ground-targeting orders (`Order::targets_ground()`: `ThrowPurse`, `ThrowNet`, `ThrowWasps`) show `CursorKind::Target` whenever the armed hero can execute them (`can_order(h, o, usize::MAX)`), else `CursorKind::Cancel`.
-- Self-targeting orders (`Order::on_self()`: `EatMeat`, `Whistle`, `SetAle`) show `CursorKind::Interact` whenever executable (`can_order(h, o, h)`), else `CursorKind::Cancel`.
+**Armed item cursor** (`context_cursor`, `CursorKind::cur_id`) [bin]
+- `0x4ddf50` modes 2/3 use CUR 0x5e/0x5f (`0x4dd843`), 4 uses 0x64/0x65, 17 uses 0xad/0xae and 19 uses 0xaf/0xb0. Ale (12) uses 0xab/0xac.
+- Modes 13/14 (food), 20 (whistle) and entry to 10/15/18 (leg-up, listen, disguise) use CUR 0x16 (`0x4ddeff`). Once in stance the latter three can delegate to plain picking (`0x4ddc76`, `0x4ddee1`, `0x4ddeb8`). Mount uses 0x63 (`0x490ede`).
+- Shield modes 6/7 (`0x4ddca9`) use 0xf5/0x62 over a character and 0x10d/0x10c elsewhere. After choosing a protégé they use 0xf7/0xf6 (`0x4ddd15`).
 
 ### Rescue, gestures and recorded orders
 
@@ -1388,7 +1386,7 @@ save v26).
   water refuses it. Wasps (0x13): range only. Apple (0xb), stone (5): a target and range. No other throw is refused for a
   wall: the missile meets it.
 - Cursors green / red: purse 0x64 / 0x65, heal 0x69 / 0x6a, strangle 0xa9 / 0xaa, ale 0xab / 0xac, net 0xad / 0xae, wasps
-  0xaf / 0xb0, apple 0xb1 / 0xb2, stone 0xb3 / 0xb4, eat 0xb6 / 0xb7, knock out 0x5e / 0x5f.
+  0xaf / 0xb0, apple 0xb1 / 0xb2, stone 0xb3 / 0xb4, mode 9 (element 0x6e, `0x4de518`) 0xb6 / 0xb7, knock out 0x5e / 0x5f.
 
 **Flight (`FUN_004b4260`, `FUN_004b44b0`) [bin]**
 - Throws leave from the `.rhs` point, 25 over the feet (`FUN_00479430`). Gravity: apple 0.8, stone 0.1, purse 0.2, coin 0.1,
