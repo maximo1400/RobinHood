@@ -310,9 +310,8 @@ pub fn attach(scene: &mut Scene, gd: &GameData, a: &mut Actions) {
         }
         let rhs = gd
             .character_path(p.stem())
-            .and_then(|f| std::fs::read(f).ok())
-            .and_then(|d| Rhs::parse(&d).ok());
-        let Some(rhs) = rhs.map(Rc::new) else {
+            .and_then(|f| Rhs::load_shared(&f).ok());
+        let Some(rhs) = rhs else {
             scene
                 .warnings
                 .push(format!("{}.rhs not loaded: not drawn", p.stem()));

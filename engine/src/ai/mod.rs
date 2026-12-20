@@ -3183,9 +3183,12 @@ impl Ai {
         let moving = self.moving(scene, i);
         let n = &mut self.npcs[i];
         (n.contact, n.sub) = (false, RUNNING_TO_ENEMY);
-        if tick >= n.next_repath || !moving {
+        if tick >= n.next_repath || (!moving && n.goal.is_some()) {
             n.next_repath = tick + if d < 150.0 { 4 } else { 8 };
-            self.go_to(scene, i, last_seen, h_layer.filter(|_| visible), true);
+            if !self.go_to(scene, i, last_seen, h_layer.filter(|_| visible), true) {
+                self.npcs[i].goal = None;
+                self.npcs[i].next_repath = tick + 16;
+            }
         }
     }
 

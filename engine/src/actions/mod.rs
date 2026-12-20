@@ -33,7 +33,6 @@ use crate::save::codec::{Bin, BinReader, BinWriter, Part, part, record, tagged};
 use anyhow::{Result, bail};
 use stats::{PcStats, Stats};
 use std::collections::{BTreeMap, VecDeque};
-use std::rc::Rc;
 
 /// Ground distance of one screen pixel in y (`1 / ISO_Y`, as in the game's distance checks).
 pub const Y_STRETCH: f32 = 1.0 / anim::ISO_Y;
@@ -1185,15 +1184,10 @@ impl Actions {
 }
 
 pub fn attach(scene: &mut Scene, gd: &GameData) {
-    let profile_bytes = gd.read(&["DATA", "Configuration", "profile.cpf"]);
-    let stats = profile_bytes
-        .as_deref()
-        .map_err(|e| anyhow::anyhow!("{e:#}"))
-        .and_then(Stats::parse)
-        .unwrap_or_else(|e| {
-            scene.warnings.push(format!("action stats not read: {e:#}"));
-            Stats::default()
-        });
+    let stats = Stats::open_game(gd).unwrap_or_else(|e| {
+        scene.warnings.push(format!("action stats not read: {e:#}"));
+        Stats::default()
+    });
     let mut a = Actions {
         swords: stats.swords.clone(),
         ranged_profiles: stats.ranged_profiles.clone(),
@@ -1316,9 +1310,8 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
     }
     let arrow = gd
         .character_path("ACCESSORIES_Arrow")
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|d| Rhs::parse(&d).ok());
-    if let Some(rhs) = arrow.map(Rc::new)
+        .and_then(|p| Rhs::load_shared(&p).ok());
+    if let Some(rhs) = arrow
         && let Some(template) = scene
             .sprites
             .iter()

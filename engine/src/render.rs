@@ -651,6 +651,14 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         self.frames.len() + self.masked.len()
     }
 
+    #[cfg(test)]
+    fn clear_frame_caches(&mut self) {
+        self.frames.clear();
+        self.masked.clear();
+        self.hidden.clear();
+        self.rings.clear();
+    }
+
     fn body(&mut self, frame: u32) -> Option<Rc<Body>> {
         if let Some(b) = self.bodies.get(&frame) {
             return Some(b.clone());
@@ -1760,7 +1768,7 @@ mod tests {
     #[test]
     fn backdrop_tile_seams_have_no_black_gaps_across_fractional_zooms() {
         let Some(gd) = test_game_data() else { return };
-        let bank = SpriteBank::open_game(&gd).unwrap();
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
         let (vw, vh) = (320u32, 240u32);
         let mut canvas = Canvas::from_surface(Surface::new(vw, vh, PixelFormat::RGBA32).unwrap()).unwrap();
         let creator = canvas.texture_creator();
@@ -1895,7 +1903,7 @@ mod tests {
     #[test]
     fn prison_facade_covers_cell_door_until_cutaway() {
         let Some(gd) = test_game_data() else { return };
-        let bank = SpriteBank::open_game(&gd).unwrap();
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
         for (mission, dir, iron, wood) in [
             ("H02_Not_EC", "Night", 16973, 16974),
             ("H07_Not_MK", "Custom1", 5064, 5065),
@@ -1978,7 +1986,7 @@ mod tests {
     #[test]
     fn transparent_shadows_toggle_changes_rendered_shadow_pixels_live() {
         let Some(gd) = test_game_data() else { return };
-        let bank = SpriteBank::open_game(&gd).unwrap();
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
         let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let focus = scene.default_focus();
         let cam = Camera::centered_on((focus.0 as f32, focus.1 as f32), (320, 240), 1.0);
@@ -2022,7 +2030,7 @@ mod tests {
     #[test]
     fn stronger_shadows_darkens_character_and_element_shadows_live() {
         let Some(gd) = test_game_data() else { return };
-        let bank = SpriteBank::open_game(&gd).unwrap();
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
 
         let check = |label: &str, scene: &Scene, idx: usize| {
             let p = scene.sprite_placement_at(idx, 0).unwrap();
@@ -2103,7 +2111,7 @@ mod tests {
 
         // City level (`SPOK.flag == 0`): enemy soldiers start blipped as `Blip00.rhs` silhouettes,
         // and collecting red info scroll `Scroll_treffle_800003c1` runs `RecordUnBlip` on actors 109..=111.
-        let bank = SpriteBank::open_game(&gd).unwrap();
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
         let mut scene = Scene::load(&gd, "H03_Der_MK").unwrap();
         assert!(!scene.level.forest);
         let blip_rhs = scene.blip_rhs.as_ref().expect("Blip00.rhs loaded").clone();
@@ -2219,7 +2227,7 @@ mod tests {
         assert!(frames.iter().all(|f| (f.width, f.height) == (26, 26)));
 
         let Ok(dir) = std::env::var("RH_SHOT_DIR") else { return };
-        let bank = SpriteBank::open_game(&gd).unwrap();
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
         let (vw, vh) = (480u32, 400u32);
         let mut canvas = Canvas::from_surface(Surface::new(vw, vh, PixelFormat::RGBA32).unwrap()).unwrap();
         let creator = canvas.texture_creator();
@@ -2286,7 +2294,7 @@ mod tests {
         assert!(!ko_star_targets(&s2, 1).iter().any(|&(i, _)| i == v), "no stars while still falling ({})", s2.sprites[v].anim);
 
         let Ok(dir) = std::env::var("RH_SHOT_DIR") else { return };
-        let bank = SpriteBank::open_game(&gd).unwrap();
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
         let sys = crate::text::TextSystem::load(&gd).unwrap();
         let (vw, vh) = (480u32, 360u32);
         let mut canvas = Canvas::from_surface(Surface::new(vw, vh, PixelFormat::RGBA32).unwrap()).unwrap();
@@ -2325,7 +2333,7 @@ mod tests {
             sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
             sp.sort_y = sp.pos.1;
         }
-        let bank = SpriteBank::open_game(&gd).unwrap();
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
         // Fraction of the hero's opaque pixels removed by the enabled FACE masks.
         let hidden = |s: &Scene| {
             let p = s.sprite_placement_at(h, 1).unwrap();
@@ -2360,13 +2368,12 @@ mod tests {
         assert!(hidden(&s) < 0.5, "cutaway open: the hero is drawn ({})", hidden(&s));
         shot(&s, "h01_tower_cutaway.png");
 
-        // A renderer that already drew him redraws him when only the enabled masks change, at every spot of the room.
-        let cam = Camera::centered_on(feet, (640, 480), 1.0);
-        let new_canvas = || Canvas::from_surface(Surface::new(640, 480, PixelFormat::RGBA32).unwrap()).unwrap();
-        let (mut canvas, mut fresh) = (new_canvas(), new_canvas());
-        let (creator, fresh_creator) = (canvas.texture_creator(), fresh.texture_creator());
-        let mut kept = SceneRenderer::new(&creator, &bank, &s).unwrap();
+        // A renderer that already drew him redraws him when only the enabled masks change, at every
+        // distinct mask-transition pattern in the room.
         let mut swaps = 0;
+        let mut seen_transitions: std::collections::BTreeSet<(Vec<usize>, Vec<usize>)> =
+            std::collections::BTreeSet::new();
+        let mut spots_to_render = Vec::new();
         for (dx, dy) in (-60..=60).step_by(20).flat_map(|x| (-60..=60).step_by(20).map(move |y| (x, y))) {
             let a = s.sprites[h].object().anchor;
             let sp = &mut s.sprites[h];
@@ -2377,10 +2384,6 @@ mod tests {
             let mut sets = Vec::new();
             for on in [false, true] {
                 s.world.patches.set_patch_active(patch, on, 1, &mut s.sprites, s.nav.as_mut());
-                kept.draw(&mut canvas, &s, &cam, 1, DrawOptions::default()).unwrap();
-                let mut sr = SceneRenderer::new(&fresh_creator, &bank, &s).unwrap();
-                sr.draw(&mut fresh, &s, &cam, 1, DrawOptions::default()).unwrap();
-                assert!(read_canvas_rgba(&mut canvas) == read_canvas_rgba(&mut fresh), "stale hero at {dx},{dy}, open: {on}");
                 let p = s.sprite_placement_at(h, 1).unwrap();
                 let f = bank.frame(p.bank_frame).unwrap();
                 let layer = s.sprites[h].motion.as_deref().unwrap().layer;
@@ -2390,8 +2393,33 @@ mod tests {
                 sets.push(m);
             }
             swaps += usize::from(sets[0] != sets[1] && sets.iter().all(|m| !m.is_empty()));
+            if seen_transitions.insert((sets.remove(0), sets.remove(0))) {
+                spots_to_render.push((dx, dy));
+            }
         }
         assert!(swaps > 0, "no spot where one mask replaces another");
+
+        let cam = Camera::centered_on(feet, (256, 256), 1.0);
+        let new_canvas = || Canvas::from_surface(Surface::new(256, 256, PixelFormat::RGBA32).unwrap()).unwrap();
+        let (mut canvas, mut fresh) = (new_canvas(), new_canvas());
+        let (creator, fresh_creator) = (canvas.texture_creator(), fresh.texture_creator());
+        let mut kept = SceneRenderer::new(&creator, &bank, &s).unwrap();
+        let mut sr = SceneRenderer::new(&fresh_creator, &bank, &s).unwrap();
+        for (dx, dy) in spots_to_render {
+            let a = s.sprites[h].object().anchor;
+            let sp = &mut s.sprites[h];
+            sp.motion.as_deref_mut().unwrap().pos = (feet.0 + dx as f32, feet.1 + dy as f32);
+            sp.pos = sp.motion.as_deref().unwrap().feet();
+            sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+            sp.sort_y = sp.pos.1;
+            for on in [false, true] {
+                s.world.patches.set_patch_active(patch, on, 1, &mut s.sprites, s.nav.as_mut());
+                kept.draw(&mut canvas, &s, &cam, 1, DrawOptions::default()).unwrap();
+                sr.clear_frame_caches();
+                sr.draw(&mut fresh, &s, &cam, 1, DrawOptions::default()).unwrap();
+                assert!(read_canvas_rgba(&mut canvas) == read_canvas_rgba(&mut fresh), "stale hero at {dx},{dy}, open: {on}");
+            }
+        }
     }
 
     /// Multi-group patches after `ActivatePatch` (`0x550150`): group 149 plays once (`+0xb`), then

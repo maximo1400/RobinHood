@@ -827,11 +827,16 @@ fn popup_scale_for(view: (i32, i32), base_w: i32, base_h: i32) -> f32 {
         .unwrap_or(1.0)
 }
 
-/// Write what `canvas` shows to a PNG file; returns its size and RGBA pixels.
-pub fn save_canvas_png<T: RenderTarget>(canvas: &Canvas<T>, path: &std::path::Path) -> Result<(u32, u32, Vec<u8>)> {
+fn read_canvas_rgba<T: RenderTarget>(canvas: &Canvas<T>) -> Result<(u32, u32, Vec<u8>)> {
     let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
     let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
     let rgba = shot.with_lock(|px| px.chunks(pitch).take(h as usize).flat_map(|row| &row[..w as usize * 4]).copied().collect::<Vec<u8>>());
+    Ok((w, h, rgba))
+}
+
+/// Write what `canvas` shows to a PNG file; returns its size and RGBA pixels.
+pub fn save_canvas_png<T: RenderTarget>(canvas: &Canvas<T>, path: &std::path::Path) -> Result<(u32, u32, Vec<u8>)> {
+    let (w, h, rgba) = read_canvas_rgba(canvas)?;
     write_rgba_png(path, w, h, &rgba)?;
     Ok((w, h, rgba))
 }
@@ -843,13 +848,9 @@ pub fn headless<R>(
     (w, h): (u32, u32),
     draw: impl FnOnce(&mut Ui<'_, '_, sdl3::surface::Surface<'static>>) -> Result<R>,
 ) -> (R, Vec<u8>) {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static N: AtomicU32 = AtomicU32::new(0);
     let mut canvas = Canvas::from_surface(sdl3::surface::Surface::new(w, h, PixelFormat::ABGR8888).unwrap()).unwrap();
     let creator = canvas.texture_creator();
     let out = draw(&mut Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys }).unwrap();
-    let png = std::env::temp_dir().join(format!("rh_ui_{}_{}.png", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let rgba = save_canvas_png(&canvas, &png).unwrap().2;
-    std::fs::remove_file(png).unwrap();
+    let rgba = read_canvas_rgba(&canvas).unwrap().2;
     (out, rgba)
 }

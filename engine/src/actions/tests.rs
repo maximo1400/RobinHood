@@ -303,6 +303,9 @@ fn punches_knock_out_and_soldier_gets_up() {
     for (k, stem) in ["LittleJohn", "RobinHood"].into_iter().enumerate() {
         let h = hero(&s, stem);
         let v = soldier(&s, k);
+        // Shorten recovery period here; exact profile ko_period=64 duration is tested in
+        // `soldier_punch_duration_matches_profile_meter`.
+        s.actions.npcs.get_mut(&v).unwrap().ko_period = 1;
         place_near(&mut s, h, v, 20.0);
         let mut seen = vec![vec![], vec![]];
         let mut punches = 0;

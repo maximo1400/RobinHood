@@ -2982,7 +2982,7 @@ mod tests {
         let gd = game_data!();
         let mut scene = lincoln(&gd);
         let again = lincoln(&gd);
-        assert!(std::rc::Rc::ptr_eq(scene.bank.as_ref().unwrap(), again.bank.as_ref().unwrap()), "bank not shared");
+        assert!(std::sync::Arc::ptr_eq(scene.bank.as_ref().unwrap(), again.bank.as_ref().unwrap()), "bank not shared");
         let mut npcs: Vec<usize> = scene.actions.npcs.keys().copied().collect();
         npcs.sort_unstable();
         let v = npcs.into_iter().find(|&v| !scene.sprites[v].hidden).unwrap();
@@ -3029,19 +3029,25 @@ mod tests {
                 let (x, y, w, hh) = crate::scene::sprite_rect_at(&scene.sprites[si], &scene.frame_sizes, 0).unwrap();
                 scene.set_pick_zoom(1.0);
                 let c = (x + w / 2.0, y + hh / 2.0);
-                let mut best: Option<(f32, (f32, f32))> = None;
-                for yy in (y as i32)..((y + hh) as i32) {
-                    for xx in (x as i32)..((x + w) as i32) {
-                        let p = (xx as f32 + 0.5, yy as f32 + 0.5);
-                        if scene.target_hit(p, 0) == Some(ti) && pick_npc(&scene, p, 0).is_none() && pick_hero(&scene, p, 0).is_none() {
-                            let d = (p.0 - c.0).hypot(p.1 - c.1);
-                            if best.is_none_or(|b| d < b.0) {
-                                best = Some((d, p));
-                            }
-                        }
-                    }
-                }
-                let (_, p) = best.unwrap_or_else(|| panic!("{m}: mechanism {ti} has no visible pixel"));
+                let mut candidates: Vec<(f32, (f32, f32))> = ((y as i32)..((y + hh) as i32))
+                    .flat_map(|yy| {
+                        ((x as i32)..((x + w) as i32)).map(move |xx| {
+                            let p = (xx as f32 + 0.5, yy as f32 + 0.5);
+                            let d2 = (p.0 - c.0).powi(2) + (p.1 - c.1).powi(2);
+                            (d2, p)
+                        })
+                    })
+                    .collect();
+                candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let p = candidates
+                    .into_iter()
+                    .find_map(|(_, p)| {
+                        (scene.target_hit(p, 0) == Some(ti)
+                            && pick_npc(&scene, p, 0).is_none()
+                            && pick_hero(&scene, p, 0).is_none())
+                        .then_some(p)
+                    })
+                    .unwrap_or_else(|| panic!("{m}: mechanism {ti} has no visible pixel"));
                 assert_eq!(context_cursor(&scene, &hud, &[h], None, p, 0), CursorKind::TargetMechanism, "{m} t{ti} at {p:?}");
                 assert_eq!(CursorKind::TargetMechanism.cur_id(), 0xc5);
                 scene.set_pick_zoom(0.3);

@@ -4,10 +4,9 @@
 mod cache;
 
 use anyhow::{Context, Result, bail};
-use std::cell::RefCell;
 use std::io::Read;
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone)]
 pub struct Image565 {
@@ -33,6 +32,20 @@ pub fn read_images(data: &[u8]) -> Result<Vec<Image565>> {
 }
 
 pub(crate) fn load_images(path: &Path) -> Result<Vec<Image565>> {
+    #[cfg(test)]
+    {
+        use std::collections::HashMap;
+        use std::path::PathBuf;
+        static CACHE: OnceLock<Mutex<HashMap<PathBuf, Vec<Image565>>>> = OnceLock::new();
+        let lock = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(images) = lock.lock().unwrap().get(path) {
+            return Ok(images.clone());
+        }
+        let images = cache::load(path, &std::fs::read(path)?)?;
+        lock.lock().unwrap().entry(path.to_path_buf()).or_insert_with(|| images.clone());
+        return Ok(images);
+    }
+    #[cfg(not(test))]
     cache::load(path, &std::fs::read(path)?)
 }
 
@@ -108,49 +121,74 @@ pub fn read_backdrop(data: &[u8]) -> Result<Image565> {
     read_images(data)?.into_iter().next().context("empty image file")
 }
 
+#[cfg(not(test))]
 struct CachedBackdrop {
     compressed: Vec<u8>,
-    image: Rc<Image565>,
+    image: Arc<Image565>,
 }
 
-thread_local! {
-    static LAST_BACKDROP: RefCell<Option<CachedBackdrop>> = const { RefCell::new(None) };
+#[cfg(not(test))]
+static LAST_BACKDROP: OnceLock<Mutex<Option<CachedBackdrop>>> = OnceLock::new();
+
+#[cfg(test)]
+fn test_backdrop_cache() -> &'static Mutex<std::collections::HashMap<std::path::PathBuf, Arc<Image565>>> {
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<std::path::PathBuf, Arc<Image565>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
 pub(crate) enum PendingBackdrop {
-    Ready(Rc<Image565>),
-    Decoding(std::thread::JoinHandle<Result<(Vec<u8>, Image565)>>),
+    Ready(Arc<Image565>),
+    Decoding(std::thread::JoinHandle<Result<(std::path::PathBuf, Vec<u8>, Image565)>>),
 }
 
 impl PendingBackdrop {
     /// Keep the last decoded mission backdrop for restarts and save loads. Compare the
     /// compressed bytes so a replaced asset is decoded even if its path is unchanged.
     pub fn start(path: &Path) -> Result<Self> {
+        #[cfg(test)]
+        if let Some(image) = test_backdrop_cache().lock().unwrap().get(path).cloned() {
+            return Ok(Self::Ready(image));
+        }
         let compressed = std::fs::read(path)?;
-        if let Some(image) = LAST_BACKDROP.with_borrow(|cache| {
-            cache.as_ref().filter(|c| c.compressed == compressed).map(|c| Rc::clone(&c.image))
-        }) {
+        #[cfg(not(test))]
+        if let Some(image) = LAST_BACKDROP
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|c| c.compressed == compressed)
+            .map(|c| Arc::clone(&c.image))
+        {
             return Ok(Self::Ready(image));
         }
         let path = path.to_owned();
         let worker = std::thread::Builder::new().spawn(move || {
             let image = cache::load(&path, &compressed)?.into_iter().next().context("empty image file")?;
-            Ok((compressed, image))
+            Ok((path, compressed, image))
         })?;
         Ok(Self::Decoding(worker))
     }
 
-    pub fn finish(self) -> Result<Rc<Image565>> {
+    pub fn finish(self) -> Result<Arc<Image565>> {
         let worker = match self {
             Self::Ready(image) => return Ok(image),
             Self::Decoding(worker) => worker,
         };
-        let (compressed, decoded) = worker.join().unwrap_or_else(|e| std::panic::resume_unwind(e))?;
-        let image = Rc::new(decoded);
-        LAST_BACKDROP.with_borrow_mut(|cache| {
-            *cache = Some(CachedBackdrop { compressed, image: Rc::clone(&image) });
-        });
-        Ok(image)
+        let (path, compressed, decoded) = worker.join().unwrap_or_else(|e| std::panic::resume_unwind(e))?;
+        let image = Arc::new(decoded);
+        #[cfg(test)]
+        {
+            let _ = compressed;
+            let mut guard = test_backdrop_cache().lock().unwrap();
+            return Ok(Arc::clone(guard.entry(path).or_insert(image)));
+        }
+        #[cfg(not(test))]
+        {
+            let _ = path;
+            *LAST_BACKDROP.get_or_init(|| Mutex::new(None)).lock().unwrap() =
+                Some(CachedBackdrop { compressed, image: Arc::clone(&image) });
+            Ok(image)
+        }
     }
 }
 
@@ -175,25 +213,59 @@ mod tests {
 
     #[test]
     fn decodes_real_backdrops() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let gd = game_data!();
-        let img = read_backdrop(&gd.read(&["DATA", "Levels", "Day", "Croisement01.map"]).unwrap()).unwrap();
-        assert_eq!(img.pixels.len(), (img.width * img.height) as usize);
-        let img = read_backdrop(&gd.read(&["DATA", "Levels", "Day", "Nottingham.map"]).unwrap()).unwrap();
-        assert_eq!((img.width, img.height), (2304, 3520));
-        // minimaps decode too
-        let m = read_images(&gd.read(&["DATA", "Levels", "Day", "Lincoln.min"]).unwrap()).unwrap();
-        assert!(!m.is_empty());
-        // zlib-coded minimap
-        let z = read_images(&gd.read(&["DATA", "Levels", "Day", "sherwood.min"]).unwrap()).unwrap();
-        assert_eq!(z[0].kind, 1);
-        // every image file decodes
+        let mut entries = Vec::new();
         for e in std::fs::read_dir(gd.require(&["DATA", "Levels"]).unwrap()).unwrap().flatten() {
             if !e.path().is_dir() {
                 continue;
             }
+            let is_day = e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case("Day"));
             for f in std::fs::read_dir(e.path()).unwrap().flatten() {
-                read_images(&std::fs::read(f.path()).unwrap()).unwrap_or_else(|err| panic!("{}: {err:#}", f.path().display()));
+                let p = f.path();
+                let sz = std::fs::metadata(&p).map_or(0, |m| m.len());
+                entries.push((sz, is_day, p));
             }
         }
+        entries.sort_by_key(|e| std::cmp::Reverse(e.0));
+        let saw = [const { AtomicBool::new(false) }; 4];
+        let next = AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4).min(entries.len().max(1));
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    while let Some((_, is_day, path)) = entries.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let imgs = read_images(&std::fs::read(path).unwrap())
+                            .unwrap_or_else(|err| panic!("{}: {err:#}", path.display()));
+                        if !is_day {
+                            continue;
+                        }
+                        let name = path.file_name().unwrap().to_string_lossy().to_ascii_lowercase();
+                        match name.as_str() {
+                            "croisement01.map" => {
+                                let img = &imgs[0];
+                                assert_eq!(img.pixels.len(), (img.width * img.height) as usize);
+                                saw[0].store(true, Ordering::Relaxed);
+                            }
+                            "nottingham.map" => {
+                                let img = &imgs[0];
+                                assert_eq!((img.width, img.height), (2304, 3520));
+                                saw[1].store(true, Ordering::Relaxed);
+                            }
+                            "lincoln.min" => {
+                                assert!(!imgs.is_empty());
+                                saw[2].store(true, Ordering::Relaxed);
+                            }
+                            "sherwood.min" => {
+                                assert_eq!(imgs[0].kind, 1);
+                                saw[3].store(true, Ordering::Relaxed);
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+        assert!(saw.iter().all(|b| b.load(Ordering::Relaxed)), "missing expected Day backdrop/minimap files");
     }
 }

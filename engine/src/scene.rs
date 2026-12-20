@@ -14,6 +14,7 @@ use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Length of one game/animation tick in seconds: 40 ms (Game.exe frame limiter, see `anim`).
 pub const TICK_SECONDS: f64 = anim::TICK_MS as f64 / 1000.0;
@@ -75,7 +76,7 @@ pub enum SpriteKind {
 pub struct Sprite {
     pub kind: SpriteKind,
     pub label: String,
-    pub rhs: Rc<Rhs>,
+    pub rhs: Arc<Rhs>,
     pub object: usize,
     pub group: usize,
     pub pos: (i32, i32),
@@ -274,7 +275,7 @@ pub(crate) fn pickup_hit(
 fn open_sprite_frames(
     gd: &GameData,
     warnings: &mut Vec<String>,
-) -> (Option<Rc<crate::formats::bank::SpriteBank>>, Vec<(u16, u16)>) {
+) -> (Option<Arc<crate::formats::bank::SpriteBank>>, Vec<(u16, u16)>) {
     use crate::formats::bank::SpriteBank;
     match SpriteBank::open_game_shared(gd) {
         Ok(bank) => {
@@ -311,11 +312,11 @@ pub struct Scene {
     pub mission_name: String,
     pub mission: Mission,
     pub level: Level,
-    pub backdrop: Rc<Image565>,
+    pub backdrop: Arc<Image565>,
     pub backdrop_path: PathBuf,
     pub frame_sizes: Vec<(u16, u16)>,
     /// FUN_005b9e30
-    pub bank: Option<Rc<crate::formats::bank::SpriteBank>>,
+    pub bank: Option<Arc<crate::formats::bank::SpriteBank>>,
     pub sprites: Vec<Sprite>,
     pub actors: Vec<Actor>,
     pub warnings: Vec<String>,
@@ -325,7 +326,7 @@ pub struct Scene {
     pub world: crate::world::WorldObjects,
     pub repulsive_points: Vec<((f32, f32), f32, f32, i32)>,
     /// FUN_005bd050 FUN_005b5de0 [obs]
-    pub blip_rhs: Option<Rc<Rhs>>,
+    pub blip_rhs: Option<Arc<Rhs>>,
     blip_table: Option<AnimTable>,
     /// [obs]
     blipped: Vec<bool>,
@@ -355,11 +356,8 @@ impl Scene {
         team: Option<&[String]>,
     ) -> Result<Scene> {
         let stem = mission_name.strip_suffix(".rhm").unwrap_or(mission_name);
-        let rhm = gd.read(&["DATA", "Levels", &format!("{stem}.rhm")])?;
-        let mission = Mission::parse(&rhm).with_context(|| format!("parsing mission {stem}"))?;
-        let rhp = gd.read(&["DATA", "Levels", &format!("{}.rhp", mission.level)])?;
-        let level =
-            Level::parse(&rhp).with_context(|| format!("parsing level {}", mission.level))?;
+        let (rhm, mission) = load_mission_cached(gd, stem)?;
+        let (level, mut nav, nav_warn) = load_level_nav_cached(gd, &mission.level)?;
         let backdrop_path = gd
             .backdrop_path(&mission.level, mission.mode)
             .with_context(|| {
@@ -372,13 +370,9 @@ impl Scene {
         let backdrop = PendingBackdrop::start(&backdrop_path)
             .with_context(|| format!("reading {}", backdrop_path.display()))?;
         let mut warnings = Vec::new();
-        let mut nav = match NavMesh::build(&level, &rhp) {
-            Ok(n) => Some(n),
-            Err(e) => {
-                warnings.push(format!("pathfinder graph not built: {e:#}"));
-                None
-            }
-        };
+        if let Some(w) = nav_warn {
+            warnings.push(w);
+        }
         if level.proto_id != mission.proto_id {
             warnings.push(format!(
                 "proto level and mission mismatch ({} vs {})",
@@ -1941,20 +1935,17 @@ fn character_sprite(
 struct RhsLoader<'a> {
     gd: &'a GameData,
     mode: u32,
-    cache: HashMap<String, Option<Rc<Rhs>>>,
+    cache: HashMap<String, Option<Arc<Rhs>>>,
 }
 
 impl RhsLoader<'_> {
-    fn load(&mut self, key: String, path: Option<PathBuf>) -> Option<Rc<Rhs>> {
+    fn load(&mut self, key: String, path: Option<PathBuf>) -> Option<Arc<Rhs>> {
         self.cache
             .entry(key)
             .or_insert_with(|| {
                 let p = path?;
-                match std::fs::read(&p)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|d| Rhs::parse(&d))
-                {
-                    Ok(r) => Some(Rc::new(r)),
+                match Rhs::load_shared(&p) {
+                    Ok(r) => Some(r),
                     Err(e) => {
                         eprintln!("warning: {}: {e:#}", p.display());
                         None
@@ -1963,13 +1954,70 @@ impl RhsLoader<'_> {
             })
             .clone()
     }
-    fn map_rhs(&mut self, stem: &str) -> Option<Rc<Rhs>> {
+    fn map_rhs(&mut self, stem: &str) -> Option<Arc<Rhs>> {
         let p = self.gd.animation_path(stem, self.mode);
         self.load(format!("anim:{}", stem.to_ascii_lowercase()), p)
     }
-    fn character_rhs(&mut self, stem: &str) -> Option<Rc<Rhs>> {
+    fn character_rhs(&mut self, stem: &str) -> Option<Arc<Rhs>> {
         let p = self.gd.character_path(stem);
         self.load(format!("char:{}", stem.to_ascii_lowercase()), p)
+    }
+}
+
+fn load_mission_cached(gd: &GameData, stem: &str) -> Result<(Arc<Vec<u8>>, Mission)> {
+    #[cfg(test)]
+    {
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), (Arc<Vec<u8>>, Mission)>>> = OnceLock::new();
+        let key = (gd.root.clone(), stem.to_ascii_lowercase());
+        let lock = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some((bytes, mission)) = lock.lock().unwrap().get(&key) {
+            return Ok((Arc::clone(bytes), mission.clone()));
+        }
+        let rhm = gd.read(&["DATA", "Levels", &format!("{stem}.rhm")])?;
+        let mission = Mission::parse(&rhm).with_context(|| format!("parsing mission {stem}"))?;
+        let bytes = Arc::new(rhm);
+        lock.lock().unwrap().entry(key).or_insert_with(|| (Arc::clone(&bytes), mission.clone()));
+        return Ok((bytes, mission));
+    }
+    #[cfg(not(test))]
+    {
+        let rhm = gd.read(&["DATA", "Levels", &format!("{stem}.rhm")])?;
+        let mission = Mission::parse(&rhm).with_context(|| format!("parsing mission {stem}"))?;
+        Ok((Arc::new(rhm), mission))
+    }
+}
+
+fn load_level_nav_cached(gd: &GameData, level_name: &str) -> Result<(Level, Option<NavMesh>, Option<String>)> {
+    #[cfg(test)]
+    {
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), (Level, Option<NavMesh>, Option<String>)>>> =
+            OnceLock::new();
+        let key = (gd.root.clone(), level_name.to_ascii_lowercase());
+        let lock = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(entry) = lock.lock().unwrap().get(&key) {
+            return Ok(entry.clone());
+        }
+        let rhp = gd.read(&["DATA", "Levels", &format!("{level_name}.rhp")])?;
+        let level = Level::parse(&rhp).with_context(|| format!("parsing level {level_name}"))?;
+        let (nav, warn) = match NavMesh::build(&level, &rhp) {
+            Ok(n) => (Some(n), None),
+            Err(e) => (None, Some(format!("pathfinder graph not built: {e:#}"))),
+        };
+        let entry = (level, nav, warn);
+        lock.lock().unwrap().entry(key).or_insert_with(|| entry.clone());
+        return Ok(entry);
+    }
+    #[cfg(not(test))]
+    {
+        let rhp = gd.read(&["DATA", "Levels", &format!("{level_name}.rhp")])?;
+        let level = Level::parse(&rhp).with_context(|| format!("parsing level {level_name}"))?;
+        let (nav, warn) = match NavMesh::build(&level, &rhp) {
+            Ok(n) => (Some(n), None),
+            Err(e) => (None, Some(format!("pathfinder graph not built: {e:#}"))),
+        };
+        Ok((level, nav, warn))
     }
 }
 

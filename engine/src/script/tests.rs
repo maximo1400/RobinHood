@@ -271,48 +271,72 @@ fn h01_intro_sequence() {
 #[test]
 fn all_missions_full_systems() {
     let gd = game_data!();
-    for name in missions(&gd) {
-        let mut m = Run::load(&gd, &name);
-        let world = &m.rt.host.world;
-        for (ci, class) in m.rt.vm.script.classes.iter().enumerate() {
-            let bound = Some(ci) == m.rt.vm.startup_index()
-                || world.entity_by_name(&class.name).is_some()
-                || world.locations.iter().any(|l| l.name() == Some(&class.name))
-                || m.rt.waypoints.values().any(|&c| c == ci);
-            assert!(bound, "{name}: {}", class.name);
+    let names = missions(&gd);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(8).min(names.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(name) = names.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let mut m = Run::load(&gd, name);
+                    let world = &m.rt.host.world;
+                    for (ci, class) in m.rt.vm.script.classes.iter().enumerate() {
+                        let bound = Some(ci) == m.rt.vm.startup_index()
+                            || world.entity_by_name(&class.name).is_some()
+                            || world.locations.iter().any(|l| l.name() == Some(&class.name))
+                            || m.rt.waypoints.values().any(|&c| c == ci);
+                        assert!(bound, "{name}: {}", class.name);
+                    }
+                    m.rt.popup_auto_close = Some(50);
+                    m.run_until(25 * 180, |m| m.rt.outcome().is_some());
+                    assert!(m.rt.host.stub_calls.is_empty(), "{name}: stub natives {:?}", m.rt.host.stub_calls);
+                    // Script mistakes of the shipped files: #229 on BOOM targets (Tac03/Tac21), #128 on patches (Emb09's
+                    // `ejectage` loops over every actor; `0x575f00` logs it and returns 0).
+                    let mut bad = m.rt.host.kind_mismatches.clone();
+                    bad.retain(|b| b.0 != 229 && !(b.0 == 128 && b.2 == "Patch"));
+                    assert!(bad.is_empty(), "{name}: {bad:?}");
+                }
+            });
         }
-        m.rt.popup_auto_close = Some(50);
-        m.run_until(25 * 180, |m| m.rt.outcome().is_some());
-        assert!(m.rt.host.stub_calls.is_empty(), "{name}: stub natives {:?}", m.rt.host.stub_calls);
-        // Script mistakes of the shipped files: #229 on BOOM targets (Tac03/Tac21), #128 on patches (Emb09's
-        // `ejectage` loops over every actor; `0x575f00` logs it and returns 0).
-        let mut bad = m.rt.host.kind_mismatches.clone();
-        bad.retain(|b| b.0 != 229 && !(b.0 == 128 && b.2 == "Patch"));
-        assert!(bad.is_empty(), "{name}: {bad:?}");
-    }
+    });
 }
 
 #[test]
 fn scrolls_run_is_taken() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let gd = game_data!();
-    let (mut taken, mut calls) = (0, 0);
-    for name in missions(&gd) {
-        let mut m = Run::load(&gd, &name);
-        m.rt.start(&m.scene);
-        let Some(hero) = m.scene.heroes().first().copied() else { continue };
-        for k in 0..m.scene.world.scrolls.scrolls.len() {
-            let before = m.rt.handler_calls;
-            m.scene.world.scrolls.collect_now(hero, k, &mut m.scene.sprites);
-            m.rt.tick(&mut m.scene);
-            calls += usize::from(m.rt.handler_calls > before);
-            let s = &m.scene.world.scrolls.scrolls[k];
-            if s.collected {
-                assert!(s.sprite.is_some_and(|i| m.scene.sprites[i].hidden), "{name}: a taken scroll stays drawn");
-                taken += 1;
-            }
-            m.run(30);
+    let names = missions(&gd);
+    let next = AtomicUsize::new(0);
+    let taken = AtomicUsize::new(0);
+    let calls = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(6).min(names.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let mut m = Run::load(&gd, name);
+                    m.rt.start(&m.scene);
+                    let Some(hero) = m.scene.heroes().first().copied() else { continue };
+                    let (mut local_taken, mut local_calls) = (0usize, 0usize);
+                    for k in 0..m.scene.world.scrolls.scrolls.len() {
+                        let before = m.rt.handler_calls;
+                        m.scene.world.scrolls.collect_now(hero, k, &mut m.scene.sprites);
+                        m.rt.tick(&mut m.scene);
+                        local_calls += usize::from(m.rt.handler_calls > before);
+                        let s = &m.scene.world.scrolls.scrolls[k];
+                        if s.collected {
+                            assert!(s.sprite.is_some_and(|i| m.scene.sprites[i].hidden), "{name}: a taken scroll stays drawn");
+                            local_taken += 1;
+                        }
+                        m.run(30);
+                    }
+                    taken.fetch_add(local_taken, Ordering::Relaxed);
+                    calls.fetch_add(local_calls, Ordering::Relaxed);
+                }
+            });
         }
-    }
+    });
+    let (calls, taken) = (calls.into_inner(), taken.into_inner());
     assert!(calls > 200 && taken > 100, "{calls} {taken}");
 }
 
@@ -1742,36 +1766,72 @@ fn get_attitude_is_the_side() {
 
 #[test]
 fn sheriffs_civilians_act_in_their_missions() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let gd = game_data!();
-    let (mut with_civilians, mut idle) = (0, Vec::new());
-    for name in missions(&gd) {
-        let mut m = Run::load(&gd, &name);
-        let is_civilian = |i: &usize| m.scene.is_sheriff_civilian(m.scene.ai.npcs[*i].sprite);
-        let civilians: Vec<usize> = (0..m.scene.ai.npcs.len()).filter(is_civilian).collect();
-        with_civilians += usize::from(!civilians.is_empty());
-        for c in civilians {
-            let s = m.scene.ai.npcs[c].sprite;
-            let (mut subs, mut free) = (BTreeSet::new(), false);
-            for k in 0..900 {
-                m.run(1);
-                let n = &m.scene.ai.npcs[c];
-                free |= !n.locked && !m.scene.sprites[s].hidden;
-                subs.insert(n.sub);
-                // Until he has noticed, a hero keeps turning up in front of him.
-                if k % 20 == 0 && !n.locked && n.main == main_state::DEFAULT {
-                    show_hero(&mut m, c);
+    let acts = [sub::CIVILIAN_ENEMY_REACTIONTIME, sub::RUN_TO_DOOR, sub::FLEEING_PANIC, sub::HIDING];
+    let names = missions(&gd);
+    let next = AtomicUsize::new(0);
+    let with_civilians = AtomicUsize::new(0);
+    let idle: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(6).min(names.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let scene = Scene::load(&gd, name).unwrap();
+                    let civilians: Vec<usize> = (0..scene.ai.npcs.len())
+                        .filter(|i| scene.is_sheriff_civilian(scene.ai.npcs[*i].sprite))
+                        .collect();
+                    if civilians.is_empty() {
+                        continue;
+                    }
+                    with_civilians.fetch_add(1, Ordering::Relaxed);
+                    let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().expect("mission has a script");
+                    rt.popup_auto_close = Some(5);
+                    let mut m = Run { scene, rt };
+                    let mut acted = vec![false; civilians.len()];
+                    let mut ever_free = vec![false; civilians.len()];
+                    let mut local_idle = Vec::new();
+                    for idx in 0..civilians.len() {
+                        if acted[idx] {
+                            continue;
+                        }
+                        let c = civilians[idx];
+                        let s = m.scene.ai.npcs[c].sprite;
+                        for k in 0..900 {
+                            m.run(1);
+                            for (j, &cj) in civilians.iter().enumerate() {
+                                let nj = &m.scene.ai.npcs[cj];
+                                ever_free[j] |= !nj.locked && !m.scene.sprites[nj.sprite].hidden;
+                                if acts.contains(&nj.sub) {
+                                    acted[j] = true;
+                                }
+                            }
+                            if acted[idx] {
+                                break;
+                            }
+                            let n = &m.scene.ai.npcs[c];
+                            // Until he has noticed, a hero keeps turning up in front of him.
+                            if k % 20 == 0 && !n.locked && n.main == main_state::DEFAULT {
+                                show_hero(&mut m, c);
+                            }
+                        }
+                        // Locked, inside, or still a grey silhouette, which sees nobody.
+                        let no_chance = !ever_free[idx] || m.scene.is_blipped(s);
+                        if !no_chance && !acted[idx] {
+                            local_idle.push(format!("{name} {c}"));
+                        }
+                    }
+                    if !local_idle.is_empty() {
+                        idle.lock().unwrap().extend(local_idle);
+                    }
                 }
-            }
-            let acts =
-                [sub::CIVILIAN_ENEMY_REACTIONTIME, sub::RUN_TO_DOOR, sub::FLEEING_PANIC, sub::HIDING];
-            // Locked, inside, or still a grey silhouette, which sees nobody.
-            let no_chance = !free || m.scene.is_blipped(s);
-            if !no_chance && !acts.iter().any(|a| subs.contains(a)) {
-                idle.push(format!("{name} {c}"));
-            }
+            });
         }
-    }
-    assert_eq!(with_civilians, 15);
+    });
+    assert_eq!(with_civilians.into_inner(), 15);
+    let idle = idle.into_inner().unwrap();
     // One man of H07, whose script keeps making the heroes invisible.
     assert!(idle.len() <= 2, "{idle:?}");
 }

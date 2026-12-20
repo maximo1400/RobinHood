@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn hd_pack_replaces_the_backdrop_only_when_zoomed_in() {
         let Some(gd) = test_game_data() else { return };
-        let bank = SpriteBank::open_game(&gd).unwrap();
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
         let scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
         let root = std::env::temp_dir().join(format!("rhviewer-hd-test-{}", std::process::id()));
         let mut canvas = Canvas::from_surface(Surface::new(240, 160, PixelFormat::RGBA32).unwrap()).unwrap();

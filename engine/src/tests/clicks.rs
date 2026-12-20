@@ -787,7 +787,7 @@ fn unarmed_ground_click_beside_bow_target() {
 type Display = ((u32, u32), f32, f32);
 
 fn check(gd: &Gd, names: &[String], displays: &[Display]) -> Report {
-    let bank = SpriteBank::open_game(gd).unwrap();
+    let bank = SpriteBank::open_game_shared(gd).unwrap();
     let mut sys = TextSystem::load(gd).unwrap();
     let mut report = Report::default();
     for &(view, zoom, scale) in displays {

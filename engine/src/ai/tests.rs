@@ -593,55 +593,73 @@ fn patrols_follow_rails_on_walk_areas() {
         first: Option<(Vec2, f32)>,
     }
     let gd = game_data!();
-    let (mut total, mut along) = (0, 0);
-    for m in missions(&gd) {
-        let Some(mut s) = play(&gd, &m).filter(|s| s.nav.is_some()) else { continue };
-        s.ai.perception = false;
-        s.wake_patrollers();
-        let mut walks: Vec<Walk> = (0..s.ai.npcs.len())
-            .filter(|&i| s.ai.npcs[i].path.is_some_and(|p| s.ai.rails[p].len() >= 2))
-            .filter(|&i| !s.ai.npcs.iter().any(|c| c.squad.contains(&i)))
-            .map(|i| Walk { i, start: s.pos(i), visited: BTreeSet::new(), astray: 0, first: None })
-            .collect();
-        for _ in 0..TICKS {
-            s.step();
-            for w in &mut walks {
-                let (n, nav) = (&s.ai.npcs[w.i], s.nav.as_ref().unwrap());
-                let (m, p) = (s.m(n.sprite), s.pos(w.i));
-                if s.t == 1 && m.is_moving() {
-                    let rest = crate::nav::path_length(&m.path[m.next..]) + dist(m.pos, m.path[m.next].pos);
-                    w.first = n.goal.map(|g| (g, rest));
+    let names = missions(&gd);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let total = std::sync::atomic::AtomicUsize::new(0);
+    let along = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(6).min(names.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(m) = names.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let Some(mut s) = play(&gd, m).filter(|s| s.nav.is_some()) else { continue };
+                    s.ai.perception = false;
+                    s.wake_patrollers();
+                    let mut walks: Vec<Walk> = (0..s.ai.npcs.len())
+                        .filter(|&i| s.ai.npcs[i].path.is_some_and(|p| s.ai.rails[p].len() >= 2))
+                        .filter(|&i| !s.ai.npcs.iter().any(|c| c.squad.contains(&i)))
+                        .map(|i| Walk { i, start: s.pos(i), visited: BTreeSet::new(), astray: 0, first: None })
+                        .collect();
+                    for _ in 0..TICKS {
+                        s.step();
+                        for w in &mut walks {
+                            let (n, nav) = (&s.ai.npcs[w.i], s.nav.as_ref().unwrap());
+                            let (m, p) = (s.m(n.sprite), s.pos(w.i));
+                            if s.t == 1 && m.is_moving() {
+                                let rest = crate::nav::path_length(&m.path[m.next..]) + dist(m.pos, m.path[m.next].pos);
+                                w.first = n.goal.map(|g| (g, rest));
+                            }
+                            if at_waypoint(n) {
+                                w.visited.insert(n.cursor.index);
+                            }
+                            // Crossing a link (door, lift, stairs) or a building interior leaves the areas on purpose.
+                            let on_link = m.is_moving() && m.next > 0 && m.path[m.next - 1].link.is_some();
+                            let indoors = m.climb.inside && m.area.is_some_and(|a| nav.areas[a].interior);
+                            let on_area = || {
+                                m.area.is_some_and(|a| nav.areas[a].contains(p))
+                                    || nav.areas.iter().any(|a| a.contains(p))
+                                    || nav.resolve(p, None, 4).is_some()
+                            };
+                            w.astray += u32::from(!on_link && !indoors && !on_area());
+                        }
+                    }
+                    let (mut local_total, mut local_along) = (0usize, 0usize);
+                    for Walk { i, start, visited, astray, first } in walks {
+                        let n = &s.ai.npcs[i];
+                        let who = format!(
+                            "{m}: {} on path {:?}, visited {visited:?}, sub {:x}, fails {}, until {}",
+                            s.sprites[n.sprite].label, n.path, n.sub, n.fails, n.until
+                        );
+                        assert!(astray < 5, "{who}: {astray} ticks off the walk areas");
+                        // Posted guards (`Cmd::Post`) stop for good at their post; the others reach two waypoints, or wait
+                        // on a timer, or are on a first walk to the rail that is longer than the test lasts (H05 SDBW
+                        // Archer05: ~3.4k px round the walls to rail 48's point in front of building 25, the only way
+                        // down from its layer-4 end).
+                        let long_first = first.is_some_and(|(g, len)| n.goal == Some(g) && len > 2500.0);
+                        let waits = n.until > TICKS && n.until < u64::MAX;
+                        let busy = n.fails == 0 && (waits || long_first && s.m(n.sprite).is_moving());
+                        assert!(n.posted || visited.len() >= 2 || busy, "{who}: stalled");
+                        assert!(n.posted || visited.len() >= 2 || dist(start, s.pos(i)) > 1.0, "{who}: never moved");
+                        local_total += 1;
+                        local_along += usize::from(visited.len() >= 2);
+                    }
+                    total.fetch_add(local_total, std::sync::atomic::Ordering::Relaxed);
+                    along.fetch_add(local_along, std::sync::atomic::Ordering::Relaxed);
                 }
-                if at_waypoint(n) {
-                    w.visited.insert(n.cursor.index);
-                }
-                // Crossing a link (door, lift, stairs) or a building interior leaves the areas on purpose.
-                let on_link = m.is_moving() && m.next > 0 && m.path[m.next - 1].link.is_some();
-                let indoors = m.climb.inside && m.area.is_some_and(|a| nav.areas[a].interior);
-                let on_area = || !nav.areas_at(p).is_empty() || nav.resolve(p, None, 4).is_some();
-                w.astray += u32::from(!on_link && !indoors && !on_area());
-            }
+            });
         }
-        for Walk { i, start, visited, astray, first } in walks {
-            let n = &s.ai.npcs[i];
-            let who = format!(
-                "{m}: {} on path {:?}, visited {visited:?}, sub {:x}, fails {}, until {}",
-                s.sprites[n.sprite].label, n.path, n.sub, n.fails, n.until
-            );
-            assert!(astray < 5, "{who}: {astray} ticks off the walk areas");
-            // Posted guards (`Cmd::Post`) stop for good at their post; the others reach two waypoints, or wait
-            // on a timer, or are on a first walk to the rail that is longer than the test lasts (H05 SDBW
-            // Archer05: ~3.4k px round the walls to rail 48's point in front of building 25, the only way
-            // down from its layer-4 end).
-            let long_first = first.is_some_and(|(g, len)| n.goal == Some(g) && len > 2500.0);
-            let waits = n.until > TICKS && n.until < u64::MAX;
-            let busy = n.fails == 0 && (waits || long_first && s.m(n.sprite).is_moving());
-            assert!(n.posted || visited.len() >= 2 || busy, "{who}: stalled");
-            assert!(n.posted || visited.len() >= 2 || dist(start, s.pos(i)) > 1.0, "{who}: never moved");
-            total += 1;
-            along += usize::from(visited.len() >= 2);
-        }
-    }
+    });
+    let (total, along) = (total.into_inner(), along.into_inner());
     assert!(total > 500 && along * 100 >= total * 95, "{along}/{total} patrol NPCs walked along their RAIL");
 }
 
@@ -687,16 +705,21 @@ fn real_obstacles_block_lines() {
 #[test]
 fn materials_parse() {
     let gd = game_data!();
+    let dir = gd.require(&["DATA", "Levels"]).unwrap();
     let mut any = false;
-    for m in missions(&gd).iter().take(40) {
-        let Some(s) = play(&gd, m) else { continue };
-        let Some(c) = s.level.raw_chunk("TEXT") else { continue };
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = e.path();
+        if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("rhp")) {
+            continue;
+        }
+        let level = crate::formats::level::Level::parse(&std::fs::read(&path).unwrap()).unwrap();
+        let Some(c) = level.raw_chunk("TEXT") else { continue };
         let mut r = crate::formats::reader::Reader::new(&c.data);
         let ok = r.list(|r| {
             r.u8()?;
             crate::formats::level::read_poly(r)
         });
-        assert!(ok.is_ok() && r.remaining() == 0, "{m}: TEXT layout");
+        assert!(ok.is_ok() && r.remaining() == 0, "{}: TEXT layout", path.display());
         any = true;
     }
     assert!(any);
@@ -3479,27 +3502,33 @@ fn body_before(s: &mut Play, all: &[usize], i: usize, d: f32) -> usize {
 /// the chief's trail all the way round his route.
 #[test]
 fn patrol_men_follow_their_chief_in_files() {
-    for (m, c) in [(S02, 46), (H07, 150), ("H03_Der_MK", 42), ("H12_Not_MP", 165)] {
-        let Some(mut s) = load(m) else { return };
-        s.ai.perception = false;
-        let men = s.npc(c).squad.clone();
-        assert!(men.len() >= 4, "{m}: patrol of {c}");
-        let (start, mut far, mut worst) = (s.pos(c), 0.0f32, 0.0f32);
-        s.until(3000, |s| {
-            let cp = s.pos(c);
-            far = far.max(dist(cp, start));
-            if s.t >= 300 && s.t % 10 == 0 {
-                assert_eq!(s.ai.patrol_men(c).len(), men.len(), "{m} {}: nobody lost", s.t);
-                let reach = 30.0 * men.len().div_ceil(2) as f32;
-                for &j in &men {
-                    assert!(matches!(s.sub(j), patrol::ENROUTE | patrol::WAITING | patrol::RUNNING), "{m} {}: {j}", s.t);
-                    worst = worst.max(dist(s.pos(j), cp) - reach);
-                }
-            }
-            false
-        });
-        assert!(far > 150.0 && worst < 70.0, "{m}: chief walked {far}, a man {worst} px behind his rank");
-    }
+    let cases = [(S02, 46), (H07, 150), ("H03_Der_MK", 42), ("H12_Not_MP", 165)];
+    let Some(_) = test_game_data() else { return };
+    std::thread::scope(|scope| {
+        for (m, c) in cases {
+            scope.spawn(move || {
+                let mut s = load(m).unwrap();
+                s.ai.perception = false;
+                let men = s.npc(c).squad.clone();
+                assert!(men.len() >= 4, "{m}: patrol of {c}");
+                let (start, mut far, mut worst) = (s.pos(c), 0.0f32, 0.0f32);
+                s.until(3000, |s| {
+                    let cp = s.pos(c);
+                    far = far.max(dist(cp, start));
+                    if s.t >= 300 && s.t % 10 == 0 {
+                        assert_eq!(s.ai.patrol_men(c).len(), men.len(), "{m} {}: nobody lost", s.t);
+                        let reach = 30.0 * men.len().div_ceil(2) as f32;
+                        for &j in &men {
+                            assert!(matches!(s.sub(j), patrol::ENROUTE | patrol::WAITING | patrol::RUNNING), "{m} {}: {j}", s.t);
+                            worst = worst.max(dist(s.pos(j), cp) - reach);
+                        }
+                    }
+                    false
+                });
+                assert!(far > 150.0 && worst < 70.0, "{m}: chief walked {far}, a man {worst} px behind his rank");
+            });
+        }
+    });
 }
 
 /// `FUN_0044d750`: what one man hears goes to his chief and from him to all his men, in one tick. The
@@ -4424,7 +4453,12 @@ fn forest_friendly_civilian_uses_simpler_zero_one_sight() {
 /// The forest missions with an exit and a merry archer on foot, who is the only free NPC (`0x435d6e`).
 fn forest_archers(gd: &GameData) -> impl Iterator<Item = (Play, usize, usize)> {
     missions(gd).into_iter().filter_map(move |m| {
-        let mut s = play(gd, &m).filter(|s| s.ai.forest && !s.mission.exits.is_empty())?;
+        let rhm = gd.read(&["DATA", "Levels", &format!("{m}.rhm")]).ok()?;
+        let mission = crate::formats::mission::Mission::parse(&rhm).ok()?;
+        if mission.exits.is_empty() {
+            return None;
+        }
+        let mut s = play(gd, &m).filter(|s| s.ai.forest)?;
         let i = s.npcs(|_| true).into_iter().find(|&i| s.ai.is_forest_merry_archer(&s, i))?;
         s.hold_others(&[i]);
         s.free(i);
