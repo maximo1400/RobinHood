@@ -53,6 +53,26 @@ Sectors with fewer than 3 points are rejected with a warning.
   `+0x12` on an NPC (carts: `0x4af1d0(0)`, PCs: `0x4e3660(0)`, then vfunc `+0x170` and `0x48a970` for slots 0..2), so a deactivated walker walks on
   **[bin]**. Engine: `EngineHost` #96 sets `ai_locked`, drops `moving` and pushes `WorldOp::AbortOrder` (the scene
   mover stops).
+- A point location (`0x5719cd..0x571a2d`) works on the mover `[actor+0x50]` alone: `0x464530(mover+4, &loc+4)` sets
+  the position, then the layer (`mover+0xde` = loc `+0x20`) and walk area (`mover+0xe0` = loc `+0x24`); if that area
+  is a motion area (`area+0x30` bits 0 and 1), `0x57d800` finds the ground face, `0x55fa20` stores it (`mover+0xec/+0xf0`),
+  `0x55f290` takes z from its plane and `0x5bd560(0, 1)` the depth `+0x1c4`; otherwise "VERBOTEN SCRIPT : Character not
+  lying on motion area" and the native returns 0, the position already moved. The order, its path and the segment
+  target are not touched, so a walk goes on from the new spot. The walk step `0x5b86b0` (walk mode 5, from
+  `0x464b20`) takes a new segment when the order's path element changes (`mover+0x150 != seg+0x34`): target
+  `+0x48`, heading `+0x70` = normalised (target − position) once (`0x55fc20` at `0x5b8953`); each tick the position
+  moves `heading × stride` (`0x5b8b9e..0x5b8c42`, or the anticollision step `0x561040`) and the segment ends when
+  `(target − position) · heading ≤ +0x7c` (`0x560460`). A placed walker therefore keeps his heading to the projected end
+  of the segment, then aims at the next waypoint from wherever he is **[bin]**. Carts keep the same mover at `+0x50`
+  (the cart tick `0x4ab600` saves the position `mover+0x24` to `+0x40`, moves its obstacles `0x4af540` and tests `0x560460`), so a
+  placed cart rolls on from the new spot to its next RAIL point **[bin]**.
+  Engine: #96 keeps `moving` (a sequence's `Wait::Move` still waits for the arrival), sets `pos` and `layer` and pushes
+  `WorldOp::Place` (save tag 10). `Scene::relocate` moves the mover with the location's area (`NavMesh::area_of` of
+  the GULP index) and layer, drops a door / ladder / jump under way and plans the rest of the walk from the new spot to
+  the same goal with the walker's own capabilities; the old waypoints stay only when no route exists **[eng: Game.exe
+  heads on along them, through walls if need be]**. NPC goals, patrol waypoints and pending pickups are untouched.
+  Carts: `Cart::relocate` (parts and riders follow at once); scrolls: `ScrollSystem::place`. Bonuses and targets have
+  no mover in the engine and keep their place.
 
 ## Timers and victory (`FUN_004c6ef0`, the per-tick mission update) [O]
 Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after the checks):

@@ -302,7 +302,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 93 | GetActorDirection | I | O | actor | dir | 58 | 0x571a70 | Facing 0..15 |
 | 94 | SetActorDirection | I | O | actor, dir | bool | 10 | 0x571ab0 | Set facing |
 | 95 | GetActorLocation | E | O | actor | location | 359 | 0x5717a0 | Allocates a temporary location at the actor position |
-| 96 | SetActorLocation | I | O | actor, location | bool | 644 | 0x5718d0 | Teleport actor (NULL location = remove from map) |
+| 96 | SetActorLocation | I | O | actor, location | bool | 644 | 0x5718d0 | Teleport actor, its order goes on from there (NULL location = remove from map; see `script-runtime.md`) |
 | 97 | IsCharacterInside | I | O | actor, zone | bool | 179 | 0x571de0 | Actor is inside zone |
 | 98 | IsActorInBuilding | I | I | actor, building | bool | 20 | 0x577cf0 | Actor inside building (0 = any interior) |
 | 99 | UnBlip | E | O | actor | bool | 225 | 0x570e70 | Clear blipped flag (actor+8) |

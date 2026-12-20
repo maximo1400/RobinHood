@@ -127,7 +127,16 @@ impl Cart {
         self.sync_riders(sprites);
     }
 
-    fn sync_sprites(&self, tick: u64, sprites: &mut [Sprite]) {
+    /// `SetActorLocation` (#96, `0x5718d0`) only moves the position of the cart's mover (`[cart+0x50]+4`); the RAIL
+    /// order goes on, so it rolls on from `pos` to its next waypoint (`0x4ab600`) [bin]. Parts and riders follow
+    /// the cart at once.
+    pub fn relocate(&mut self, pos: (f32, f32), sprites: &mut [Sprite]) {
+        self.pos = pos;
+        self.place_parts(sprites);
+        self.sync_riders(sprites);
+    }
+
+    fn place_parts(&self, sprites: &mut [Sprite]) {
         let ipos = (self.pos.0.round() as i32, self.pos.1.round() as i32);
         for part in &self.parts {
             let Some(sp) = sprites.get_mut(part.sprite) else {
@@ -136,6 +145,15 @@ impl Cart {
             sp.pos = ipos;
             sp.origin = (ipos.0 + part.offset.0 as i32, ipos.1 + part.offset.1 as i32);
             sp.sort_y = ipos.1;
+        }
+    }
+
+    fn sync_sprites(&self, tick: u64, sprites: &mut [Sprite]) {
+        self.place_parts(sprites);
+        for part in &self.parts {
+            let Some(sp) = sprites.get_mut(part.sprite) else {
+                continue;
+            };
             let obj = &sp.rhs.objects[sp.object];
             if let Some(g) = AnimTable::new(obj).group(obj, sp.anim, self.facing) {
                 sp.group = g;

@@ -2134,6 +2134,73 @@ fn removing_an_npc_ends_his_walk_unless_his_ai_is_locked() {
     }
 }
 
+/// `SetActorLocation(a, point)` (`0x5718d0`) only moves the mover (`0x464530`) and sets the location's layer and
+/// area (`+0xde`, `+0xe0`); the order stays (`0x5719cd..0x571a2d`) [bin]. A sequence's walk and a player's walk both
+/// go on from the new spot to their goal, without snapping back, and the sequence still waits for the arrival.
+#[test]
+fn placing_a_walker_keeps_his_walk_from_the_new_spot() {
+    let Some(mut m) = running("H02_Not_EC", 1) else { return };
+    m.scene.ai.enabled = false;
+    let e = 60;
+    let s = m.sprite(e);
+    let layer = m.entity(e).layer;
+    let from = m.scene.feet_of(s);
+    let goal = (from.0 + 150.0, from.1);
+    let to = m.rt.host.world.temp_location(goal, layer) as u32;
+    let back = m.rt.host.world.temp_location(from, layer) as i32;
+    m.call(134, &[actor(e), 0]);
+    m.sequence(vec![RecordedAction::Move { actor: handle(tag::ACTOR, e), location: to, style: 0 }]);
+    m.run(12);
+    let away = m.scene.feet_of(s);
+    assert!(m.entity(e).moving.is_some() && dist(away, from) > 20.0, "he walks ({away:?})");
+    assert_eq!(m.call(96, &[actor(e), back]), 1);
+    m.run(2);
+    let at = m.scene.feet_of(s);
+    assert!(dist(at, from) < 12.0, "placed back at the start, no snap back ({at:?}, was {away:?})");
+    assert!(m.entity(e).moving.is_some() && m.moving(s), "the sequence's walk goes on");
+    assert!(m.run_until(200, |m| m.entity(e).moving.is_none()), "he arrives");
+    let end = m.scene.feet_of(s);
+    assert!(dist(end, goal) < 8.0 && dist(m.entity(e).pos, end) < 1.0, "at the goal ({end:?})");
+
+    // A PC's own walk, ordered by the player.
+    let robin = m.robin();
+    let re = m.rt.host.world.entity_of_sprite(robin).unwrap();
+    m.place(robin, from, layer);
+    assert_eq!(m.scene.order_move(&[robin], goal, false), 1);
+    let target = m.scene.sprites[robin].motion.as_deref().unwrap().path.last().unwrap().pos;
+    m.run(12);
+    assert!(dist(m.scene.feet_of(robin), from) > 20.0);
+    assert_eq!(m.call(96, &[actor(re), back]), 1);
+    m.run(2);
+    assert!(dist(m.scene.feet_of(robin), from) < 12.0 && m.moving(robin), "Robin walks on from the new spot");
+    assert!(m.run_until(200, |m| !m.moving(robin)));
+    assert!(dist(m.scene.feet_of(robin), target) < 1.0, "Robin reaches his goal");
+}
+
+/// Carts keep their mover at `+0x50` as well (`0x4ab6aa`): `SetActorLocation` moves the cart, which rolls on from
+/// there to its next RAIL point (`0x4ab600`) [bin]. EmbTut's horses gallop off at tick 174.
+#[test]
+fn placing_a_cart_moves_it_and_it_rolls_on() {
+    let Some(mut m) = running("EmbTut_FoC_EC", 190) else { return };
+    let e = m.rt.host.world.entities.iter().position(|e| e.kind == EntityKind::Cart).unwrap();
+    let slot = m.entity(e).slot;
+    let cart = |m: &Run| m.scene.world.carts.carts[slot].clone();
+    let c = cart(&m);
+    assert!(c.active && c.speed > 0.0 && c.next_wp < c.waypoints.len(), "the cart rolls");
+    let wp = c.waypoints[c.next_wp].0;
+    let spot = (c.pos.0 + 0.5 * (wp.0 - c.pos.0), c.pos.1 + 0.5 * (wp.1 - c.pos.1) + 30.0);
+    let at = m.rt.host.world.temp_location(spot, m.entity(e).layer) as i32;
+    assert_eq!(m.call(96, &[actor(e), at]), 1);
+    m.run(1);
+    let c = cart(&m);
+    assert!(dist(c.pos, spot) <= c.speed + 0.5, "moved to the location ({:?})", c.pos);
+    let sp = &m.scene.sprites[c.parts[0].sprite];
+    assert_eq!(sp.pos, (c.pos.0.round() as i32, c.pos.1.round() as i32), "its parts follow");
+    m.run(3);
+    assert!(dist(cart(&m).pos, spot) > c.speed, "and rolls on");
+    assert!(dist(m.entity(e).pos, cart(&m).pos) <= cart(&m).speed + 0.5);
+}
+
 /// S01 "First Companions" by day and H02 by night use the same two overlapping
 /// PPPP landings. StartUp locks the route through gate 76 (S01 #186, #187).
 #[test]

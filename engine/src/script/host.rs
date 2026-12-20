@@ -46,6 +46,9 @@ pub enum WorldOp {
     Pain { entity: usize, health: u16, ko: u16 },
     /// The character's current order ends (`0x46bcb0(8)`): a walk stops where it is.
     AbortOrder { entity: usize },
+    /// `SetActorLocation(actor, point)` (#96, `0x5718d0`): the mover jumps to `pos` with the location's walk area
+    /// (GULP index, `-1` = none) and layer; its order goes on from there.
+    Place { entity: usize, pos: (f32, f32), area: i16, layer: u16 },
 }
 
 /// Sound requests of scripts for `crate::audio`; `usize` = LOUD source index (`FUN_005b4e00`).
@@ -806,7 +809,7 @@ impl EngineHost {
                 }
             },
             96 => {
-                let target = w.location_pos(h[1]);
+                let target = w.location_pos_area_layer(h[1]);
                 if h[1] != 0 && target.is_none() {
                     self.bad_arg("bad location", h[1]);
                     return 0;
@@ -816,9 +819,17 @@ impl EngineHost {
                 // `0x576dcf`), which aborts his current order (`0x46bcb0(8)`, unless order `0x7f`). A locked NPC or a
                 // PC (`0x4e3660(0)` only) keeps walking unseen: the mover only skips the anticollision while `+0x12`
                 // is clear (`0x5b8af3..0x5b8b03`); so does `Deactivate` (#113, `+0x12 = 0` alone) [bin].
+                // A point only sets the position (`0x464530` on `[actor+0x50]+4`), the layer (`+0xde` = loc `+0x20`) and
+                // walk area (`+0xe0` = loc `+0x24`) and seats the actor on its ground (`0x57d800` → `0x55fa20`,
+                // `0x55f290`, `0x5bd560`); the order and its path stay (`0x5719cd..0x571a2d`), so a walk, the player's or
+                // a sequence's, goes on to its goal from the new spot: `WorldOp::Place` [bin].
                 let abort = target.is_none() && entity.is_some_and(|e| e.kind.is_npc() && !e.ai_locked);
-                if abort && let Some(entity) = unhandle(h[0], tag::ACTOR) {
-                    self.world_ops.push(WorldOp::AbortOrder { entity });
+                if let Some(entity) = unhandle(h[0], tag::ACTOR).filter(|&e| e < w.entities.len()) {
+                    match target {
+                        None if abort => self.world_ops.push(WorldOp::AbortOrder { entity }),
+                        None => {}
+                        Some((pos, area, layer)) => self.world_ops.push(WorldOp::Place { entity, pos, area, layer }),
+                    }
                 }
                 i32::from(self.edit(h[0], |e| {
                     match target {
@@ -827,9 +838,9 @@ impl EngineHost {
                             (e.ai_locked, e.ai_lock_queues, e.moving, e.anim) = (true, false, None, None);
                         }
                         None => (e.active, e.removed) = (false, true),
-                        Some(p) => {
+                        Some((p, _, layer)) => {
                             e.active |= e.removed;
-                            (e.removed, e.pos, e.moving) = (false, p, None);
+                            (e.removed, e.pos, e.layer) = (false, p, layer);
                         }
                     }
                     e.scripted = true;

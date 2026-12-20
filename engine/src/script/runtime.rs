@@ -752,6 +752,27 @@ impl ScriptRuntime {
                         scene.order_stop(&[s]);
                     }
                 }
+                // Carts keep their mover at `+0x50` too (`0x4ab6aa`, `0x4ab6e7`): one rolls on from the new spot to its
+                // next RAIL point [bin]. Scrolls are moved where the pickup looks for them.
+                WorldOp::Place { entity, pos, area, layer } => {
+                    let en = &self.host.world.entities[entity];
+                    match en.kind {
+                        EntityKind::Cart => {
+                            if let Some(c) = scene.world.carts.carts.get_mut(en.slot) {
+                                c.relocate(pos, &mut scene.sprites);
+                            }
+                        }
+                        EntityKind::Scroll => {
+                            let shown = en.sprite.and_then(|s| scene.sprites.get(s)).is_none_or(|sp| !sp.hidden);
+                            scene.world.scrolls.place(en.slot, pos, shown, &mut scene.sprites);
+                        }
+                        _ => {
+                            if let Some(s) = en.sprite {
+                                scene.relocate(s, pos, area, layer);
+                            }
+                        }
+                    }
+                }
             }
         }
         let trainers = self.host.world.entities.iter().filter(|e| e.combat_trainer);

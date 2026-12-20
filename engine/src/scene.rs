@@ -939,6 +939,45 @@ impl Scene {
         }
     }
 
+    /// `SetActorLocation(actor, point)` (#96, `0x5718d0`) on the character of sprite `i`: the mover jumps to `pos`
+    /// with the location's layer and walk area (`flat_area`: GULP index, `-1` = the area under the point), and his
+    /// order is left alone (`0x5719cd..0x571a2d`) [bin]. Game.exe's walker then heads on from there along the
+    /// waypoints it had; the engine plans the rest of the walk from the new spot to the same goal instead, keeping the
+    /// old waypoints only when no route exists **[eng]**. A door, ladder or jump under way is dropped.
+    pub fn relocate(&mut self, i: usize, pos: (f32, f32), flat_area: i16, layer: u16) {
+        let hero = self.actions.heroes.contains_key(&i);
+        let caps = if hero { self.caps_of(i) } else { crate::nav::Caps::npc(self.door_user_of(i)) };
+        let nav = self.nav.as_ref();
+        let Some(s) = self.sprites.get_mut(i) else { return };
+        let obj = &s.rhs.objects[s.object];
+        let table = obj.anim_table();
+        let Some(m) = s.motion.as_deref_mut() else { return };
+        let goal = m.is_moving().then(|| m.path.last().copied()).flatten();
+        let area = nav.and_then(|n| n.area_of(pos, i32::from(flat_area), layer));
+        m.climb.transit = None;
+        (m.climb.at_link, m.climb.pick, m.climb.lift) = (None, None, 0.0);
+        (m.pos, m.area) = (pos, area);
+        m.layer = area.and_then(|a| Some(nav?.areas[a].layer)).unwrap_or(layer);
+        m.climb.shaft = area.and_then(|a| crate::climb::shaft_of(nav?, a));
+        // `+0xe0` is the location's area: bit 13 (a building interior) hides him (`FUN_00489680`).
+        if let Some(inside) = area.and_then(|a| Some(nav?.areas[a].interior)) {
+            m.climb.inside = inside;
+        }
+        if let (Some(goal), Some(nav)) = (goal, nav) {
+            let route = area.and_then(|a| nav.find_path_caps(a, pos, goal.area, goal.pos, caps));
+            if let Some(mut path) = route {
+                if hero {
+                    crate::ai::keep_pc_out_of_repulsive_points(nav, &mut path, &self.repulsive_points);
+                }
+                let running = m.running;
+                if !m.follow(path, running, obj, table) {
+                    m.stop(obj, table);
+                }
+            }
+        }
+        sync_motion(s);
+    }
+
     /// Advance ordered movement by one 40 ms tick (`tick` = the clock after this step).
     pub fn step(&mut self, tick: u64) {
         if self.timeless {
