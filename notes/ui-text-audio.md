@@ -3,8 +3,8 @@
 Tools: `tools/rhres.py` (SRES `.res`, `.red`, text) and `tools/rhmisc.py` (fonts, `.fxg`, `.sfk`,
 actor `.dat`, keyset `.cfg`). Samples in `extracted/ui/`.
 
-Confidence tags: **[obs]** seen in Game.exe code, **[data]** every shipped file parses to the exact
-byte with this layout, **[inf]** meaning inferred from values, **[unk]** unknown.
+**[bin]** and **[obs]** mark Game.exe evidence, **[data]** shipped files, **[eng]** engine choices
+and **[unk]** unknown fields.
 
 [data] Four SRES archives (two identical actors.res), 57 .red, 10 .bfn plus dialog.fnt, 16 .tfn (90 bytes each), two .fxg, eight .sfk, 34 actor .dat and two keysets. Two font header fields and some sound group semantics remain unknown.
 
@@ -17,8 +17,10 @@ char magic[4] = "SRES"; u32 version = 0x100; u32 count
 count x { char tag[4]; u32 id; body }
 [optional] (count+1) x u32 : file offsets of each entry, last = offset of the table itself
 ```
-The trailing offset table is present in Level.res and actors.res, absent in DEFAULT.RES [data]; the
-loader does not read it (it iterates `count` entries) [obs]; probably used by a tool / random access [inf].
+The trailing table is present in Level.res and actors.res and absent in DEFAULT.RES [data].
+`0x5fd726` reads the count. The loop exits immediately after entry `count` (`0x5fd88a..0x5fd8a8`)
+without consulting the table [bin]. An external tool may use it for random access [inf].
+Game.exe's deferred reads use a separate in-memory index (below).
 
 Bodies (every one starts with `u32 flags`) [obs]:
 
@@ -35,12 +37,21 @@ Bodies (every one starts with `u32 flags`) [obs]:
 | `TEXT` | FUN_005fe380 | u16 n; n x {u16 len; len x UTF-16LE} | 2 / 317 / 0 |
 | `WAVE` | FUN_005fe970 | u16 n; n x {u16 len; len x char} (ANSI paths) | 0 / 31 / 34 |
 
-- `flags` bit0: if set the surface is not created at load time (`(flags&1)==0 || reload`) [obs]; meaning
-  "lazy/deferred" [inf]. bit1 (BTTN/SLID/NPTF): surface kind 2 instead of 1 passed to FUN_005e4ed0 [obs].
+- `flags` bit 0 defers surface creation [bin]. For PIC, `0x5fde35..0x5fde63` reads the image but
+  skips the surface for a flagged initial load. A cache miss (e.g. `0x600968`) calls `0x600db0`,
+  looks up the id in the resource manager's `+0x54` tree and re-enters the reader with the id
+  (`0x600e4d` for PIC, `0x600e5f` for CUR). Bit 1 (BTTN/SLID/NPTF) selects surface kind 2
+  instead of 1 in `FUN_005e4ed0` [obs].
 - Strings are clamped to 0x1000 chars by the readers [obs].
-- `CUR ` fields: a is always 2; b,c converted to float [obs], values fit a hotspot (e.g. 12,11 on a 32x25
-  cursor) [inf]; d is 0 or 2, 2 on animated cursors [inf: frame delay].
-- BTTN mask: 0x0F/0x0E/0x01 seen; slot meaning (normal/hover/pressed/disabled?) [unk].
+- `CUR ` [bin]: `0x5ff0bd..0x5ff125` reads a, x, y and d. The draw mode uses the low nibble
+  of a (`0x5f1ffb..0x5f200d`, always 2 in DEFAULT.RES). The two floats are the hotspot.
+  `0x5f1522..0x5f1543` copies them to `0x6c1298` and `0x5f1e27..0x5f1e32` subtracts them from the
+  pointer (`0x5fc200`). Changing id resets frame and timestamp (`0x5f14ec..0x5f151d`).
+  `0x5f4790..0x5f47fc` reads d via `0x600390` and advances one frame only when
+  `GetTickCount() − last > 25 * d`, resetting last to now and wrapping at the frame count.
+  Thus d = 2 means strictly more than 50 ms. The engine uses a monotonic clock in `UiTextures`.
+- BTTN masks 0x0F/0x0E/0x01 [data]. `0x516330` and table `0x516378` select 0 disabled, 1 normal,
+  2 hover, 3 pressed [bin].
 
 **Image** (`FUN_00611710`) [obs]: `u16 w, u16 h, u32 codec, u32 size, data`; codec 0 = raw, 1 = zlib
 (FUN_006277e0), 2 = bzip2 (FUN_006273d0). Output w*h RGB565; transparent key **0x07C0** (same as the sprite
@@ -53,44 +64,45 @@ Contents:
   buttons, cursors (79), the scroll texture 400x7659, CD image, etc. Two TEXT entries: 0x25 = 34 engine
   strings ("Mission Failed", "Loading map", ... "Please insert CD", "Yes", "No") and 0xa3 = the French
   intro/back-story text (leftover; English UI text is not here).
-- **Level.res** (`Data\Text\Level.res`; in this GOG install it exists only as `game/2047/data/Text/Level.res`,
-  presumably an overlay dir [inf]): ids 1,000,000+ (0xF4240+): level titles/briefings/hints/objectives/
+- **Level.res** [bin]: `0x40abd6..0x40ac25` requests `Data\Text\Level.res`. The launcher includes
+  `2047` in its language folders (`0x409112`, string `0x6a6da4`) and registers a search prefix
+  via `0x4094ac` → `0x5f56b0`. SRES opens in mode 1 (`0x5fd608`), trying the direct path
+  first (`0x5f510d..0x5f5135`), then each prefix + backslash + path (`0x5f58d8..0x5f5a4a`).
+  This install has only `2047/data/Text/Level.res` [data]. IDs 1,000,000+ (0xF4240+): level titles/briefings/hints/objectives/
   victory/defeat texts, dialogue text, briefing portraits (158x154, 120x160) and WAVE dialogue lists
-  (`Dialogues\DLG_HB_D00_S00_Robin.wav`). English only; no other languages shipped. One unreferenced
-  TEXT 0xF443B "Play!".
+  (`Dialogues\DLG_HB_D00_S00_Robin.wav`). `TEXT 0xF443B` holds the English menu strings
+  and tooltips (e.g. `0x492d30`).
 - **actors.res** (ids 2,000,000+, `Data\Sounds\Exclamations\actors.res`; identical copy in Data\Text): 34
   WAVE lists of exclamation wavs per actor voice (`Expressions\X_PC_RH_E00_V00.wav`).
 
 Dumps: `extracted/ui/text_Level_en.txt`, `text_DEFAULT.txt`, `waves_actors.txt`, `levels_red.txt`.
 
-## HUD action slots (item buttons above the portrait)
+## HUD action slots (see [HUD](hud-menus.md), Hero slot strip)
 
-- **Layout**: the selected hero's action items are drawn **above his portrait**: tutorial `H01` hint [22]
-  "To use Robin's bow, click on the arrow drawn above his picture" [data]; [14] / [15] "select this icon"
-  for the knock-out and the purse. Exact offsets not found in `Game.exe` [unk]; the engine centres one
-  40x50 button per non-empty slot on the portrait card, overlapping its top by 4 px [inf].
+- **Layout** [bin]: despite H01 hint [22] saying “above”, `0x5d6940` places the 112×50 card at
+  H − 111 and the 35 px slot strip immediately below at H − 61. The widths are 40/32/40 or
+  56/56 (`0x5d6ab9..0x5d6ce3`). The engine centres the group horizontally [eng].
 - **Arming** [bin]: HUD event 0x15 (`FUN_005460c0`, posted with the slot index by the keyset handler at
   0x518329.. for slots 0/1/2) only acts with **exactly one** PC selected (`+0x4a00 == 1`); it reads the
   item at profile `+0x48 + slot*4`, checks the slot enable flag (`FUN_005d9a20`: PC `+0x348/+0x430/+0x518`),
   and posts event 0x16, which stores the item in mode `+0xa2`; event 0x17 with the same item clears it.
-  The engine keeps its G/H/J rule (first selected hero with that slot) for both keys and buttons.
+  The engine's G/H/J keys use the first selected hero with that slot [eng]. A portrait button
+  targets its own hero (`UiAction::ArmHeroSlot`).
 - **Tooltips** [bin]: `FUN_00492d30` maps item → `TEXT 0xF443B` index: 1 → 304 "Use bow", 2/3 → 309
   "Knock out an enemy", 4 → 305 purse, 5 → 308 catapult, 6/7 → 314 shield, 8 → 310 strangle, 10 → 317
   leg-up, 11 → 307 apple, 12 → 313 beer, 13/14 → 312 leg of lamb, 15 → 316 spy, 16 → 311 "Heal a character",
   17 → 306 net, 18 → 318 beggar, 19 → 315 wasps' nest, 20 → 319 whistle.
-- **Counts**: `TEXT 0xF443B` [89..97] name the counted items (arrows, apples, wasps' nests, legs of meat,
-  medicinal herbs, stones, ale, nets, purses) [data]; the engine shows the slot ammunition (`Hero::ammo`)
-  on those items [inf: on-button display].
+- **Counts** [bin]: the item lookup at `0x55c220` (table `0x55c2a8`) covers items 1, 4, 5, 11–14,
+  16, 17 and 19. `0x5d85e5..0x5d8cf7` prints the remaining amount alone in the row below the
+  slot, skipping `0xffff`. The tooltip also shows the maximum [eng].
 - **Icons**: `PICC 0xf3` (11 frames 40x50, green plate, pale-yellow border at x 3..36, y 7..42) is the
   action-icon strip of the mission "Required action" screen (`FUN_005db920`); `FUN_005dcb10` picks the
   frame: item 1 → 1 (arrow + dagger), 2/3 → 7 (fist), 9 → 5, 13/14 → 9 (meat), skill 0x15 → 3 (climb),
   0x16 → 4 (jump), 0x17 → 10, 0x19/0x1a → 2 (hand), 0x1b → 8 (rope), 0x1c → 6 (keys), else 0 ("?") [bin].
   `PIC 0x11c..0x127` (30x38, item over a green pointer: arrow, purse, stone, apple, wasps' nest, leg of meat,
   herb, net, ...) are registered as world overlays 0x1a..0x25 (0x5c2abd), i.e. markers over items lying in
-  the level [bin], not HUD art. The in-game slot art itself was not located [unk]; the engine uses the
-  `PICC 0xf3` frame, else the "?" plate with the item's 0x11c.. marker (pointer cropped) [inf].
-- **Engine**: `Hud::sync_action_slots` / `HudActionSlot`, button → `UiAction::ArmActionSlot(slot)` →
-  `Session::arm_slot` (shared with G/H/J); armed slot drawn pressed (sunk 1 px, darkened, gold outline).
+  the level [bin]. The actual HUD buttons are per-character RDOs picked by slot (`0x492f50`),
+  with frames 0–4 selected by `0x5da970` [bin].
 
 ## `.red` level briefing records (Data/Text/RHLevelXX.red) [data]
 All u32. IDs refer to Level.res. No loader located yet (string "RHLevel" at 0x6beeb0 is a candidate class name).
@@ -112,20 +124,29 @@ Open: which hint/objective is shown when (likely script-driven by index).
 `manager.cfg` (text, loaded by FUN_005016f0 from `data\interface\fonts\` [obs]) maps UI roles to a bitmap font
 and optional TTF descriptor: `Role : file.bfn, file.tfn`. Game.exe also references `MINGLIU.TTF`, `KAIU.TTF`,
 `MSMINCHO.TTF`, `MSGOTHIC.TTF`, `MERLINN.TTF`, `CloisterBlackEU.ttf`, ... (Asian/localised builds) [obs].
-`.tfn` + `simsun.ttc` are the TrueType path (GDI CreateFont) [inf].
+The TrueType path [bin] constructs the descriptor at `0x502468`. `0x616930` reads the common
+header then 36 bytes (face and colour). `0x616790..0x6167d6` passes the face, size and style
+(bit 0 sets weight 700 instead of 400, bit 1 italic) to GDI `CreateFontA`. SimSun is a face
+in the descriptors [data]. The explicit `AddFontResourceA` list (`0x50189b..0x501c82`) does
+not name the shipped `simsun.ttc`. The Rust engine parses these descriptors and draws bitmap fonts [eng].
 
-**SBFONT (`.bfn`, `dialog.fnt`)** [data]; loader not located (SBLibNG\SBFont.cpp, glyph lookup FUN_0061ebd0
-warns "Character 0x%02x is missing") [obs]:
+**SBFONT (`.bfn`, `dialog.fnt`)** [bin]: vtable `0x67a96c`, magic `0x617040`, loader `0x6170d0`.
+`0x61eb00` reads the six-byte signature, version and 44 common bytes, then `0x6170f3..0x617126`
+reads the three words at 0x36..0x3e and v2 spacing. `0x617154..0x61716f` reads each glyph.
 ```
 0x00 "SBFONT" 00 02 00 00      magic + version 2
 0x0a char name[36]             "Lydian" / "Scroll" / "Title" / "ShortBriefing"
-0x2e u32 style (0|2) [unk]  0x32 u32 height  0x36 u32 unk (0/15/25)  0x3a u32 baseline [inf]
-0x3e u32 glyph_count (161/162)  0x42 i32 spacing (-4..1) [inf]
+0x2e u32 style (0|2) [unk]  0x32 u32 height  0x36 u32 unk (0/15/25)
+0x3a u32 vertical centring height [bin: 0x616f40]
+0x3e u32 glyph_count (161/162)  0x42 i32 spacing (-4..1) [bin: 0x617080]
 0x46 glyph_count x { u16 unicode; u32 x; u32 width; i32 pre; i32 post }
 image: colour strip (RGB565, bzip2)   image: alpha strip (RGB565 grey, alpha = (v & 31)/31)
 ```
-Glyph set: ASCII 0x20-0x7E + Latin-1 accents + Œœ…€. Advance = pre + width + post + spacing [inf, renders
-correctly]. In several fonts `' '` has the same x as `'!'` (no blank cell): spaces must not be drawn.
+Glyph set: ASCII 0x20-0x7E + Latin-1 accents + Œœ…€. Advance = pre + width + post + spacing
+[bin]: `0x617090` supplies the metrics, `0x61e9d0..0x61ea3e` measures the run, `0x61ea50` adds
+back the outer bearings. Vertical centring (flag 0x10, `0x614669..0x614738`) adds half the
+difference between box height and the 0x3a metric only if the box exceeds the strip height.
+In several fonts the space shares x with `!` and advances without drawing ink.
 Colours are baked in (e.g. orange digits in InfoScroll). Sheet: `extracted/ui/font_sheet.png`.
 
 **SBTTFT (`.tfn`, 90 bytes)** [data]: `"SBTTFT" 00 01 00 00; name[36]; u32 bold; u32 size; face[32]; u8 r,g,b,0`.
@@ -160,12 +181,15 @@ CV (civilians) 28, VP (VIPs) 14.
 RHkeyconfig.cpp, FUN_0051ece0 (open) / FUN_0051ec40 (serialize) [obs]:
 `u8 hash[16] = MD5("RHKeyConfig")` (class tag written/checked by FUN_005e1b70 — probably the same scheme
 for other serialized classes) [obs+data]; `u16 keyset_id` (stored as index+2) [obs]; `u16 keys[29]`
-(0x3a bytes) [obs] as DirectInput DIK scan codes [inf]. keyset1 = arrows/QWERTY-oriented, keyset2 = numpad.
+(0x3a bytes) [obs] as DirectInput DIK scan codes [bin]. `0x5f9c45` creates DirectInput,
+`0x5fa299` selects GUID_SysKeyboard and `0x5fa313` sets the 256-byte keyboard format
+(`0x67c5c0`). `0x60e2a0` processes the 256 keys and `0x60e240` indexes the state by scan code.
+`0x51ebc0` searches the first 28 bindings. Keyset 1 uses arrows/QWERTY, keyset 2 the numpad.
 See [key bindings](keys.md) for slot order and controls.
 
 ## Open questions
-- RDO/TOGL slot limits; BTTN slot meanings; CUR field a/d.
-- SBFONT fields 0x2e/0x36/0x3a exact meaning (font loader not located).
+- RDO/TOGL slot limits and the meanings of the individual cursor draw modes.
+- SBFONT fields 0x2e/0x36 in bitmap rendering.
 - Keyset action order (find the code that consumes RHKeyConfig+0 keys).
 - `.red` loader address.
 - `Data/Configuration/profile.cpf` (30 KB) not examined.

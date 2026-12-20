@@ -11,8 +11,9 @@
 
 2. **Fonts & `manager.cfg`** (`engine/src/formats/bfn.rs`):
    - `SBFONT` (`.bfn` / `dialog.fnt`): 11 bitmap fonts in `DATA/Interface/Fonts/` with 161–162 glyphs each, colour RGB565 strip + greyscale RGB565 alpha strip (`(v & 31) / 31`).
-   - Advance = `pre + width + post + spacing`. **Space (`' '`) quirk**: several `.bfn` fonts map `' '` to `x=0` overlapping `'!'`, so `' '` advances the pen without blitting strip pixels.
-   - `SBTTFT` (`.tfn`, 90 bytes): 16 TrueType descriptors (SimSun/Arial, size, bold, RGB color).
+   - [bin] `0x6170d0` loads the bitmap font. `0x6146b8..0x614738` centres text vertically using the 0x3a metric when the box exceeds the strip height.
+   - [bin] Advance = `pre + width + post + spacing` (`0x617090`, `0x617080`, `0x61ea50`). **Space (`' '`) quirk**: several `.bfn` fonts map `' '` to `x=0` overlapping `'!'`, so `' '` advances the pen without blitting strip pixels.
+   - `SBTTFT` (`.tfn`, 90 bytes): 16 TrueType descriptors (SimSun/Arial, size, bold, RGB color). [bin] Game.exe reads the face and colour at `0x616947` and calls GDI `CreateFontA` at `0x6167d6`.
    - `manager.cfg`: maps 20 UI roles (`PopupScroll -> Scroll.bfn`, `Debrief -> Debrief.bfn`, `Dialogue -> Dialog.fnt`, `Tooltips -> tooltips.bfn`, `MissionTitle -> Title.bfn`, etc.).
 
 3. **`.red` Level Briefings** (`engine/src/formats/red.rs`):
@@ -30,11 +31,13 @@
   - `PIC 0x2f` (`46×63`, top-right foliage corner)
   - `PIC 0x30` (`320×165`, bottom-left foliage frame)
   - `PIC 0x33` (`384×110`, bottom-center foliage frame)
-  - `PIC 0x32` (`160×110`, bottom-center filler foliage)
+  - `PIC 0x32` (`160×110`, bottom foliage at x = 320, `0x50b146` [bin], tiled across wide-screen gaps [eng])
   - `PIC 0x31` (`320×165`, bottom-right foliage frame)
   - `NPTF 0xbf` (6 slots: `424×39` / `8×28` text/bar frame)
   - `PIC 0x11b` (`422×3`, horizontal divider)
-- **Mouse cursors**: 79 `CUR ` entries (101 total frames) with hotspot `(hot_x, hot_y)` and frame delay `d` (`0` or `2`).
+- **Mouse cursors**: 79 `CUR ` entries (101 total frames) with hotspot `(hot_x, hot_y)` and delay `d` (`0` or `2`). [bin] Draw at pointer minus hotspot (`0x5f1e27`). Reset on cursor change (`0x5f14ec`) and advance one frame after strictly more than `25 × d` ms (`0x5f4790`).
+- **Buttons** [bin] `0x516330` and the jump table at `0x516378` map `BTTN` slots 0–3 to disabled, normal, hover and pressed. Portrait action buttons use [different RDO states](hud-menus.md) (`0x5da970`).
+- **Menu strings** [bin] `Level.res TEXT 0xF443B` (`0x5e2414`) supplies button labels and tooltips. See `0x5cee0f..0x5cee9e` for shortcut labels and `0x492d30` for item tooltips.
 
 ## Runtime text
 
@@ -46,5 +49,4 @@ Bind the mission first. H01_Lin_VL uses RHLevelHA.red for hints below 1000. Popu
 ## Open Questions
 
 - Exact `.rhm` → `.red` lookup table inside `Game.exe` (currently mapped by mission prefix in `mission_to_red_code`).
-- Menu UI strings (buttons, main options) are not in `DEFAULT.RES` or `Level.res` (likely in `Game.exe` or `Start.sxt`).
-- `BTTN` 4-slot bitmask semantics and `SBFONT` header fields `0x2e` (`style`) / `0x36` (`unk`).
+- Bitmap rendering uses of `SBFONT` header fields `0x2e` (`style`) / `0x36` (`unk`).
