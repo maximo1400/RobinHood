@@ -70,7 +70,7 @@ fn can_fight(scene: &Scene, i: usize) -> bool {
 
 impl Ai {
     /// Hero `h` fights sword in hand (opponent lists `+0x264`, `+0x268`, `FUN_0047c600`) [bin].
-    pub(super) fn has_opponents(&self, scene: &Scene, h: usize) -> bool {
+    pub fn has_opponents(&self, scene: &Scene, h: usize) -> bool {
         // Hidden and downed NPCs can keep their last AI state.
         let active = |g| can_fight(scene, g);
         can_fight(scene, h)

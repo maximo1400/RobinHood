@@ -2144,12 +2144,9 @@ impl<'tc, C> Session<'tc, C> {
         ok != Some(false)
     }
 
-    /// Whether QuickAction `c` can be carried out now. `FUN_004904c0` checks **every** stored order
-    /// with the PC's accept vfunc `+0x108` (`0x49c680`, called with the distance flag off: target
-    /// alive / down as the order needs, item counts, posture) and refuses non-move orders (elements
-    /// other than 0x14 / 0x15) while the PC carries a body (`+0x268`) [bin]. The engine checks with
-    /// the same distance-free order preconditions ([`Scene::can_order`] and friends); a body drop
-    /// and a crouch count as moves **[inf]**.
+    /// Sequence elements other than moves (0x14/15) require no melee opponents (+0x268,
+    /// 0x490664..0x490688). Crouch/get up use the separate simple-action path (0x4908b9/c2).
+    /// A stored drop (0x66) requires a carried body (+0x5cc, 0x49c81a) [bin].
     fn quick_command_valid(&self, c: &QuickCommand) -> bool {
         let sc = &self.scene;
         let hero = c.hero();
@@ -2157,24 +2154,13 @@ impl<'tc, C> Session<'tc, C> {
             return false;
         }
         let visible = |i: usize| i < sc.sprites.len() && !sc.sprites[i].hidden;
-        let carrying = sc.actions.heroes.get(&hero).is_some_and(|x| x.carrying.is_some());
-        let is_move = matches!(
-            c,
-            QuickCommand::Move { .. }
-                | QuickCommand::MoveInto { .. }
-                | QuickCommand::Door { .. }
-                | QuickCommand::Drop { .. }
-                | QuickCommand::Crouch { .. }
-        );
-        if carrying && !is_move {
-            return false;
-        }
         match *c {
             QuickCommand::Move { .. }
             | QuickCommand::MoveInto { .. }
             | QuickCommand::Door { .. }
-            | QuickCommand::Drop { .. }
             | QuickCommand::Crouch { .. } => true,
+            _ if sc.ai.has_opponents(sc, hero) => false,
+            QuickCommand::Drop { .. } => sc.actions.heroes.get(&hero).is_some_and(|x| x.carrying.is_some()),
             QuickCommand::Action { order, target, .. } => visible(target) && sc.can_order(hero, order, target).is_ok(),
             QuickCommand::Context { target, modifier, .. } => visible(target) && self.context_valid(hero, target, modifier),
             QuickCommand::Collect { scroll, .. } => sc.world.scrolls.scrolls.get(scroll).is_some_and(|sc| !sc.collected),
@@ -4698,6 +4684,25 @@ mod tests {
         s.launch_quick_actions(Some(robin), 1);
         s.crouch(true);
         assert!(!s.quick_actions.is_playing());
+    }
+
+    #[test]
+    fn quick_launch_distinguishes_opponents_from_a_carried_body() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
+        play(&mut s, 0.5);
+        let hero = s.sel.heroes[0];
+        let guard = s.scene.ai.npcs.iter().find(|n| !s.scene.sprites[n.sprite].hidden && !s.scene.is_down(n.sprite)).unwrap().sprite;
+        let drop = QuickCommand::Drop { hero };
+        let crouch = QuickCommand::Crouch { hero, crouch: true };
+        assert!(!s.quick_command_valid(&drop));
+        s.scene.actions.heroes.get_mut(&hero).unwrap().carrying = Some(guard);
+        assert!(s.quick_command_valid(&drop));
+        assert!(s.quick_command_valid(&crouch));
+        s.scene.ai.fights.insert((hero, guard));
+        assert!(!s.quick_command_valid(&drop));
+        assert!(s.quick_command_valid(&crouch));
+        assert!(s.quick_command_valid(&QuickCommand::Move { hero, target: (0., 0.), run: false }));
     }
 
     #[test]
