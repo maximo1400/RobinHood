@@ -86,12 +86,13 @@ fn quit_and_continue(
 
 /// Fills the team until the mission's PCs and skills are there (the player's job).
 fn fill_team(c: &mut Campaign) {
+    let cap = c.team_cap();
     for b in 0..c.band.len() {
         if c.team_complete() {
             break;
         }
         if !c.team.contains(&b) {
-            if c.team.len() >= crate::campaign::MAX_TEAM
+            if c.team.len() >= cap
                 && let Some(k) = c.team.iter().rposition(|&x| x != 0)
             {
                 c.team.remove(k);

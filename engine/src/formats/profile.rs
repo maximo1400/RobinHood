@@ -18,7 +18,8 @@ pub struct ProfileEntry {
     pub wasp_stings: u16,
     /// Soldier `+0x50`: drunkenness per ale [bin].
     pub ale_drunk: u16,
-    /// Soldier `+0x5c`: bit 1 rider (`0x4a5680`), bit 2 (`0x4a5670`), bit 3 armoured/boss (`0x4a5690`) [bin].
+    /// Soldier `+0x5c`: bit 0 opposing/enemy side (`0x4a5d30`), bit 1 rider (`0x4a5680`), bit 2 (`0x4a5670`),
+    /// bit 3 armoured/boss (`0x4a5690`) [bin].
     pub flags: u8,
     /// Weapon class for impact sounds (PC `+0x94`, soldier `+0x80`; `0=wo 1=st 2=ci 3=sw`, tables
     /// `0x6b8100`/`0x6b8128`) [bin].
@@ -30,9 +31,11 @@ pub struct ProfileEntry {
 }
 
 impl ProfileEntry {
-    /// Soldier classes fighting for the player (merry men, trainer) **[inf]**.
+    /// Soldier on the player's side (`RHSoldier::vfunc+0x130` `0x4a5d30`: `profile+0x5c & 1 == 0`) [bin].
+    /// Covers `SDMD` merry men, `*05` ("Vert", King Richard's / Ranulph's green soldiers in H05 and Str01–Str03),
+    /// and allied `Knight02`. `SDTM` `Trainer` has bit 0 set (`0xd1`, opposing side so soldier AI spars with PCs).
     pub fn is_ally_soldier(&self) -> bool {
-        matches!(self.code.as_str(), "SDMD" | "SDTM")
+        self.flags & 0x01 == 0
     }
 
     /// Mounted knight / rider (`vfunc 0xf4` = `0x4a5680`: `(profile[+0x5c] >> 1) & 1`) [bin].
@@ -233,6 +236,12 @@ mod tests {
         let sheriff: Vec<&str> = p.civilians.iter().filter(|e| e.sheriff_civilian).map(|e| e.rhs.as_str()).collect();
         assert_eq!(sheriff, ["TaxeCollector", "ManCivilianRich", "WomanCivilianRich", "Friar Tuck"]);
         assert!(p.pcs.iter().chain(&p.soldiers).all(|e| !e.sheriff_civilian));
+        // Soldier side (`0x4a5d30`: `profile+0x5c & 1 == 0` = player side): *05 green allies, SDMD, Knight02;
+        // `Trainer` (`SDTM`, flags `0xd1`) is opposing side (1) so soldier AI spars with PCs.
+        let allies: Vec<&str> = p.soldiers.iter().filter(|e| e.is_ally_soldier()).map(|e| e.rhs.as_str()).collect();
+        assert!(allies.contains(&"MerryManBow") && allies.contains(&"MerryManStaff"));
+        assert!(allies.contains(&"Soldier A05") && allies.contains(&"Archer05") && allies.contains(&"Officer05"));
+        assert!(!allies.contains(&"Trainer"));
         for e in p.pcs.iter().chain(&p.soldiers).chain(&p.civilians) {
             assert!(gd.character_path(&e.rhs).is_some(), "missing {}.rhs", e.rhs);
         }

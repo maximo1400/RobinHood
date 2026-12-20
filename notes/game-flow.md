@@ -44,13 +44,19 @@ also send the team. The camp has no outcome screen.
 - `GameFlow` is SDL-free and returns a `Command` (`Load`, `Unload`, `OpenMenu`, `ApplySettings`,
   `Quit`) for the window loop.
 - Victory/defeat: `ScriptRuntime::outcome()` (the `.scb` `StartUp.CheckVictoryCondition` result,
-  1 = victory, 2 = defeat, `notes/script-runtime.md`), else **[inf]** defeat when every active hero
-  bound to a script entity is dead, tied (captured), or has zero live action health. HUD portraits use
-  live action health; PC profile `+0x92` is visibility, not health.
+  1 = victory, 2 = defeat, `notes/script-runtime.md`), else **[bin]** (`FUN_004c6ef0`
+  `0x4c728a..0x4c73b7`) defeat when any active named hero dies without clovers (`RHPC::OnDie`
+  `0x493c10` → msg `0x14` → `0x4dc91d` sets `game+0x4a40`, checked at `0x4c72fd`), any non-`placed_dead`
+  civilian (`type & 0x1f == 4`, `+0x490 == 0`) dies (`0x4c7331..0x4c73b7`), or no active PC (`+0x4e8`)
+  remains unheld (`+0x5e8 == 0`, set by `0x447030` → `0x49fbb0`) (`0x4c728a..0x4c72f8`; dead/tied heroes
+  also count out **[eng]**). HUD portraits use live action health; PC profile `+0x92` is visibility, not
+  health.
 - Screen texts come from the mission's `.red` record: title `TEXT [name, subtitle, paragraph]`
   (subtitle/paragraph are `NOTUSED` in most missions; the briefing body then is dialog 0, one
   `Speaker: line` per line, plus the objectives), victory / defeat `TEXT` (all strings joined).
-  The briefing screen uses parchment `PIC 0xa2` **[inf]**; the end-of-mission sequence (`OutcomePage::Debrief` → `OutcomePage::Stats`, `ui/stats.rs`) follows `Game.exe` `0x529ab0` on `PIC 0x93` (`496×463`): page 1 shows the `.red` debrief text (`0x529e60`), page 2 shows `RHMissionStat::BuildSummary` (`0x54e090`) fed by `ScriptRuntime::counters` (`MissionCounters`) and `GameFlow::finish_mission`. Mission loading displays `DATA/Interface/Loading.pak` (`ui/loading.rs`, `RHloadingscreen.cpp`) progressively across load steps **[bin]**.
+  The standalone pre-mission briefing screen on parchment `PIC 0xa2` is an engine screen **[eng]** (in
+  Game.exe, `PIC 0xa2` is unused by menus; briefings are shown inside the campaign map via
+  `RHShortBriefings` `0x5a3030`); the end-of-mission sequence (`OutcomePage::Debrief` → `OutcomePage::Stats`, `ui/stats.rs`) follows `Game.exe` `0x529ab0` on `PIC 0x93` (`496×463`): page 1 shows the `.red` debrief text (`0x529e60`), page 2 shows `RHMissionStat::BuildSummary` (`0x54e090`) fed by `ScriptRuntime::counters` (`MissionCounters`) and `GameFlow::finish_mission`. Mission loading displays `DATA/Interface/Loading.pak` (`ui/loading.rs`, `RHloadingscreen.cpp`) progressively across load steps **[bin]**.
 - **Mission score formula (`AddCampaignValue(2, delta)` `0x450b60` + `FUN_004e3260`)** **[bin]**:
   `+50` per hostile soldier killed (`0x4a5a3d`), `+70` per living KO'd or tied hostile soldier on victory (`0x4e3315`), `+1000` on winning a non-ambush mission (`mission_type != 3`, `0x4e33be`), `+(amount * 10) / 100` per money coffer bonus collected (`0x497a68`), `+1000` per royal treasure / relic collected (`0x497ae6`), `+100` per hero experience level-up (`0x49fcbb`). Duration is recorded in seconds (`0x50e824`) and formatted `HH:MM` (`0x5e2bf0`).
 - Settings: volumes → mixer (`set_sfx_volume`, `set_music_volume`; dialogue volume has no mixer
@@ -68,7 +74,8 @@ There is no separate "battle mode". `game+0x4a50` is the **victory reached** fla
   "You've won the mission. Do you want to leave now?" (`[0xeb]`, `FUN_0050ea80(text, 0x2a, 1)`),
   the abort button "Do you really want to abort this mission?" (`[0xee]`, `FUN_0050ea80(text,
   0x2a, 0)`; message `0x2a` with `+0x4a50` clear = lost). At mission start (`0x50e0e7`) the abort
-  button is enabled only for mission `+0x34` types 1/3/6 **[bin; inf: `+0x34` = type]**. Callers:
+  button is enabled only for mission `+0x34` types 1/3/6 (`FUN_00566570` `0x56685d` reads `u32` type into
+  `+0x34`) **[bin]**. Callers:
   - script `CheckVictoryCondition == 1` while `+0x4a50 == 0` (`0x4c7215..0x4c7243`), with `show = 0`
     when the current mission (`**(campaign+0x178)`) has type 3 (ambush) or 6 (tactical), else 1;
   - `WinBlazon` #178 (`0x5795c0` → `0x579654`, `show = 1`);
@@ -89,7 +96,10 @@ There is no separate "battle mode". `game+0x4a50` is the **victory reached** fla
   playing with `+0x4a50` set and the leave button enabled, and can leave at any time: the button
   asks the same question (`0x510ac9`). Ambush / tactical missions (`show == 0`) never ask: they get
   the leave button at once and the player leaves with it (they do **not** end by themselves).
-  `[236]` "Quit" / `[237]` "Continue" follow the question in the table **[obs; inf: popup labels]**.
+  Once the zoom animation (`0x535a30` on `PIC 0xed`) finishes, `0x5368d0` opens the modal `RHMenuYesNo`
+  (`0x545220`, also on `PIC 0xed`) whose `BTTN 0x91` (green check) and `BTTN 0x92` (red seal) carry
+  tooltips `TEXT 0xf443b[330]` (`0x14a` `"Yes"`, `0x5454e6`) and `[331]` (`0x14b` `"No"`, `0x5454a9`)
+  **[bin]**; `[236]` `"Quit"` / `[237]` `"Continue"` are unused by `0x5e23d0`.
 - Reinforcements (same handler, first jump table `0x4dcd2c` / index `0x4dcd84`, kind 2 code `0x28`
   → `0x4dc956`, also console `0x45eb44`): `FUN_004e2390(pc)` brings in a random undeployed unnamed
   band member (`FUN_00452130`, same profile first, band record `+0x44 = 1` = deployed) for a dead PC
@@ -176,15 +186,18 @@ Offer for one campaign turn (`FUN_00451a90` + `FUN_00451b70`), confirmed in Game
    location id only the lowest priority number stays (equal priorities = assertion "two candidate
    missions"). A second pass runs steps 2, 3, 5, 6 on the ambush list.
 
-Engine choices **[inf / stand-in]**:
-- ages advance on the map pick (`FUN_004560d0`, see `notes/campaign.md`), not on victory.
+Engine implementation notes:
+- ages advance on the map pick (`FUN_004560d0`, see `notes/campaign.md`), not on victory **[bin]**.
 - the strategic/defence coat-of-arms rules (`FUN_00514730`, `FUN_00525040`, `FUN_005145b0`,
   `FUN_00456190`, `FUN_004561d0`, `FUN_00456230`) and victory recruits (`FUN_004e3260`) are wired
   into the campaign map (`ui/campaign_map.rs`) and `GameFlow`. Defences (`DA`..`DD`) are settled on
   the map (buying coats, converting merry men, or playing ambushes from `+0x164`). Tactical missions
   no longer sit in main map slots (`FUN_00455f00`), so `Emb09` (`EI`) is no longer delayed by 10–30
-  side missions.
-- A won attack mission is not offered again **[inf]** (otherwise Str02 crowds out Str03 for ever).
+  side missions **[bin]**.
+- Attack missions are gated to a single strategic level by `+0x54/+0x55` (`FUN_0054c800` `0x54c865`:
+  `AA` level 2, `AB` level 4, `AC` level 6) and winning advances the level (`+0x60`), so a won attack
+  leaves the offer until a later strategic loss drops the level back (when `0x451b26` resets `+8 = 0`)
+  **[bin]**.
 - Campaign progress is saved in `campaign.toml` (version 6, `notes/campaign.md`), and mission saves
   (`.rhsav`) carry snapshots (`FUN_00511340`, [save format](save-format.md)).
 - The story order with random appearance: H01 → S01 → ambush tutorial → H02 / S02 → H03 → S03 → H04
@@ -209,8 +222,9 @@ the campaign map) → AC Str03 → HI H12 → `Outro.vid` → EY SherwoodOutro (
 
 - WinMain (`0x40b436`..`0x40b726`, confirmed): a won mission with +0x60 = 9
   at level 9 plays `Data\Cinematics\Outro.vid` (when cinematics are on, `DAT_006c0685`) and sets
-  level 10; level 10 loads `Sherwood` + `SherwoodOutro` with the heroes (`FUN_00455810`, only when
-  the 7 HQ production zones at campaign +0x84 exist — assumed once the HQ was visited **[inf]**) and
+  level 10; level 10 loads `Sherwood` + `SherwoodOutro` with the heroes (`FUN_00455810`, only when at
+  least 7 royal treasures exist in `campaign+0x84`, `0x40b5be..0x40b5d9` → `FUN_005cb6f0` / `FUN_00456af0`
+  **[bin]**) and
   sets 11; a level above 9 after a mission returns to the main menu. Engine: `Campaign::complete`
   (level 10), `Campaign::advance` (epilogue, level 11, then `Finished`), `Campaign::outro_due/over`,
   `GameFlow::advance_campaign` wraps the epilogue in the `Outro` cinematic, `has_next` uses `over()`.
