@@ -296,6 +296,9 @@ impl CartSystem {
             .map(|(_, _, cart)| cart);
         visible_hit.or_else(|| {
             self.carts.iter().position(|c| {
+                if c.parts.iter().any(|part| sprites[part.sprite].hidden) {
+                    return false;
+                }
                 let poly = c.transformed_poly();
                 let in_poly = poly.len() >= 3 && crate::ai::perception::point_in_poly(p, &poly);
                 in_poly || (p.0 - c.pos.0).hypot(p.1 - c.pos.1) <= CART_HIT_RADIUS

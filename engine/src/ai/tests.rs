@@ -1188,8 +1188,13 @@ fn ai_detours_around_script_repulsive_point() {
         })
         .expect("a guard with room for a detour");
     let gs = s.sp(g);
-    s.repulsive_points = vec![(mid, 30.0, 1.0, 0)];
+    // Debut marks a covered pit for PCs only. Once uncovered it also repels NPCs.
+    s.repulsive_points = vec![(mid, 30.0, 1.0, 1)];
     s.npc(g).main = DEFAULT;
+    assert!(s.ai(|ai, s| ai.go(s, g, dest, false)));
+    assert_eq!(s.m(gs).path.len(), 2);
+    s.mover(gs).path.clear();
+    s.repulsive_points.push((mid, 30.0, 1.0, 2 | 4));
     assert!(s.ai(|ai, s| ai.go(s, g, dest, false)));
     let path = &s.m(gs).path;
     assert!(path.len() >= 3, "{path:?}");

@@ -254,7 +254,9 @@ impl TargetSystem {
     ) -> Option<usize> {
         self.targets
             .iter()
-            .filter(|t| t.active)
+            // 0x4bb240 checks the interaction flags before the pixel [bin]. A
+            // flagless animation double can cover the entire clickable rock.
+            .filter(|t| t.active && t.flags != 0)
             .filter_map(|t| {
                 if let Some(si) = t.sprite {
                     let sp = sprites.get(si)?;

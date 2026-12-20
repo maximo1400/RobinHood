@@ -3745,7 +3745,10 @@ impl Ai {
         let user = crate::scene::door_user(&scene.actions, self, si);
         let Some(mut path) = plan(nav, m, to, to_layer, house, user) else { return false };
         if self.npcs[i].main != ATTACKING {
-            avoid_repulsive_points(nav, &mut path, &scene.repulsive_points);
+            // #224 unpacks bits 0..3 (0x4ec97a). 0x4ecb96..0x4ecbd0
+            // selects bit 1 for soldiers (0x14), bit 2 for civilians (4) [bin].
+            let mask = if self.npcs[i].role == Role::Civilian { 4 } else { 2 };
+            avoid_repulsive_points(nav, &mut path, &scene.repulsive_points, mask);
         }
         self.stagger_drunk_path(nav, &mut path, drunkenness(scene, si), run);
         self.follow(scene, i, path, to, run);
@@ -3921,12 +3924,14 @@ fn leg_free(nav: &NavMesh, area: &NavArea, a: Vec2, via: Vec2, b: Vec2) -> bool 
 }
 
 /// Leads a path around the scripts' repulsive zones (#224 / #227).
-fn avoid_repulsive_points(nav: &NavMesh, path: &mut Vec<PathPoint>, zones: &[(Vec2, f32, f32, i32)]) {
+fn avoid_repulsive_points(nav: &NavMesh, path: &mut Vec<PathPoint>, zones: &[(Vec2, f32, f32, i32)], mask: i32) {
     if zones.is_empty() {
         return;
     }
     let gap = |p: Vec2, q: Vec2| (p.0 - q.0).hypot(p.1 - q.1);
-    let within = |p: Vec2, &&(at, radius, ..): &&(Vec2, f32, f32, i32)| radius > 1.0 && gap(p, at) < radius;
+    let within = |p: Vec2, &&(at, radius, _, flags): &&(Vec2, f32, f32, i32)| {
+        flags & mask != 0 && radius > 1.0 && gap(p, at) < radius
+    };
     bend_legs(nav, path, |area, a, b| {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let len = dx.hypot(dy);

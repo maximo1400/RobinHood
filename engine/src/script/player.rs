@@ -232,9 +232,13 @@ impl Player {
                 let e = Self::ent(host, actor)?;
                 let id = u16::try_from(anim_id).ok()?;
                 let mode = if matches!(a, A::PlayAnim { .. }) { AnimMode::Once } else { AnimMode::Freeze };
-                let t = Self::anim_ticks(host, scene, e, id);
                 Self::set_anim(host, e, id, mode);
-                return (t > 0).then_some(Wait::Until(tick + t));
+                // BOOM starts the animation and completes the element immediately
+                // (0x4bc33f..0x4bc362) [bin]. Timers pace the crusher's successive parts.
+                if host.world.entities[e].kind != EntityKind::Target {
+                    let t = Self::anim_ticks(host, scene, e, id);
+                    return (t > 0).then_some(Wait::Until(tick + t));
+                }
             }
             A::PlayAnimLoop { actor, anim_id } => {
                 let e = Self::ent(host, actor)?;
@@ -287,17 +291,24 @@ impl Player {
             }
             // `id` indexes the cart list `engine+0x497c` (`FUN_005783b0`: order types 0x9c start, 0x9e activate, ...)
             // **[I: start/stop vs activate/deactivate; the shipped scripts only use the latter]**.
-            A::StartMobileElement { id } | A::ActiveMobileElement { id } => Self::set_cart(host, id, true),
-            A::StopMobileElement { id } | A::DeactivateMobileElement { id } => Self::set_cart(host, id, false),
+            A::StartMobileElement { id } | A::StopMobileElement { id }
+            | A::ActiveMobileElement { id } | A::DeactivateMobileElement { id } => {
+                let Some(e) = usize::try_from(id).ok().and_then(|k| host.world.slot_entity(EntityKind::Cart, k)) else {
+                    host.diag(format!("mobile element {id} out of range"));
+                    return None;
+                };
+                // 0x4af218 [bin]: stop (+0xa8) and remove from the map (+0x12)
+                // are independent. Only the latter hides the attached elements.
+                let cart = &mut host.world.entities[e];
+                match a {
+                    A::StartMobileElement { .. } => cart.active = true,
+                    A::StopMobileElement { .. } => cart.active = false,
+                    A::ActiveMobileElement { .. } => cart.removed = false,
+                    _ => cart.removed = true,
+                }
+            }
         }
         None
-    }
-
-    fn set_cart(host: &mut EngineHost, id: i32, active: bool) {
-        match usize::try_from(id).ok().and_then(|k| host.world.slot_entity(EntityKind::Cart, k)) {
-            Some(e) => host.world.entities[e].active = active,
-            None => host.diag(format!("mobile element {id} out of range")),
-        }
     }
 
     /// `RecordAction` (#59): script action `action` of entity `e` → element order.
