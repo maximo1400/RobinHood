@@ -119,7 +119,8 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 |---|---|---|
 | PC (`0x677dfc`) | `0x49ff60` = profile `+0x8e` = **64** | `0x49f500` = current health (band member `+0x14`, starts at 100) |
 | soldier (`0x677ff4`) | `0x4a5b90` = profile record `+0x7c` (via `+0xa1c`) | `0x48e610` = `+0x4c8` (set by `+0xc4`, `0x48e620`) |
-| generic human (`0x677bf8`) | `0x642ba3` returns **25** | shared `0x48e610` / `0x48e620` getter/setter |
+| civilian (`0x677824`) | `0x470450` returns **500** | shared `0x48e610` / `0x48e620` getter/setter (health 100) |
+| generic human (`0x677bf8`) | `0x642ba3` = `_purecall` (abstract; `push 0x19; call _amsg_exit`) | shared `0x48e610` / `0x48e620` |
 
 - Soldier `+0xc4` setup (`0x4a20a4..0x4a20ad`) passes the u16 at profile record `+0x30` into `0x48e620`
   [bin]. In section 4, `+0x30` is the health u16 immediately after the three 16-byte strings, so soldier KO scale
@@ -141,9 +142,12 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
   - Strong punch (KO 150, item 3) on health 80: meter 187 → 158 × 65 = **10270 ticks ≈ 411 s** [bin + data].
 
 - `.rdata` contains `0x485200` in the civilian, human, generic-human and soldier vtables at
-  `0x677824+0xc8`, `0x6779d0+0xc8`, `0x677bf8+0xc8`, and `0x677ff4+0xc8` [bin]. The generic-human vfunc at
-  `0x677bf8+0xc0` returns 25, and its constructor initializes the KO scale to 100 [bin]. Civilians likely use
-  this vtable [inf].
+  `0x677824+0xc8`, `0x6779d0+0xc8`, `0x677bf8+0xc8`, and `0x677ff4+0xc8` [bin]. The generic-human slot
+  `0x677bf8+0xc0` is `_purecall` (`0x642ba3`, runtime error R6025); its constructor sets the KO scale (health) to
+  100 [bin]. Civilians use their own vtable `0x677824` (set at `0x470099` in the only OILE constructor
+  `FUN_0046ffe0`, called from `0x4c1d86`), whose `+0xc0` = `0x470450` returns **500** [bin], so a civilian loses
+  one meter point per 501 ticks: a punch of 80 keeps it down 51 × 501 = 25551 ticks ≈ 17 min. Engine:
+  `CIVILIAN_KO_PERIOD` (it used 25).
 
   - For PCs (period 64): a KO of 80 on a healthy hero gives meter 80 → (80−29) × 65 = **3315 ticks
     ≈ 133 s**; on a hero at 50 health the same blow gives 160 → 131 × 65 ≈ 341 s.
@@ -219,10 +223,11 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 | bow stance (`sprite+0x8c == 1`, `+0x144` 4–6, bowmen only) | 111 | 112 | 114 (pseudo 316) | 113 / 115 / 116 | 117 |
 
 - `FUN_00483d90` queues pseudo-actions 315–318 (cases 0x45–0x48 → anims 44, 114, 107, 46) and get-ups: `49` after `44`/`46`, `117` after `114`, `110` after `107` (followed by `103` sword-dazed stagger with stars + `EVENT-ADVERSARY-WEAK` when `ko_meter > 40`, `0x4751d5` / `0x483f2a`) [bin].
-- **[inf]** The thresholds behind vtable+0xd8 and +0x164 are not decoded. The engine model:
-  - KO points accumulate, and the character drops when they reach its current health;
-  - health ≤ 0 = dead;
-  - a hit on a lying character extends the knock-out.
+- KO and death thresholds [bin] (decoded in §2; engine `KO_DOWN_THRESHOLD` / `KO_UP_THRESHOLD`):
+  - KO points add `ko × 100 / current health` to the meter (`+0xd8` = `FUN_00471e50`), and the character goes
+    down when the meter rises above 69 and gets up below 30 (`+0xdc` = `FUN_00471c00`);
+  - health < 1 = dead (vfunc `+0x48` = `0x470160`);
+  - a hit on a lying character adds to its meter, so it extends the knock-out.
 - Health values:
   - soldiers: profile.cpf section 4, the u16 right after the three strings (80..120) [data];
   - civilians / generic humans: **100** (`0x486453`: `mov word ptr [esi+0x4c8], 0x64`) [bin];
@@ -532,7 +537,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - Callers [bin]:
     - AI event 0x19 (an opponent's sword strike), in substates 0xa0/0xa1/0xac/0xad of `FUN_0042c9c0`, calls
       `FUN_00442190` → `FUN_00485240(1)`, sets substate 0xa1 = `SUBSTATE-ATTACKING-SWORDFIGHT-SPECIAL-STRIKE` and
-      posts the element (0xa2 for 52 **[inf: SWORDFIGHT-PARADE, by string order]**). The name comes from jump table
+      posts the element (0xa2 = `SUBSTATE-ATTACKING-SWORDFIGHT-PARADE` for 52: jump table entry `0x41e79b` loads string `0x6a8858` [bin]). The name comes from jump table
       0x41f148 in `FUN_0041c130`, index = substate − 1 [bin].
     - The soldier's swordfight decision `FUN_0043db20` (called from `FUN_00424d50`) ends: if the opponent's
       posture `+0x144` is 7..11 and its current order is not a hit reaction (102, 104..110), `FUN_00485240(0)`,
@@ -668,7 +673,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - `npc_strike` (67..75);
   - `npc_shoot` (85 → 93 with the arrow → 86);
   - `npc_kneel(i, body, wake)`: 158 → 159 → 160. With `wake`, sprites that have anim 189 play 189 instead, firing
-    the wake at its key frame [bin]; others keep kneeling with the wake at 159 **[inf]**.
+    the wake at its key frame [bin]; others keep kneeling with the wake at 159 **[eng]** (the original only logs a missing anim, `0x5b87d3`).
   - The wake (`NpcEffect::Wake`, hero `Effect::Revive`, shared `wake_character`) sets the target's KO meter to 0
     and unties it (not when carried; never for the dead), then emits `Awakened { target, by }`. The KO timer then
     plays the get-up (49) and emits `WokeUp`.
@@ -683,10 +688,10 @@ Keyset1 (Level.res TEXT [151..178]):
 ### Knockdown and automatic attacks
 - [bin] `FUN_00472070` case `0x27` at `0x4732ce`: standing knockdown requires health or KO damage. Sweeps still floor crouched victims.
 - Moves during a fall wait for recovery. Heroes retain FALL_KO/HIT_DEAD. GET_UP grants 35 ticks of knockdown immunity, cancelled by crouching.
-- [inf] An idle, standing, empty-handed hero turns to parry a hostile melee attacker and counters with Sword or Punch within 120 px. Player orders cancel.
+- [eng] An idle, standing, empty-handed hero turns to parry a hostile melee attacker and counters with Sword or Punch within 120 px (`AUTO_COUNTER_RANGE`). Player orders cancel. The original has no such counter: a hero already in the sword stance strikes on his turn only when not selected (`0x47df57`, see "After a blow that missed").
 - [data] `profile.cpf` §2 direct damage (`0x4502e0`, file `+0x26`): Robin 100, Marian/MerryManBow 75, Archer 10, Crossbowman 20. Soldier melee skill `+0x3e` (`0x4a1cc0`).
 - Context attacks require hostile guards. Only the taker collects bonuses (see [world objects](world-objects.md) §6a).
-- [inf] Auto-continue defaults on. Manual Sword/Punch keeps its type over counters. Repeat every 12 ticks (~0.48 s) after completion within 70 ground px. Stop on player input, target down or out of range, or any reaction beyond a light standing HIT.
+- [eng] Auto-continue (an Options setting, no original counterpart) defaults on. Manual Sword/Punch keeps its type over counters. Repeat every 12 ticks (~0.48 s) after completion within 70 ground px. Stop on player input, target down or out of range, or any reaction beyond a light standing HIT.
 
 ### Recovery and mounted opponents
 - NPC knock-down grace: after an NPC finishes its get-up (49), `knock_flat` cannot floor it again for
@@ -1094,7 +1099,7 @@ Engine (`actions/shield.rs`):
 
 ### "Give someone a leg-up" (Little John item 10)
 Engine: `engine/src/actions/legup.rs` (+ `legup/tests.rs`), jump sequence in `climb.rs`, link caps in `nav.rs`.
-Tags: [bin] from Game.exe, [data] from game files, [inf] engine choice.
+Tags: [bin] from Game.exe, [data] from game files, [eng] engine choice.
 
 **Element → order (PC accept 0x494920)** [bin]:
 
@@ -1124,7 +1129,7 @@ Tags: [bin] from Game.exe, [data] from game files, [inf] engine choice.
   position (`FUN_00464530`) facing his dir − 8 and drawn with 130; each tick `FUN_0049ff70` re-checks the headroom
   and, without it, the rider gets element 0x26 with no damage (`FUN_005861c0(1, 0x26, rider, 0, 0)`) and the walk
   ends; on arrival posture 0xf again. Engine: `Scene::legup_walk` (path without doors / ladders / jumps, else the
-  rider gets off first **[inf]**), `step_base_walk`, gait override `legup::step_gait` (hook in `Scene::step`).
+  rider gets off first **[eng]**), `step_base_walk`, gait override `legup::step_gait` (hook in `Scene::step`).
 - 185–188, 184 are **not** the leg-up — WP-5 **[bin]**: PC accept element 0x65 → order 0xb9 = 185 (`0x494f99`),
   0x66 → 188 (`0x494fe6`). Case 0x24 (185, `0x4988da`): first tick links the body (`+0x5cc`), turns it to the
   carrier's dir − 4 and copies his frame; the body is drawn with **118 when the carrier has skill 25**
@@ -1147,11 +1152,11 @@ Tags: [bin] from Game.exe, [data] from game files, [inf] engine choice.
 
 **Leg-up ledges** [bin + data]: `FUN_0051e800` flags a PPPP jump end (`+0x39`) lying more than 40 above the other when either zone flag (`+0x9c`) is set; `0x51b870` lets a skill-0x16 PC onto a flagged end only from posture 0x10. In the shipped data [data]: Croisement02 (Emb05/07/09, S03, Tac02/06/19/21) link 0, a ledge 54 higher with no other way up; Nottingham PPPP jump 7 (S01, H02/07/09/12), 129 higher, with another way up via the wall when the gates are open. See [movement](movement.md) for the gate and jump checks. Nottingham also has a 138-unit ledge and Derby has two 110-unit ledges (S04/H03/Str02).
 
-**Engine** [inf unless noted]:
+**Engine** [eng unless noted]:
 - `Order::LegUp` (tag 21, `on_self`: armed by the slot, fired by any map click) → `Scene::order_legup`: stance 180 → 182 loop; again → 181. `slot_order`: item 10 → `Order::LegUp`.
 - Click on Little John in the stance with a jumper selected (`Scene::legup_rider_for`, interact cursor in `game::context_cursor_with_modifier`, `main.rs` left click) → `Scene::order_legup_mount`: walk to within 8 px, then 128 / 183 (synced, both 20 ticks [data]) → 130 / 199.
 - A move order to the rider on the hands: path planned with `Caps::legup`; if it starts with a jump whose take-off is within 40 px (`LAUNCH_REACH`) and is not a drop, he jumps from the hands (`ClimbState::from_hands` → `climb::prepare`: 131 / 26 / 27 or 132 / 32 / 33, take-off 40 higher) and Little John plays 249. Otherwise 129 / 200 first, then he walks.
-- A move order to Little John holding a rider: he walks with the rider (201, see above); with a door / ladder / jump on the path the rider gets off first, then 181, then he walks [inf]. A second slot click: rider off, 181.
+- A move order to Little John holding a rider: he walks with the rider (201, see above); with a door / ladder / jump on the path the rider gets off first, then 181, then he walks [eng]. A second slot click: rider off, 181.
 - A blow, KO, net or another order on either hero ends the leg-up on the spot (the rider stays on Little John's feet position).
 - State: `ClimbState::legup` / `from_hands`, saved (save version 12).
 - **Headroom [bin]**: `FUN_0049ff70` = `FUN_004eff80((x, y, z + 90), (x, y, z + 50), 1)` from Little John's
@@ -1165,7 +1170,7 @@ Tags: [bin] from Game.exe, [data] from game files, [inf] engine choice.
   `d = n·(a−c) > −0.1` pushes the box by `(d + 1)·n`. The result is the box centre, or nothing after 50 passes.
   Caller `0x498560`: the box is Little John's mover box (`+0x94`) at his feet, `pos` the rider's feet; on success the
   rider **walks** there (`+0x80`, `+0x71` = 1). Engine: `legup::get_off_spot`, `rider_off` (placed on Little John's
-  feet, then `order_move_into`); the box size (`nav.size`) and the wall-normal orientation are **[inf]**.
+  feet, then `order_move_into`); the box size (`nav.size`) and the wall-normal orientation are **[eng]**.
 - HUD events 0x16 / 0x17: see the stance item mode under "Imitate a beggar" below (item 10 is one of the three).
 
 ### "Imitate a beggar" (Stuteley item 18) and "Spy" (Marian item 15)
@@ -1307,7 +1312,7 @@ shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5
   Engine: `Scene::ambush_posture` (134 / 136 while not crouched) → visibility 0 in `Ai::visibility`. H01 and other
   missions start Robin in 134, so he is unseen until he moves.
 
-- **Engine** **[inf]** (the player-side trigger was not found): a crouched, free hero idling on a `BUSH`
+- **Engine** **[eng]** (no player-side trigger exists: no order case sets 134..137 for a PC, see above): a crouched, free hero idling on a `BUSH`
   spot dives in (135, then 136). A new move order keeps the pose (`Mover::follow`) and `Mover::step` first
   plays 137 on the spot (`bush::exit_before_move`), then walks. Poses set by the mission (not crouched)
   walk off directly as before. The state is the anim, so nothing is saved. AI side: `notes/ai.md`

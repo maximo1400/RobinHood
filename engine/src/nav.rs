@@ -46,7 +46,7 @@ pub struct Caps {
     pub user: DoorUser,
     /// 0x51b870 FUN_0049d560
     pub jump: bool,
-    /// [inf: only climbers have the anims]
+    /// Wall climbs (lift type 3): PCs with skill 0x15 only, `0x57de30` [bin]
     pub climb: bool,
     /// 0x51b870 [bin]
     pub legup: bool,

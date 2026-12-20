@@ -1039,7 +1039,8 @@ pub fn ko_lying_pose(scene: &Scene, i: usize, tick: u64) -> bool {
 /// `(sprite, KO meter)`. See [`ko_lying_pose`].
 pub fn ko_star_targets(scene: &Scene, tick: u64) -> Vec<(usize, u16)> {
     let npcs = scene.actions.npcs.iter().filter_map(|(&i, n)| {
-        (matches!(n.state, crate::actions::NpcState::KnockedOut { .. }) && n.carried_by.is_none())
+        // A tied body's action is the tie pose 219, never 0x30 / 0x6c / 0x73 (`FUN_0047ac60`) [bin].
+        (matches!(n.state, crate::actions::NpcState::KnockedOut { .. }) && n.carried_by.is_none() && !n.tied)
             .then_some((i, n.ko_meter))
     });
     let heroes = scene.actions.heroes.iter().filter_map(|(&i, h)| {
@@ -1098,10 +1099,10 @@ pub fn draw_ko_stars<T: RenderTarget>(ui: &mut Ui<T>, scene: &Scene, cam: &Camer
 /// purple for armoured soldiers (profile `+0x5c & 8`) and VIP civilians (`FUN_00470ce0` at
 /// `0x470574`); civilians blue (ctor `FUN_0046ffe0` `0x4700f7`); player characters green (ctor
 /// `FUN_0048f280` `0x48f62a`, called by the PC factory `0x4a109f`). Script overrides
-/// (`FUN_005788a0`) use the same green / red / blue. Allied soldiers drawn green is **[inf]**.
+/// (`FUN_005788a0`) use the same green / red / blue. `FUN_004a5c30` does not look at the side, so allied
+/// soldiers are red too [bin].
 const OUTLINE_ENEMY: u16 = occlusion::rgb565(0xff, 0, 0);
 const OUTLINE_PC: u16 = occlusion::rgb565(0xa5, 0xff, 0x52);
-const OUTLINE_ALLY: u16 = OUTLINE_PC;
 const OUTLINE_CIVILIAN: u16 = occlusion::rgb565(0, 0xbe, 0xff);
 const OUTLINE_SPECIAL: u16 = occlusion::rgb565(0x73, 0x28, 0xcb);
 const OUTLINE_BLIP: u16 = occlusion::rgb565(0x88, 0x88, 0x88);
@@ -1149,7 +1150,6 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
                     let special = npc.is_some_and(|n| n.armoured || n.vip_civilian);
                     let outline = match a {
                         Some(a) if a.kind == ActorKind::Pc => OUTLINE_PC,
-                        Some(a) if a.kind == ActorKind::Soldier && a.ally => OUTLINE_ALLY,
                         _ if special => OUTLINE_SPECIAL,
                         Some(a) if a.kind == ActorKind::Soldier => OUTLINE_ENEMY,
                         _ => OUTLINE_CIVILIAN,
@@ -1161,7 +1161,7 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
             SpriteInfo { style, layer, outline, enemy, min_depth: i32::MIN }
         })
         .collect();
-    // [inf] Closed facades must cover their interior props. For a single-group door
+    // [eng] Closed facades must cover their interior props. For a single-group door
     // patch with no depth line (0x4a9f4c [bin]), sort at least as far forward as
     // its TUPO/POUF point. Nottingham prison02: anchor y=2012, cell door 2180,
     // patch point 2203, street 2241. Keep the original sprite indices for saves.
@@ -2283,6 +2283,9 @@ mod tests {
         // Stars only once the fall is over (`FUN_0047ac60`): none on the falling frames.
         let lying = ko_star_targets(&scene, tick);
         assert!(!lying.is_empty(), "stars over the lying victims");
+        let (tied, _) = lying[0];
+        scene.actions.npcs.get_mut(&tied).unwrap().tied = true;
+        assert!(!ko_star_targets(&scene, tick).iter().any(|&(i, _)| i == tied), "no stars over a tied body");
         let mut s2 = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
         s2.ai.enabled = false;
         let v = victims[0];
@@ -2469,7 +2472,7 @@ mod tests {
     }
 
     /// WP-4 / P3-2: outline colours follow the actor constructors (`+0x94`) [bin]: PCs green,
-    /// civilians blue, enemy soldiers red, armoured soldiers / VIP civilians purple.
+    /// civilians blue, soldiers of either side red (`FUN_004a5c30`), armoured soldiers / VIP civilians purple.
     #[test]
     fn outline_colours_follow_actor_constructors() {
         let Some(gd) = test_game_data() else { return };
@@ -2483,7 +2486,6 @@ mod tests {
             let Some(a) = a else { continue };
             let want = match a.kind {
                 ActorKind::Pc => OUTLINE_PC,
-                ActorKind::Soldier if a.ally => OUTLINE_ALLY,
                 _ if n.armoured || n.vip_civilian => OUTLINE_SPECIAL,
                 ActorKind::Soldier => OUTLINE_ENEMY,
                 _ => OUTLINE_CIVILIAN,

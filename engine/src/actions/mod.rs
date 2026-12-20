@@ -42,6 +42,10 @@ pub const KO_UP_THRESHOLD: u16 = 30;
 pub const KO_METER_MAX: u16 = 300;
 /// Fallback recovery period in ticks. 0x49ff60 [bin + data]. Hit scale uses current health (0x49f500).
 const PC_KO_PERIOD: u16 = 64;
+/// Civilian (OILE) recovery period: civilian vtable `0x677824 + 0xc0` = `0x470450`, `mov ax, 0x1f4` [bin].
+/// The generic-human slot `0x677bf8 + 0xc0` is `_purecall` (`0x642ba3`), so every civilian uses 500.
+pub const CIVILIAN_KO_PERIOD: u16 = 500;
+/// Soldier without a profile record, and BOOM targets (no KO in the original) [eng].
 const DEFAULT_KO_PERIOD: u16 = 25;
 const DEFAULT_KO_SCALE: u16 = 100;
 /// Approach in ground pixels. FUN_004e0550 0x4e06bf..0x4e0756 [bin + data]
@@ -97,7 +101,7 @@ pub const ARROW_HIT_RADIUS: f32 = 15.0;
 /// knight is not immediately re-swept back down on frame 1 in a fall/get-up loop **[inf]**.
 const KNOCK_GRACE_TICKS: u64 = 35;
 /// Maximum melee distance (ground px) at which an idle standing hero auto-counterattacks a hostile
-/// melee attacker **[inf]**.
+/// melee attacker **[eng]**: the original only strikes from the sword stance for an unselected hero (`0x47df57`).
 const AUTO_COUNTER_RANGE: f32 = 120.0;
 /// Limit pursuit in ground pixels to avoid chasing retreating foes into ambushes [inf].
 pub const AUTO_MELEE_MAX_RANGE: f32 = 70.0;
@@ -1247,6 +1251,9 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                         }
                         let period = pc.map_or(PC_KO_PERIOD, |p| p.ko_period);
                         (HERO_HEALTH, sword_idx(pc.map(|p| p.sword)), period, HERO_HEALTH)
+                    }
+                    Some(x) if x.kind == ActorKind::Civilian => {
+                        (DEFAULT_HEALTH, None, CIVILIAN_KO_PERIOD, DEFAULT_KO_SCALE)
                     }
                     _ => (DEFAULT_HEALTH, None, DEFAULT_KO_PERIOD, DEFAULT_KO_SCALE),
                 };

@@ -786,11 +786,8 @@ impl ScriptRuntime {
                     let z = scene.height_at(pos, area, layer);
                     scene.actions.stimuli.noises.push(Noise { pos, z, radius, source: usize::MAX, game_type });
                 }
-                WorldOp::Stare { entity, at, ticks } => {
-                    if let Some(s) = sprite(entity) {
-                        with_ai(scene, |ai, scene| ai.stare_at(scene, s, at, ticks, self.tick));
-                    }
-                }
+                // Older saves only: `StareAt*` no longer queues it (`0x486f50` is empty) [bin].
+                WorldOp::Stare { .. } => {}
                 WorldOp::AlertPath { entity } => {
                     if let Some(s) = sprite(entity) {
                         with_ai(scene, |ai, scene| ai.switch_to_alert_path(scene, s));
@@ -878,7 +875,8 @@ impl ScriptRuntime {
         }
     }
 
-    /// Scrolls carried by NPCs are hidden; when the carrier goes down the scroll drops where it stands **[I]**.
+    /// Scrolls carried by NPCs are hidden; when the carrier goes down the scroll drops where it stands **[eng]**
+    /// (Game.exe keeps it on the carrier: nothing but `0x48ec00` and the loader writes `+0x500`).
     fn drop_carried_scrolls(&mut self, scene: &mut Scene) {
         let w = &mut self.host.world;
         for i in 0..w.entities.len() {
@@ -1015,7 +1013,9 @@ impl ScriptRuntime {
     fn sync_money_to_scene(&mut self, scene: &mut Scene) {
         let actions = &mut scene.actions;
         actions.purse = actions.purse.saturating_add(take(&mut self.host.confiscated_purse));
-        // `FUN_00572300` [bin]. The life is set as given (the Sheriff's duel life 250 is above his maximum) [inf].
+        // `FUN_00572300` → human vfunc `+0xd4` = `FUN_00482150` [bin]: nothing for the dead (`+0x48`); the life is set
+        // as given (the Sheriff's duel life 250 is above his maximum; negative → 0), and a life of 0 kills (`+0x5c`).
+        let mut killed = Vec::new();
         for (ei, property, v) in take(&mut self.host.vital_writes) {
             let Some(s) = self.host.world.entities.get(ei).and_then(|e| e.sprite) else { continue };
             let (state, health, ko_meter) = if let Some(n) = actions.npcs.get_mut(&s) {
@@ -1028,12 +1028,23 @@ impl ScriptRuntime {
             if state == Some(NpcState::Dead) {
                 continue;
             }
-            if property == 2 {
-                *health = v.max(1);
+            if property == 2 && v <= 0 {
+                killed.push((s, (*health).max(1)));
+            } else if property == 2 {
+                *health = v;
             } else {
                 *ko_meter = v.clamp(0, 300) as u16;
             }
         }
+        for (s, life) in killed {
+            let hit = crate::actions::Hit { health: life.min(i32::from(u16::MAX)) as u16, ko: 0 };
+            if scene.actions.npcs.contains_key(&s) {
+                scene.on_npc_hit(s, None, hit);
+            } else {
+                scene.on_hero_hit(s, None, hit);
+            }
+        }
+        let actions = &mut scene.actions;
         for e in &self.host.world.entities {
             let Some(s) = e.sprite else { continue };
             if let Some(n) = actions.npcs.get_mut(&s) {

@@ -336,8 +336,8 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 127 | SetAIAttitude | E | O | npc, int | bool | 0 | 0x575ee0 | Obsolete: only raises an error |
 | 128 | GetAttitude | I | O | npc | int | 103 | 0x575f00 |  |
 | 129 | SetAILevel | I | O | npc, int, int | bool | 0 | 0x575f70 | No-op |
-| 130 | StareAtActor | I | O | npc, actor, int | void | 3 | 0x575fc0 | NPC stares at actor for duration |
-| 131 | StareAtLocation | I | O | npc, location, int | void | 0 | 0x5760b0 | NPC stares at location |
+| 130 | StareAtActor | I | O | npc, actor, int | void | 3 | 0x575fc0 | No effect: calls the empty `0x486f50` (`ret 8`) |
+| 131 | StareAtLocation | I | O | npc, location, int | void | 0 | 0x5760b0 | No effect: calls the empty `0x486f50` (`ret 8`) |
 | 132 | SetPatrolPath | I | O | npc, path | void | 455 | 0x576c50 |  |
 | 133 | SetPost | I | O | npc, location, dir | void | 110 | 0x576cc0 | Guard post and facing |
 | 134 | LockAI | I | O | actor, bool | void | 726 | 0x576d80 |  |

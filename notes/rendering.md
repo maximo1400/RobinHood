@@ -1,6 +1,6 @@
 # Rendering: FACE occlusion masks, shadows, night/fog tint
 
-Status tags as elsewhere: **[obs]** = read in Game.exe code or verified on data, **[inf]** = inferred.
+Status tags as elsewhere: **[obs]** / **[bin]** = read in Game.exe code or verified on data, **[eng]** = engine-only choice, **[inf]** = inferred.
 Engine code: `engine/src/occlusion.rs` (pure maths), `engine/src/formats/level.rs` (FACE/DARK parsing),
 `engine/src/render.rs` (SDL drawing). Screenshot tool: `engine/src/bin/rhshots.rs`.
 
@@ -62,7 +62,7 @@ sprite bound (`FUN_00608f10`) **and** `FUN_005243a0(sprite+0x24)` is true:
   `front[i]` (`FUN_00610520`; a flat segment returns its start y);
 - behind ⇔ `lineY > py` (strict).
 
-The point at `sprite+0x24` is taken to be the character's feet **[inf]** (the 3D variant uses `+0x10`).
+The point at `sprite+0x24` is the character's feet **[bin]**: the walk moves it along the path's ground points and `FUN_005b86b0` compares it with the target point (`0x5b888b..0x5b8892`) (the 3D variant uses `+0x10`).
 
 Modes 1/2 (`FUN_004ee120`, used when `*(sprite+0x8c) == 9`, a special actor state **[unk]**) use the masks
 with flag bit 1 registered on layer `+0x3e9c`, the `back` polyline (`FUN_00524530`), and additionally the
@@ -82,7 +82,7 @@ Outline colours (`+0x94`): soldiers red RGB(255,0,0), or purple (0x73,0x28,0xcb)
 red, blue (0,0xbe,0xff). Constructors [bin]: civilians blue (0,0xbe,0xff) (`FUN_0046ffe0` `0x4700f7`), VIP
 civilians purple (OILE read `0x470574` when `FUN_00470ce0`), PCs green (0xa5,0xff,0x52) (`FUN_0048f280`
 `0x48f62a`, from the PC factory `0x4a109f`); soldiers also set `+0x9a` yellow and `+0x9c` (0,0x78,0xff)
-**[unk: use]**. Engine `render::sprite_infos` (allied soldiers green **[inf]**). The engine exposes the
+**[unk: use]**. Engine `render::sprite_infos`; allied soldiers are red like the others **[bin]**: `FUN_004a5c30` (soldier constructors `0x4a1c9f`, `0x4a2082`) picks only between red and the armoured purple. The engine exposes the
 option as `SceneRenderer::outlines` (default off, like the game's default).
 
 ## Shadows [obs]
@@ -277,12 +277,12 @@ Engine: `render::ko_star_picc`, `ko_star_targets` (NPCs and heroes in `KnockedOu
 hidden), `draw_ko_stars` (called after the scene in `main.rs`, and in `rhui`). Titbits are centred
 `TITBIT_ABOVE_HEAD` = 10 px above `Scene::head_point` (`Sprite::head_point_at`): lying (KO, dead, tied)
 → canvas origin + group point; the engine holds the fall anim 44 (its last frame is the 48 pose), whose
-groups have no point, so the point of anim 48 (else 0x6c) with the same facing is used **[inf]**. **[bin]**:
+groups have no point, so the point of anim 48 (else 0x6c) with the same facing is used **[eng]**. **[bin]**:
 the type-1 titbit is drawn only while the current action is 0x30 / 0x6c / 0x73 (`FUN_0047ac60`) = KO_LIE 48 /
 KO_LIE_SWORD 108 / KO_LIE_BOW 115, not during the fall (`render::ko_lying_pose`); no
 authored point → feet − 5; crouched mover → feet − 25; else feet − 45 (exhaustion titbit) [bin]. Frame
-step every 3 ticks [bin], phase offset by sprite index instead of `rand()` **[inf]**. Tied bodies keep
-their stars **[inf]**.
+step every 3 ticks [bin], phase offset by sprite index instead of `rand()` **[eng]**. Tied bodies have no stars **[bin]**: a tied body's
+action is the tie pose 219, which `FUN_0047ac60` does not accept (`render::ko_star_targets` skips `tied`).
 
 ### Climbers and the ledge masks [data + inf]
 - Mask mode 2 (`FUN_004ee120`) is **not** the climbing state: posture 9 (`sprite+0x8c`) is set only by
@@ -350,7 +350,7 @@ reversed:
 - **[bin]** `0x4a9f4c..0x4aa00c` initializes element depth +0xf8 to a large sentinel and takes
   the minimum y of the supplied polyline. Neither prison patch has such a line. The original
   fallback order for these elements is unresolved.
-- **[inf]** The engine used the RHS anchor for the exterior (y=2012), placing it behind the
+- **[eng]** The engine used the RHS anchor for the exterior (y=2012), placing it behind the
   cell door (2180) and even the interior torch. For a single-group facade owning doors without
   an element depth line, `sprite_infos` uses the TUPO/POUF point y as a minimum draw depth.
   This puts the wall at 2203, between the cell door and the street-side approach at 2241.
@@ -376,7 +376,7 @@ counts.
 
 Engine: `ai/overlay/cones.rs` (`masked_rows`, `unmasked`) does the same on its strips, sampling the pixel row under
 each 2-px strip, with "reaches" taken as the layers of the sight-clipped strips and overlapping masks keeping the
-highest layer (the original keeps the last one written) **[inf]**. `rhshots --cones` shows it. A guard inside a
+highest layer (the original keeps the last one written) **[eng]**. `rhshots --cones` shows it. A guard inside a
 closed building has no visible cone: the walls and roof are painted over its floor.
 
 ## Open questions
@@ -403,7 +403,7 @@ get-off 129 counts as standing **[inf]**) and `Bent` for `npc_bent` archers.
 `Level.res TEXT [49]` "Effect animations" and `[50]` "Background animations" (`[46]` "Special effects" is
 the section header) [obs]. `RHGraphicConfig` serializes 4 bytes in the order `+0, +1, +3, +2` then the
 resolution string `+4` (`0x51ba00`); the menu keeps a copy at `+0xdbc..+0xdbf` (`0x52d0d0`) [bin]; which
-byte is which toggle and what the renderer does with them is **[unk]**. Engine **[inf]**: FLIM elements
+byte is which toggle and what the renderer does with them is **[unk]**. Engine **[eng]**: FLIM elements
 from `*fx.rhs` files (`Linfx`, `notfx`, `Cr01fx`, …) are effects, other FLIM elements background; with
 the toggle off a map-clock loop (`anim_start == 0`) holds its first frame (`Scene::ambient_frozen`);
 script-driven animations, patches and characters always play. Persisted in `settings.toml` v5.

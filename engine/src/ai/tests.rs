@@ -4494,8 +4494,9 @@ fn sheriffs_civilian_refused_or_stopped() {
         if knocked {
             s.hit(cs, 0, 100);
             assert!(s.until(10, |s| s.main(c) == DEFAULT));
-            assert!(!s.until(6000, |s| s.main(c) != DEFAULT), "woken or not, he has no errand left");
-            assert!(!s.npc_disabled(cs), "awake again");
+            assert!(!s.until(6000, |s| s.main(c) != DEFAULT), "he has no errand left");
+            // A civilian loses one KO point per 501 ticks (`0x470450`): 71 × 501 ticks, still out here.
+            assert!(s.npc_disabled(cs), "still knocked out");
             assert_eq!(s.main(g), DEFAULT);
         } else {
             s.set(g, WONDERING, WONDERING_WATCHING);
@@ -4837,4 +4838,30 @@ fn soldier_checks_the_place_of_dispatch_even_if_his_officer_has_left() {
     assert!(s.until(80, |s| s.main(m) == DEFAULT));
     assert!(dist(s.pos(m), at) < s.ai.range);
     assert_eq!(s.main(o), DEFAULT);
+}
+
+/// Waypoint ops 0xb / 0xc (`0x4103c9`, `0x41040f`): the look `FUN_0043d890` (anim 203 left / 202 right) in
+/// (DEFAULT, INMACRO-WAITING-FOR-DONE); the program goes on at its DONE, not after a fixed pause.
+#[test]
+fn waypoint_look_plays_the_glance_and_waits_for_its_end() {
+    for (cmd, anim) in [(Cmd::LookLeft, 203), (Cmd::LookRight, 202)] {
+        let Some((mut s, g, gs)) = lone_guard() else { return };
+        s.run(2);
+        if !s.sprites[gs].object().anim_table().has(anim) {
+            continue;
+        }
+        s.npc(g).prog = VecDeque::from([cmd, Cmd::Wait(500)]);
+        let t = s.t;
+        s.ai(|ai, s| ai.run_program(s, g, t));
+        assert_eq!(s.sprites[gs].anim, anim, "{cmd:?}");
+        assert_eq!(s.sub(g), ONPOST_LOOKING_SIDEWARDS);
+        let mut looked = 0;
+        let ended = s.until(400, |s| {
+            looked += u32::from(s.sprites[gs].anim == anim);
+            s.sub(g) == ONPOST
+        });
+        assert!(ended && looked > 1, "{cmd:?}: look {looked} ticks");
+        assert_ne!(s.sprites[gs].anim, anim, "{cmd:?}: the Wait starts after the glance");
+        assert!(s.npc(g).prog.is_empty(), "{cmd:?}");
+    }
 }

@@ -86,7 +86,9 @@ impl Ai {
         for (b, rec) in scene.world.bushes.bushes.iter().enumerate() {
             let same_area = match usize::try_from(rec.area) {
                 Ok(fa) => scene.nav.as_ref().and_then(|n| n.flat.get(fa).copied().flatten()) == area && area.is_some(),
-                Err(_) => true,
+                // Area −1 is the level's default area (`0x521681..0x5216c7`), the area of a man off every walk
+                // area [bin]; no shipped bush has it [data].
+                Err(_) => area.is_none(),
             };
             let near = rec.layer == layer && same_area && in_bush_box((f32::from(rec.x), f32::from(rec.y)), me);
             if !near {
