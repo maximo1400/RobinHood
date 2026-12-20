@@ -41,7 +41,34 @@ Confidence tags: **[obs]** observed in `Game.exe` disassembly / strings, **[data
    - **Hidden while inside**: `Sprite::hidden` from `climb.inside`, kept by `ScriptRuntime::apply` **[bin: area bit 13 gives observers 0 visibility, `FUN_00489680`; hiding the sprite inf]**. `IsActorInBuilding` (#98, `0x577cf0`) reads the actor's area: building 0 = bit 13 set, else area == that building **[bin]**; the engine answers from `Entity::area_building` (the mover's interior) or `PutActorInBuilding`.
    - **[unk]** The interior node's layer: Game.exe gives side B layer count − 1; the engine uses the first door's side-A layer (only visible to a script `GetActorLayer` during a crossing).
 3. **`Lift { kind }` (` AZ ` stops)**: vertical connectors (`kind`: `1` stairs, `2` ladder, `3` inferred lift/passage) linking `AZ` record stops (`door` pairs). Bidirectional.
-4. **`Jump { kind }` (`PPPP` jumps)**: one link per jump joining the midpoints of the two end segments, heights `(ha, hb)` kept. **Both directions** can be jumped (`FUN_0049dbc0` has a jump-up and a drop-down sequence) **[obs]**; `FUN_0051e800` flags an end (`+0x39`) lying > 40 above the other when either zone's flag `+0x9c` is set (`0x6790d8 = -40.0f`) **[bin]**; the crossing test `0x51b870` (jump link vtable `0x67909c` slot 4) lets a PC with skill 0x16 onto a flagged end only in posture 0x10, i.e. from Little John's hands **[bin]**. the flag closes the **jump up onto** the high end (`Link::legup[side]`, `start_ok[side] = !legup[side]`); the drop down is free **[inf: the direction argument of `0x51b870` was not traced to a caller; posture 0x10 only exists at the foot of the wall and `FUN_0049dbc0` handles it only for jumps up]**. `Caps::legup` (rider on the hands) opens them (`Caps::can_enter`). `Link::oneway` = `start_ok[0] != start_ok[1]` **[C]**. PCs with skill 0x16 only (`0x51b870`). See §5 and `notes/actions.md` (leg-up).
+4. **`Jump { kind }` (`PPPP` jumps)**. One link joins the two segment midpoints, with
+   areas from the [paired zones](levels.md#pppp-jumps-obs). **[bin]** `0x51e800` stores the
+   difference between the first height samples (destination minus source). When either
+   zone has `+0x9c` set and the difference is below −40, the source of the drop is marked
+   at `+0x39`. `0x51e7e0..0x51e7ea` passes the direction to `0x51b870` (jump vtable
+   `0x6790ac`, slot 0). The check reads the opposite end's flag. A jumper (PC skill
+   `0x16`) needs posture `0x10` on Little John's hands to jump **onto** that high end.
+   The drop is free. See §5 and [actions](actions.md).
+
+- **Jump cursor [bin]**. For a zone (`0x8000`, `0x4cc6df`), `0x4e2150` uses the first
+  selected PC with skill `0x16`. `0x51e7b0` requires the PC's current area to equal
+  the source area. `0x51e8e0` minimizes the sum of squared distances from feet to take-off
+  and pointer to landing (`0x5fc6d0`, scale 1). `0x51e890` returns the signed difference.
+  Negative gives down `0x43`, otherwise up `0x42` (`0x4cc73d..0x4cc87d`). With no eligible
+  jump the normal ground case re-enters `0x4cc100` on the underlying area at `0x4cc8b0`.
+  The cursor lookup passes 0 for the posture check and 1 for permission to preview a
+  boost, so the up arrow can appear before mounting. Orders pass 1 for the posture
+  check (`0x4d78fe..0x4d790c`). **[eng]** Hover and orders share zone picking, then
+  pathfinding enforces the actual abilities. Only ladder and climbing stops retain
+  a 40 px radius. For overlapping zones we compare all eligible candidates.
+- **Nottingham [obs]**. On the bridge (flat 77), (982,1537) is ordinary ground.
+  From the roof (115) it offers a drop. From 77 the roof at (1094,1482) offers a jump up.
+  On the castle stairs (88), (655,1398) targets the ledge (107) via jump 7, a 129-unit
+  boost. Jump 8 connects 107 to the wall behind it (104). Daytime S01 *First Companions*
+  has no Little John. Hint 19 reports the castle closure, and StartUp sets gate 76
+  locked and unpickable (#186, #187). S01 and nighttime H02 have no unassisted path
+  from 88 to 107 after startup. **[eng]** UNLOCK permits a detour via the portcullis
+  (65–67), the stairs, flat 104 and jump 8. The direct boost still requires Little John.
 
 - **Cross-area search (`NavMesh::find_path` / `find_path_caps`)**: a link costs its length plus its type's constant, the link's `+0x28` **[bin constants; the planner's use of `+0x28` inf]**: jumps + 200 (`FUN_0051b6e0`); building doors (door types 1 / 2) + 100 (`[0x67755c]`) and every other door type, gate and ` AZ ` lift stop + 50 (`[0x677484]`), both stored by `FUN_0051b2a0` at `0x51b5c5..0x51b621`. Walking inside a building interior costs 0 (the move is instant) **[inf]**. `Caps` filters links: jumps need skill 0x16 "jump", climbing walls skill 0x15 "climb" **[inf]**; NPCs (`Caps::NPC`, `ai::plan`) use doors, stairs and ladders. Then Dijkstra over the `links` graph picks the minimum-cost sequence of `(area, entry -> exit)` legs, runs in-area `find_path` for each leg (snapping link endpoints with `nearest_free(..., 16)`), and retries up to `12` times banning any `(ka, kb)` leg pair whose internal A* finds no unobstructed corner route inside that area.
 
@@ -49,7 +76,10 @@ Confidence tags: **[obs]** observed in `Game.exe` disassembly / strings, **[data
 
 ## 2. Per-Level `STAT` & Link Statistics (`game/DATA/Levels/*.rhp`) **[data]**
 
-Verified against all 9 `.rhp` files using an audit program (default box `DEFAULT_BOX = (6, 4)`, swept `half = (5, 3)`):
+The original audit below used all nine `.rhp` files with `DEFAULT_BOX = (6, 4)` and
+swept `half = (5, 3)`. Its link and component counts predate building interiors
+and the overlapping jump fix. **[obs]** The paired zones now give 23 jumps in
+Leicester, 38 in Nottingham and 72 in York, matching every PPPP record.
 
 | Level | Layers | Areas | Flat (`STAT` + holes) | Static holes | Switch holes | Waypoints (free) | Directed adj (blocked half) | Links (oneway) | Link breakdown | SCCs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
@@ -138,8 +168,8 @@ Engine: `nav` keeps lift type per area (`NavArea::lift`), stop type (`Link::stop
 - **Ladder get-off**: `FUN_00469770(door, 1, 0)` queues element 0x23 (35) aimed at the doorway `+0x94` with stop distance `+4` = 45.0 and `+0x2a` = 0, then element 0x24 (36) aimed at `+0x94`, [0x12 stand-up for PCs], 0x127, walk 6 to `+0x18`, 0x127 [bin]. From the ground (`(0, 1)`): walk 6 to `+0x94` stopping `FUN_005bddb0(0x22)` short (= group `+0x10`, Σ frame `extra` of anim 34 = 0), 34, 0x127, 35 to `+0x20`, 0x127; from the top (`(1, 1)`): walk stopping |Σ37 + Σ13| short, 0x32 turn, [13], 37, 0x127, 38 to `+0x20` [bin]. 36's own motion is its frame `extra`: 0 on every frame but 10 on the last [data]. Robin's 36 frames are exactly 22's frames 4..8 (the half 22 draws at the ledge) and its last frame matches the standing frame at the doorway (Tuck: bottom 159 vs 158) [data], so the engine climbs to `LADDER_TOP_REACH` below the doorway (`top_reached`, now for kind 2 too) and draws 36 at the doorway from its first frame, the layer switch applied with it [inf]. The frame top then rises 14–20 px at the handover (a pull-up) where the old placement (climb to the door, 36 there) dropped it 23–31 px [data, Derby ladder, Tuck]. The executor of a sequence element with a point and `+0x2a = 0` (whether it snaps the actor onto the point) was not found **[open]**.
 - Hidden at the ledge: fixed, see `notes/rendering.md` "Climbers and the ledge masks".
 
-**Leg-up jumps (`crate::actions::legup`)** [bin]: from Little John's hands (posture 0x10) `FUN_0049dbc0` uses the threshold 100: Δh ≥ 100 → 131 (take-off from the hands, the rider's height + 40 at its key frame, `0x6774c8`), 26, 27; otherwise 132, 32, 33. Engine: `ClimbState::from_hands` (set by `legup`, saved) makes `climb::prepare` play 131 / 132 with a `Play` from the feet to 40 px up (key frame) and fly from there **[inf: screen lift = world height]**; drops are never taken from the hands. Leg-up ledges in the data: Croisement02 link 0 (54 up), Nottingham link 83 (129 up) with no other route; Nottingham link 103, Derby 47/48 with other routes [data].
+**Leg-up jumps (`crate::actions::legup`)** [bin]: from Little John's hands (posture 0x10) `FUN_0049dbc0` uses the threshold 100: Δh ≥ 100 → 131 (take-off from the hands, the rider's height + 40 at its key frame, `0x6774c8`), 26, 27; otherwise 132, 32, 33. Engine: `ClimbState::from_hands` (set by `legup`, saved) makes `climb::prepare` play 131 / 132 with a `Play` from the feet to 40 px up (key frame) and fly from there **[inf: screen lift = world height]**; drops are never taken from the hands. Leg-up ledges in the data: Croisement02 link 0 (54 up), Nottingham jump 7 (129 up, see §1 above), and other ledges in Nottingham and Derby [data].
 
-Open: zone flag byte behind `+0x9c` (now known: zone `+0x9c`, read by `FUN_0051e800`; its PPPP source byte is the zone record's `u8 flag`) **[inf]**; actions 0x127 / 0x132 / 0x124 bodies; real door costs.
+Open: actions 0x127 / 0x132 / 0x124 bodies; real door costs.
 
 **Click floor = top-down layer scan** **[bin]**: the mouse pick `FUN_004debf0` calls `FUN_004e9760` (or `FUN_004e9920`), which walks the layers from the top (`level+0x3e9c − 1` down to 0) and keeps the first layer whose sector (`FUN_004e8fc0`) lies under the point; the selected hero's layer is not consulted. The engine had preferred the hero's own layer, and since the Sherwood ground area runs under every treehouse, a click on a deck sent a ground hero underneath it. `Scene::order_move` now uses `NavMesh::resolve(p, None, ..)` (highest layer).

@@ -699,12 +699,45 @@ fn lincoln_hall_passage_beats_nearby_jump() {
     put(&mut s, h, li, 1);
     let p = (1246., 724.);
     assert_eq!(s.door_at(p), None, "frameless passage");
-    let (_, jump, up) = s.crossing_at(h, p).expect("nearby jump");
-    assert!(!up);
-    assert_eq!(movement_pick(&s, h, p), MovePick::Door(li));
-    assert!(matches!(movement_pick(&s, h, jump), MovePick::Landing(_)));
+    assert_eq!(s.crossing_at(h, p), None, "jump starts on flat 88, not 81");
+    assert_eq!(movement_pick(&s, &[h], p), MovePick::Door(li));
+
     let hud = Hud::new(&gd, &crate::text::TextSystem::load(&gd).unwrap(), &s).unwrap();
     assert_eq!(context_cursor(&s, &hud, &[h], None, p, 0), CursorKind::Door);
     assert_eq!(s.order_through_door(&[h], li, false), 1);
     assert!(s.sprites[h].motion.as_ref().unwrap().path.iter().any(|step| step.link == Some(li)));
+
+    let jump = (1223., 746.5);
+    let nav = s.nav.as_ref().unwrap();
+    let ji = nav.links.iter().position(|l| l.b.pos == jump).unwrap();
+    put(&mut s, h, ji, 0);
+    assert!(matches!(movement_pick(&s, &[h], jump), MovePick::Landing((_, _, false))));
+}
+
+#[test]
+fn nottingham_rampart_cursor_depends_on_the_takeoff_area() {
+    use crate::game::{MovePick, context_cursor, movement_pick};
+    use crate::ui::{CursorKind, Hud};
+
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H02_Not_EC").unwrap();
+    let hud = Hud::new(&gd, &crate::text::TextSystem::load(&gd).unwrap(), &s).unwrap();
+    let robin = s.start_hero().unwrap();
+    let john = s.heroes().into_iter().find(|&h| s.sprites[h].label.starts_with("LittleJohn")).unwrap();
+    let n = s.nav.as_ref().unwrap();
+    let (bridge, roof) = (n.flat[77].unwrap(), n.flat[115].unwrap());
+    let low = (982., 1537.);
+    let high = (1094., 1482.);
+    // Within the old 40 px snap, but the PC is on a different part of the map.
+    assert_eq!(movement_pick(&s, &[robin], low), MovePick::Ground);
+    assert_eq!(context_cursor(&s, &hud, &[robin], None, low, 0), CursorKind::Default);
+    place_at(&mut s, robin, (1018., 1555.), bridge, 1);
+    assert_eq!(movement_pick(&s, &[robin], low), MovePick::Ground);
+    assert_eq!(context_cursor(&s, &hud, &[robin], None, high, 0), CursorKind::JumpUp);
+    assert_eq!(movement_pick(&s, &[john, robin], high), MovePick::Landing((roof, (1094., 1482.5), true)));
+    assert_eq!(movement_pick(&s, &[john], high), MovePick::Ground);
+    assert_eq!(movement_pick(&s, &[robin], (1065., 1482.)), MovePick::Ground, "outside the roof polygon");
+    place_at(&mut s, robin, (1094., 1482.), roof, 7);
+    assert_eq!(context_cursor(&s, &hud, &[robin], None, low, 0), CursorKind::JumpDown);
+    assert_eq!(movement_pick(&s, &[robin], (1000., 1600.)), MovePick::Landing((bridge, (1001.5, 1526.5), false)));
 }

@@ -699,36 +699,33 @@ impl Scene {
             .map_or(crate::nav::Caps::ALL, |st| crate::nav::Caps::from_skills(&st.skills))
     }
 
-    /// Used for the jump-arrow cursor and right-click jumps, since a plain click resolves onto the hero's own
-    /// layer.
     pub fn crossing_at(&self, h: usize, p: (f32, f32)) -> Option<Crossing> {
-        const RADIUS: f32 = 40.0;
+        self.group_crossing_at(&[h], p)
+    }
+
+    pub(crate) fn group_crossing_at(&self, selected: &[usize], p: (f32, f32)) -> Option<Crossing> {
         let nav = self.nav.as_ref()?;
+        // 0x4e2150 [bin] stops at the first selected PC with skill 0x16.
+        if let Some(&h) = selected.iter().find(|&&h| self.caps_of(h).jump)
+            && let Some(m) = self.sprites.get(h)?.motion.as_deref()
+            && let Some(area) = m.area
+            && let Some((end, up)) = nav.jump_at(area, m.pos, p)
+        {
+            return Some((end.area, end.pos, up));
+        }
+
+        // [eng] Only ladders and climbing walls retain the 40 px stop snap.
+        let h = *selected.first()?;
         let m = self.sprites.get(h)?.motion.as_deref()?;
         let cur = m.area.or_else(|| nav.resolve(m.pos, Some(m.layer), 32).map(|r| r.0));
         let caps = self.caps_of(h);
-        let mut best: Option<(f32, Crossing)> = None;
-        for l in nav.links.iter().filter(|l| l.enabled && caps.allows(l.kind)) {
-            let ends = match l.kind {
-                crate::nav::LinkKind::Jump { .. } => [
-                    (l.b, l.heights.1 >= l.heights.0, l.start_ok[0]),
-                    (l.a, l.heights.0 >= l.heights.1, l.start_ok[1]),
-                ],
-                // Ladder / wall stops: end `a` lies outside the shaft; type 4 is the top stop (`door+0x88`).
-                crate::nav::LinkKind::Lift { kind: 2 | 3 } => [(l.a, l.stop == 4, true), (l.b, false, false)],
-                _ => continue,
-            };
-            for (end, up, ok) in ends {
-                if !ok || Some(end.area) == cur {
-                    continue;
-                }
-                let d = ((end.pos.0 - p.0).powi(2) + (end.pos.1 - p.1).powi(2)).sqrt();
-                if d <= RADIUS && best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, (end.area, end.pos, up)));
-                }
-            }
-        }
-        best.map(|b| b.1)
+        nav.links.iter()
+            .filter(|l| matches!(l.kind, crate::nav::LinkKind::Lift { kind: 2 | 3 })
+                && l.enabled && caps.allows(l.kind) && Some(l.a.area) != cur)
+            .map(|l| ((l.a.pos.0 - p.0).hypot(l.a.pos.1 - p.1), l))
+            .filter(|&(d, _)| d <= 40.)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, l)| (l.a.area, l.a.pos, l.stop == 4))
     }
 
     /// FUN_0051b2a0 FUN_00610f30 [obs data; cursor hit test inf] FUN_004e89d0 FUN_004debf0 [obs]

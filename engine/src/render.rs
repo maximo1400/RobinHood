@@ -1467,8 +1467,10 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
 ) -> Result<()> {
     let (vw_u, vh_u) = canvas.output_size()?;
     let (vw, vh) = (vw_u as i32, vh_u as i32);
-    let on_screen = |p: FPoint, pad: f32| {
-        p.x >= -pad && p.x <= vw as f32 + pad && p.y >= -pad && p.y <= vh as f32 + pad
+    // A long jump can cross the viewport with both endpoints off screen.
+    let intersects_view = |a: FPoint, b: FPoint| {
+        a.x.max(b.x) >= -24. && a.x.min(b.x) <= vw as f32 + 24.
+            && a.y.max(b.y) >= -24. && a.y.min(b.y) <= vh as f32 + 24.
     };
 
     canvas.set_blend_mode(BlendMode::Blend);
@@ -1492,7 +1494,7 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
             if s.hidden {
                 return None;
             }
-            let caps = scene.caps_of(h);
+            let caps = scene.caps_of(h).with_legup(scene.on_legup_hands(h));
             let area = if let Some(m) = s.motion.as_deref() {
                 m.area.or_else(|| nav.resolve(m.pos, Some(m.layer), 32).map(|r| r.0))
             } else {
@@ -1547,10 +1549,11 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         let pa = cam.to_screen(link.a.pos.0, link.a.pos.1);
         let pb = cam.to_screen(link.b.pos.0, link.b.pos.1);
         let pm = link.door.map(|d| cam.to_screen(d.0, d.1));
-        if !on_screen(pa, 24.0) && !on_screen(pb, 24.0) && pm.is_none_or(|m| !on_screen(m, 24.0)) {
+        if !intersects_view(pa, pb) && pm.is_none_or(|m| !intersects_view(m, m)) {
             continue;
         }
         let usable = usable(li);
+        let allowed = [caps.can_enter(link, 0), caps.can_enter(link, 1)];
         let col = match link.kind {
             LinkKind::Door | LinkKind::BuildingDoor => {
                 if usable {
@@ -1560,7 +1563,12 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
                 }
             }
             LinkKind::Jump { .. } => {
-                if usable {
+                // A drop can be open even when the ascent from the selected area is blocked.
+                let blocked_here = (start_area == Some(link.a.area) && !allowed[0])
+                    || (start_area == Some(link.b.area) && !allowed[1]);
+                if blocked_here {
+                    Color::RGBA(245, 64, 64, 235)
+                } else if usable {
                     Color::RGBA(255, 216, 64, 235)
                 } else {
                     Color::RGBA(210, 120, 48, 190)
@@ -1586,8 +1594,8 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         stroke(canvas, &[pa, pb])?;
         canvas.fill_rect(FRect::new(pa.x - 2.5, pa.y - 2.5, 5.0, 5.0))?;
         canvas.fill_rect(FRect::new(pb.x - 2.5, pb.y - 2.5, 5.0, 5.0))?;
-        if link.oneway {
-            let (from, to) = if link.start_ok[0] { (pa, pb) } else { (pb, pa) };
+        if link.oneway && allowed[0] != allowed[1] {
+            let (from, to) = if allowed[0] { (pa, pb) } else { (pb, pa) };
             let dx = to.x - from.x;
             let dy = to.y - from.y;
             let len = dx.hypot(dy);
@@ -1874,21 +1882,35 @@ mod tests {
     fn prison_facade_covers_cell_door_until_cutaway() {
         let Some(gd) = test_game_data() else { return };
         let bank = SpriteBank::open_game(&gd).unwrap();
-        let mut scene = Scene::load(&gd, "H12_Not_MP").unwrap();
-        let cell = scene.world.patches.patches[6].sprite.unwrap();
-        assert_eq!(scene.sprites[cell].label, "Nottingham - prison02_porte");
-        let cam = Camera::centered_on((566., 2166.), (24, 24), 1.);
-        let mut canvas = Canvas::from_surface(Surface::new(24, 24, PixelFormat::RGBA32).unwrap()).unwrap();
-        let creator = canvas.texture_creator();
-        let mut renderer = SceneRenderer::new(&creator, &bank, &scene).unwrap();
-        let mut pixels = |scene: &mut Scene, hide_cell| {
-            scene.sprites[cell].hidden = hide_cell;
-            renderer.draw(&mut canvas, scene, &cam, 0, DrawOptions::default()).unwrap();
-            read_canvas_rgba(&mut canvas).2
-        };
-        assert_eq!(pixels(&mut scene, false), pixels(&mut scene, true), "iron outer door covers wood");
-        assert_eq!(scene.activate_patch(7, 1), Some(true));
-        assert_ne!(pixels(&mut scene, false), pixels(&mut scene, true), "cell door revealed");
+        for (mission, dir, iron, wood) in [
+            ("H02_Not_EC", "Night", 16973, 16974),
+            ("H07_Not_MK", "Custom1", 5064, 5065),
+            ("H09_Not_VL", "Fog", 13691, 13692),
+            ("H12_Not_MP", "Day", 5064, 5065),
+            ("S01_Not_VL", "Day", 5064, 5065),
+        ] {
+            let mut scene = Scene::load(&gd, mission).unwrap();
+            assert!(scene.backdrop_path.parent().unwrap().ends_with(dir));
+            // [obs] notpatch.rhs already references mode-specific art. Custom1 uses Day patches.
+            for (patch, expected) in [(7, iron), (6, wood)] {
+                let sp = scene.world.patches.patches[patch].sprite.unwrap();
+                assert_eq!(scene.sprites[sp].placement_at(0).unwrap().bank_frame, expected, "{mission}");
+            }
+            let cell = scene.world.patches.patches[6].sprite.unwrap();
+            assert_eq!(scene.sprites[cell].label, "Nottingham - prison02_porte");
+            let cam = Camera::centered_on((566., 2166.), (24, 24), 1.);
+            let mut canvas = Canvas::from_surface(Surface::new(24, 24, PixelFormat::RGBA32).unwrap()).unwrap();
+            let creator = canvas.texture_creator();
+            let mut renderer = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+            let mut pixels = |scene: &mut Scene, hide_cell| {
+                scene.sprites[cell].hidden = hide_cell;
+                renderer.draw(&mut canvas, scene, &cam, 0, DrawOptions::default()).unwrap();
+                read_canvas_rgba(&mut canvas).2
+            };
+            assert_eq!(pixels(&mut scene, false), pixels(&mut scene, true), "iron outer door covers wood");
+            assert_eq!(scene.activate_patch(7, 1), Some(true));
+            assert_ne!(pixels(&mut scene, false), pixels(&mut scene, true), "cell door revealed");
+        }
     }
 
     #[test]
@@ -1919,6 +1941,24 @@ mod tests {
         assert!(redder_than_green(&s, (1113., 1874.)));
         s.world.patches.set_gate_flag(11, 0, false, s.nav.as_mut());
         assert!(!redder_than_green(&s, (1113., 1874.)));
+    }
+
+    #[test]
+    fn nottingham_overlay_distinguishes_blocked_ascent_from_open_drop() {
+        let Some(mut s) = Scene::test_load("H02_Not_EC") else { return };
+        let h = s.start_hero().unwrap();
+        let mut canvas = Canvas::from_surface(Surface::new(64, 64, PixelFormat::RGBA32).unwrap()).unwrap();
+        let cam = Camera::centered_on((670., 1455.), (64, 64), 1.);
+        for (flat, blocked) in [(88, true), (107, false)] {
+            s.sprites[h].motion.as_mut().unwrap().area = s.nav.as_ref().unwrap().flat[flat];
+            canvas.set_draw_color(Color::RGB(0, 0, 0));
+            canvas.clear();
+            draw_accessible_overlay(&mut canvas, &s, &cam, &[h]).unwrap();
+            let px = read_canvas_rgba(&mut canvas).2;
+            let line = px.chunks_exact(4).max_by_key(|c| c[0]).unwrap();
+            assert!(line[0] > 200);
+            assert_eq!(line[1] < 100, blocked, "flat {flat}: {line:?}");
+        }
     }
 
     #[test]

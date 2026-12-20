@@ -164,6 +164,9 @@ lit doorways): almost all have modes = 4 (night) **[inf: purpose]**.
     `Caps::can_enter` in each direction. Door links are green when usable, red when blocked. H01
     gate 20 stays red after the west tower opens because StartUp locks it with #186. The floor in
     front stays green. #191 only affects mouse picking. Lifts/ladders are cyan and jumps gold **[eng]**.
+    A boost blocked from the selected side is red with an arrow in the open direction.
+    Mounting Little John's hands enables the ascent. A reachable wall can be green while
+    the direct ascent is red if there is a detour.
 - `bin/rhshots.rs`: before/after/outline screenshots (`rhshots OUT MISSION[@X,Y]...`).
   `--script --time 1,4.5,8` runs the mission script and shoots at each time (s); `--use HERO:TARGET@T`,
   `--put WHO:X,Y@T` and `--walk WHO:X,Y@T` stage events (e.g. Little John kicking EmbTut's `rocher_b1`).
@@ -337,6 +340,13 @@ reversed:
   The iron door belongs to TUPO 7 (`prison02`), the wood to TUPO 6 (`prison02_porte`, gate 83).
   The latter is a separate door inside the prison. H02 uses the same geometry at night. Cutting
   away 7 exposes 6. Each needs its own activation and animation state.
+- **[obs]** The closed iron and wood frames in `notpatch.rhs` are Day 5064/5065 (S01, H12),
+  Fog 13691/13692 (H09), and Night 16973/16974 (H02). H07 has a Custom1 backdrop and
+  falls back to Day patches. The night cell door is warm in the torch-lit interior.
+  Its lighting is in the art. Applying the character tint again would darken it twice.
+  **[eng]** Reproduce the cutaway with `rhshots OUT H02_Not_EC@592,2185 --patch 7`.
+  For the castle overlay use `rhshots OUT S01_Not_VL@720,1440 --walk-from 671,1520 --cursor 655,1398`
+  with and without `--unlock`.
 - **[bin]** `0x4a9f4c..0x4aa00c` initializes element depth +0xf8 to a large sentinel and takes
   the minimum y of the supplied polyline. Neither prison patch has such a line. The original
   fallback order for these elements is unresolved.

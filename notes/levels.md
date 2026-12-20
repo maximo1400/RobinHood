@@ -128,7 +128,14 @@ for the inferred draw order of door facades.
 
 ### PPPP (jumps) [obs]
 `u16 nZone` × {poly, `u16 area (-1 → default)`, `u16 id`, `u8`}; `u16 nJump` × {endA, endB, `u8 kind`},
-end = `s16 x,y,h, s16 x,y,h, u16 zone` (FUN_0051e230; index into PPPP zones, review r2).
+end = `s16 x,y,h, s16 x,y,h, u16 zone` (`0x51e230`).
+**[bin]** `0x51e700` resolves a zone's flat STAT area into `+0x98` and reads the final
+restriction byte into `+0x9c`. Each end holds the **destination** zone for a jump
+starting there. `0x4fb66c..0x4fb6e6` pairs the two ends at `+0x20` and assigns each
+end's own area (`+0x1c`) from the other end's zone. **[obs]** Resolving both midpoints
+by screen position instead loses four links on overlapping floors (zero-based PPPP
+indices Nottingham 8, Leicester 9, York 57 and 58). **[eng]** The engine appends these
+links to preserve saved path indices.
 
 ## .rhm chunks (`DUTY` v2), fixed order
 | Tag | ver | Loader | Meaning | Status |
