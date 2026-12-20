@@ -2002,13 +2002,12 @@ fn embtut_little_john_pushes_the_boulder_onto_soldiers() {
 /// sector 43 off the map. The covered pit's repulsive point (`SetTrap`: kind 1) is for PCs only (`0x4ecb96..0x4ecbd0`
 /// keeps a zone only for the walker's type bit), so a guard on an errand past it walks straight over it [bin]; the
 /// open pit (kind 2 | 4) then repels soldiers and civilians. The message leaves in the tick of the entry, before the
-/// guard walks on [inf].
+/// guard walks on [inf]. Playtest: a guard used to set the pit off from its rim and walk on untrapped.
 #[test]
 fn embtut_pit_swallows_a_guard_walking_over_it() {
     let Some(mut m) = running("EmbTut_FoC_EC", 1100) else { return };
     let pits = |m: &Run| m.scene.repulsive_points.iter().map(|p| p.3).collect::<Vec<_>>();
     assert_eq!(pits(&m), [1, 1, 1]);
-    m.scene.ai.enabled = false;
     let s = m.sprite(47);
     m.place(s, (400.0, 722.0), 0);
     m.entity_mut(47).pos = (400.0, 722.0);
