@@ -606,17 +606,31 @@ impl Mixer {
         })
     }
 
-    /// Loudness `0..=1` of voice `id` where it plays now, without its volume: peak of the last 20 ms of each
-    /// channel, averaged (Game.exe adds FMOD's two current levels and divides by the volume). `None` for a
-    /// stream or a voice that already ended.
+    /// Loudness `0..=1` of voice `id` where it plays now, without its volume, matching `Fmod.dll` + `Game.exe`
+    /// `0x5a9b30` **[bin]**: peak over one FMOD software mix block (`((44100 * 25) / 1000) & ~0xff = 1024` output
+    /// samples ≈ 23.22 ms, `Fmod.dll` `0x1000f9bd..0x1000f9e9`, `0x100106cb`), with FMOD's center equal-power pan
+    /// gains (`180/255` L, `181/255` R from `0x10033390`; `>> 8` and `* 2 / 65536` at `0x10010882`/`0x10010ae4`)
+    /// summed as `min(l + r, 1.0)` with dialogue volume divided back out (`0x5a9b30`), giving
+    /// `(peak_l * 180 + peak_r * 181) / 256` (mono: `peak * 361 / 256` ≈ `1.410 * peak`), clamped to `1.0`.
+    /// `None` for a stream or a voice that already ended.
     pub fn voice_level(&self, id: VoiceId) -> Option<f32> {
+        const FMOD_MIX_BLOCK_SAMPLES: usize = 1024;
+        const FMOD_CENTER_PAN_L: f32 = 180.0 / 256.0;
+        const FMOD_CENTER_PAN_R: f32 = 181.0 / 256.0;
         let v = self.voices.iter().find(|v| v.id == id)?;
         let VoiceSource::Buffer(b) = &v.source else { return None };
         let ch = usize::from(b.channels.max(1));
         let end = (v.mix.pos as usize).min(b.frame_count());
-        let window = &b.samples[end.saturating_sub(b.sample_rate as usize / 50) * ch..end * ch];
+        let window_frames = ((FMOD_MIX_BLOCK_SAMPLES * b.sample_rate as usize) / OUTPUT_SAMPLE_RATE as usize).max(1);
+        let window = &b.samples[end.saturating_sub(window_frames) * ch..end * ch];
         let peak = |c: usize| window.iter().skip(c).step_by(ch).fold(0.0f32, |m, s| m.max(s.abs()));
-        Some(((0..ch).map(peak).sum::<f32>() / ch as f32).min(1.0))
+        let (pl, pr) = if ch == 1 {
+            let p = peak(0);
+            (p, p)
+        } else {
+            (peak(0), peak(1))
+        };
+        Some((pl * FMOD_CENTER_PAN_L + pr * FMOD_CENTER_PAN_R).min(1.0))
     }
 
     pub fn active_voice_count(&self) -> usize {
@@ -788,9 +802,27 @@ mod tests {
         m.render(&mut out);
         assert_eq!(m.voice_level(id), Some(0.0));
         m.render(&mut out[..quarter]);
-        assert_eq!(m.voice_level(id), Some(0.5));
+        let want = 0.5 * (361.0 / 256.0);
+        assert!((m.voice_level(id).unwrap() - want).abs() < 1e-6);
         m.render(&mut out);
         assert_eq!(m.voice_level(id), None);
+    }
+
+    #[test]
+    fn voice_level_uses_fmod_1024_sample_window_and_lr_sum() {
+        // Spike at frame 50, rendered up to frame 1050: 1000 frames back is inside FMOD's 1024-sample
+        // mix block (`Fmod.dll` `0x1000f9bd..0x1000f9e9`), then drops out once past frame 1074.
+        let mut samples = vec![0.0f32; 2048];
+        samples[50] = 0.25;
+        let mut m = Mixer::new();
+        let id = m.play_buffer(Arc::new(AudioBuffer { sample_rate: OUTPUT_SAMPLE_RATE, channels: 1, samples }), 1.0, 0.0, false);
+        let mut out = vec![0.0f32; 1050 * 2];
+        m.render(&mut out);
+        let want = 0.25 * (361.0 / 256.0);
+        assert!((m.voice_level(id).unwrap() - want).abs() < 1e-6);
+        let mut step = vec![0.0f32; 30 * 2];
+        m.render(&mut step);
+        assert_eq!(m.voice_level(id), Some(0.0));
     }
 
     #[test]
