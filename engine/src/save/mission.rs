@@ -37,7 +37,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 42 officer turn and point directions (NpcEffect tag 7).
 /// 43 perception item cache (`FUN_00488f60` `item+0x10`).
 /// 44 heroes in posture 0x17 (`SetPosture(pc, 100)`).
-pub const SAVE_VERSION: u16 = 44;
+/// 45 brawl and loot effects, missing men, meeting points and staggered house exits.
+pub const SAVE_VERSION: u16 = 45;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -540,7 +541,7 @@ record!(Cursor { index, prev, forward });
 record!(AiNpc {
     sprite, actor, role, squad, path, path2, cursor, main, sub, until, prog, advance, posted, home, running, head,
     tracking, meter, score, idle_ticks, target, last_seen, lost, heard, goal, next_repath, locked, locks, fails,
-    contact, ranged, body, known, body_meter, next_act,
+    contact, ranged, body, known, body_meter, next_act, loot_before since 45 = 0,
 });
 tagged!(Cmd, "Cmd" {
     0 => Reverse, 1 => Skip, 2 => Goto(a), 3 => Face(a), 4 => Wait(a), 5 => CheckFor(a, b),
@@ -549,7 +550,10 @@ tagged!(Cmd, "Cmd" {
 });
 
 record!(crate::ai::Queued { ev, relayed since 35 = false });
-record!(crate::ai::radio::Radio { link, pos, kind, route, group, since });
+record!(crate::ai::radio::Radio {
+    link, pos, kind, route, group, since, missing since 45 = None, meeting since 45 = None, facing since 45 = None,
+});
+record!(crate::ai::house::Exit { door, at, place, opponent });
 record!(crate::ai::patrol::TrailPoint { pos, area, layer, dir, dist });
 record!(crate::ai::patrol::Group { men, absent, stopped, trail, back });
 record!(crate::ai::patrol::Patrols { groups, chief, facing, last_event, formed });
@@ -579,6 +583,11 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     w.since(38, |w| w.put(&ai.fights));
     w.since(39, |w| w.put(&ai.examined));
     w.since(43, |w| w.put(&ai.sight_cache));
+    w.since(45, |w| {
+        w.put(&ai.brawl_rivals);
+        w.put(&ai.brawl_victims);
+        w.put(&ai.house_exits);
+    });
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
@@ -597,6 +606,9 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     ai.fights = r.since(38, |r| r.get())?.unwrap_or_default();
     ai.examined = r.since(39, |r| r.get())?.unwrap_or_default();
     ai.sight_cache = r.since(43, |r| r.get())?.unwrap_or_default();
+    ai.brawl_rivals = r.since(45, |r| r.get())?.unwrap_or_default();
+    ai.brawl_victims = r.since(45, |r| r.get())?.unwrap_or_default();
+    ai.house_exits = r.since(45, |r| r.get())?.unwrap_or_default();
     ai.rebuild_sprite_index();
     Ok(())
 }

@@ -470,6 +470,8 @@ pub enum NpcEffect {
     TakeCoin {
         coin: usize,
     },
+    BrawlPunch { target: usize },
+    Loot { target: usize },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -906,8 +908,8 @@ pub struct Actions {
     soldier_flags: BTreeMap<usize, u8>,
     /// Per-soldier curiosity (`profile.cpf` section 4 `+0x56`; `FUN_00438cb0` cases 0xd / 0xe) [bin].
     soldier_curiosity: BTreeMap<usize, u16>,
-    /// Nonzero profile +0x54 (FUN_00438cb0 case 7) [bin].
-    money_takers: std::collections::HashSet<usize>,
+    /// Profile +0x54, collect and brawl threshold (0x438d80, 0x4468a0) [bin].
+    soldier_greed: BTreeMap<usize, u16>,
     /// Per-soldier unscaled base health (`profile.cpf` section 4 `+0x30`, `0x4a1d00` / `0x435ec6`).
     soldier_base_health: BTreeMap<usize, u16>,
     /// FUN_005c1dd0 [bin]
@@ -974,7 +976,7 @@ impl Default for Actions {
             soldier_ai_roles: BTreeMap::new(),
             soldier_flags: BTreeMap::new(),
             soldier_curiosity: BTreeMap::new(),
-            money_takers: std::collections::HashSet::new(),
+            soldier_greed: BTreeMap::new(),
             soldier_base_health: BTreeMap::new(),
             soldier_tier: BTreeMap::new(),
             ranged_profiles: Vec::new(),
@@ -1175,9 +1177,7 @@ impl Actions {
         self.soldier_ai_roles.insert(i, p.tier);
         self.soldier_flags.insert(i, p.flags);
         self.soldier_curiosity.insert(i, p.curiosity);
-        if p.takes_money {
-            self.money_takers.insert(i);
-        }
+        self.soldier_greed.insert(i, p.greed);
         self.soldier_ranged_skills.insert(i, p.ranged_skill);
         self.soldier_skills.insert(i, p.melee_skill);
         self.experience.insert(i, stats::Experience::new(p.melee_skill.into(), p.ranged_skill.into()));
@@ -1968,7 +1968,11 @@ impl Scene {
     }
 
     pub fn soldier_takes_money(&self, i: usize) -> bool {
-        self.actions.money_takers.contains(&i)
+        self.soldier_greed(i) != 0
+    }
+
+    pub fn soldier_greed(&self, i: usize) -> u16 {
+        self.actions.soldier_greed.get(&i).copied().unwrap_or(0)
     }
 
     /// Soldier who does not leave his post for a noise (profile `+0x5c` bit `0x10`;
@@ -3929,6 +3933,19 @@ impl Scene {
         }
     }
 
+    /// Elements 0x56 / 0x55 (0x4265df, 0x426174) [bin].
+    pub fn npc_brawl_punch(&mut self, i: usize, target: usize) -> bool {
+        self.npc_queue(i, &[NpcAct {
+            anim: ids::PUNCH, face: Some(target), effect: NpcEffect::BrawlPunch { target },
+        }])
+    }
+
+    pub fn npc_loot(&mut self, i: usize, target: usize) -> bool {
+        self.npc_queue(i, &[NpcAct {
+            anim: ids::SEARCH_BODY, face: Some(target), effect: NpcEffect::Loot { target },
+        }])
+    }
+
     fn npc_fire(&mut self, i: usize, effect: NpcEffect) {
         match effect {
             NpcEffect::None | NpcEffect::Turn { .. } => {}
@@ -3939,6 +3956,24 @@ impl Scene {
             }
             NpcEffect::Drink { ale } => self.drink_ale(i, ale),
             NpcEffect::FreeNet { net } => self.free_net(net, i),
+            // Non-PC punch (0x477a59, 0x47aeb6) [bin].
+            NpcEffect::BrawlPunch { target } => {
+                if self.npc_state(target) == Some(NpcState::Active)
+                    && crate::ai::dist(self.feet_of(i), self.feet_of(target)) <= PUNCH_EXEC_REACH
+                {
+                    self.on_npc_hit(target, Some(i), Hit { health: 0, ko: 40 });
+                }
+            }
+            // Order 122 transfers the entire purse (0x48d690..0x48d6a8) [bin].
+            NpcEffect::Loot { target } => {
+                if let Some(n) = self.actions.npcs.get_mut(&target).filter(|n| n.down()) {
+                    let amount = std::mem::take(&mut n.money);
+                    self.actions.npcs.get_mut(&i).unwrap().money += amount;
+                    if amount != 0 {
+                        self.actions.npc_money_deltas.extend([(target, -amount), (i, amount)]);
+                    }
+                }
+            }
             NpcEffect::TakeCoin { coin } => {
                 self.npc_take_coin(i, coin);
             }
@@ -5781,7 +5816,7 @@ tagged!(Effect, "Effect" {
 });
 tagged!(NpcEffect, "NpcEffect" {
     0 => None, 1 => Strike { target, slot }, 2 => Arrow { target }, 3 => Wake { target }, 4 => Drink { ale },
-    5 => FreeNet { net }, 6 => TakeCoin { coin }, 7 => Turn { dir },
+    5 => FreeNet { net }, 6 => TakeCoin { coin }, 7 => Turn { dir }, 8 => BrawlPunch { target }, 9 => Loot { target },
 });
 tagged!(ActionEvent, "ActionEvent" {
     0 => Hit { tick, target, source, hit },

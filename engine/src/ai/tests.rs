@@ -4685,3 +4685,92 @@ fn woken_soldier_takes_his_alert_path_for_good() {
     assert!(s.until(2000, |s| s.main(g) == DEFAULT), "back on duty");
     assert_eq!(s.npc(g).path, Some(alert));
 }
+
+#[test]
+fn claiming_a_seen_coin_starts_a_brawl_and_the_winner_loots_once() {
+    let Some((mut s, g, gs)) = coin_guard(true) else { return };
+    let j = s.guards().into_iter().find(|&j| j != g && s.soldier_takes_money(s.sp(j))).unwrap();
+    let js = s.sp(j);
+    s.free(j);
+    let f = s.forward(g);
+    s.beside(js, gs, 25.0, f);
+    s.post(j);
+    let at = s.ahead(g, 32.0);
+    let coin = s.lay(Prop::Coin, at);
+    let before = s.actions.npcs[&gs].money + s.actions.npcs[&js].money;
+    s.ai(|ai, scene| {
+        ai.on_item(scene, g, coin, 0);
+        ai.on_item(scene, j, coin, 0);
+    });
+    assert!(s.until(40, |s| s.sub(g) == BRAWL_REACTIONTIME));
+    assert_eq!(s.ai.npcs[g].until, s.t + 30);
+    assert!(s.until(60, |s| s.sub(g) == BRAWL_HITTING));
+    let mut s = s.reloaded();
+    let mut seen = Vec::new();
+    assert!(s.until(600, |s| {
+        note(&mut seen, (s.sub(g), s.sub(j)));
+        s.sub(g) == LOOTING || s.sub(j) == LOOTING
+    }), "{seen:x?}");
+    let (winner, loser) = if s.sub(g) == LOOTING { (g, js) } else { (j, gs) };
+    assert!(knocked_out(&s, loser));
+    let bark = if s.actions.npcs[&loser].money > 0 { 0x2b } else { 0x2c };
+    let mut s = s.reloaded();
+    assert!(s.until(100, |s| s.main(winner) == DEFAULT));
+    assert!(s.ai.radio_barks.iter().any(|b| b.sprite == s.sp(winner) && b.bark == bark));
+    assert_eq!(s.actions.npcs[&loser].money, 0);
+    assert_eq!(s.actions.npcs[&s.sp(winner)].money, before + 10);
+}
+
+#[test]
+fn missing_man_walks_back_after_the_last_searcher_leaves() {
+    use radio::*;
+    let Some((mut s, o, men)) = officer_and_man(2) else { return };
+    let (m, j) = (men[0], men[1]);
+    let (js, ms, at) = (s.sp(j), s.sp(m), s.pos(o));
+    s.free(j);
+    s.rank(j, 0);
+    let f = s.forward(m);
+    s.beside(js, ms, 50.0, f);
+    s.post(j);
+    s.no_walls();
+    s.set(o, SEEKING, OFFICER_WAIT_FOR_INSTRUCTED_GROUP);
+    s.npc(o).until = 30;
+    s.ai.radio.insert(o, Radio { group: vec![m], missing: Some(j), kind: REPORT_MISSING, ..Radio::default() });
+    s.ai.radio.insert(m, Radio { link: Some(o), missing: Some(j), meeting: Some(at), ..Radio::default() });
+    let flags = GROUP_SEARCH_FLAGS | GROUP_MISSING_FLAG | SEEK_FLAG_LOOK_DIRECTED;
+    let goal = s.ahead(m, 120.0);
+    s.ai(|ai, scene| ai.start_seek_search_with_flags(scene, m, goal, 0.0, flags, 0));
+    s.ai.bark_end_feedback = true;
+    assert!(s.until(50, |s| s.sub(m) == SEND_CHARLY));
+    let end = s.t + 8;
+    s.ai.radio_bark_ended(ms, end);
+    s.run(8);
+    assert_eq!(s.sub(j), CHARLY_SENT);
+    let mut s = s.reloaded();
+    s.npc(o).until = s.t + 1;
+    s.step();
+    assert!(s.ai.radio[&o].group.is_empty());
+    assert_eq!(s.sub(o), OFFICER_WAIT_FOR_INSTRUCTED_GROUP);
+    assert!(s.until(40, |s| s.sub(j) == CHARLY_RETURNING));
+    assert_eq!(s.sub(o), OFFICER_WAIT_FOR_INSTRUCTED_GROUP);
+    assert!(s.until(60, |s| s.sub(o) == OFFICER_WAIT_CHARLY));
+    assert!(s.until(300, |s| s.main(o) == DEFAULT && s.main(j) == DEFAULT));
+}
+
+#[test]
+fn soldier_checks_the_place_of_dispatch_even_if_his_officer_has_left() {
+    use dispatch::*;
+    let Some((mut s, o, men)) = officer_and_man(1) else { return };
+    let (m, at) = (men[0], s.pos(o));
+    s.ai.range = 90.0;
+    let goal = s.ahead(o, 150.0);
+    let (ms, layer) = (s.sp(m), s.m(s.sp(o)).layer);
+    s.place(ms, goal, layer);
+    s.ai.radio.insert(m, radio::Radio { link: Some(o), meeting: Some(at), ..Default::default() });
+    s.ai(|ai, scene| assert!(ai.return_to_officer(scene, m, 0)));
+    s.run(19);
+    assert_eq!(s.sub(m), RETURN_TO_OFFICER);
+    assert!(s.until(80, |s| s.main(m) == DEFAULT));
+    assert!(dist(s.pos(m), at) < s.ai.range);
+    assert_eq!(s.main(o), DEFAULT);
+}

@@ -10,8 +10,7 @@
 //! - A man sent to a body notices it himself (`0x42881b`); one who already examined it ([`Ai::examined`]) reports
 //!   at once (`0x428799`).
 //!
-//! [eng]: barks run on fixed times instead of their end events, the sight of a man is tested each tick, and a man
-//! whose officer no longer waits goes straight back to duty.
+//! [eng]: barks run on fixed times instead of their end events and sight of a man is tested each tick.
 
 use super::radio::{BARK_FLAGS_PLAIN, GROUP_SEARCH_RADIUS, GROUP_WAIT_TICKS, REPORT_DIST, Radio};
 use super::*;
@@ -53,7 +52,7 @@ impl Ai {
         self.visibility(scene, i, self.npcs[j].sprite) > 0.0
     }
 
-    fn same_side(&self, scene: &Scene, a: usize, b: usize) -> bool {
+    pub(super) fn same_side(&self, scene: &Scene, a: usize, b: usize) -> bool {
         scene.is_enemy_soldier(self.npcs[a].sprite) == scene.is_enemy_soldier(self.npcs[b].sprite)
     }
 
@@ -128,9 +127,11 @@ impl Ai {
         self.face(scene, i, facing(&scene.sprites[self.npcs[i].sprite]) + 5);
     }
 
-    /// The search of a man sent by an officer is over (`0x435530`). False when nobody waits for him.
+    /// The search of a man sent by an officer is over (`0x435530`). Keep his destination even after the officer leaves.
     pub(super) fn return_to_officer(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
-        let Some(o) = self.officer_waiting_for(i) else { return false };
+        let sender = self.radio.get(&i).filter(|r| r.meeting.is_some()).and_then(|r| r.link)
+            .or_else(|| self.officer_waiting_for(i));
+        let Some(o) = sender else { return false };
         self.run_back(scene, i, o, self.npcs[i].last_seen, 0, tick);
         true
     }
@@ -150,8 +151,9 @@ impl Ai {
     /// `(3, 0x5e)`: `i` runs back to officer `o` with a report of `kind` about `at` (0: nothing found).
     pub(super) fn run_back(&mut self, scene: &mut Scene, i: usize, o: usize, at: Vec2, kind: u8, tick: u64) {
         self.release_seek_sprite(self.npcs[i].sprite);
-        self.radio.insert(i, Radio { link: Some(o), pos: at, kind, ..Default::default() });
-        self.go(scene, i, self.pos(scene, o), true);
+        let meeting = self.radio.get(&i).and_then(|r| r.meeting).unwrap_or_else(|| self.pos(scene, o));
+        self.radio.insert(i, Radio { link: Some(o), pos: at, kind, meeting: Some(meeting), ..Default::default() });
+        self.go(scene, i, meeting, true);
         self.set(i, SEEKING, RETURN_TO_OFFICER, tick + GROUP_WAIT_TICKS);
     }
 
@@ -280,7 +282,7 @@ impl Ai {
                     }
                     self.npcs[j].known.retain(|&k| k != b);
                 }
-                self.radio.remove(&j);
+                self.radio.entry(j).or_default().meeting = Some(me); // 0x428883
                 let flags = SEEK_FLAG_LOOK_DIRECTED | SEEK_FLAG_QUIET;
                 self.start_seek_search_with_flags(scene, j, at, 0.0, flags, tick);
             }
@@ -310,7 +312,7 @@ impl Ai {
             GO_TO_OFFICER | RETURN_TO_OFFICER => {
                 let returns = cur == RETURN_TO_OFFICER;
                 let officer = if returns {
-                    self.officer_waiting_for(i).filter(|&o| self.able(scene, o))
+                    r.link
                 } else {
                     partner_in(WAIT_FOR_SOLDIER..=WAIT_FOR_SOLDIER)
                 };
@@ -318,8 +320,20 @@ impl Ai {
                     self.drop_radio(scene, i);
                     return true;
                 };
-                let op = self.pos(scene, o);
+                let op = r.meeting.unwrap_or_else(|| self.pos(scene, o));
                 let stands = !self.moving(scene, i);
+                // 0x4288f5..0x428a0a: every 20 ticks test the sight radius around the
+                // saved place, even if the officer is out of view or no longer there.
+                if returns && (!self.able(scene, o)
+                    || !matches!(self.npcs[o].sub, WAIT_FOR_INSTRUCTED_SOLDIER | radio::OFFICER_WAIT_FOR_INSTRUCTED_GROUP))
+                {
+                    if stands || dist(me, op) <= TALK_DIST || timed_out && self.npcs[o].sub != 0x82 && dist(me, op) < self.range {
+                        self.drop_radio(scene, i);
+                    } else if timed_out {
+                        self.npcs[i].until = tick + GROUP_WAIT_TICKS;
+                    }
+                    return true;
+                }
                 if dist(me, op) > if stands { REPORT_DIST } else { TALK_DIST } {
                     if stands && !self.go(scene, i, op, returns) {
                         self.drop_radio(scene, i);
