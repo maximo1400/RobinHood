@@ -39,8 +39,9 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 44 heroes in posture 0x17 (`SetPosture(pc, 100)`).
 /// 45 brawl and loot effects, missing men, meeting points and staggered house exits.
 /// 46 zones frozen by `ForceEmergencyBox` (#25).
-/// 47 the victims of a knight's charge.
-pub const SAVE_VERSION: u16 = 47;
+/// 47 requested and actual soldier weapon stance, SetAlwaysAttentive.
+/// 48 the victims of a knight's charge.
+pub const SAVE_VERSION: u16 = 48;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -470,7 +471,7 @@ impl Part for Sprite {
 record!(PathPoint { pos, area, layer, link });
 record!(Mover {
     pos, area, layer, dir, path, next, running, anim, group, frame, frame_tick, anim_start, ticks, crouched, climb,
-    speed since 35 = crate::orders::SPEED,
+    speed since 35 = crate::orders::SPEED, weapon_ready since 47 = false,
 });
 
 /// Per nav link: enabled, door active, door lock flags.
@@ -543,7 +544,8 @@ record!(Cursor { index, prev, forward });
 record!(AiNpc {
     sprite, actor, role, squad, path, path2, cursor, main, sub, until, prog, advance, posted, home, running, head,
     tracking, meter, score, idle_ticks, target, last_seen, lost, heard, goal, next_repath, locked, locks, fails,
-    contact, ranged, body, known, body_meter, next_act, loot_before since 45 = 0, victims since 47 = Vec::new(),
+    contact, ranged, body, known, body_meter, next_act, loot_before since 45 = 0,
+    attentive since 47 = false, weapon_wanted since 47 = false, victims since 48 = Vec::new(),
 });
 tagged!(Cmd, "Cmd" {
     0 => Reverse, 1 => Skip, 2 => Goto(a), 3 => Face(a), 4 => Wait(a), 5 => CheckFor(a, b),

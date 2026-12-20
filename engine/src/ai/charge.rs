@@ -165,6 +165,7 @@ impl Ai {
         let table = AnimTable::new(obj);
         let mut ticks = 0;
         if let Some(m) = s.motion.as_deref_mut().filter(|_| table.has(ids::CHARGE)) {
+            m.weapon_ready = true;
             m.set_anim(ids::CHARGE, obj, &table);
             ticks = obj.groups.get(m.group).map_or(0, group_ticks);
             (s.anim, s.group, s.anim_hold) = (m.anim, m.group, false);

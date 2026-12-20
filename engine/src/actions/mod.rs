@@ -2862,6 +2862,9 @@ impl Scene {
             play = Some((anim, true));
         }
         let state = n.state;
+        if matches!(state, KnockedOut { .. } | Dead) {
+            self.drop_weapon(target);
+        }
         if was_down && state == Dead {
             self.ai.forget_body(target);
         }
@@ -3611,6 +3614,19 @@ impl Scene {
         let Some(n) = self.actions.npcs.get_mut(&i) else {
             return false;
         };
+        // 0x46b210 → 0x4a5340 / 0x4a53d0 [bin]. Bow elements 0x1d/1f require
+        // a drawn weapon, kneeling (0x7a) requires it put away. The request stays
+        // unchanged so a searching man readies again when he stands.
+        if let (Some(m), Some(first)) = (sp.motion.as_deref(), acts.first()) {
+            let prep = match first.anim {
+                ids::BOW_DRAW if !m.weapon_ready && t.has(141) => Some(141),
+                ids::KNEEL_DOWN if m.weapon_ready && t.has(142) => Some(142),
+                _ => None,
+            };
+            if let Some(anim) = prep {
+                n.acts.push_back(NpcAct { anim, face: first.face, effect: NpcEffect::None });
+            }
+        }
         n.acts.extend(acts.iter().copied());
         self.advance_npc(i);
         true
@@ -3855,6 +3871,11 @@ impl Scene {
                 let n = self.actions.npcs.get_mut(&i).unwrap();
                 n.running = None;
                 match r.anim {
+                    141 | 142 | 233 => {
+                        if let Some(m) = self.sprites[i].motion.as_deref_mut() {
+                            m.weapon_ready = r.anim == 141;
+                        }
+                    }
                     ids::BOW_BEND => n.bent = true,
                     ids::BOW_STRAIGHTEN | ids::LEAVE_PARAPET => n.bent = false,
                     _ => {}

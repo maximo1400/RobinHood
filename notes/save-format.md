@@ -81,7 +81,7 @@ Versions 33–36 read a sibling `<slot>.campaign.toml` (`MissionCampaign` in `en
 
 Version 37 embeds the same text before the team in the compressed payload. A synced temporary file replaces the entire slot in one rename, followed on Unix by a directory sync. Any leftover sidecar is ignored until slot deletion.
 
-## 4. Mission saves (`.rhsav`, versions 33–41)
+## 4. Mission saves (`.rhsav`, versions 33–47)
 
 Binary little-endian stream (`engine/src/save/codec.rs`). Floating-point values (`f32`/`f64`) are encoded via `.to_bits()` / `f*::from_bits()` for bit-exact deterministic restoration.
 
@@ -92,7 +92,7 @@ Uncompressed header prefix (allows `list_slots()` to scan all slots without deco
 | Offset / Field | Type | Description |
 | --- | --- | --- |
 | `magic` | `[u8; 6]` | `"RHSAV\0"` |
-| `version` | `u16` | 41. Readers accept 33–41. |
+| `version` | `u16` | 47. Readers accept 33–47. |
 | `mission_name` | `str` | `.rhm` stem (e.g. `"H01_Lin_VL"`), encoded as `u32 len + UTF-8` |
 | `mission_title` | `str` | Localized title from `.red` for UI display |
 | `timestamp_secs` | `u64` | Save wall-clock timestamp (Unix UTC seconds) |
@@ -121,6 +121,7 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - Music resume state (`music_track: Option<String>`, `music_pos_secs: f64`)
    - (v13) `quick_actions` (`actions::quick::QuickActions::serialize_state`; the original saves the slots with the PC, `0x493da0`): per hero `usize` + 3 slots of `QuickCommand` lists (tag `0` Move `hero, target, run` / `1` Action `hero, Order tag, target` / `2` Context `hero, target, modifier` / `3` Collect `hero, scroll`), `planning: Option<usize>`, `fresh` heroes, `playback` queues per hero, `issued` heroes. The "Start QuickActions" double-tap window (wall clock) is not saved.
 3. **`Scene` runtime state**:
+   - v47 stores the soldier’s actual weapon stance in `Mover` and the requested stance and AlwaysAttentive flag in `AiNpc`. Older layouts default these to false. The current animation and its clock preserve an unfinished raise or lower.
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
    - `nav`: `links[i].enabled` flags (`NavMesh`).
    - `ai` (`crate::ai::Ai`): `enabled`, `perception`, `range`, `forest`, `rng`, pending `events` (`AiEvent`, v12 adds tag 5 `SearchNothingFound`), all `npcs` (role, squad, patrol `path`/`path2`/`cursor`, `main`/`sub` state, `until` timer, `prog` `VecDeque<Cmd>`, `home`, `head`, `tracking`, `meter`, `body_meter`, `target`, `last_seen`, `lost`, `heard`, `goal`, `next_repath`, `locks`/`locked`, `fails`, `contact`, `ranged`, `body`, `known`, `next_act`, `noise`), `strike_fatigue`, `invisible`, `turn_wait`, `seek_queue`, `seek_points`, and (v12) `seek_flags` and `seek_beggars`, rebuilding `sprite_npc`. After patrol groups: v38 sword opponents as (hero, NPC) sprite indices, then v39 examined bodies as (NPC index, body sprite index).

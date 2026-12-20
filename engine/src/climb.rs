@@ -228,14 +228,14 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
             ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
         }
         LinkKind::Lift { kind: 1 } => {
-            let stairs = pick(anims::STAIRS_WALK);
+            let stairs = m.ready_anim(pick(anims::STAIRS_WALK), table);
             let (first, second) = if from_a { (mv, if m.running { mv } else { stairs }) } else { (if m.running { mv } else { stairs }, mv) };
             ph.push(Phase::Walk { anim: first, to: door, mode2: false, dir: None });
             ph.push(switch(None));
             ph.push(Phase::Walk { anim: second, to: p1, mode2: false, dir: None });
         }
         LinkKind::Lift { kind } => {
-            let ids = if kind == 3 { anims::WALL } else { anims::LADDER };
+            let ids = if kind == 3 { anims::WALL } else { anims::LADDER.map(|a| m.ready_anim(a, table)) };
             let [mount_bottom, up, off_top, mount_top, down, off_bottom] = ids;
             let inner = link.b.pos;
             let bottom = is_bottom(link.stop, door, inner);

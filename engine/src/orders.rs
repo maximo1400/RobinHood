@@ -45,6 +45,8 @@ pub struct Mover {
     pub anim_start: u64,
     pub ticks: u64,
     pub crouched: bool,
+    /// Soldier +0xa2c [bin]. Updated on completion of the raise or lower order.
+    pub weapon_ready: bool,
     pub climb: crate::climb::ClimbState,
 }
 
@@ -66,6 +68,7 @@ impl Mover {
             anim_start: 0,
             ticks: 0,
             crouched: false,
+            weapon_ready: false,
             climb: Default::default(),
         }
     }
@@ -92,6 +95,7 @@ impl Mover {
         }
         self.speed = SPEED;
         // [inf]
+        let was_moving = self.is_moving();
         let was_picking = self.climb.pick.take().is_some();
         if self.climb.transit.is_some() {
             self.path = path;
@@ -121,9 +125,21 @@ impl Mover {
         if running {
             self.crouched = false;
         }
-        self.running = running;
+        let was_running = self.running;
+        self.running = running && table.has(ids::RUN);
+        if self.changing_weapon() {
+            return true;
+        }
+        if self.weapon_ready {
+            if !was_moving || was_running != self.running {
+                self.start_gait(was_moving, obj, table);
+                return true;
+            }
+            if matches!(self.anim, 144 | 147 | 149) {
+                return true; // keep the first strides across a replan
+            }
+        }
         let anim = self.move_anim(table);
-        self.running = anim == ids::RUN;
         if (anim != self.anim || self.frame_tick == u16::MAX) && !crate::actions::bush::holds_pose(self) {
             self.set_anim(anim, obj, table);
         }
@@ -163,10 +179,43 @@ impl Mover {
         true
     }
 
+    pub(crate) fn changing_weapon(&self) -> bool {
+        matches!(self.anim, 141 | 142 | 233)
+    }
+
+    /// 0x4a3040, 0x469770 [bin]. Order 10 keeps its stride. 150 belongs to turn
+    /// order 0x32 (0x4a3819) and has no movement in the soldier banks.
+    pub(crate) fn ready_anim(&self, anim: u16, table: &AnimTable) -> u16 {
+        let ready = match anim {
+            7 => 151,
+            34 | 36 | 37 | 39 => anim + 193,
+            _ => return anim,
+        };
+        if self.weapon_ready && table.has(ready) { ready } else { anim }
+    }
+
+    /// 0x46b81e..0x46b9a8: start walking, run from a walk or slow to a walk.
+    pub(crate) fn start_gait(&mut self, was_moving: bool, obj: &RhsObject, table: &AnimTable) {
+        let start = if !was_moving { 144 } else if self.running { 149 } else { 147 };
+        let anim = if self.weapon_ready && table.has(start) { start } else { self.move_anim(table) };
+        self.set_anim(anim, obj, table);
+    }
+
+    fn end_gait(&mut self, obj: &RhsObject, table: &AnimTable) {
+        let stop = if self.running { 148 } else { 146 };
+        if self.weapon_ready && table.has(stop) {
+            self.set_anim(stop, obj, table);
+        } else {
+            self.go_idle(obj, table);
+        }
+    }
+
     pub fn move_anim(&self, table: &AnimTable) -> u16 {
         let sneak = crate::actions::ids::CROUCH_WALK;
         if self.running && table.has(ids::RUN) {
             ids::RUN
+        } else if self.weapon_ready && table.has(143) {
+            143
         } else if self.crouched && table.has(sneak) {
             sneak
         } else {
@@ -189,7 +238,9 @@ impl Mover {
         self.next = 0;
         self.climb.pick = None;
         self.climb.at_link = None;
-        self.go_idle(obj, table);
+        if !self.changing_weapon() {
+            self.end_gait(obj, table);
+        }
     }
 
     pub(crate) fn set_anim(&mut self, anim: u16, obj: &RhsObject, table: &AnimTable) {
@@ -202,7 +253,9 @@ impl Mover {
 
     pub(crate) fn go_idle(&mut self, obj: &RhsObject, table: &AnimTable) {
         let crouch_idle = crate::actions::ids::CROUCH_IDLE;
-        let idle = if self.crouched && table.has(crouch_idle) {
+        let idle = if self.weapon_ready && table.has(140) {
+            140
+        } else if self.crouched && table.has(crouch_idle) {
             crouch_idle
         } else {
             [ids::IDLE_REST, ids::STAND].into_iter().find(|&a| table.has(a)).unwrap_or(self.anim)
@@ -236,12 +289,20 @@ impl Mover {
         let mut fixed = None;
         // A charge keeps its own gallop until the AI ends it (`0x48162b`).
         let charging = self.running && self.anim == crate::actions::ids::CHARGE;
-        let base = if charging { self.anim } else { self.move_anim(table) };
+        let base = if charging {
+            self.anim
+        } else if self.weapon_ready && matches!(self.anim, 144 | 147 | 149) && !self.last_tick(obj) {
+            self.anim
+        } else if self.weapon_ready && self.anim == 144 && self.running && table.has(149) {
+            149
+        } else {
+            self.move_anim(table)
+        };
         let want = match self.climb.shaft.and_then(|s| crate::climb::shaft_anim(s, target.1 < self.pos.1, self.running, table)) {
             Some((a, m2, d)) => {
                 mode2 = m2;
                 fixed = d;
-                a
+                self.ready_anim(a, table)
             }
             None => base,
         };
@@ -269,8 +330,14 @@ impl Mover {
         if !self.is_moving() {
             self.path.clear();
             self.next = 0;
-            self.go_idle(obj, table);
+            self.end_gait(obj, table);
         }
+    }
+
+    fn last_tick(&self, obj: &RhsObject) -> bool {
+        let frames = &obj.groups[self.group].frames;
+        frames.is_empty() || (self.frame + 1 >= frames.len() && self.frame_tick != u16::MAX
+            && self.frame_tick >= frames[frames.len() - 1].duration)
     }
 
     /// Advance the frame clock one tick (`FUN_005b7820` loop mode, or mode 2: one frame per tick);

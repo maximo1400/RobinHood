@@ -145,15 +145,16 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 138 | fist_blow | binary | key frame posts 149 to the target |
 | 139 | staff_blow | binary | key frame posts 148 to the target |
 | 140 | ready_idle | binary+visual | soldier case 140 (0x4a387a) queues element 0x84 (lower the weapon) |
-| 141 | weapon_raise | binary+visual | element 0x83 -> order 141, sets +0xa2c (0x4a38f4) |
-| 142 | weapon_lower | binary+visual | element 0x84 -> order 142, clears +0xa2c (0x4a397b) |
+| 141 | weapon_raise | binary+visual | element 0x83 -> order 141, sets +0xa2c (0x4a390d) |
+| 142 | weapon_lower | binary+visual | element 0x84 -> order 142, clears +0xa2c (0x4a3994) |
 | 143 | ready_walk | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 6 (walk) plays this, drunk or not (0x4a348a) |
 | 144 | ready_walk_start | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 5 plays this |
+| 145 | ready_run_from_shouldered | binary | order 51 → 0x4a39a0, push 0x91 at 0x4a3a24 |
 | 146 | ready_walk_stop | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 8 plays this |
-| 147 | ready_run_stop | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 11 plays this |
-| 148 | ready_run_stop_2 | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 12 plays this |
+| 147 | ready_run_to_walk | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 11 plays this |
+| 148 | ready_run_stop | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 12 plays this |
 | 149 | ready_run_start | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 9 plays this |
-| 150 | ready_run | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 10 (run) plays this |
+| 150 | ready_turn | binary+data | order 50 (0x4a37d3 → 0x4a3819), zero stride. Run 10 keeps 10 (0x4a3705) |
 | 151 | ready_stairs_walk | binary | soldier dispatcher 0x4a3040 with the weapon-ready flag +0xa2c set: order 7 plays this |
 | 152 | stoop_hold | visual | bent over, leaning on the weapon (pairs with 153 / 154); purpose unknown |
 | 153 | stoop_down | binary+visual | soldier 0x4a4016: ends (1, 15); purpose unknown |
@@ -223,13 +224,13 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 224 | net_torn | binary | torn / failed |
 | 225 | net_torn_lie | binary | 0x4b0d98 |
 | 226 | net_torn_taken | binary | +0x1c4, 0x478447 |
-| 227 | advance_start | data+visual | walk pose taken up from the stance; move orders of FUN_00464b20 (> 227), use unknown |
+| 227 | ready_ladder_mount_bottom | binary | soldier +0xa2c set, replaces 34 in the ladder sequence (0x469ce7) |
 | 228 | advance_walk | data+visual | frame steps +3 px; move orders of FUN_00464b20 (> 227), use unknown |
-| 229 | advance_duck_stop | data+visual | ducks under the weapon and ends in the stance (one +10 step); move orders of FUN_00464b20 (> 227), use unknown |
-| 230 | retreat_duck_start | data+visual | from the stance, ducks and turns back (one -10 step); move orders of FUN_00464b20 (> 227), use unknown |
+| 229 | ready_ladder_off_top | binary | soldier +0xa2c set, replaces 36 in the ladder sequence (0x469aa2) |
+| 230 | ready_ladder_mount_top | binary | soldier +0xa2c set, replaces 37 in the ladder sequence (0x469956) |
 | 231 | retreat_walk | data+visual | frame steps -3 px; move orders of FUN_00464b20 (> 227), use unknown |
-| 232 | retreat_stop | data+visual | back to the stance; move orders of FUN_00464b20 (> 227), use unknown |
-| 233 | weapon_lower_2 | binary+visual | element 0x85 -> order 233, same case as 142 |
+| 232 | ready_ladder_off_bottom | binary | soldier +0xa2c set, replaces 39 in the ladder sequence (0x469e67) |
+| 233 | weapon_lower_short | binary+visual | element 0x85 -> order 233 for reports and instructions, clears +0xa2c (0x4a3994) |
 | 234 | bow_bend_over | binary+data | FUN_0046e2e0; soldier 0x4a41b1 (posture 0x13) |
 | 235 | bow_straighten | binary+data | soldier 0x4a41da (1, 4) |
 | 236 | bow_bent | binary+data | loop while bent over |

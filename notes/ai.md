@@ -639,7 +639,10 @@ Seeing a human, `FUN_00489680` **[C]**:
     ordinary LOST-VIEW path (75 ticks, or 12 at the last seen position).
   - **Hit / combat lock [bin]**: substate `0xa9` (`GOT_HIT`) is **never entered** in `Game.exe` (`0x42c0d4` maps `0xa9..0xab` to no-op `0x42c0b6`); `EVENT-GOTHIT` (`0xe`, `0x42eacb`) either adds an attacker to melee opponents or chases (`FUN_00432f80`). AI pause lock `+0x174` bit 1 (`0x48aa91` via `0x46d710`) triggers only during postures `4, 5, 9` (climb / knockdown fall) or elements `0x13`/`0x2d` and FIFO-queues incoming AI events into `+0x178` (`0x410957`), draining them when the posture ends (`0x48aacf`, `0x48ad21`). Engine: `LockOwner::Combat` holds hit-reaction / knocked-out NPCs while keeping their state; busy NPCs skip behaviour.
 - **Script feed** (`Ai::script_state`, `ScriptRuntime::sync_ai`) **[bin]**: sets `e.alert` (`human+0x658`, `0x4351be..0x435309` & `0x413640..0x413795`: **0** for `NONE`/`DEFAULT`/`(WONDERING, UNDER_NET 0x3a)`, **1** for `WONDERING` other / `SEEKING` / `MENACING` / `FLEEING`, **2** for `ATTACKING`) and `e.ai_state` (main state). Natives 121–126
-  read these. Script-locked or disabled NPCs are not overwritten.
+  read these. Script-locked or disabled NPCs are not overwritten. `SetAlwaysAttentive` (#177)
+  sets a minimum alert of 1 (`0x41376e`) and immediately requests a weapon raise on enable
+  (`0x444440`). Disabling it changes the default for the next state transition. See
+  [Soldier weapon-ready stance](animation.md#soldier-weapon-ready-stance-bin).
 - [C] REACTIONTIME 0x98/0x99 uses 20 / 5 ticks. Hero reach comes from the sword profile. [bin] Sight call 100 px.
 
 - **WONDERING-LOOKING chain (WP-8) [C]** (`FUN_00424d50`, case = substate − 4; names `0x6a9dc4..`):
@@ -729,9 +732,9 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     - Walk anim & lateral stagger (`0x4a3040` order `6` at `0x4a348a`; `0x4a44d0` loop `0x4a4597..0x4a4911`) **[C]**:
       - Soldier order `6` (`WALK`) plays anim 143 only while the weapon-ready flag `+0xa2c` is set, drunk or not; a calm
         drunk soldier walks with anim 6. `drunk > 0` only swaps the turn step for `0x4a4a40`, a slower one (`0x4a34de`
-        ready, `0x4a3565` calm) **[bin]**. See the ready stance in [animation](animation.md).
+        ready, `0x4a3565` calm) **[bin]**. See the [weapon stance state table](animation.md#soldier-weapon-ready-stance-bin).
       - Path stagger `0x4a44d0` (vtable `+0x98`, `0x67808c`, loop `0x4a4597..0x4a4911`) skips crossings (`[cur+0x10] == 0x13`) and runs `pass = 0; pass < drunk; pass += stride` (`stride = 30` walking, `60` running) with `scale = max(drunk, 30) * (0.01 walk | 0.003 run)`. On each segment it tries up to 3 times to insert `mid + dir_offset(rand & 15, (rand & 15) * seg_len * scale * 0.03)` validated against walk-area containment (`0x4f9170`) and clear segment (`0x4f6c20`).
-      - Engine: `Ai::stagger_drunk_path` applies this fractal midpoint stagger in `Ai::go_to` when `drunk > 0` **[C]**. Drunk guards keep the normal walk.
+      - Engine: `Ai::stagger_drunk_path` applies this fractal midpoint stagger in `Ai::go_to` when `drunk > 0` **[C]**. Drunkenness alone leaves the walk animation unchanged.
 - **Coins** (object type 8) and purses (type 7) **[bin]**
   - Object vision (`0x4894d5..0x489525`, `0x489b30`) samples every fourth tick and reuses
     the last value between samples. It skips +0xfc (alms), tests ground z + 1 against 3D range
