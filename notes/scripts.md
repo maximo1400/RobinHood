@@ -223,7 +223,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 14 | GetSoundSourceIndex | E | O | sound | int | 0 | 0x579de0 | Reverse lookup of a sound source, -1 if none |
 | 15 | GetBuildingIndex | I | O | building | int | 0 | 0x579e80 | Reverse lookup of a building, -1 if none |
 | 16 | GetPathIndex | I | O | path | int | 3 | 0x579ef0 | Reverse lookup of a path, -1 if none |
-| 17 | ShowDialogBox | I | ? | int | void | 1 | 0x5714a0 | Opens a UI dialog via FUN_0052b070; exact meaning unknown |
+| 17 | ShowDialogBox | I | O | int | void | 1 | 0x5714a0 | Modal .red dialogue menu (RHMenuDialogue, FUN_0052b070) |
 | 18 | CameraScrollTo | I | O | location | bool | 2 | 0x571270 | Scroll camera to location (speed 2.0); error on NULL |
 | 19 | CameraMoveTo | I | O | location, float | bool | 1 | 0x571330 | Move camera to location at given speed |
 | 20 | CameraJumpTo | I | O | location | bool | 18 | 0x5713f0 | Jump camera to location ("Trying to move the camera to NULL") |
@@ -235,7 +235,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 26 | AddObjective | I | I | text, bool | void | 167 | 0x5785b0 | Add mission objective (text id, primary flag) to engine+0x42f4 |
 | 27 | CompleteObjective | I | I | text | void | 125 | 0x5785d0 | Mark objective done (FUN_005a2df0) |
 | 28 | SetMissionEndState | I | I | int | void | 55 | 0x570a30 | Mission result 0 running / 1 / 2 (0x6c0fa8+0x4a58); used by CheckVictoryCondition |
-| 29 | SetMissionEndFlag | I | ? |  | void | 5 | 0x578c60 | Sets 0x6c0fa8+0x4a56 = 1; purpose unknown |
+| 29 | SetMissionEndFlag | I | O |  | void | 5 | 0x578c60 | engine+0x4a56 = 1: run CheckVictoryCondition on this tick |
 | 30 | BeginSequence | I | O |  | bool | 1615 | 0x570f00 | Open a recorded sequence (error text says "Script error in Start") |
 | 31 | EndSequence | I | O |  | bool | 1615 | 0x571020 | Close and launch the current sequence (error text "Script Error in Thanx") |
 | 32 | IncrementSequenceLevel | I | O |  | int | 3914 | 0x571100 | Increment sequence nesting level, returns it |
@@ -345,7 +345,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 136 | ForceBattleDecision | I | I | soldier, int | void | 0 | 0x576eb0 |  |
 | 137 | MakeNoise | E | O | location, int | void | 43 | 0x571160 | Noise at location (0/1 loudness) |
 | 138 | Freeze | I | O | human, bool | void | 0 | 0x576bb0 |  |
-| 139 | SetEngineFlag4d84 | I | ? | bool | void | 4 | 0x576c30 | Sets engine+0x4d84; unknown |
+| 139 | SetActorsFrozen | I | O | bool | void | 4 | 0x576c30 | engine+0x4d84: skips actor AI and sight updates and sprite animation while set |
 | 140 | SetPathWalkingStyle | I | O | npc, style | void | 158 | 0x5780d0 | 0 walk / 1 run |
 | 141 | GetRank | I | O | soldier | int | 0 | 0x579a30 |  |
 | 142 | IsAnimationActive | E | O | anim | bool | 0 | 0x570d00 |  |
@@ -377,10 +377,10 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 168 | GetMissionTeamPC | I | O | int | pc | 0 | 0x579350 |  |
 | 169 | IsPCInMissionTeam | I | O | pc | bool | 0 | 0x5793a0 |  |
 | 170 | IsMissionTeamComplete | I | I |  | bool | 1 | 0x5793e0 | FUN_00453cd0 |
-| 171 | GetCampaignCurrent171 | I | ? |  | int | 0 | 0x5793f0 | Reads a current campaign value; unknown |
-| 172 | GetCampaignCurrent172 | I | ? |  | int | 3 | 0x579410 | Reads a current campaign value; unknown |
-| 173 | GetGameFlag57 | I | ? |  | bool | 14 | 0x5795b0 | *(0x6c0b3c)+0x57; unknown |
-| 174 | HQMissionMethod | I | ? |  | int | 1 | 0x579300 | Error text mentions "HQ mission" |
+| 171 | GetPreviousMission | I | O |  | int | 0 | 0x5793f0 | Two-letter id of the previous mission (campaign+0x174), 0 = none |
+| 172 | GetChosenMission | I | O |  | int | 3 | 0x579410 | Two-letter id of the mission chosen on the map (campaign+0x17c), 0 = none |
+| 173 | IsSelectingTeam | I | O |  | bool | 14 | 0x5795b0 | Game object +0x57: the map's "Select team" mode |
+| 174 | HQMissionMethod | I | O |  | int | 1 | 0x579300 | HQ only: deployment count of the chosen mission (+0x72), 5 if none |
 | 175 | SetBeamMeLocation | I | I | int, location | void | 0 | 0x579000 | Pairs with GetBeamMe |
 | 176 | SetCompanyNumber | I | O | soldier, int | void | 0 | 0x5790b0 |  |
 | 177 | SetAlwaysAttentive | E | O | npc, bool | void | 381 | 0x5790f0 |  |
@@ -459,16 +459,16 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 250 | GetSelectedPC | E | O | int | pc | 13 | 0x57b5f0 | Returns kth (0-based) currently selected present PC, or NULL |
 | 251 | PlayJingle6 | I | I |  | void | 0 | 0x57b780 | FUN_005a88e0(6) |
 | 252 | MakePCCrouched | E | O | pc | void | 1 | 0x57b7a0 |  |
-| 253 | TestPCActionTable253 | E | O | action | bool | 7 | 0x57b800 | Returns 1 if any present PC has action+1 in slots/skills and it is enabled |
-| 254 | SetPatchFlagC | I | ? | patch, bool | void | 3 | 0x57ba50 | Sets patch+0xc; unknown |
-| 255 | TestPCActionTable255 | E | O | action | bool | 7 | 0x57a6d0 | Returns 1 if all present PCs have action+1 in slots/skills (or enabled) |
+| 253 | TestPCActionTable253 | E | O | action | bool | 7 | 0x57b800 | Some present PC has the action and it is enabled |
+| 254 | SetPatchFlagC | I | O | patch, bool | void | 3 | 0x57ba50 | Sets patch+0xc (saved; no reader found) |
+| 255 | TestPCActionTable255 | E | O | action | bool | 7 | 0x57a6d0 | All present PCs have the action |
 | 256 | GetPCType | I | O | pc | int | 2 | 0x57ba60 | Compares profile names (RobinTown, ...) |
 | 257 | SelectPC | I | O | pc, bool | void | 0 | 0x57bdb0 | NULL allowed |
 | 258 | HasAnyActionSelected | E | O | pc | bool | 1 | 0x57bed0 | Returns 1 if any PC currently has an armed action selected |
 | 259 | GetActionState | E | O | human | int | 5 | 0x5766f0 | Current actor movement/posture state (+0x144: 1 idle, 2 walk, 3 run, 10 crouch) |
 | 260 | SetActionState | I | I | human, int | void | 0 | 0x576830 |  |
-| 261 | GetCampaignFlag1c0 | I | ? |  | bool | 1 | 0x57bfe0 | campaign+0x1c0; unknown |
-| 262 | ScreenEffect262 | I | ? | int | void | 1 | 0x57bff0 | Screen effect loop; unknown |
+| 261 | HasLostMemberReturned | I | O |  | bool | 1 | 0x57bfe0 | campaign+0x1c0: #241 brought a lost band member back |
+| 262 | FadeOutAndIn | I | O | int | void | 1 | 0x57bff0 | Blocking fade to black over n frames, then back over n frames |
 | 263 | LinkTargetToPatch | E | O | target, anim | void | 0 | 0x57c500 |  |
 | 264 | ForbidNPCRemark | I | O | npc, int, bool | void | 12 | 0x573010 | remark id < 120 |
 
@@ -499,7 +499,6 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 
 ## Open questions
 - [?] [Runtime coverage](script-runtime.md#native-coverage) lists 17 unused stubs. Each logs once if called. #58, #127, #129 and #155 are also no-ops in Game.exe.
-- [?] Other natives implemented on the script host whose exact downstream engine/UI/campaign semantics remain unknown (all conf `?`): #29 (`SetMissionEndFlag`), #139, #171–#174 (campaign state), #254 (`SetPatchFlagC`), #261 (`GetCampaignFlag1c0`), #262 (`ScreenEffect262`).
 ### Engine integration
   - `RecordAction` (#59): all shipped order ids `0..=20` are handled in `engine/src/script/player.rs`.
   - `#263 LinkTargetToPatch`: `ScriptRuntime::targets_activated` activates linked patches and elements when the linked `BOOM` target fires.

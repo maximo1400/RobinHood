@@ -270,7 +270,7 @@ he comes to."
 - Titbit frame timing [bin]: `FUN_005c2570` builds the groups with frame duration `2`
   (`FUN_005bb180(group, frames, n, 2, 0, ..)`); each draw calls `FUN_005b7f60` → `FUN_005b7820` mode 0
   (tick + 1; next frame when tick > duration), so a frame lasts **3 ticks**; the counters are kept in the
-  entry (`+0x10` frame, `+0x12` tick); the KO entry starts on `rand() % frames`; pause (`+0x4d84`)
+  entry (`+0x10` frame, `+0x12` tick); the KO entry starts on `rand() % frames`; the freeze flag (`engine+0x4d84`, native #139)
   freezes them. One draw per 40 ms tick **[inf]**.
 
 Engine: `render::ko_star_picc`, `ko_star_targets` (NPCs and heroes in `KnockedOut`, not carried or

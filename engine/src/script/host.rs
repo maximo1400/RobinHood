@@ -219,7 +219,9 @@ pub struct EngineHost {
     pub campaign_current: i32,
     pub campaign_flag_1c0: bool,
     pub game_flag_57: bool,
-    /// #139.
+    /// #139 `SetActorsFrozen` (`engine+0x4d84`): stops actor AI, sight and animation [bin]. Stored only:
+    /// no shipped script holds it across ticks (S02 clears it in the same call, Str02 waits for
+    /// messages 1001 / 1002 that nothing sends) [data].
     pub engine_flag_4d84: bool,
     /// Campaign / HQ state for the team natives, set by the game shell and read back at the mission's end.
     pub hq: crate::campaign::HqLink,

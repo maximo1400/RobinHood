@@ -105,7 +105,7 @@ _TABLE = r"""
  14 GetSoundSourceIndex                  E sound              int      O int  404c60 579de0  Reverse lookup of a sound source, -1 if none
  15 GetBuildingIndex                     I building           int      O int  404c80 579e80  Reverse lookup of a building, -1 if none
  16 GetPathIndex                         I path               int      O int  404ca0 579ef0  Reverse lookup of a path, -1 if none
- 17 ShowDialogBox                        I int                void     ? void 404cc0 5714a0  Opens a UI dialog via FUN_0052b070; exact meaning unknown
+ 17 ShowDialogBox                        I int                void     O void 404cc0 5714a0  Modal .red dialogue menu (RHMenuDialogue, FUN_0052b070)
  18 CameraScrollTo                       I location           bool     O bool 404cf0 571270  Scroll camera to location (speed 2.0); error on NULL
  19 CameraMoveTo                         I location,float     bool     O bool 404d20 571330  Move camera to location at given speed
  20 CameraJumpTo                         I location           bool     O bool 404d50 5713f0  Jump camera to location ("Trying to move the camera to NULL")
@@ -117,7 +117,7 @@ _TABLE = r"""
  26 AddObjective                         I text,bool          void     I void 404e50 5785b0  Add mission objective (text id, primary flag) to engine+0x42f4
  27 CompleteObjective                    I text               void     I void 404e80 5785d0  Mark objective done (FUN_005a2df0)
  28 SetMissionEndState                   I int                void     I void 404eb0 570a30  Mission result 0 running / 1 / 2 (0x6c0fa8+0x4a58); used by CheckVictoryCondition
- 29 SetMissionEndFlag                    I -                  void     ? void 404ee0 578c60  Sets 0x6c0fa8+0x4a56 = 1; purpose unknown
+ 29 SetMissionEndFlag                    I -                  void     O void 404ee0 578c60  engine+0x4a56 = 1: run CheckVictoryCondition on this tick
  30 BeginSequence                        I -                  bool     O bool 404ef0 570f00  Open a recorded sequence (error text says "Script error in Start")
  31 EndSequence                          I -                  bool     O bool 404f00 571020  Close and launch the current sequence (error text "Script Error in Thanx")
  32 IncrementSequenceLevel               I -                  int      O int  404f10 571100  Increment sequence nesting level, returns it
@@ -227,7 +227,7 @@ _TABLE = r"""
 136 ForceBattleDecision                  I soldier,int        void     I void 406110 576eb0
 137 MakeNoise                            E location,int       void     O void 406140 571160  Noise at location (0/1 loudness)
 138 Freeze                               I human,bool         void     O void 406170 576bb0
-139 SetEngineFlag4d84                    I bool               void     ? void 4061a0 576c30  Sets engine+0x4d84; unknown
+139 SetActorsFrozen                      I bool               void     O void 4061a0 576c30  engine+0x4d84: skips actor AI and sight updates and sprite animation while set
 140 SetPathWalkingStyle                  I npc,style          void     O void 4061d0 5780d0  0 walk / 1 run
 141 GetRank                              I soldier            int      O int  406200 579a30
 142 IsAnimationActive                    E anim               bool     O bool 406220 570d00
@@ -259,10 +259,10 @@ _TABLE = r"""
 168 GetMissionTeamPC                     I int                pc       O int  406620 579350
 169 IsPCInMissionTeam                    I pc                 bool     O bool 406640 5793a0
 170 IsMissionTeamComplete                I -                  bool     I bool 406670 5793e0  FUN_00453cd0
-171 GetCampaignCurrent171                I -                  int      ? int  406680 5793f0  Reads a current campaign value; unknown
-172 GetCampaignCurrent172                I -                  int      ? int  406690 579410  Reads a current campaign value; unknown
-173 GetGameFlag57                        I -                  bool     ? bool 4066a0 5795b0  *(0x6c0b3c)+0x57; unknown
-174 HQMissionMethod                      I -                  int      ? int  4066b0 579300  Error text mentions "HQ mission"
+171 GetPreviousMission                   I -                  int      O int  406680 5793f0  Two-letter id of the previous mission (campaign+0x174), 0 = none
+172 GetChosenMission                     I -                  int      O int  406690 579410  Two-letter id of the mission chosen on the map (campaign+0x17c), 0 = none
+173 IsSelectingTeam                      I -                  bool     O bool 4066a0 5795b0  Game object +0x57: the map's "Select team" mode
+174 HQMissionMethod                      I -                  int      O int  4066b0 579300  HQ only: deployment count of the chosen mission (+0x72), 5 if none
 175 SetBeamMeLocation                    I int,location       void     I void 4066c0 579000  Pairs with GetBeamMe
 176 SetCompanyNumber                     I soldier,int        void     O void 4066f0 5790b0
 177 SetAlwaysAttentive                   E npc,bool           void     O void 406720 5790f0
@@ -341,16 +341,16 @@ _TABLE = r"""
 250 GetSelectedPC                        E int                pc       O int  407360 57b5f0
 251 PlayJingle6                          I -                  void     I void 407380 57b780  FUN_005a88e0(6)
 252 MakePCCrouched                       E pc                 void     O void 407390 57b7a0
-253 TestPCActionTable253                 I action             bool     ? bool 4073c0 57b800  PC-action table test like #209/#210; unknown
-254 SetPatchFlagC                        I patch,bool         void     ? void 4073f0 57ba50  Sets patch+0xc; unknown
-255 TestPCActionTable255                 I action             bool     ? bool 407420 57a6d0  PC-action table test like #209/#210; unknown
+253 TestPCActionTable253                 I action             bool     O bool 4073c0 57b800  Some present PC has the action and it is enabled
+254 SetPatchFlagC                        I patch,bool         void     O void 4073f0 57ba50  Sets patch+0xc (saved; no reader found)
+255 TestPCActionTable255                 I action             bool     O bool 407420 57a6d0  All present PCs have the action
 256 GetPCType                            I pc                 int      O int  407450 57ba60  Compares profile names (RobinTown, ...)
 257 SelectPC                             I pc,bool            void     O void 407470 57bdb0  NULL allowed
 258 HasAnyActionSelected                 E pc                 bool     O bool 4074a0 57bed0
 259 GetActionState                       I human              int      O int  4074d0 5766f0
 260 SetActionState                       I human,int          void     I void 4074f0 576830
-261 GetCampaignFlag1c0                   I -                  bool     ? bool 407520 57bfe0  campaign+0x1c0; unknown
-262 ScreenEffect262                      I int                void     ? void 407530 57bff0  Screen effect loop; unknown
+261 HasLostMemberReturned                I -                  bool     O bool 407520 57bfe0  campaign+0x1c0: #241 brought a lost band member back
+262 FadeOutAndIn                         I int                void     O void 407530 57bff0  Blocking fade to black over n frames, then back over n frames
 263 LinkTargetToPatch                    E target,anim        void     O void 407560 57c500
 264 ForbidNPCRemark                      I npc,int,bool       void     O void 407590 573010  remark id < 120
 """

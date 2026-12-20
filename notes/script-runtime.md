@@ -241,7 +241,11 @@ patch on/off, door state and cart positions back, so the query natives see the s
   ambients, plus effect 0xc0); `ScriptRuntime::take_sound_events` hands them to the
   audio layer via `Audio::handle_script_sound`. `GetSoundSource` returns `FUN_005b4e00(i)` [O].
 - #172 / #173 / #261 return `EngineHost::campaign_current` / `game_flag_57` / `campaign_flag_1c0`
-  (default 0; the campaign shell should set them). #139 stores `engine+0x4d84`. #162 DebugPrint → diag.
+  (default 0; the campaign shell should set them). #139 stores `engine+0x4d84`
+  (`SetActorsFrozen`): while set, `FUN_0048a980` skips AI and sight and the sprite tick `FUN_005b7820` does not
+  advance; also set by the sequence order case at `0x4ca959` [bin]. The engine does not act on it: S02 sets and
+  clears it in one call, and Str02 sets it only on messages 1001 / 1002, which nothing sends [data].
+  #162 DebugPrint → diag.
 
 ## AI event filter, SetAIState, PC-action tests, Finalize (audit B2–B7)
 - **`FilterAIEvent(P0, code)`** [bin]: `FUN_004032a0`, called by the AI event entry `FUN_00410620`
