@@ -4430,8 +4430,9 @@ fn sheriffs_civilian_refused_or_stopped() {
         if knocked {
             s.hit(cs, 0, 100);
             assert!(s.until(10, |s| s.main(c) == DEFAULT));
-            assert!(!s.until(6000, |s| s.main(c) != DEFAULT), "woken or not, he has no errand left");
-            assert!(!s.npc_disabled(cs), "awake again");
+            assert!(!s.until(6000, |s| s.main(c) != DEFAULT), "he has no errand left");
+            // A civilian loses one KO point per 501 ticks (`0x470450`): 71 × 501 ticks, still out here.
+            assert!(s.npc_disabled(cs), "still knocked out");
             assert_eq!(s.main(g), DEFAULT);
         } else {
             s.set(g, WONDERING, WONDERING_WATCHING);

@@ -366,6 +366,18 @@ fn punches_knock_out_and_soldier_gets_up() {
 }
 
 #[test]
+fn civilians_recover_one_ko_point_per_501_ticks() {
+    let Some(s) = Scene::test_load("H07_Not_MK") else { return };
+    // `0x677824 + 0xc0` = `0x470450` returns 500 for every civilian.
+    let civilians: Vec<_> = s.actions.npcs.values().filter(|n| n.is_civilian).collect();
+    assert!(!civilians.is_empty());
+    assert!(civilians.iter().all(|n| n.ko_period == CIVILIAN_KO_PERIOD));
+    assert_eq!(CIVILIAN_KO_PERIOD, 500);
+    // A punch of 80 on a health-100 civilian: meter 80, down, then (80 − 29) × 501 ticks.
+    assert_eq!(ko_recovery_ticks(80, 500, 500), 51 * 501);
+}
+
+#[test]
 fn soldier_punch_duration_matches_profile_meter() {
     let Some((mut s, mut t)) = scene() else {
         return;
