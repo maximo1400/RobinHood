@@ -9,6 +9,7 @@ use std::any::Any;
 /// Internal AI event ids (names in `notes/ai.md`).
 pub mod event {
     pub const VIEW: u8 = 0x00;
+    pub const LOST_VIEW: u8 = 0x01;
     pub const HEAR: u8 = 0x02;
     pub const SEESBODY: u8 = 0x09;
     pub const SEESOBJECT: u8 = 0x0a;

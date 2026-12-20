@@ -520,6 +520,8 @@ pub struct Ai {
     pub bark_end_feedback: bool,
     pub rng: u32,
     sprite_npc: Vec<Option<usize>>,
+    /// Creation ID of BORG 0. Rebuilt from the level, independent of which sprites were loaded.
+    first_soldier_id: u16,
     /// Strike fatigue by sprite (`human +0x240`): −10 per choice, +50 for the chosen slot.
     pub strike_fatigue: HashMap<usize, [u16; 9]>,
     /// Heroes under `SetInvisible` (PC `+0x23e`).
@@ -768,7 +770,14 @@ impl Ai {
     pub fn attach(scene: &mut Scene, rhm: &[u8]) -> Ai {
         let reserves = scene.mission.raw.iter().find(|c| c.tag == "CAVE").map(|c| archery::reserves(&c.data));
         let seed = scene.mission_name.bytes().fold(0x1234_5678u32, |h, b| h.rotate_left(5) ^ u32::from(b));
+        // Actor +0xc counts from zero (0x4bed09, 0x462063). One projectile (0x4bf184)
+        // and 30 objects (0x4e27a0) precede FLIM, TUPO, POUF, OILE, TOTO and BORG.
+        // SCOT only records slots here. The party is created later (0x4c2761) [bin + data].
+        let first_soldier_id = 31 + scene.level.elements.len() + scene.level.patches.len()
+            + scene.mission.patches.len()
+            + scene.actors.iter().filter(|a| matches!(a.kind, ActorKind::Civilian | ActorKind::Pc)).count();
         let mut ai = Ai {
+            first_soldier_id: first_soldier_id as u16,
             enabled: true,
             perception: true,
             rails: rail::read_rails(rhm).unwrap_or_default(),
@@ -1278,9 +1287,19 @@ impl Ai {
         let (feet, plane) = self.ground_point(scene, sprite);
         let s = &scene.sprites[sprite];
         let noise = s.motion.as_deref().map_or(0.0, |m| {
-            let moving = m.is_moving();
-            let material = if moving || matches!(s.anim, 127 | 188) { self.materials.at(m.pos) } else { 0 };
-            perception::action_noise(s.anim, moving, m.running, material)
+            // 0x47f02d..0x47f06c [bin] reads the current order. Sword steps retain
+            // its number in Hero::action even if the displayed pose changes. A path
+            // supersedes a cancelled attack before advance_hero clears it [eng].
+            let order = if m.is_moving() {
+                m.move_anim(s.object().anim_table())
+            } else if let Some(action) = scene.actions.heroes.get(&sprite).and_then(|h| h.action()) {
+                action
+            } else {
+                // Idle and scripted poses lack an RHorder [inf]. Never carry a
+                // finished sword order over from the last rendered frame.
+                if matches!(s.anim, 59..=79) { crate::anim::ids::STAND } else { s.anim }
+            };
+            perception::action_noise(order, || self.materials.at(m.pos))
         });
         // Stable even while other PCs hide or fall. The campaign fields five heroes.
         let heard_bit = 1 << slot.min(7);
@@ -1370,6 +1389,7 @@ impl Ai {
                 && !indoors
             {
                 self.prune_known(scene, i);
+                self.hear_steps(scene, i, heroes, tick);
                 self.perceive(scene, i, heroes, tick);
                 self.perceive_bodies(scene, i, bodies, tick);
                 self.perceive_items(scene, i, tick);
@@ -1382,12 +1402,13 @@ impl Ai {
         for e in self.queued_events.remove(&si).into_iter().flatten() {
             self.handle_event(scene, i, e.ev, e.relayed, tick);
         }
-        // Mode 0 suppresses sight, not hearing (0x487f33, 0x4896fa). HEAR can move
-        // him straight to 0xf8. There is no KO recovery or independent wake timer.
+        // Mode 0 suppresses sight, not hearing. Leaving main 0 sets mode 1 immediately
+        // (0x434fde..0x434ff5), even during the one-tick 0xf8 pre-reaction [bin].
+        if senses && !indoors {
+            // 0x487fbc dispatches HEAR before the sight loop at 0x48817c.
+            self.hear_steps(scene, i, heroes, tick);
+        }
         if self.npcs[i].napping() {
-            if senses && !indoors {
-                self.hear_steps(scene, i, heroes, tick);
-            }
             return;
         }
         // A hero comes to take a scroll from him (`FUN_0048be40`, `+0x500 != 0`): he waits, facing the hero.
@@ -1535,6 +1556,10 @@ impl Ai {
             // An alerted soldier reacts at once (`FUN_004887a0`: state > 2).
             if role == Role::Guard && (n.main > SEEKING || n.main == SEEKING && input > 0.0) {
                 match n.target {
+                    _ if matches!(n.sub, OFFICER_GIVING_ORDERS | OFFICER_GIVING_ORDERS_WAITING) => {
+                        // Refresh the opponent without overwriting the ordered point (+0xd0).
+                        n.target = Some(h);
+                    }
                     _ if n.main == MENACING => self.on_view(scene, i, h, tick),
                     Some(cur) if n.main != SEEKING => {
                         let sees_cur = cur == h
@@ -1574,7 +1599,6 @@ impl Ai {
             let n = &mut self.npcs[i];
             n.meter = (n.meter - 1.0).max(0.0);
         }
-        self.hear_steps(scene, i, heroes, tick);
     }
 
     /// Guards listen for steps every 3 ticks (`FUN_0048cec0`); `EVENT-HEAR` comes when they start to hear a hero
@@ -1583,10 +1607,13 @@ impl Ai {
         let n = &self.npcs[i];
         if n.locked && self.script_watching(scene, i).is_none()
             || n.role != Role::Guard
-            || n.main >= ATTACKING
-            // Stagger by actor ID (0x487dfb, 0x487f4a), sprite index here [inf].
-            || !(tick as u16).wrapping_add(n.sprite as u16).is_multiple_of(3)
+            || n.main == ATTACKING
         {
+            return;
+        }
+        // 0x487dfb, 0x487f4a [bin]: truncate the sum before taking the remainder.
+        let id = self.first_soldier_id.wrapping_add(scene.actors[n.actor].index as u16);
+        if !(tick as u16).wrapping_add(id).is_multiple_of(3) {
             return;
         }
         let (x, sprite, previous) = (self.pos(scene, i).0, n.sprite, n.heard);
@@ -2105,6 +2132,13 @@ impl Ai {
         }
     }
 
+    /// 0x42b7a9 [bin]: DONE, not the timer set on entry to 0xbd, starts the waiting period.
+    pub(crate) fn on_combat_orders_done(&mut self, sprite: usize, tick: u64) {
+        if let Some(i) = self.npc_of(sprite) && self.npcs[i].sub == OFFICER_GIVING_ORDERS {
+            self.set(i, ATTACKING, OFFICER_GIVING_ORDERS_WAITING, tick + 20);
+        }
+    }
+
     /// Decision 7 (0x430601, 0x430ead, 0x431625): a non-archer officer with
     /// a visible soldier gives orders once. The recipients must themselves see him,
     /// without a cone test (0x43c32c..0x43c49c). Send a position, never a hero ID.
@@ -2125,18 +2159,33 @@ impl Ai {
         }
         self.npcs[i].idle_ticks |= GAVE_ORDERS;
         let mut sent = false;
+        let mut toward_men = (0.0, 0.0);
         for j in men {
             let p = self.pos(scene, j);
             if self.npcs[j].main < ATTACKING && (me.0 - p.0).hypot(me.1 - p.1) < ORDER_RADIUS
                 && self.patrol_sees(scene, j, i) && self.allow(j, Some(caller), event::CALL_COMBAT_ALERT)
             {
+                // 0x43c4b7..0x43c522 [bin]: sum unit vectors, so distance gives no extra weight.
+                let (dx, dy) = (p.0 - me.0, p.1 - me.1);
+                let len = dx.hypot(dy);
+                if len > 0.0 {
+                    toward_men.0 += dx / len;
+                    toward_men.1 += dy / len;
+                }
                 self.post(scene, j, QueuedEvent::CombatAlert { pos: at }, tick);
                 sent = true;
             }
         }
         if sent {
             self.events.push(AiEvent::Alert { npc: i, pos: at });
-            self.set(i, ATTACKING, OFFICER_GIVING_ORDERS, tick + 20);
+            // 0x43c6c0..0x43c803 [bin]: only add the turn and command for a distant
+            // target. Point at the original location even if the target moves away.
+            let (dx, dy) = (at.0 - me.0, at.1 - me.1);
+            let turn = (dx.abs().max(dy.abs()) > 150.0)
+                .then(|| dir_from_vector(toward_men.0, toward_men.1));
+            self.npcs[i].last_seen = at;
+            scene.npc_combat_orders(caller, turn, dir_from_vector(dx, dy));
+            self.set(i, ATTACKING, OFFICER_GIVING_ORDERS, 0);
         }
         sent
     }
@@ -2949,10 +2998,13 @@ impl Ai {
             SEEKING_GOT_STOP_EVENT if timed_out && n.role != Role::Civilian => {
                 self.set(i, WONDERING, WONDERING_LOOKING_1, tick + WONDER_LOOK_TICKS);
             }
-            // 0x43c81a, 0x42b7a9. Approximate the order completion with the 20-tick wait.
+            // Pre-v42 saves only have a deadline. Also recover if the sequence was cancelled.
             OFFICER_GIVING_ORDERS if timed_out => {
-                self.set(i, ATTACKING, OFFICER_GIVING_ORDERS_WAITING, tick + 20);
+                self.on_combat_orders_done(si, tick);
             }
+            // 0x42b7e2 [bin]: reconsider the fight on TIMER, without tracking a moving
+            // target with the body during the wait.
+            OFFICER_GIVING_ORDERS_WAITING if !timed_out => {}
             ATTACKING_REACTIONTIME | ATTACKING_REACTIONTIME_TURNING | OFFICER_GIVING_ORDERS_WAITING => {
                 let seen = |&h: &usize| {
                     !scene.sprites[h].hidden && !scene.is_down(h) && self.visibility(scene, i, h) > 0.0
@@ -2964,6 +3016,12 @@ impl Ai {
                     if timed_out && self.give_combat_orders(scene, i, hp, tick) {
                         return;
                     }
+                } else if cur == OFFICER_GIVING_ORDERS_WAITING {
+                    // 0x42c07b: no enemy left. Search around +0xd0 without a preferred direction.
+                    let n = &mut self.npcs[i];
+                    (n.target, n.contact, n.tracking, n.head) = (None, false, false, 0.0);
+                    self.start_seek_search_with_flags(scene, i, at, BODY_SEARCH_RADIUS, SEEK_FLAG_LOOK_DIRECTED, tick);
+                    return;
                 }
                 if timed_out {
                     self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
@@ -3028,6 +3086,22 @@ impl Ai {
             }
         }
         let hero = scene.actions.heroes.contains_key(&h);
+        // 0x4883e7, 0x42ca66..0x42cc6b [bin]: LOST-VIEW is an edge. Ignore a
+        // cone exit with clear all-round sight, or a tracked point behind the soldier.
+        if lost == 1 && hero && !hidden && !scene.is_down(h)
+            && matches!(self.npcs[i].sub, RUNNING_TO_ENEMY | SWORDFIGHT)
+            && self.allow(i, Some(h), event::LOST_VIEW) && !self.sees_around(scene, i, h)
+        {
+            let from = self.point3(scene, si);
+            let to = self.point3(scene, h);
+            let angle = f32::from(facing(&scene.sprites[si])) * std::f32::consts::FRAC_PI_8;
+            if (to[0] - from[0]) * angle.sin() >= (to[1] - from[1]) * Y_STRETCH * angle.cos() {
+                let n = &mut self.npcs[i];
+                (n.target, n.contact, n.tracking, n.head) = (None, false, false, 0.0);
+                self.start_lost_enemy_search(scene, i, hp, Some(facing(&scene.sprites[h])), tick);
+                return;
+            }
+        }
         if lost >= 75 || hidden || at_last && lost >= 12 {
             // A lost hero is searched for in the way he faced (`FUN_0042c9c0`, `FUN_004303e0`) [bin].
             let way = hero.then(|| facing(&scene.sprites[h]));

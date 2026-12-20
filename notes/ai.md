@@ -156,8 +156,12 @@ Blows (0xe, 0x17), apples (0x1c) and the calls of officers (0x22..0x24) are nobo
   then the ordinary turn / investigation or watch-at-post behaviour. Whistles go through the
   curiosity branch. Landings, purses and scripted 0xb/0xc noises require DEFAULT. Being struck,
   including a direct arrow hit (`0x42e830`), can also interrupt the nap.
-- **[eng]** `Npc::napping` controls sight and the marker. Hearing, a direct hit or an explicit
-  return to duty clears the pose. Sight resumes on interruption **[inf: exact frame]**.
+- **[bin]** Leaving main 0 for a nonzero state immediately selects view mode 1
+  (`0x434fde..0x434ff5` → `0x486f30`). Mode 0 (`0x486f60`) preserved the range and angle.
+  HEAR runs synchronously at `0x487fbc` → `0x488a40`, before the sight loop at `0x48817c`.
+  The mode check at `0x4896fa` can therefore pass on the wake tick, even in 0xf8.
+  The ordinary cone update (`0x48aa2c` → `0x486fa0`) runs again next tick. There is no
+  wake animation delay or range regrowth. **[eng]** `Npc::napping` gates sight and the marker.
 
 ## Sight
 
@@ -332,13 +336,24 @@ Seeing a human, `FUN_00489680` **[C]**:
   parses exactly in all tested levels).
 - **[bin]** `0x47f32c` includes crouch walk (16) in the ordinary material walk table.
   `0x47f364` sends orders 59..79 (sword swings and parries) to `0x47f101` for a continuous
-  **200 px** radius, even on a miss. Bow orders 85..94 use idle 15. The engine maps the current
-  animation to a stationary order and uses movement flags while travelling **[inf]**.
+  **200 px** radius, even on a miss. Bow orders 85..94 use idle 15. The source is the
+  current order at actor +0x134, field +0x24 (`0x47f02d..0x47f06c`).
+- **[eng]** The engine reads the running action's number for swings, parries and other
+  play steps, and the mover's selected gait for path travel. A stale sword frame is silent
+  apart from idle noise. **[inf]** Scripted poses and special movement without a corresponding
+  order still use the displayed pose or gait.
 - **[bin]** The human tick staggers sampling by actor ID every three ticks outside ATTACKING
   (`0x487dfb`, `0x487f33`). `0x488ab4..0x488ad9` posts a separate HEAR on each PC's rising
   edge, type 3 normally or type 13 when the PC has melee opponents. The latter takes priority
-  over ordinary sounds. The engine approximates actor ID by sprite index and stores a bit per
-  hero in the old `Npc::heard` byte. The shipped combat missions have at most five PCs.
+  over ordinary sounds. Sampling uses `((tick + id) & 0xffff) % 3 == 0` (`0x487dfb..0x487e05`,
+  `0x487f4a`). The base actor constructor stores the old value of counter `0x6c081c` at +0xc
+  and increments it (`0x462063..0x462078`). The mission resets it to zero at `0x4bed09`.
+- **[bin + data]** One projectile (`0x4bf184`) and 30 objects (`0x4c0b91` → `0x4e27a0`)
+  precede FLIM (`0x4c36e6`), TUPO and POUF (`0x54eeec`), OILE (`0x4c1d86`) and TOTO
+  (`0x4e3620`). BORG (`0x4c1e5e`) follows those records. SCOT only records slots until
+  `0x4c2761`. Thus a placed guard's ID is 31 + those five counts + his zero-based BORG
+  index. In H01 the first is 88. **[eng]** Rebuild the offset at level load and store a bit
+  per hero in `Npc::heard`. The shipped combat missions have at most five PCs.
   The sound supplies a location. Seeing a hero after turning still uses the sight test.
 
 ## Suspicion meter (`FUN_00487d00`, `FUN_00488f60`, `FUN_004887a0`, `FUN_00488e00`, `FUN_00488b80`)
@@ -469,8 +484,7 @@ Seeing a human, `FUN_00489680` **[C]**:
 - Engine chain after these **[I]** (later game substates not traced):
   - 0x98/0x99 → 0x9b runs at the hero and re-paths every 10 ticks.
   - Within 40 px: `AiEvent::ReachedHero` (combat hook) and 0xa0.
-  - Hero out of sight 75 ticks → 0x49 to the last seen point → 0x4a + 0x1e/0x20/0x22 looks
-    (25 ticks each) → back to the route (GOTOROUTE).
+  - A lost hero can trigger a directional seek-point search on the loss tick (see **Lost enemy**).
 
   - A body or missing comrade leads to a search or a physical report (`0x43ccc0`, `0x43cec0`).
     The officer combat order is a separate event (see below).
@@ -615,14 +629,15 @@ Seeing a human, `FUN_00489680` **[C]**:
       40-tick reload;
     - closer than 70: ARCHER_RETIRE 0xb5, which backs off once, then turns to face the target (`BOW_AIMING`) and shoots or engages in melee.
   - **Hero down**: MENACING_PC_IN_COMA 0xd9 for 100 ticks (interrupted immediately if another standing hero is seen), then back to the route.
-  - **Search fallback** **[inf]**: a chasing guard arriving at `last_seen` without sight for 12 ticks begins searching immediately (`SEEKPOINT_WATCHING` → `WONDERING_LOOKING_1..3`), instead of waiting the full 75 ticks stationary.
+  - **Search fallback [inf]** The engine retains a timeout for unresolved pursuits outside the
+    ordinary LOST-VIEW path (75 ticks, or 12 at the last seen position).
   - **Hit**: GOT_HIT 0xa9 while the hit animation plays.
 - Combat lock: an NPC held only by `LockOwner::Combat` is skipped, and its state is kept. Busy NPCs
   (an action queued in `Actions`) skip behaviour.
 - **Script feed** (`Ai::script_state`, `ScriptRuntime::sync_ai`): it sets `e.alert` (0 calm,
   1 WONDERING/SEEKING, 2 ATTACKING or above **[inf]**) and `e.ai_state` (main state). Natives 121–126
   read these. Script-locked or disabled NPCs are not overwritten.
-- [C] REACTIONTIME 0x98/0x99 uses 20 / 5 ticks. Hero reach comes from the sword profile. [inf] Lost-target timing 75 ticks. [bin] Sight call 100 px.
+- [C] REACTIONTIME 0x98/0x99 uses 20 / 5 ticks. Hero reach comes from the sword profile. [bin] Sight call 100 px.
 
 - **WONDERING-LOOKING chain (WP-8) [C]** (`FUN_00424d50`, case = substate − 4; names `0x6a9dc4..`):
   - Entering `(2, 0x1e)` LOOKING-1 always sets timer 30 (`FUN_00416710(0x1e)`; e.g. case 0, wasp-away `0x42d91f`).
@@ -931,7 +946,14 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   bins 0/1 ahead, 2/14 to the side; the nearest ahead (else to the side) is appended after the regular
   picks. Flag 2 then appends a look from `pos`: with 666 the 4-way look (`FUN_00521d50`, id `0x457`),
   else one look toward `pref` (`FUN_00521c10`).
-- **Lost enemy** (`FUN_0042c9c0` attack substates `0x99`/`0xa3`/…, `FUN_004303e0`): when the enemy is a PC
+- **Lost enemy [bin]** A recognized character's sight value falling to zero generates event 1
+  (`0x488299`, `0x488331`, `0x4883e7..0x488401`, dispatched at `0x4885e9`). In 0x9b/0xa0
+  the soldier ignores loss of his target while all-round sight (`0x48a130`) still passes,
+  or when the tracked point is behind him (`0x42ca66..0x42cb86`). Otherwise he gets the
+  loss position and facing (`0x485a40`) and refreshes opponents (`0x42cbc8`). With no other
+  enemy he goes directly to search. There is no 75-tick grace period on this path.
+  Substates 0x99 and 0xa3 go straight to the loss-position check at `0x42cba0`.
+- **Directional search** (`FUN_0042c9c0`, `FUN_004303e0`): when the enemy is a PC
   (`type & 0xf == 0xc`) and `FUN_00438cb0(2, 0)` passes — base-AI byte `+0x24` ≤ 1, AI `+0x351` clear and AI `+0x338` ≠ 100, all three only ever zeroed by the constructors, so it always passes **[bin]** (`ai::lost_enemy_search_allowed`), bark 4 and
   `FUN_0043a220(last_pos, 300, 0x102, enemy facing +0xd8)`. Engine: `chase` → `start_lost_enemy_search`.
 - Flag `0x100` (`FUN_0043afc0`): the search spot jumps through the nearest door (type-1 object within
@@ -1163,11 +1185,21 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   (`0x43a170`), (3, 0x8c) for T(50), then (3, 0x8d) to run within 50 px and search
   around the point at radius 300 (`0x42a27d..0x42a2b2`). A sighting during this search can
   turn into an attack immediately. No hero ID is broadcast.
+- **[bin]** The officer stores the target point at +0xd0 (`0x43c258`) and sums unit vectors
+  toward accepting soldiers (`0x43c4b7..0x43c522`). If max(|dx|, |dy|) to the target exceeds
+  150 map px (`0x43c6c0`, `0x5fc700`), turn toward that sum in alert idle 150, one sector
+  per tick until aligned (element 0x1a, `0x4a37d3..0x4a3855`, `0x55f0f0`), then play
+  command 216 once (element 0x8c, `0x4a2b33`, `0x4a4076`). Always point at the original
+  target, turning during playback (element 0x77, order 206, `0x43c7c7`, `0x48d226`,
+  `0x48d5fc..0x48d634`). **[data]** Officer groups 216 and 206 last 30 and 23 ticks.
+- **[bin]** (4, 0xbd) sets 20 at `0x43c81a` but only DONE advances it (`0x42b7a9`).
+  (4, 0xbe) starts a fresh 20-tick wait. TIMER refreshes opponents (`0x42b7e2`), then
+  resumes combat or searches +0xd0 at radius 300 with flags 2 (`0x42c07b..0x42c0b1`).
 - **[eng]** The engine checks this decision as the officer finishes his initial combat
-  reaction with sight of a target. It approximates the giving-orders action and wait
-  (4, 0xbd/0xbe, `0x43c81a`, `0x42b7a9`) with two 20-tick phases. It uses bit 1 of
-  `idle_ticks` for +0x172. The two receiver IDs were reversed in older saves and can be
-  distinguished by the indefinite running timer.
+  reaction with sight of a target. Save v42 stores the turn directions in the action queue.
+  Older saves finish their existing deadline. Bit 1 of `idle_ticks` represents +0x172.
+  The two receiver IDs were reversed in older saves and can be distinguished by the
+  indefinite running timer.
 
 ### NLIP archery paths
 - Sector class 0x84 (`FUN_0057f360`) [bin]: `+0x5c` point vector, `+0x7c` first shooting point index
