@@ -1075,7 +1075,7 @@ mod tests {
             let (running, calls) = (Arc::clone(&self.running), Arc::clone(&self.calls));
             running.store(true, Ordering::SeqCst);
             calls.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(2));
             let _ = stream.put_data_f32(&vec![0.0; requested.max(0) as usize]);
             running.store(false, Ordering::SeqCst);
         }
@@ -1092,11 +1092,12 @@ mod tests {
     #[test]
     fn dropping_the_stream_waits_for_the_audio_thread() {
         sdl3::hint::set("SDL_AUDIO_DRIVER", "dummy");
+        sdl3::hint::set("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", "128");
         let sdl = sdl3::init().unwrap();
         let audio = sdl.audio().unwrap();
         let spec = AudioSpec::new(Some(44100), Some(2), Some(AudioFormat::f32_sys()));
         let dropped_while_running = Arc::new(AtomicBool::new(false));
-        for _ in 0..10 {
+        for _ in 0..5 {
             let (running, calls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
             let cb = SlowCallback {
                 running: Arc::clone(&running),

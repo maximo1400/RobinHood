@@ -1536,10 +1536,17 @@ mod tests {
         ["Croisement01", "Croisement02", "Croisement03", "derby", "leicester", "lincoln", "nottingham", "sherwood", "york"];
 
     fn load(name: &str) -> Option<(Level, NavMesh)> {
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<HashMap<String, (Level, NavMesh)>>> = OnceLock::new();
         let gd = test_game_data()?;
+        let lock = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(cached) = lock.lock().unwrap().get(name) {
+            return Some(cached.clone());
+        }
         let rhp = gd.read(&["DATA", "Levels", &format!("{name}.rhp")]).unwrap();
         let lv = Level::parse(&rhp).unwrap();
         let nav = NavMesh::build(&lv, &rhp).unwrap();
+        lock.lock().unwrap().entry(name.to_string()).or_insert_with(|| (lv.clone(), nav.clone()));
         Some((lv, nav))
     }
 
@@ -1668,37 +1675,55 @@ mod tests {
 
     #[test]
     fn paths_between_areas() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let mut rng = Lcg(11);
-        let mut total_layer_changes = 0;
+        let mut jobs: Vec<(&str, NavMesh, Vec<(usize, Vec2, usize, Vec2)>)> = Vec::new();
         for name in LEVELS {
             let Some((_, nav)) = load(name) else { return };
-            let (mut ok, mut n, mut layer_changes) = (0, 0, 0);
+            let mut reach: Vec<Option<Vec<bool>>> = vec![None; nav.areas.len()];
+            let mut pairs = Vec::new();
             for _ in 0..200 {
                 let a = rng.next() as usize % nav.areas.len();
                 let b = rng.next() as usize % nav.areas.len();
-                if a == b || !reachable(&nav, a)[b] {
+                if a == b || !reach[a].get_or_insert_with(|| reachable(&nav, a))[b] {
                     continue;
                 }
                 let (Some(p), Some(q)) = (random_free(&nav, a, &mut rng), random_free(&nav, b, &mut rng)) else { continue };
-                n += 1;
-                match nav.find_path(a, p, b, q) {
-                    Some(path) => {
-                        check_path(&nav, &path).unwrap_or_else(|e| panic!("{name}: {e}"));
-                        assert_eq!(path.first().unwrap().area, a);
-                        assert_eq!(path.last().unwrap().area, b);
-                        if path.windows(2).any(|w| w[0].layer != w[1].layer) {
-                            layer_changes += 1;
-                        }
-                        ok += 1;
-                    }
-                    None => eprintln!("{name}: no path {a} {p:?} -> {b} {q:?}"),
-                }
+                pairs.push((a, p, b, q));
             }
-            eprintln!("{name}: {ok}/{n} paths between connected areas, {layer_changes} change layer");
-            assert!(ok * 100 >= n * 95, "{name}: {ok}/{n}");
-            total_layer_changes += layer_changes;
+            jobs.push((name, nav, pairs));
         }
-        assert!(total_layer_changes > 100);
+        let next = AtomicUsize::new(0);
+        let total_layer_changes = AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism().map_or(1, usize::from).min(6).min(jobs.len().max(1));
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    while let Some((name, nav, pairs)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let (mut ok, mut layer_changes) = (0usize, 0usize);
+                        let n = pairs.len();
+                        for &(a, p, b, q) in pairs {
+                            match nav.find_path(a, p, b, q) {
+                                Some(path) => {
+                                    check_path(nav, &path).unwrap_or_else(|e| panic!("{name}: {e}"));
+                                    assert_eq!(path.first().unwrap().area, a);
+                                    assert_eq!(path.last().unwrap().area, b);
+                                    if path.windows(2).any(|w| w[0].layer != w[1].layer) {
+                                        layer_changes += 1;
+                                    }
+                                    ok += 1;
+                                }
+                                None => eprintln!("{name}: no path {a} {p:?} -> {b} {q:?}"),
+                            }
+                        }
+                        eprintln!("{name}: {ok}/{n} paths between connected areas, {layer_changes} change layer");
+                        assert!(ok * 100 >= n * 95, "{name}: {ok}/{n}");
+                        total_layer_changes.fetch_add(layer_changes, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        assert!(total_layer_changes.into_inner() > 100);
     }
 
 }

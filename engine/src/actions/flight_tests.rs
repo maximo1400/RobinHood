@@ -430,53 +430,72 @@ fn arrow_meets(s: &mut Scene, h: usize, t: usize) -> bool {
 
 #[test]
 fn shipped_arrow_targets_can_be_hit() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let Some(gd) = test_game_data() else { return };
-    let (mut tested, mut bad) = (0, Vec::new());
-    for m in missions(&gd) {
-        let Ok(mut s) = Scene::load(&gd, &m) else { continue };
-        let mask = crate::world::TARGET_FLAG_ARROW;
-        let targets: Vec<(usize, usize)> =
-            s.world.targets.targets.iter().enumerate().filter(|(_, t)| t.flags & mask != 0).filter_map(|(k, t)| Some((k, t.sprite?))).collect();
-        let archer = s.heroes().into_iter().find(|&h| {
-            AnimTable::new(s.sprites[h].object()).has(ids::BOW_SHOOT) && s.actions.heroes.get(&h).is_some_and(|x| x.stats.as_ref().is_some_and(|x| x.has_item(ITEM_BOW)))
-        });
-        let Some(h) = archer else {
-            if !targets.is_empty() {
-                println!("{m}: {} targets, no archer in the start band", targets.len());
-            }
-            continue;
-        };
-        let nav = s.nav.clone().unwrap();
-        let start = s.sprites[h].motion.as_deref().map(|m| (m.area, m.pos)).unwrap();
-        for (k, t) in targets {
-            tested += 1;
-            let c = (s.sprites[t].pos.0 as f32, s.sprites[t].pos.1 as f32);
-            let (mut hits, mut tries) = (0, 0);
-            'grid: for ring in 1..24 {
-                for d in 0..16u8 {
-                    let o = items::dir_offset(d, ring as f32 * 40.0);
-                    let p = (c.0 + o.0, c.1 + o.1);
-                    let Some(area) = nav.locate(p, None).filter(|&a| nav.areas[a].lift == 0 && nav.areas[a].building.is_none()) else { continue };
-                    put(&mut s, h, p, area);
-                    if !s.target_in_bow_range(h, t) {
+    let names = missions(&gd);
+    let next = AtomicUsize::new(0);
+    let tested = AtomicUsize::new(0);
+    let bad: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4).min(names.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(m) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let Ok(mut s) = Scene::load(&gd, m) else { continue };
+                    let mask = crate::world::TARGET_FLAG_ARROW;
+                    let targets: Vec<(usize, usize)> =
+                        s.world.targets.targets.iter().enumerate().filter(|(_, t)| t.flags & mask != 0).filter_map(|(k, t)| Some((k, t.sprite?))).collect();
+                    let archer = s.heroes().into_iter().find(|&h| {
+                        AnimTable::new(s.sprites[h].object()).has(ids::BOW_SHOOT) && s.actions.heroes.get(&h).is_some_and(|x| x.stats.as_ref().is_some_and(|x| x.has_item(ITEM_BOW)))
+                    });
+                    let Some(h) = archer else {
+                        if !targets.is_empty() {
+                            println!("{m}: {} targets, no archer in the start band", targets.len());
+                        }
                         continue;
-                    }
-                    tries += 1;
-                    if arrow_meets(&mut s, h, t) {
-                        let way = start.0.is_none_or(|a| nav.find_path_caps(a, start.1, area, p, crate::nav::Caps::ALL).is_some());
-                        if way {
-                            hits += 1;
-                            break 'grid;
+                    };
+                    let nav = s.nav.clone().unwrap();
+                    let start = s.sprites[h].motion.as_deref().map(|m| (m.area, m.pos)).unwrap();
+                    let (mut local_tested, mut local_bad) = (0usize, Vec::new());
+                    for (k, t) in targets {
+                        local_tested += 1;
+                        let c = (s.sprites[t].pos.0 as f32, s.sprites[t].pos.1 as f32);
+                        let (mut hits, mut tries) = (0, 0);
+                        'grid: for ring in 1..24 {
+                            for d in 0..16u8 {
+                                let o = items::dir_offset(d, ring as f32 * 40.0);
+                                let p = (c.0 + o.0, c.1 + o.1);
+                                let Some(area) = nav.locate(p, None).filter(|&a| nav.areas[a].lift == 0 && nav.areas[a].building.is_none()) else { continue };
+                                put(&mut s, h, p, area);
+                                if !s.target_in_bow_range(h, t) {
+                                    continue;
+                                }
+                                tries += 1;
+                                if arrow_meets(&mut s, h, t) {
+                                    let way = start.0.is_none_or(|a| nav.find_path_caps(a, start.1, area, p, crate::nav::Caps::ALL).is_some());
+                                    if way {
+                                        hits += 1;
+                                        break 'grid;
+                                    }
+                                }
+                            }
+                        }
+                        if hits == 0 {
+                            local_bad.push(format!("{m} T{k} ({tries} spots in range)"));
                         }
                     }
+                    tested.fetch_add(local_tested, Ordering::Relaxed);
+                    if !local_bad.is_empty() {
+                        bad.lock().unwrap().extend(local_bad);
+                    }
                 }
-            }
-            if hits == 0 {
-                bad.push(format!("{m} T{k} ({tries} spots in range)"));
-            }
+            });
         }
-    }
+    });
+    let tested = tested.into_inner();
     println!("{tested} targets");
+    let bad = bad.into_inner().unwrap();
     assert!(bad.is_empty(), "{bad:#?}");
     assert!(tested > 20, "{tested}");
 }

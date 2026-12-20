@@ -81,6 +81,25 @@ pub struct Rhs {
 }
 
 impl Rhs {
+    pub fn load_shared(path: &std::path::Path) -> Result<std::sync::Arc<Rhs>> {
+        #[cfg(test)]
+        {
+            use std::collections::HashMap;
+            use std::path::PathBuf;
+            use std::sync::{Arc, Mutex, OnceLock};
+            static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Rhs>>>> = OnceLock::new();
+            let lock = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+            if let Some(cached) = lock.lock().unwrap().get(path) {
+                return Ok(Arc::clone(cached));
+            }
+            let parsed = Arc::new(Self::parse(&std::fs::read(path)?)?);
+            let mut guard = lock.lock().unwrap();
+            return Ok(Arc::clone(guard.entry(path.to_path_buf()).or_insert(parsed)));
+        }
+        #[cfg(not(test))]
+        Ok(std::sync::Arc::new(Self::parse(&std::fs::read(path)?)?))
+    }
+
     pub fn parse(d: &[u8]) -> Result<Rhs> {
         let mut r = Reader::new(d);
         let magic = r.u32()?;

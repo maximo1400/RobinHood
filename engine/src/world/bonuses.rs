@@ -6,7 +6,7 @@ use crate::formats::rhs::Rhs;
 use crate::gamedata::GameData;
 use crate::scene::{Sprite, SpriteKind};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Distance (ground pixels) within which a hero can pick up a bonus item.
 pub const BONUS_PICKUP_REACH: f32 = 48.0;
@@ -209,7 +209,7 @@ pub struct BonusSystem {
     /// Sherwood only: hidden pile sprites `(kind, sprite)` and one trophy sprite per relic kind.
     reserve_pool: Vec<(u16, usize)>,
     /// Art for Easy clovers revealed by beggars (0x4ba5d0).
-    beggar_clover: Option<Rc<Rhs>>,
+    beggar_clover: Option<Arc<Rhs>>,
 }
 
 impl BonusSystem {
@@ -220,16 +220,14 @@ impl BonusSystem {
         sprites: &mut Vec<Sprite>,
         warnings: &mut Vec<String>,
     ) -> Self {
-        let mut cache: HashMap<&'static str, Option<Rc<Rhs>>> = HashMap::new();
+        let mut cache: HashMap<&'static str, Option<Arc<Rhs>>> = HashMap::new();
         let mut bonuses = Vec::with_capacity(mission.bonuses.len());
         for (index, rec) in mission.bonuses.iter().enumerate() {
             let sprite = bonus_rhs_stem(rec.kind).and_then(|stem| {
                 let rhs = cache.entry(stem).or_insert_with(|| {
                     let loaded = gd
                         .character_path(stem)
-                        .and_then(|p| std::fs::read(&p).ok())
-                        .and_then(|d| Rhs::parse(&d).ok())
-                        .map(Rc::new);
+                        .and_then(|p| Rhs::load_shared(&p).ok());
                     if loaded.is_none() {
                         warnings.push(format!("missing character {stem}.rhs for ZORG bonus"));
                     }
@@ -254,7 +252,7 @@ impl BonusSystem {
         let beggar_clover = if mission.scrolls.iter().any(|s| s.enabled[0] == 0) {
             let stem = bonus_rhs_stem(10).unwrap();
             cache.entry(stem).or_insert_with(|| {
-                gd.character_path(stem).and_then(|p| std::fs::read(p).ok()).and_then(|d| Rhs::parse(&d).ok()).map(Rc::new)
+                gd.character_path(stem).and_then(|p| Rhs::load_shared(&p).ok())
             }).clone()
         } else {
             None
@@ -268,7 +266,7 @@ impl BonusSystem {
             for (kind, n, purpose) in piles.chain(trophies) {
                 let Some(stem) = bonus_rhs_stem(kind) else { continue };
                 let rhs = cache.entry(stem).or_insert_with(|| {
-                    gd.character_path(stem).and_then(|p| std::fs::read(&p).ok()).and_then(|d| Rhs::parse(&d).ok()).map(Rc::new)
+                    gd.character_path(stem).and_then(|p| Rhs::load_shared(&p).ok())
                 });
                 let Some(rhs) = rhs.clone() else {
                     warnings.push(format!("missing character {stem}.rhs for {purpose}"));
@@ -644,7 +642,7 @@ fn pile_label(kind: u16, slot: usize) -> String {
 }
 
 /// A hidden Sherwood reserve pile sprite (placed by [`BonusSystem::spawn_reserve`]).
-fn spawn_pile_sprite(rhs: &Rc<Rhs>, kind: u16, slot: usize, sprites: &mut Vec<Sprite>) -> Option<usize> {
+fn spawn_pile_sprite(rhs: &Arc<Rhs>, kind: u16, slot: usize, sprites: &mut Vec<Sprite>) -> Option<usize> {
     let obj = rhs.objects.first()?;
     let table = AnimTable::new(obj);
     let gi = table.group(obj, BONUS_BASE_ANIM, 0).or((!obj.groups.is_empty()).then_some(0))?;
@@ -669,7 +667,7 @@ fn spawn_pile_sprite(rhs: &Rc<Rhs>, kind: u16, slot: usize, sprites: &mut Vec<Sp
 }
 
 fn spawn_bonus_sprite(
-    rhs: &Rc<Rhs>,
+    rhs: &Arc<Rhs>,
     rec: &Bonus,
     index: usize,
     sprites: &mut Vec<Sprite>,

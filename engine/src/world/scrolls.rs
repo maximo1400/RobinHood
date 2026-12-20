@@ -8,7 +8,7 @@ use crate::scene::{Sprite, SpriteKind};
 use crate::text::{Popup, TextSystem};
 use rhvm::{Instruction, Script};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Pickup distance for a scroll without a walk point (moved), on its own layer [eng]; with one, the `BOOM` reach
 /// (`0x4b26a0`) [bin].
@@ -97,8 +97,7 @@ impl ScrollSystem {
         let mut script_info = HashMap::new();
         if !mission.scrolls.is_empty()
             && let Some(scb_path) = gd.find(&["DATA", "Levels", &format!("{mission_name}.scb")])
-            && let Ok(bytes) = std::fs::read(&scb_path)
-            && let Ok(script) = Script::from_bytes(&bytes)
+            && let Ok(script) = crate::script::runtime::load_script_shared(&scb_path)
         {
             script_info = extract_all_scroll_scripts(&script);
         }
@@ -108,9 +107,7 @@ impl ScrollSystem {
         } else {
             let loaded = gd
                 .character_path("BONUS_parchment")
-                .and_then(|p| std::fs::read(&p).ok())
-                .and_then(|d| Rhs::parse(&d).ok())
-                .map(Rc::new);
+                .and_then(|p| Rhs::load_shared(&p).ok());
             if loaded.is_none() {
                 warnings.push("missing character BONUS_parchment.rhs for SKRO scrolls".to_string());
             }
@@ -388,7 +385,7 @@ fn apply_scroll_status(sp: &mut Sprite, status: u8, facing: u8) {
 }
 
 fn spawn_scroll_sprite(
-    rhs: &Rc<Rhs>,
+    rhs: &Arc<Rhs>,
     rec: &ScrollRecord,
     index: usize,
     sprites: &mut Vec<Sprite>,

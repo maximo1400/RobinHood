@@ -45,6 +45,7 @@ pub struct ResolvedPopup {
     pub portrait_id: Option<u32>,
 }
 
+#[derive(Clone)]
 pub struct TextSystem {
     pub default_res: ResArchive,
     pub level_res: ResArchive,
@@ -85,6 +86,23 @@ fn briefing_key(code_or_stem: &str) -> String {
 
 impl TextSystem {
     pub fn load(gd: &GameData) -> Result<Self> {
+        #[cfg(test)]
+        {
+            use std::sync::{Mutex, OnceLock};
+            static CACHE: OnceLock<Mutex<HashMap<PathBuf, TextSystem>>> = OnceLock::new();
+            let lock = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+            if let Some(cached) = lock.lock().unwrap().get(&gd.root) {
+                return Ok(cached.clone());
+            }
+            let sys = Self::load_uncached(gd)?;
+            lock.lock().unwrap().entry(gd.root.clone()).or_insert_with(|| sys.clone());
+            return Ok(sys);
+        }
+        #[cfg(not(test))]
+        Self::load_uncached(gd)
+    }
+
+    fn load_uncached(gd: &GameData) -> Result<Self> {
         let default_res = ResArchive::parse(&gd.read(&["DATA", "Interface", "DEFAULT.RES"])?).context("parsing DEFAULT.RES")?;
         let level_res = ResArchive::parse(&std::fs::read(find_level_res(gd)?)?).context("parsing Level.res")?;
         let fonts = read_all(&gd.require(&["DATA", "Interface", "Fonts"])?, &[".bfn", ".fnt"], BitmapFont::parse)?.into_iter().collect();

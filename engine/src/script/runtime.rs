@@ -181,18 +181,38 @@ pub fn step_scene(scene: &mut Scene, script: Option<&mut ScriptRuntime>, t: u64)
     }
 }
 
+pub(crate) fn load_script_shared(path: &std::path::Path) -> Result<Script> {
+    #[cfg(test)]
+    {
+        use std::collections::HashMap;
+        use std::path::PathBuf;
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<HashMap<PathBuf, Script>>> = OnceLock::new();
+        let lock = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(cached) = lock.lock().unwrap().get(path) {
+            return Ok(cached.clone());
+        }
+        let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let script = Script::from_bytes(&data).with_context(|| format!("parsing {}", path.display()))?;
+        lock.lock().unwrap().entry(path.to_path_buf()).or_insert_with(|| script.clone());
+        return Ok(script);
+    }
+    #[cfg(not(test))]
+    {
+        let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        Script::from_bytes(&data).with_context(|| format!("parsing {}", path.display()))
+    }
+}
+
 impl ScriptRuntime {
     /// Loads `DATA/Levels/<mission>.scb` for `scene`; `Ok(None)` if the mission has no script.
     pub fn load(gd: &GameData, scene: &Scene) -> Result<Option<ScriptRuntime>> {
         let Some(path) = gd.find(&["DATA", "Levels", &format!("{}.scb", scene.mission_name)]) else {
             return Ok(None);
         };
-        let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        let script = Script::from_bytes(&data).with_context(|| format!("parsing {}", path.display()))?;
+        let script = load_script_shared(&path)?;
         let mut rt = ScriptRuntime::new(script, scene);
-        if let Ok(d) = gd.read(&["DATA", "Configuration", "profile.cpf"])
-            && let Ok(stats) = Stats::parse(&d)
-        {
+        if let Ok(stats) = Stats::open_game(gd) {
             // PCs without `Hero::stats`, e.g. TOTO extra PCs.
             for &e in &rt.host.world.pcs {
                 if let Some(st) = rt.host.world.entities[e].profile.as_deref().and_then(|p| stats.pc(p)) {

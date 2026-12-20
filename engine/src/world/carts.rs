@@ -7,7 +7,7 @@ use crate::formats::rhs::Rhs;
 use crate::gamedata::GameData;
 use crate::scene::{Sprite, SpriteKind};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Fallback cart speed in screen pixels per 40 ms tick when the RAIL waypoint specifies none.
 pub const DEFAULT_CART_SPEED: f32 = 5.0;
@@ -181,7 +181,7 @@ impl CartSystem {
         sprites: &mut Vec<Sprite>,
         warnings: &mut Vec<String>,
     ) -> Self {
-        let mut cache: HashMap<String, Option<Rc<Rhs>>> = HashMap::new();
+        let mut cache: HashMap<String, Option<Arc<Rhs>>> = HashMap::new();
         let mut carts = Vec::with_capacity(mission.carts.len());
         for (index, rec) in mission.carts.iter().enumerate() {
             let mut parts = Vec::new();
@@ -191,10 +191,7 @@ impl CartSystem {
                     .entry(key)
                     .or_insert_with(|| {
                         let p = gd.animation_path(&elem.rhs, mission.mode)?;
-                        std::fs::read(&p)
-                            .ok()
-                            .and_then(|d| Rhs::parse(&d).ok())
-                            .map(Rc::new)
+                        Rhs::load_shared(&p).ok()
                     })
                     .clone();
                 let Some(rhs) = rhs else {

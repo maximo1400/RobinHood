@@ -128,6 +128,21 @@ impl Profiles {
     }
 
     pub fn open_game(gd: &crate::gamedata::GameData) -> Result<Profiles> {
+        #[cfg(test)]
+        {
+            use std::collections::HashMap;
+            use std::path::PathBuf;
+            use std::sync::{Mutex, OnceLock};
+            static CACHE: OnceLock<Mutex<HashMap<PathBuf, Profiles>>> = OnceLock::new();
+            let lock = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+            if let Some(cached) = lock.lock().unwrap().get(&gd.root) {
+                return Ok(cached.clone());
+            }
+            let parsed = Self::parse(&gd.read(&["DATA", "Configuration", "profile.cpf"])?)?;
+            lock.lock().unwrap().entry(gd.root.clone()).or_insert_with(|| parsed.clone());
+            return Ok(parsed);
+        }
+        #[cfg(not(test))]
         Self::parse(&gd.read(&["DATA", "Configuration", "profile.cpf"])?)
     }
 }

@@ -79,18 +79,27 @@ impl SpriteBank {
         )
     }
 
-    /// [`Self::open_game`], shared per thread so missions do not re-parse the `.dic` and re-map 565 MB.
-    pub fn open_game_shared(gd: &crate::gamedata::GameData) -> Result<std::rc::Rc<Self>> {
-        use std::cell::RefCell;
-        use std::rc::Rc;
-        thread_local! {
-            static SHARED: RefCell<Option<(std::path::PathBuf, Rc<SpriteBank>)>> = const { RefCell::new(None) };
-        }
-        if let Some(bank) = SHARED.with_borrow(|c| c.as_ref().filter(|(root, _)| *root == gd.root).map(|(_, b)| b.clone())) {
+    /// [`Self::open_game`], shared process-wide so missions do not re-parse the `.dic` and re-map 565 MB.
+    pub fn open_game_shared(gd: &crate::gamedata::GameData) -> Result<std::sync::Arc<Self>> {
+        use std::path::PathBuf;
+        use std::sync::{Arc, Mutex, OnceLock};
+        static SHARED: OnceLock<Mutex<Option<(PathBuf, Arc<SpriteBank>)>>> = OnceLock::new();
+        let lock = SHARED.get_or_init(|| Mutex::new(None));
+        if let Some(bank) = lock
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(root, _)| *root == gd.root)
+            .map(|(_, b)| Arc::clone(b))
+        {
             return Ok(bank);
         }
-        let bank = Rc::new(Self::open_game(gd)?);
-        SHARED.with_borrow_mut(|c| *c = Some((gd.root.clone(), bank.clone())));
+        let bank = Arc::new(Self::open_game(gd)?);
+        let mut guard = lock.lock().unwrap();
+        if let Some((_, existing)) = guard.as_ref().filter(|(root, _)| *root == gd.root) {
+            return Ok(Arc::clone(existing));
+        }
+        *guard = Some((gd.root.clone(), Arc::clone(&bank)));
         Ok(bank)
     }
 

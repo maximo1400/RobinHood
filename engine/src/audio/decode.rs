@@ -483,29 +483,43 @@ mod tests {
                 walk_wavs(&dir, &mut files);
             }
         }
-        files.sort();
+        // Schedule largest files first (Ogg music tracks) to minimize worker tail latency.
+        files.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).map_or(0, |m| m.len())));
         assert!(files.len() >= 2088, "expected >= 2088 audio files, got {}", files.len());
 
-        let mut ogg_count = 0usize;
-        let mut wav_count = 0usize;
-        for path in &files {
-            let bytes = std::fs::read(path).unwrap();
-            match sniff_codec(&bytes) {
-                Some(AudioCodec::OggVorbis) => ogg_count += 1,
-                Some(AudioCodec::RiffWave) => wav_count += 1,
-                None => panic!("unknown codec for {}", path.display()),
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ogg_count = AtomicUsize::new(0);
+        let wav_count = AtomicUsize::new(0);
+        let next = AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism().map_or(1, usize::from).min(8);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let bytes = std::fs::read(path).unwrap();
+                        match sniff_codec(&bytes) {
+                            Some(AudioCodec::OggVorbis) => {
+                                ogg_count.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Some(AudioCodec::RiffWave) => {
+                                wav_count.fetch_add(1, Ordering::Relaxed);
+                            }
+                            None => panic!("unknown codec for {}", path.display()),
+                        }
+                        let buf = decode_bytes(&bytes)
+                            .unwrap_or_else(|e| panic!("failed decoding {}: {e:#}", path.display()));
+                        assert!(buf.sample_rate > 0, "zero sample_rate in {}", path.display());
+                        assert!(buf.channels >= 1, "zero channels in {}", path.display());
+                        assert!(!buf.samples.is_empty(), "empty samples in {}", path.display());
+                        assert!(
+                            buf.samples.iter().all(|s| s.is_finite()),
+                            "non-finite sample in {}",
+                            path.display()
+                        );
+                    }
+                });
             }
-            let buf = decode_bytes(&bytes)
-                .unwrap_or_else(|e| panic!("failed decoding {}: {e:#}", path.display()));
-            assert!(buf.sample_rate > 0, "zero sample_rate in {}", path.display());
-            assert!(buf.channels >= 1, "zero channels in {}", path.display());
-            assert!(!buf.samples.is_empty(), "empty samples in {}", path.display());
-            assert!(
-                buf.samples.iter().all(|s| s.is_finite()),
-                "non-finite sample in {}",
-                path.display()
-            );
-        }
-        assert!(ogg_count >= 190 && wav_count >= 1890);
+        });
+        assert!(ogg_count.into_inner() >= 190 && wav_count.into_inner() >= 1890);
     }
 }

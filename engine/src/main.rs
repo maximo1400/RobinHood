@@ -3831,15 +3831,16 @@ mod tests {
     struct TestGame {
         creator: TextureCreator<sdl3::surface::SurfaceContext<'static>>,
         _canvas: Canvas<Surface<'static>>,
-        bank: SpriteBank,
+        bank: std::sync::Arc<SpriteBank>,
         gd: Gd,
     }
 
     impl TestGame {
         fn new() -> Option<(Self, TextSystem)> {
+            static TEXT_SYS: std::sync::OnceLock<TextSystem> = std::sync::OnceLock::new();
             let gd = rhviewer::gamedata::test_game_data()?;
-            let bank = SpriteBank::open_game(&gd).unwrap();
-            let sys = TextSystem::load(&gd).unwrap();
+            let bank = SpriteBank::open_game_shared(&gd).unwrap();
+            let sys = TEXT_SYS.get_or_init(|| TextSystem::load(&gd).unwrap()).clone();
             let surface = Surface::new(1280, 720, PixelFormat::RGBA32).unwrap();
             let canvas = Canvas::from_surface(surface).unwrap();
             let creator = canvas.texture_creator();

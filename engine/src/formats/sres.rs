@@ -353,22 +353,38 @@ mod tests {
             gd.require(&["DATA", "Text", "actors.res"]).unwrap(),
         ];
         let expected = [(292, false), (508, true), (34, true), (34, true)];
-        let mut total_images = 0usize;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut archives = Vec::with_capacity(paths.len());
         for (path, (cnt, has_table)) in paths.iter().zip(expected) {
             let bytes = std::fs::read(path).unwrap();
             let res = ResArchive::parse(&bytes).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
             assert_eq!(res.entries.len(), cnt, "{}", path.display());
             assert_eq!(res.offset_table.is_some(), has_table, "{}", path.display());
-            for entry in &res.entries {
-                for (slot, im) in entry.body.images() {
-                    let rgba = im.decode_rgba().unwrap_or_else(|e| {
-                        panic!("{} {:?} {:#x}[{slot}]: {e:#}", path.display(), entry.tag, entry.id)
-                    });
-                    assert_eq!(rgba.len(), im.width as usize * im.height as usize * 4);
-                    total_images += 1;
-                }
-            }
+            archives.push((path, res));
         }
+        let images: Vec<_> = archives
+            .iter()
+            .flat_map(|(path, res)| {
+                res.entries.iter().flat_map(move |entry| {
+                    entry.body.images().into_iter().map(move |(slot, im)| (*path, entry.tag, entry.id, slot, im))
+                })
+            })
+            .collect();
+        let next = AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4).min(images.len().max(1));
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    while let Some((path, tag, id, slot, im)) = images.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let rgba = im.decode_rgba().unwrap_or_else(|e| {
+                            panic!("{} {:?} {:#x}[{slot}]: {e:#}", path.display(), tag, id)
+                        });
+                        assert_eq!(rgba.len(), im.width as usize * im.height as usize * 4);
+                    }
+                });
+            }
+        });
+        let total_images = images.len();
         assert!(total_images >= 1294, "decoded {total_images} images");
     }
 

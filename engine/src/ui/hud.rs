@@ -1852,39 +1852,53 @@ mod tests {
     /// In every mission (all have a minimap) the shown portraits have all their slots right under them.
     #[test]
     fn every_mission_hero_slot_has_an_icon_under_its_portrait() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let Some(gd) = test_game_data() else { return };
         let sys = TextSystem::load(&gd).unwrap();
         let dir = std::fs::read_dir(gd.find(&["DATA", "Levels"]).unwrap()).unwrap();
-        let files = dir.map(|e| e.unwrap().file_name().into_string().unwrap());
-        let mut checked = 0;
-        for m in files.filter_map(|f| f.strip_suffix(".rhm").map(str::to_string)) {
-            let Ok(scene) = Scene::load(&gd, &m) else { continue };
-            let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
-            assert!(hud.minimap.is_some(), "{m}: no minimap");
-            for (w, h) in [(1024, 768), (1280, 720)] {
-                hud.set_view_size(w, h);
-                let first: Vec<usize> = hud.heroes.iter().map(|x| x.sprite_idx).take(1).collect();
-                hud.sync_action_slots(&scene, &first, None);
-                let rects = hud.action_slot_rects();
-                let cards = hud.portrait_rects();
-                for (i, hero) in hud.heroes.iter().enumerate() {
-                    let Some(stats) = scene.actions.heroes.get(&hero.sprite_idx).and_then(|x| x.stats.as_ref()) else { continue };
-                    let own: Vec<_> = rects.iter().filter(|(s, _)| s.hero == hero.sprite_idx).collect();
-                    let Some((_, card)) = cards.iter().find(|c| c.0 == i) else {
-                        assert!(own.is_empty(), "{m}: slots of a hidden portrait");
-                        continue;
-                    };
-                    assert_eq!(own.len(), stats.slots.iter().filter(|&&i| i != 0).count(), "{m}: {}", hero.portrait.name);
-                    for (s, r) in own {
-                        assert!(s.icon.is_some_and(|id| sys.default_res.get(id).is_some()), "{m}: no icon for item {}", s.item);
-                        assert!(r.y == card.y + card.h && r.x >= card.x && r.x + r.w <= card.x + card.w, "{m}: {r:?}");
-                        assert!(r.y + r.h <= h as i32, "{m}: slot below the window");
+        let names: Vec<String> = dir
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter_map(|f| f.strip_suffix(".rhm").map(str::to_string))
+            .collect();
+        let next = AtomicUsize::new(0);
+        let checked = AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4).min(names.len().max(1));
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    while let Some(m) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let Ok(scene) = Scene::load(&gd, m) else { continue };
+                        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+                        assert!(hud.minimap.is_some(), "{m}: no minimap");
+                        let mut local_checked = 0usize;
+                        for (w, h) in [(1024, 768), (1280, 720)] {
+                            hud.set_view_size(w, h);
+                            let first: Vec<usize> = hud.heroes.iter().map(|x| x.sprite_idx).take(1).collect();
+                            hud.sync_action_slots(&scene, &first, None);
+                            let rects = hud.action_slot_rects();
+                            let cards = hud.portrait_rects();
+                            for (i, hero) in hud.heroes.iter().enumerate() {
+                                let Some(stats) = scene.actions.heroes.get(&hero.sprite_idx).and_then(|x| x.stats.as_ref()) else { continue };
+                                let own: Vec<_> = rects.iter().filter(|(s, _)| s.hero == hero.sprite_idx).collect();
+                                let Some((_, card)) = cards.iter().find(|c| c.0 == i) else {
+                                    assert!(own.is_empty(), "{m}: slots of a hidden portrait");
+                                    continue;
+                                };
+                                assert_eq!(own.len(), stats.slots.iter().filter(|&&i| i != 0).count(), "{m}: {}", hero.portrait.name);
+                                for (s, r) in own {
+                                    assert!(s.icon.is_some_and(|id| sys.default_res.get(id).is_some()), "{m}: no icon for item {}", s.item);
+                                    assert!(r.y == card.y + card.h && r.x >= card.x && r.x + r.w <= card.x + card.w, "{m}: {r:?}");
+                                    assert!(r.y + r.h <= h as i32, "{m}: slot below the window");
+                                }
+                            }
+                            assert_apart(&rects.iter().map(|(_, r)| *r).collect::<Vec<_>>(), m);
+                            local_checked += rects.len();
+                        }
+                        checked.fetch_add(local_checked, Ordering::Relaxed);
                     }
-                }
-                assert_apart(&rects.iter().map(|(_, r)| *r).collect::<Vec<_>>(), &m);
-                checked += rects.len();
+                });
             }
-        }
-        assert!(checked > 0);
+        });
+        assert!(checked.into_inner() > 0);
     }
 }
