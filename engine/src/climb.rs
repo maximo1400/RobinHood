@@ -24,6 +24,10 @@ pub mod anims {
 const SPEED_UP: f32 = 15.0;
 const SPEED_DROP: f32 = 20.0;
 const SPEED_HOP: f32 = 8.0;
+/// A hop's lift above the straight line (`FUN_004b6170`): `FUN_004b4260(Δ, 0.5, 0.7)` gives the velocity
+/// `Δ / 6 + (0, 0, 0.7 · 16.02)` (`[0x6787ec]`), stepped twice a point with gravity `11.214` (`[0x6787fc]`): the
+/// points at 1/3 and 2/3 of the way are `2 × 11.214` higher, whatever the length [bin].
+const HOP_RISE: f32 = 2.0 * 0.7 * 16.02;
 /// Height difference that makes a kind-0 jump a climb/drop instead of a hop (`FUN_0049dbc0`).
 const BIG_STEP: i32 = 60;
 /// FUN_0046a000 0x46a4fa FUN_00469770 0x469a49 [bin]
@@ -55,7 +59,8 @@ enum Phase {
     Walk { anim: u16, to: Vec2, mode2: bool, dir: Option<u8> },
     /// [data + inf: the key-frame move itself is not traced in Game.exe]
     Play { anim: u16, dir: u8, from: Vec2, to: Vec2 },
-    /// Straight flight over `ticks` (anim held on its last frame), lifted by an arc of `arc` px.
+    /// Straight flight over `ticks` (anim held on its last frame), lifted `arc` px over its middle third (rising and
+    /// falling over the outer thirds, the hop's trajectory points).
     Fly { anim: u16, dir: u8, from: Vec2, to: Vec2, ticks: u32, arc: f32 },
     Switch { area: usize, layer: u16, inside: Option<bool> },
 }
@@ -335,7 +340,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
             let wz = ht as f32 - target_drop;
             let l3 = ((p1.0 - p0.0).powi(2) + (p1.1 + ht as f32 - p0.1 - hf).powi(2) + (wz - hf).powi(2)).sqrt();
             let ticks = ((l3 / speed - 1.0).round() as i32).max(1) as u32;
-            let arc = arc * (l3 * 0.25).clamp(6.0, 24.0);
+            let arc = arc * HOP_RISE;
             if has(set[0]) {
                 ph.push(Phase::Play { anim: set[0], dir, from: p0, to: top });
             }
@@ -513,7 +518,7 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
                 t.elapsed += 1;
                 let f = (t.elapsed as f32 / ticks as f32).min(1.0);
                 m.pos = (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
-                m.climb.lift = 4.0 * arc * f * (1.0 - f);
+                m.climb.lift = arc * (3.0 * f).min(3.0 * (1.0 - f)).min(1.0);
                 m.play_tick(obj, true);
                 t.elapsed >= ticks
             }
@@ -838,7 +843,9 @@ mod tests {
             .unwrap();
         let ticks = run(&nav, &robin, (near(&nav, l.a.area, l.a.pos), l.a.area), (near(&nav, l.b.area, l.b.pos), l.b.area), Caps::ALL).unwrap();
         assert!(subseq(&anim_seq(&ticks), &anims::HOP), "{:?}", anim_seq(&ticks));
-        assert!(ticks.iter().any(|x| x.anim == anims::HOP[1] && x.lift > 1.0));
+        // Lifted 22.4 px over the middle third whatever the length (`FUN_004b6170`).
+        let top = ticks.iter().filter(|x| x.anim == anims::HOP[1]).map(|x| x.lift).fold(0.0, f32::max);
+        assert!((top - HOP_RISE).abs() < 0.01, "{top}");
         assert!(ticks.last().unwrap().lift == 0.0);
     }
 
