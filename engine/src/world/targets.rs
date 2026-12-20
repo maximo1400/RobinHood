@@ -77,16 +77,20 @@ pub enum TargetInteractKind {
 }
 
 impl TargetInteractKind {
-    /// Order (animation) id of the interaction (`0x464b20`). Script handlers (`0x4bc374`): mechanism
-    /// `ActivatedBySword`, kick `ActivatedByLever`, the rest `ActivatedByHand`.
+    /// Order (animation) id the hero plays [bin]. `FUN_004baf50` (`0x4baf71..0x4bafde`) returns the action number
+    /// (0x55 / 0x6e / 0x70 / 0x6f / 0x74 / 0x71) and the PC accept function `0x494920` queues for kick `0x6e` the order 0xb8 = 184 (`0x495a99`),
+    /// for search `0x6f` element `0x8a` = 138 fist blow (`0x495c13`), for lever `0x70` the sword draw `0x34`, `0x8b`
+    /// = 139 staff blow and `0x35` (`0x495b51`; the engine plays only 139), for take `0x74` element `0x147` whose
+    /// case `0x49a3a7` plays 126 (`0x495c60`), for the named handle `0x71` element `0x7d` = 125 (`0x495cad`). Skill 0x17
+    /// (`0x55`) has no case in the accept switch (default `0x495def`); the engine keeps playing 85 **[unk]**.
     pub fn hero_action(self) -> u16 {
         match self {
             Self::Skill17 => 0x55,
-            Self::Kick => 0x6e,
-            Self::Lever => 0x70,
-            Self::Search => 0x6f,
-            Self::Take => 0x74,
-            Self::NamedHandle => 0x71,
+            Self::Kick => 184,
+            Self::Lever => 139,
+            Self::Search => 138,
+            Self::Take => 126,
+            Self::NamedHandle => 125,
         }
     }
 

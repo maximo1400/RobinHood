@@ -693,7 +693,7 @@ fn h01_drawbridge_mechanism_after_tower_zone() {
     assert!(m.scene.is_patch_active(4) && m.scene.is_patch_active(3));
 }
 
-/// Cutting a `0x0002` (Lever) target plays order 0x70 = 112 and runs `ActivatedBySword`.
+/// Cutting a `0x0002` (Lever) target plays order 139 (the accept element 0x8b, `0x495b51`) and runs `ActivatedBySword`.
 #[test]
 fn h04_mechanism_cut_plays_robin_action() {
     let Some(mut m) = running("H04_Lei_VL", 10) else { return };
@@ -707,7 +707,7 @@ fn h04_mechanism_cut_plays_robin_action() {
     m.rt.apply(&mut m.scene);
     m.scene.step(11);
     assert!(m.rt.errors.is_empty(), "{:?}", m.rt.errors);
-    assert_eq!(m.scene.actions.heroes[&hero].action(), Some(112));
+    assert_eq!(m.scene.actions.heroes[&hero].action(), Some(139));
 }
 
 /// `Scene::door_at`: only FARM doors with a frame polygon are hot (`FUN_0051b2a0` gives them a trigger sector).

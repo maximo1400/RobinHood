@@ -8,6 +8,3 @@ notes; keep this list in sync when an item is closed or found.
 
 ## Approximate (inferred values)
 - Remaining `[inf]` tags across the notes. In actions, movement, world-objects, rendering, ai and script-runtime they are now only original paths that have not been traced: the AI melee slot pick, the get-up on the next order, quick-action carrying checks, the cursors, the disguise and listen exits, shield details, the hop arc and the alert-path start waypoint. Engine-only choices there are tagged `[eng]`. The UI notes leave two questions about external software, how FMOD estimates voice levels ([HUD](hud-menus.md)) and whether a tool uses the trailing SRES offsets ([resources](ui-text-audio.md)). Also see levels.md.
-
-## Format / data questions
-- Use of the anim ids named only from how they look: 97-99, 120 / 121 / 179, 184, 215, 228, 231. → [anim-ids](anim-ids.md)

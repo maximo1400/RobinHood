@@ -101,9 +101,9 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 94 | bow_shoot_crouched | binary+visual | FUN_00475bd0 case 0x19: as 93, crouched |
 | 95 | arrow_flight | binary+visual | ACCESSORIES_Arrow.rhs "ACCESSOIRES Fleche": 16 directions x 9 frames (pitch [inf]); projectile object vtable 0x678288 |
 | 96 | held_still | binary | elements 0x55 / 0x4a27e3 (frozen victim of a strangle); ends (1, 7) |
-| 97 | bow_special_1 | visual | bow-carrying heroes leap with the bow drawn; PC cases share the jump code (0x496914 / 0x497583 / 0x497702); exact use unknown |
-| 98 | bow_special_2 | visual | bow-carrying heroes leap with the bow drawn; PC cases share the jump code (0x496914 / 0x497583 / 0x497702); exact use unknown |
-| 99 | bow_special_3 | visual | bow-carrying heroes leap with the bow drawn; PC cases share the jump code (0x496914 / 0x497583 / 0x497702); exact use unknown |
+| 97 | hop_takeoff_melee | binary | Hop variants of a hero with melee opponents (`human+0x268` = count of the list `+0x264`, ctor `0x47171f`): `FUN_0049dbc0` queues 0x61, 0x63, 0x62 instead of 31, 32, 33 for the hop branch (|dh| below the threshold or kind != 0) when the count is not 0 (`0x49e395`), before the crouched / hands variants; a big jump (up / down) first ends every melee (`0x49ddbb` → `0x47ca50`). Only the four jumpers have them (RobinHood, RobinTown, WillScarlet, MerryManA, as 31-33). Take-off 97 (`0x49e3e5`, PC case `0x497583` with 31): ends `FUN_0046bcf0(9, 8)` (`0x4976e7`), 31 ends `(9, 2)`. Engine: `climb::anims::HOP_MELEE` |
+| 98 | hop_land_melee | binary | Landing of the melee hop (`0x49e47f`, PC case `0x497702` with 33): ends `FUN_0046bcf0(1, 7)`, the sword stance is kept (33 ends `(1, 0)`); a landing with an opponent whose `+0xe0` differs from the hero's calls `0x47e1e0` (`0x4977ef`, not traced) |
+| 99 | hop_flight_melee | binary | Flight of the melee hop (`0x49e422`, PC case `0x496914` with 26 / 29 / 32): 8 px/tick along the arc like 32, ends `FUN_0046bcf0(9, 8)` (`0x496c1d`; 32 ends `(9, 2)`) |
 | 100 | finish_off | binary+visual | element 0x45 (0x474016): stab downwards |
 | 101 | take_body / sword_exhausted | binary | PC: RecordTakeCorpse 0x574a70 (action 0x65); order 101 in the sword stance = panting at fatigue >= 100 (element 0x44, FUN_00481d40) |
 | 102 | leave_body / sword_stagger | binary | PC: RecordLeaveCorpse 0x574db0 (action 0x66); order 102 in the sword stance = heavy blow without KO (dispatcher case 0x1d) |
@@ -124,8 +124,8 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 117 | bow_stance_get_up | binary | FUN_00483d90 queues 0x75 |
 | 118 | body_lifted | visual | played by the carried character: lying -> over the carrier shoulder (5 frames) |
 | 119 | body_carried | visual | carried character on the shoulder (1 frame) |
-| 120 | body_to_hanging | visual | carried character: shoulder -> hanging upright. Order 121 replaces 119 as the carried man's pose when `FUN_0049d560(0x19)` is false (PC, `0x498f47`) or the human's vfunc `+0xf8` is false (`0x47258f`); the conditions are not decoded |
-| 121 | body_hanging | visual | carried character hanging upright (1 frame; purpose unknown) |
+| 120 | body_to_hanging | binary+visual | Body lifted by a carrier without skill 25 (MerryManC, skill 26): PC case `0x4988da` (order 185) draws the body with 120 (`0x498b2e`, `+0x1dc` = 0x78) instead of 118 (0x76); engine `legup::CarryAnims` |
+| 121 | body_hanging | binary+visual | Carried body of such a carrier (orders 186 / 187): `0x498e13` (`+0x1dc` = 0x79) instead of 119 (`0x498db8`); a body an NPC carries uses 119 when the carrier is a named hero (vfunc `+0xf8`), else 121 (`0x472575` / `0x47258f`); the PC hold case picks it with `FUN_0049d560(0x19)` (`0x498f3e..0x498f47`) |
 | 122 | search_body | binary | crouched search of a body; key frame takes the purse at +0x4f0 |
 | 123 | punch | binary+visual | FUN_00475bd0 case 0x2e (0x477a59): key frame FUN_00586210 KO hit 150 (item 3) / 80 / 40 (NPC) |
 | 124 | pickpocket / throw_purse | binary | FUN_004df950 (purse); pickpocket |
@@ -181,12 +181,12 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 176 | shield_walk_side_1 | binary | FUN_0049f6c0: chosen by the angle between walk and facing |
 | 177 | shield_walk_side_2 | binary | FUN_0049f6c0: chosen by the angle between walk and facing |
 | 178 | body_put_down | visual | carried character: shoulder -> lying on the ground (5 frames); used as the drop |
-| 179 | body_hanging_to_shoulder | visual | reverse of 120 |
+| 179 | body_hanging_put_down | binary+visual | Put-down (order 188, case `0x498b7a`) of that hanging body: `0x498ce4` (`+0x1dc` = 0xb3) instead of 178 (`0xb2`, `0x498c89`); not the reverse of 120 |
 | 180 | legup_stance_up | binary | leg-up base (actions/legup.rs) |
 | 181 | legup_stance_down | binary | leg-up base (actions/legup.rs) |
 | 182 | legup_stance_idle | binary | leg-up base (actions/legup.rs) |
 | 183 | legup_base_mount | binary | leg-up base (actions/legup.rs) |
-| 184 | staff_plant | visual | staff carriers whirl the staff and plant it upright (PC case 0x49a09c); purpose unknown |
+| 184 | kick_staff_plant | binary+visual | The kick of a kickable rock or log (target flag `0x10`, skill 9: LittleJohn, MerryManC / MerryManStaff): `FUN_004baf50` returns action `0x6e`, the PC accept switch `0x494920` queues order 0xb8 (`0x495a99` / `0x495acf`), PC case `0x49a09c`; the boulder script `ActivatedByLever` runs. Engine: `TargetInteractKind::hero_action` |
 | 185 | carry_lift | binary | Little John carrying a body (0x494920, 0x498d4a, 0x498e78, 0x494fe6) |
 | 186 | carry_hold | binary | Little John carrying a body (0x494920, 0x498d4a, 0x498e78, 0x494fe6) |
 | 187 | carry_walk | binary | Little John carrying a body (0x494920, 0x498d4a, 0x498e78, 0x494fe6) |
@@ -214,7 +214,7 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 210 | target_activated | data+visual | straw targets and flags; scripts play it on a hit |
 | 211 | flag_raise | data+visual | TG_York_flag: the new flag goes up |
 | 212 | flag_raised | visual | TG_York_flag: the new flag waving |
-| 215 | brandish | visual | in place: weapon levelled or fist raised, stamping |
+| 215 | pit_stumble | data+script | scripts: the `EnterZone` of every covered pit (`trou0?_v?` / `hole0?` classes in Emb01-09, EmbTut, Tac01-04, 06, 17-19, 21: 76 calls) lets the first non-PC actor of attitude 1 (`GetAttitude`) walking in (once, `deja_fait`) open the pit patch and `RecordPlayAnimFreeze(actor, 215)` (played to its last frame, art = the guard lunges forward, spear levelled), then sends msg 3003 to actor -1. Game.exe never queues 215 itself: the PC dispatcher has no case and the generic chain (`0x475bd0` → `0x464b20`) refuses ids 0x55..0xe2. The engine plays it from the script (`RecordPlayAnimFreeze`) |
 | 216 | officer_command | binary | element 0x8c (`0x4a2b00`, order 0xd8): the officer's gesture when he sends his men off (`0x43bf2a`, `0x43c782`); soldier case 20 (`0x4a4076`). The engine queues it with the officer's orders |
 | 217 | heal | binary | PC dispatcher case 217 (0x496510) |
 | 218 | throw_apple | binary | FUN_004df7b0 |
@@ -227,10 +227,10 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 225 | net_torn_lie | binary | 0x4b0d98 |
 | 226 | net_torn_taken | binary | +0x1c4, 0x478447 |
 | 227 | ready_ladder_mount_bottom | binary | soldier +0xa2c set, replaces 34 in the ladder sequence (0x469ce7) |
-| 228 | advance_walk | data+visual | frame steps +3 px; move orders of FUN_00464b20 (> 227), use unknown |
+| 228 | ladder_climb_up_alias | binary+data | same dispatcher case as 35 in `FUN_00464b20` (`0x466334`); the shaft move-order mapper `FUN_0057dcf0` (lift type `+0xf0` = 2) returns 0xe4 for move action 0x8f (ready walk, `0x57dd41`). Frame data identical to 35 in every soldier file (12 frames, 3 px/frame), so the engine plays 35 |
 | 229 | ready_ladder_off_top | binary | soldier +0xa2c set, replaces 36 in the ladder sequence (0x469aa2) |
 | 230 | ready_ladder_mount_top | binary | soldier +0xa2c set, replaces 37 in the ladder sequence (0x469956) |
-| 231 | retreat_walk | data+visual | frame steps -3 px; move orders of FUN_00464b20 (> 227), use unknown |
+| 231 | ladder_climb_down_alias | binary+data | as 228 for 38 (`0x466340`; `FUN_0057dd90` returns 0xe7 for 0x8f, `0x57dde1`); frame data identical to 38, so the engine plays 38 |
 | 232 | ready_ladder_off_bottom | binary | soldier +0xa2c set, replaces 39 in the ladder sequence (0x469e67) |
 | 233 | weapon_lower_short | binary+visual | element 0x85 -> order 233 for reports and instructions, clears +0xa2c (0x4a3994) |
 | 234 | bow_bend_over | binary+data | FUN_0046e2e0; soldier 0x4a41b1 (posture 0x13) |

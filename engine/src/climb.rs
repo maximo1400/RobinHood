@@ -18,6 +18,10 @@ pub mod anims {
     pub const JUMP_UP: [u16; 3] = [25, 26, 27];
     pub const DROP: [u16; 3] = [28, 29, 30];
     pub const HOP: [u16; 3] = [31, 32, 33];
+    /// The hop of a hero who has melee opponents (`+0x268` != 0): take-off, flight, landing = 0x61, 0x63, 0x62
+    /// (`FUN_0049dbc0` 0x49e3e5 / 0x49e422 / 0x49e47f); the sword stance is kept (`FUN_0046bcf0(9, 8)` in flight,
+    /// `(1, 7)` on landing, 0x496c1d / 0x4977ef) [bin].
+    pub const HOP_MELEE: [u16; 3] = [97, 99, 98];
 }
 
 /// 0x6774e4 0x6774a0 0x677690
@@ -175,7 +179,7 @@ fn is_bottom(stop: u8, door: Vec2, inner: Vec2) -> bool {
 
 /// A lock picker at a locked door with `+0x8f` starts [`Pick`] instead.
 /// FUN_00467a50 0x4684ca 0x468475 0x46852c 0x51abe0 [bin]
-pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav::DoorUser) -> bool {
+pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav::DoorUser, melee: bool) -> bool {
     if m.climb.transit.is_some() {
         return true;
     }
@@ -321,11 +325,14 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                 (anims::JUMP_UP, SPEED_UP, 60.0, 0.0)
             } else if kind == 0 && dh <= -BIG_STEP && !hands {
                 (anims::DROP, SPEED_DROP, 0.0, 0.0)
+            } else if melee && anims::HOP_MELEE.iter().all(|&a| has(a)) {
+                // 0x49e395 [bin]: tested before the posture (crouched / hands) variants.
+                (anims::HOP_MELEE, SPEED_HOP, 0.0, 1.0)
             } else {
                 (anims::HOP, SPEED_HOP, 0.0, 1.0)
             };
             let raise = if hands { crate::actions::legup::HANDS_HEIGHT } else { 0.0 };
-            if hands {
+            if hands && set != anims::HOP_MELEE {
                 use crate::actions::legup::anims as lu;
                 set[0] = if set == anims::JUMP_UP { lu::RIDER_LAUNCH } else { lu::RIDER_HOP };
             }
@@ -664,13 +671,17 @@ mod tests {
     }
 
     fn run(nav: &NavMesh, obj: &RhsObject, from: (Vec2, usize), to: (Vec2, usize), caps: Caps) -> Option<Vec<Tick>> {
+        run_melee(nav, obj, from, to, caps, false)
+    }
+
+    fn run_melee(nav: &NavMesh, obj: &RhsObject, from: (Vec2, usize), to: (Vec2, usize), caps: Caps, melee: bool) -> Option<Vec<Tick>> {
         let table = AnimTable::new(obj);
         let path = nav.find_path_caps(from.1, from.0, to.1, to.0, caps)?;
         let mut m = Mover::new(from.0, Some(from.1), nav.areas[from.1].layer, 0, ids_walk(), table.group(obj, ids_walk(), 0)?);
         assert!(m.follow(path, false, obj, &table));
         let mut out = Vec::new();
         for _ in 0..4000 {
-            prepare(&mut m, nav, &table, caps.user);
+            prepare(&mut m, nav, &table, caps.user, melee);
             m.step(obj, &table);
             out.push(Tick {
                 anim: m.anim,
@@ -840,6 +851,25 @@ mod tests {
         assert!(subseq(&anim_seq(&ticks), &anims::HOP), "{:?}", anim_seq(&ticks));
         assert!(ticks.iter().any(|x| x.anim == anims::HOP[1] && x.lift > 1.0));
         assert!(ticks.last().unwrap().lift == 0.0);
+    }
+
+    /// 0x49e395 [bin]: a hero with melee opponents hops with 97 / 99 / 98, big jumps keep their anims.
+    #[test]
+    fn hop_in_melee_plays_the_sword_hop() {
+        let (Some(nav), Some(robin)) = (level("leicester"), character("RobinHood")) else { return };
+        let l = nav
+            .links
+            .iter()
+            .find(|l| matches!(l.kind, LinkKind::Jump { kind: 1 }) && l.a.area != l.b.area)
+            .unwrap();
+        let (a, b) = ((near(&nav, l.a.area, l.a.pos), l.a.area), (near(&nav, l.b.area, l.b.pos), l.b.area));
+        let ticks = run_melee(&nav, &robin, a, b, Caps::ALL, true).unwrap();
+        assert!(subseq(&anim_seq(&ticks), &anims::HOP_MELEE), "{:?}", anim_seq(&ticks));
+        assert!(!anim_seq(&ticks).contains(&anims::HOP[1]));
+        assert!(ticks.iter().any(|x| x.anim == anims::HOP_MELEE[1] && x.lift > 1.0));
+        assert!(ticks.last().unwrap().lift == 0.0);
+        // Without opponents the plain hop stays.
+        assert!(!anim_seq(&run(&nav, &robin, a, b, Caps::ALL).unwrap()).contains(&anims::HOP_MELEE[1]));
     }
 
     #[test]

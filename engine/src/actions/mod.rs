@@ -2648,7 +2648,7 @@ impl Scene {
         }
     }
 
-    /// FUN_00464b20 [inf]
+    /// Plays the order `anim` on a hero (the orders the accept function `0x494920` queues, dispatched by `0x496510`) [bin]
     pub fn play_hero_action(&mut self, h: usize, anim: u16) -> bool {
         if !self.actions.heroes.contains_key(&h)
             || self.hero_down(h)

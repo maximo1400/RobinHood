@@ -73,7 +73,7 @@ confidence (binary, data, visual or inferred). `tools/rhanim.py` reads that tabl
 - 0–12, 34–41, 44, 45, 47–51, 127, 215, 268–270: nearly all humans.
 - 13–18, 42, 43, 46, 81–84, 126, 134–139, 248: the 10 PC heroes.
 - 19–24: climbers (RobinHood, RobinTown, Stuteley, WillScarlet, MerryManB).
-- 25–33, 97–99, 128–132: RobinHood, RobinTown, WillScarlet and MerryManA (bow specials **[inf]**).
+- 25–33, 97–99, 128–132: RobinHood, RobinTown, WillScarlet and MerryManA (the jumpers; 97–99 are the hop played with melee opponents **[bin]**, `0x49e395`).
 - 52–79, 85–96, 100–123, 140–166, 202–209, 227–237: soldiers.
 - 180–188 and 199–201: LittleJohn.
 - 272–281: RobinTown only.
@@ -253,8 +253,7 @@ actions check stance on entry. The engine has no general three-mask order planne
 usually changes facing instantly and it stops on the destination before playing the stop pose.
 
 ## Open questions
-- The use of the ids still marked "unknown" in [anim-ids](anim-ids.md): 97-99 (the PC jump cases), 120, 121, 179 (carried
-  man hanging), 184 (staff plant), 215, 228, 231. The order dispatchers: `FUN_00475bd0` (byte table 0x47881c, ids
+- The ids once marked "unknown" are resolved in [anim-ids](anim-ids.md): 97-99 (hop with melee opponents), 120 / 121 / 179 (carried man of a carrier without skill 25), 184 (kick), 215 (script, covered pits), 228 / 231 (aliases of the ladder climbs 35 / 38). The order dispatchers: `FUN_00475bd0` (byte table 0x47881c, ids
   0x28..0x145), `FUN_00464b20` (below that), PC `0x496510` (byte table 0x49af28, ids from 0xe), soldier `0x4a3040` (byte
   table 0x4a43dc, ids from 0x33).
 - Real patrol behaviour (pauses at waypoints, waypoint scripts, `path2`) and walk vs run choice per soldier.

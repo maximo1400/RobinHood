@@ -1015,6 +1015,10 @@ impl Scene {
         let shield_walkers = self.shield_walkers();
         // FUN_00468f40
         let gaits = self.gait_overrides();
+        // Heroes with melee opponents (`+0x268`) hop with 97 / 99 / 98 (`FUN_0049dbc0`) [bin].
+        let melee: Vec<bool> = (0..self.sprites.len())
+            .map(|i| self.sprites[i].kind == SpriteKind::Hero && self.ai.has_opponents(self, i))
+            .collect();
         let mut unlocked = Vec::new();
         for (i, s) in self.sprites.iter_mut().enumerate() {
             let Some(m) = s.motion.as_deref_mut() else {
@@ -1049,7 +1053,7 @@ impl Scene {
             m.ticks = tick.saturating_sub(1);
             if let Some(nav) = self.nav.as_ref() {
                 let user = door_user(&self.actions, &self.ai, i);
-                if !crate::climb::prepare(m, nav, table, user) {
+                if !crate::climb::prepare(m, nav, table, user, melee[i]) {
                     m.stop(obj, table);
                     sync_motion(s);
                     continue;
