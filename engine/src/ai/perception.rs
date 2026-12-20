@@ -310,9 +310,8 @@ pub fn dist_sq_to_poly(p: P2, poly: &[P2]) -> f32 {
 }
 
 /// Walk noise radius of a player character by ground material (`FUN_0047ef70`).
-pub fn walk_noise(moving: bool, running: bool, material: u8) -> f32 {
+fn walk_noise(running: bool, material: u8) -> f32 {
     match (running, material) {
-        _ if !moving => 15.0,
         (true, 0) => 70.0,
         (true, 1 | 3 | 6) => 150.0,
         (true, 2 | 7) => 75.0,
@@ -327,18 +326,16 @@ pub fn walk_noise(moving: bool, running: bool, material: u8) -> f32 {
 }
 
 /// Continuous PC noise by current order (0x47ef70, tables 0x47f26c/32c/364) [bin].
-/// Use the mover during travel and the playing animation for stationary orders [inf].
 /// Sword actions use this channel even when no strike lands or separate cry is posted.
-pub fn action_noise(anim: u16, moving: bool, running: bool, material: u8) -> f32 {
-    if moving {
-        return walk_noise(true, running, material);
-    }
-    match anim {
+pub fn action_noise(order: u16, material: impl FnOnce() -> u8) -> f32 {
+    match order {
+        2 | 4..=8 | 13 | 15..=24 | 34..=39 | 49..=50 | 81..=82 | 255..=256 | 295 | 303 => walk_noise(false, material()),
+        9..=12 | 51 | 83..=84 | 294 | 296..=297 | 304 => walk_noise(true, material()),
         0 | 1 | 3 | 14 | 85..=94 | 158..=160 | 292 | 293 => 15.0,
         27 | 33 | 98 => 50.0,
         30 => 80.0,
         59..=79 | 96 | 100 => 200.0,
-        127 | 188 => match material {
+        127 | 188 => match material() {
             0 | 2 | 7 | 10 => 50.0,
             1 | 3 | 6 => 100.0,
             4 => 30.0,
@@ -597,13 +594,13 @@ mod tests {
 
     #[test]
     fn hearing_uses_the_current_order_and_whole_units() {
-        assert_eq!(action_noise(16, true, false, 1), 40., "crouch walk");
-        assert_eq!(action_noise(9, true, true, 1), 150.);
-        assert_eq!(action_noise(14, false, false, 1), 15.);
+        assert_eq!(action_noise(16, || 1), 40., "crouch walk");
+        assert_eq!(action_noise(9, || 1), 150.);
+        assert_eq!(action_noise(14, || 1), 15.);
         for anim in 59..=79 {
-            assert_eq!(action_noise(anim, false, false, 4), 200.);
+            assert_eq!(action_noise(anim, || 4), 200.);
         }
-        assert_eq!(action_noise(85, false, false, 1), 15.);
+        assert_eq!(action_noise(85, || 1), 15.);
         assert_eq!(hear([0.; 3], [199.1, 0., 0.], 200.), 0.);
         assert_eq!(hear([0.; 3], [199., 0., 0.], 200.), 1.);
     }

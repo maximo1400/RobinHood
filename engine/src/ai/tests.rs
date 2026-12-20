@@ -477,8 +477,8 @@ fn napper_stays_asleep_in_sight_but_hears_a_sword_behind_him() {
 
     let behind = s.ahead(g, -160.);
     s.put(h, behind, area, layer);
+    assert!(s.play_hero_action(h, 67));
     for _ in 0..3 {
-        s.pose(h, 67);
         s.step();
         if !s.npc(g).napping() {
             break;
@@ -487,6 +487,7 @@ fn napper_stays_asleep_in_sight_but_hears_a_sword_behind_him() {
     assert_eq!(s.state(g), (SEEKING, SEEKING_HEARDSTEPS_PRE_REACTIONTIME));
     assert_eq!(s.ai.npcs[g].until, s.t + 1);
     assert_ne!(s.sprites[gs].anim, 162);
+    assert!(!overlay::cone_strips(&s, &s.ai, g).is_empty(), "mode 1 already in 0xf8");
     assert_eq!(s.npc(g).target, None);
     assert!(s.until(40, |s| s.detected(g, h)), "turning toward the sound restores sight");
 }
@@ -500,7 +501,7 @@ fn naps_end_on_running_cry_and_whistle() {
         s.hold_others(&[g]);
         s.hide_heroes();
         s.no_walls();
-        let pos = s.ahead(g, -35.);
+        let pos = s.ahead(g, 35.);
         if ty == nt::FOOTSTEPS {
             s.sprites[h].hidden = false;
             s.stand(h);
@@ -511,6 +512,7 @@ fn naps_end_on_running_cry_and_whistle() {
                 s.step();
                 if !s.npc(g).napping() { break; }
             }
+            assert!(s.detected(g, h), "sight runs on the HEAR tick");
         } else {
             s.noise(pos, 0., 70., ty);
             s.step();
@@ -518,6 +520,28 @@ fn naps_end_on_running_cry_and_whistle() {
         assert_ne!(s.main(g), NONE, "noise {ty}");
         assert_ne!(s.sprites[gs].anim, 162, "noise {ty}");
     }
+}
+
+#[test]
+fn hearing_uses_creation_id_and_the_low_word_of_the_sum() {
+    let Some(mut s) = load(H01) else { return };
+    // 31 initial objects + 38 FLIM + 12 patches + 7 OILE. SCOT has not spawned yet.
+    let g = s.npcs(|n| n.role == Role::Guard && s.actors[n.actor].index == 0)[0];
+    let (gs, h) = (s.sp(g), s.hero());
+    s.post(g);
+    let (area, layer) = (s.m(gs).area, s.m(gs).layer);
+    let pos = s.ahead(g, -100.);
+    s.put(h, pos, area, layer);
+    assert!(s.play_hero_action(h, 67));
+    s.pose(h, STAND); // the order, not the displayed frame, supplies the sound
+    s.ai(|ai, scene| {
+        let hero = ai.hero_stimulus(scene, h, 0);
+        for (tick, expected) in [(1, 0), (2, 1), (65536 - 88, 1)] {
+            ai.npcs[g].heard = 0;
+            ai.hear_steps(scene, g, std::slice::from_ref(&hero), tick);
+            assert_eq!(ai.npcs[g].heard, expected, "tick {tick}");
+        }
+    });
 }
 
 /// Each PC carries his own hearing edge in FUN_00488a40.
@@ -534,13 +558,15 @@ fn second_hero_can_be_heard_while_the_first_is_still_audible() {
     for (&h, d) in heroes.iter().zip([100., 170.]) {
         let pos = s.ahead(g, -d);
         s.put(h, pos, area, layer);
-        s.pose(h, 67);
+        assert!(s.play_hero_action(h, 67));
     }
     let sample = |s: &mut Play, count: usize| {
         s.ai(|ai, scene| {
             let pcs: Vec<_> = heroes.iter().take(count).enumerate()
                 .map(|(k, &h)| ai.hero_stimulus(scene, h, k)).collect();
-            ai.hear_steps(scene, g, &pcs, 3 - gs as u64 % 3);
+            for tick in 1..=3 {
+                ai.hear_steps(scene, g, &pcs, tick);
+            }
         });
     };
     sample(&mut s, 1);
@@ -958,6 +984,65 @@ fn officer_orders_visible_soldiers_to_investigate_once() {
     assert_eq!((s.sub(blocked), s.sub(another_officer)), (ONPOST, ONPOST));
     assert_eq!((s.sub(asleep), s.sub(fighting)), (SLEEPING_NAPPING, SWORDFIGHT));
     assert!(!s.ai(|ai, scene| ai.give_combat_orders(scene, g, at, 80)));
+}
+
+#[test]
+fn officer_turns_to_his_men_only_for_far_orders_then_points_and_waits() {
+    for (distance, far) in [(150., false), (151., true)] {
+        let Some(mut s) = load(H01) else { return };
+        // H01 BORG 14 is a placed officer with the original command and point groups.
+        let g = s.npcs(|n| n.role == Role::Guard && s.actors[n.actor].index == 14)[0];
+        let man = s.other_guard(&[g]);
+        s.hold_others(&[g, man]);
+        s.hide_heroes();
+        s.no_walls();
+        s.post(g);
+        s.post(man);
+        s.rank(man, 0);
+        let (gs, ms) = (s.sp(g), s.sp(man));
+        let (x, y) = s.pos(g);
+        let (area, layer) = (s.m(gs).area, s.m(gs).layer);
+        s.put(ms, (x + 100., y), area, layer);
+        s.mover(gs).dir = 0;
+        s.set(g, ATTACKING, ATTACKING_REACTIONTIME);
+        assert!(s.ai(|ai, scene| ai.give_combat_orders(scene, g, (x, y - distance), 0)));
+        if far {
+            assert_eq!(s.npc_action(gs), Some(150));
+            s.run(4);
+            assert_eq!(s.m(gs).dir, 4);
+            s.step();
+            assert_eq!(s.npc_action(gs), Some(216));
+            s = s.reloaded();
+            s.run(30);
+        }
+        assert_eq!(s.npc_action(gs), Some(206));
+        s.run(22);
+        assert_eq!((s.sub(g), s.m(gs).dir), (OFFICER_GIVING_ORDERS, 0));
+        s.step();
+        assert_eq!(s.sub(g), OFFICER_GIVING_ORDERS_WAITING);
+        assert_eq!(s.ai.npcs[g].until, s.t + 20);
+        s.run(19);
+        assert_eq!(s.sub(g), OFFICER_GIVING_ORDERS_WAITING);
+        s.step();
+        assert_eq!(s.main(g), SEEKING);
+        assert_eq!(s.ai.seek_flags[&gs], SEEK_FLAG_LOOK_DIRECTED);
+    }
+}
+
+#[test]
+fn losing_a_hero_behind_a_wall_starts_the_directional_search_at_once() {
+    let Some((mut s, g, gs)) = guard_in(H01) else { return };
+    s.no_walls();
+    let h = s.hero();
+    s.stand(h);
+    s.beside(h, gs, 110., s.forward(g));
+    s.attack(g, h);
+    assert!(s.sees(g, h) > 0.);
+    let mid = s.ahead(g, 55.);
+    s.ai.prisms.push(Prism::new(&wall(mid, (15., 0.), (0., 15.), 200.)));
+    s.step();
+    assert_eq!(s.main(g), SEEKING);
+    assert_eq!(s.ai.seek_flags[&gs], SEEK_FLAG_LOST_ENEMY);
 }
 
 #[test]

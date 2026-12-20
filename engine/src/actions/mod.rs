@@ -450,6 +450,8 @@ pub struct ArrowHit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NpcEffect {
     None,
+    /// Turn one sector per tick, including while pointing (0x4a384c, 0x48d626).
+    Turn { dir: u8 },
     Strike {
         target: usize,
         slot: usize,
@@ -3750,6 +3752,20 @@ impl Scene {
         self.npc_queue(i, &[NpcAct { anim, face: None, effect: NpcEffect::None }])
     }
 
+    /// 0x43c722..0x43c803 [bin]. Element 0x1a turns in alert idle 150, 0x8c
+    /// plays 216 (0x4a2b33, 0x4a4076) and 0x77 points (0x48d226, 0x48d5fc).
+    pub(crate) fn npc_combat_orders(&mut self, i: usize, turn: Option<u8>, point: u8) {
+        let table = self.sprites[i].object().anim_table();
+        let mut acts = Vec::new();
+        if let Some(dir) = turn {
+            acts.push(NpcAct { anim: 150, face: None, effect: NpcEffect::Turn { dir } });
+            acts.push(NpcAct { anim: 216, face: None, effect: NpcEffect::None });
+        }
+        acts.push(NpcAct { anim: crate::ai::radio::POINT_ANIM, face: None, effect: NpcEffect::Turn { dir: point } });
+        acts.retain(|a| table.has(a.anim));
+        self.npc_queue(i, &acts);
+    }
+
     /// FUN_0048d1b0 FUN_004130b0 [bin]
     pub fn npc_point(&mut self, i: usize) -> bool {
         if self.sprites.get(i).is_none_or(|s| s.hidden) {
@@ -3782,6 +3798,18 @@ impl Scene {
             }
             if let Some(mut r) = n.running {
                 let t = now.saturating_sub(r.start);
+                let mut done = t >= r.len;
+                if let NpcEffect::Turn { dir } = r.effect {
+                    let current = self.dir_of(i);
+                    let next = crate::orders::step_turn(current, dir);
+                    self.face_dir(i, next);
+                    self.actions.npcs.get_mut(&i).unwrap().dir = next;
+                    // Order 0x32 ends on the first already-aligned tick (0x55f111).
+                    // Pointing instead runs the full animation while turning.
+                    if r.anim == 150 {
+                        done = current == dir;
+                    }
+                }
                 // Never on the start tick: the AI queues actions while `Scene::ai` is taken out.
                 if !r.fired && t > 0 && t >= r.key.unwrap_or(r.len)
                 {
@@ -3797,7 +3825,7 @@ impl Scene {
                         return; // interrupted by the effect
                     }
                 }
-                if t < r.len {
+                if !done {
                     return;
                 }
                 let n = self.actions.npcs.get_mut(&i).unwrap();
@@ -3816,6 +3844,9 @@ impl Scene {
                     return;
                 }
                 if empty {
+                    if matches!(r.effect, NpcEffect::Turn { .. }) {
+                        self.ai.on_combat_orders_done(i, now);
+                    }
                     // [inf]
                     let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
                         let t = s.object().anim_table();
@@ -3899,7 +3930,7 @@ impl Scene {
 
     fn npc_fire(&mut self, i: usize, effect: NpcEffect) {
         match effect {
-            NpcEffect::None => {}
+            NpcEffect::None | NpcEffect::Turn { .. } => {}
             NpcEffect::Strike { target, slot } => self.strike(i, target, slot),
             NpcEffect::Arrow { target } => self.launch_arrow(i, target),
             NpcEffect::Wake { target } => {
@@ -5782,7 +5813,7 @@ tagged!(Effect, "Effect" {
 });
 tagged!(NpcEffect, "NpcEffect" {
     0 => None, 1 => Strike { target, slot }, 2 => Arrow { target }, 3 => Wake { target }, 4 => Drink { ale },
-    5 => FreeNet { net }, 6 => TakeCoin { coin },
+    5 => FreeNet { net }, 6 => TakeCoin { coin }, 7 => Turn { dir },
 });
 tagged!(ActionEvent, "ActionEvent" {
     0 => Hit { tick, target, source, hit },
