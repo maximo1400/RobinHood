@@ -472,7 +472,7 @@ impl<'a> Mouse<'a> {
                 s,
                 p,
                 Right,
-                Cursor::Interact,
+                Cursor::Revive,
                 QuickCommand::Context {
                     hero,
                     target,
@@ -1311,7 +1311,7 @@ fn carried_body_drops_by_crouch_key_and_right_click() {
             }
             assert_eq!(s.scene.actions.heroes[&h].carrying, None, "{mission}: dropped by {way}");
             assert_eq!(s.scene.actions.npcs[&v].carried_by, None);
-            assert!(!s.scene.crouched(h) || way != "crouch", "the crouch key put the body down instead of crouching");
+            assert_eq!(s.scene.crouched(h), way == "crouch", "only the crouch key queues a crouch after drop");
             tested += 1;
         }
         if tested > 0 {

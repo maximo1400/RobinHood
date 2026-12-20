@@ -2737,12 +2737,10 @@ impl Scene {
         if !(t.has(ids::CROUCH_DOWN) && t.has(ids::CROUCH_IDLE) && t.has(ids::STAND_UP)) {
             return Err("cannot crouch");
         }
-        if self.actions.heroes[&h].carrying.is_some() && crouch {
-            return Err("carrying a body");
-        }
+        let carrying = self.actions.heroes[&h].carrying.is_some();
         let moving = s.motion.as_deref().is_some_and(|m| m.is_moving()) && !self.in_legup_stance(h);
-        if moving {
-            // [inf]
+        if moving && !carrying {
+            // 0x46ba05 → 0x5890c0 changes a running move in place.
             self.drop_shield(h);
             let now = self.actions.now;
             let s = &mut self.sprites[h];
@@ -2777,17 +2775,14 @@ impl Scene {
         } else {
             ids::STAND_UP
         };
-        self.start_steps(
-            h,
-            VecDeque::from([
-                Step::Play {
-                    anim,
-                    face: None,
-                    effect: Effect::None,
-                },
-                Step::SetCrouched(crouch),
-            ]),
-        );
+        let mut steps = VecDeque::new();
+        if carrying && crouch {
+            // 0x46b01e → 0x496327: posture mask 1 forces 0x66 before 0x4d.
+            steps.push_back(Step::Play { anim: self.leave_body_anim(h), face: None, effect: Effect::Drop });
+        }
+        steps.push_back(Step::Play { anim, face: None, effect: Effect::None });
+        steps.push_back(Step::SetCrouched(crouch));
+        self.start_steps(h, steps);
         Ok(())
     }
 

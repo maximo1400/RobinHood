@@ -1392,14 +1392,11 @@ impl<'tc, C> Session<'tc, C> {
 
     fn crouch(&mut self, crouch: bool) {
         for h in self.sel.heroes.clone() {
-            // Crouching while carrying a body puts it down (`order_drop`).
-            let carrying = self.scene.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some());
-            let command = if carrying && crouch { QuickCommand::Drop { hero: h } } else { QuickCommand::Crouch { hero: h, crouch } };
-            if self.plan_or_direct(command) {
+            // 0x4d2228 stores type 1. The body check belongs to execution.
+            if self.plan_or_direct(QuickCommand::Crouch { hero: h, crouch }) {
                 continue;
             }
-            let r = if carrying && crouch { self.scene.order_drop(h) } else { self.scene.order_crouch(h, crouch) };
-            if let Err(e) = r {
+            if let Err(e) = self.scene.order_crouch(h, crouch) {
                 eprintln!("{}: {e}", self.scene.sprites[h].label);
             }
         }
@@ -4697,6 +4694,9 @@ mod tests {
         assert!(!s.quick_command_valid(&drop));
         s.scene.actions.heroes.get_mut(&hero).unwrap().carrying = Some(guard);
         assert!(s.quick_command_valid(&drop));
+        s.quick_actions.plan_slot(0);
+        s.crouch(true);
+        assert_eq!(s.quick_actions.icons(hero, &s.scene)[0], Some(rhviewer::actions::quick::icon::CROUCH));
         assert!(s.quick_command_valid(&crouch));
         s.scene.ai.fights.insert((hero, guard));
         assert!(!s.quick_command_valid(&drop));
