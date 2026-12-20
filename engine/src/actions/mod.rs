@@ -3716,8 +3716,11 @@ impl Scene {
         }
     }
 
-    /// Sprites without anim 189 fall back to kneeling with the wake at 159 **[inf]**.
-    /// FUN_00424d50 FUN_00472070 [bin]
+    /// A guard wakes a comrade with anim 189 (element 0x4b, `0x427704` → `FUN_00472070`) [bin]. A sprite without 189
+    /// kneels 158 → 159 → 160 with the wake at 159 **[eng]**: the original only logs the missing anim (`0x5b87d3`) and
+    /// never wakes him. All 59 soldier files carry 189, so the fallback is not reached in the shipped data.
+    /// Without `wake` it still kneels (the AI no longer asks for that: a dead body gets no animation).
+    /// FUN_00424d50 FUN_00472070
     pub fn npc_kneel(&mut self, i: usize, body: usize, wake: bool) -> bool {
         let face = Some(body);
         let effect = if wake { NpcEffect::Wake { target: body } } else { NpcEffect::None };
@@ -5073,7 +5076,12 @@ impl Scene {
     fn wake_character(&mut self, target: usize, by: usize) -> bool {
         let now = self.actions.now;
         let woke = if let Some(x) = self.actions.heroes.get_mut(&target) {
-            if let Some(NpcState::KnockedOut { .. }) = x.state {
+            // The wake sets the KO meter to 0 through the PC setter `0x49b9c0` (vfunc `+0xdc`, `0x4779fb`), which pins it at
+            // 300 while the hero is lucky; the flag itself is cleared only by `FUN_004a05a0` (`0x4a05af`) [bin]. A teammate
+            // cannot bring a clover-saved hero round [eng: the original's outcome of the queued stand-up is not traced].
+            if self.world.bonuses.lucky.contains(&target) {
+                false
+            } else if let Some(NpcState::KnockedOut { .. }) = x.state {
                 x.ko_meter = 0;
                 x.ko_countdown = 0;
                 x.state = Some(NpcState::KnockedOut { until: now });

@@ -99,7 +99,7 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 92 | bow_aim_raised | binary+visual | held pose with the bow raised (case 0x15) |
 | 93 | bow_shoot | binary+visual | FUN_00475bd0 case 0x18: key frame spawns the arrow (FUN_0047bb60), then posture 4 |
 | 94 | bow_shoot_crouched | binary+visual | FUN_00475bd0 case 0x19: as 93, crouched |
-| 95 | arrow_flight | binary+visual | ACCESSORIES_Arrow.rhs "ACCESSOIRES Fleche": 16 directions x 9 frames (pitch [inf]); projectile object vtable 0x678288 |
+| 95 | arrow_flight | binary+visual | ACCESSORIES_Arrow.rhs "ACCESSOIRES Fleche": 16 directions x 9 frames, the frame is the pitch: `4 + round(deg / 15)` clamped 0..8, so 4 is level (`0x4a6da5..0x4a6dc8`, `FUN_004a6cb0` [bin]); projectile object vtable 0x678288 |
 | 96 | held_still | binary | elements 0x55 / 0x4a27e3 (frozen victim of a strangle); ends (1, 7) |
 | 97 | hop_takeoff_melee | binary | Hop variants of a hero with melee opponents (`human+0x268` = count of the list `+0x264`, ctor `0x47171f`): `FUN_0049dbc0` queues 0x61, 0x63, 0x62 instead of 31, 32, 33 for the hop branch (|dh| below the threshold or kind != 0) when the count is not 0 (`0x49e395`), before the crouched / hands variants; a big jump (up / down) first ends every melee (`0x49ddbb` → `0x47ca50`). Only the four jumpers have them (RobinHood, RobinTown, WillScarlet, MerryManA, as 31-33). Take-off 97 (`0x49e3e5`, PC case `0x497583` with 31): ends `FUN_0046bcf0(9, 8)` (`0x4976e7`), 31 ends `(9, 2)`. Engine: `climb::anims::HOP_MELEE` |
 | 98 | hop_land_melee | binary | Landing of the melee hop (`0x49e47f`, PC case `0x497702` with 33): ends `FUN_0046bcf0(1, 7)`, the sword stance is kept (33 ends `(1, 0)`); a landing with an opponent whose `+0xe0` differs from the hero's calls `0x47e1e0` (`0x4977ef`, not traced) |
@@ -138,10 +138,10 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 131 | legup_launch | binary | leg-up rider (actions/legup.rs, notes/actions.md) |
 | 132 | legup_hop | binary | leg-up rider (actions/legup.rs, notes/actions.md) |
 | 133 | lying_unconscious | visual | lying, small loop (breathing) |
-| 134 | hide_bush_start | inferred | 134-137 hide in a bush; mission initial action 134 seen |
-| 135 | hide_bush_enter | inferred | see 134 |
-| 136 | in_bush | inferred | hidden in a bush; mission initial action 136 seen |
-| 137 | hide_bush_exit | inferred | see 134 |
+| 134 | hide_bush_start | binary+data | PC dispatcher `0x496510` case `0x497289` (`FUN_005b8050(order, 0x86, 1, 0)`, looped pose); one frame, about to dive; mission initial action 134 seen (`notes/actions.md` §8b) |
+| 135 | hide_bush_enter | binary+data | case `0x4972b1`: plays once (5 frames / 17 ticks), then idle `FUN_0046bcf0(1, 0)` and mission message 0xf |
+| 136 | in_bush | binary+data | case `0x49729f` (looped pose, one frame); mission initial action 136 seen |
+| 137 | hide_bush_exit | binary+data | case `0x4972b1`, as 135 (5 frames / 8 ticks) |
 | 138 | fist_blow | binary | key frame posts 149 to the target |
 | 139 | staff_blow | binary | key frame posts 148 to the target |
 | 140 | ready_idle | binary+visual | soldier case 140 (0x4a387a) queues element 0x84 (lower the weapon) |
@@ -161,9 +161,9 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 154 | stoop_up | binary+visual | soldier 0x4a4087: back to (1, 7). Element 0x8b (order 154; `0x4a2bc2`) is posted when the inspection ends (`0x42a1f2`) and when a man in posture 15 returns to his post (`0x412856`) |
 | 155 | shield_over_head | visual | soldier holds the shield over his head |
 | 156 | rider_charge | binary+visual | one cycle of a mounted knight's charge (`Knight01..03`; the art is in every sword-bearing soldier file). It is the movement animation of order 290 (`FUN_00481150`, `0x48162b`), which `FUN_0044b940` starts through `FUN_00412240` flag 0xc001 in the states `ATTACKING-RIDER-CHARGING-*` 0xd0..0xd3; at its last frame the order turns into 10 (run). Soldier case 10 of the order dispatcher (`0x4a3c42`, order 156 itself) is the foot soldier's turn-and-strike variant. See [ai](ai.md) |
-| 158 | kneel_down | visual | scripts play 158..160 (RecordPlayAnim*) Used by the engine for a guard kneeling by a body (SEEKING-BODY-AWAKENING-SLEEPER / LOOKING-DEAD-BODY) [inf]. |
-| 159 | kneeling | data+visual | initial action of 94 actors Used by the engine for a guard kneeling by a body (SEEKING-BODY-AWAKENING-SLEEPER / LOOKING-DEAD-BODY) [inf]. |
-| 160 | kneel_stand_up | visual |  Used by the engine for a guard kneeling by a body (SEEKING-BODY-AWAKENING-SLEEPER / LOOKING-DEAD-BODY) [inf]. |
+| 158 | kneel_down | binary+visual | element 0x7a: the pose a soldier takes back at his post after a kneel (`0x412240` flag `0x20`), ends in 159 (`notes/ai.md` bowing and kneeling men). No dispatcher case plays it from an order (default of `0x4a3040`, `0x475bd0`, `0x496510`; `FUN_00464b20` refuses 0x55..0xe2). Scripts: 5 `RecordPlayAnim*` calls, all in H12. Not played by a guard at a body: `FUN_00424d50` `0x42759c..0x42774f` posts no anim for a dead body and element 0x4b (wake anim 189) for a sleeper |
+| 159 | kneeling | binary+data+visual | the idle of posture 8: initial action of 94 actors (`0x414550`, `0x412240` pose chain 158 → 159). Scripts: 7 calls in H12 |
+| 160 | kneel_stand_up | visual | frames show a rise from the kneel. None of the three order dispatchers plays it and no AI substate asks for it; the engine's guard kneel (158 → 159 → 160) is only the fallback of `Scene::npc_kneel` for a sprite without anim 189 **[eng]**. `RecordPlayAnimFreeze(actor, 160)` is called ~200 times by the mission scripts (Emb*, Tac*, H*, S*, Str*) on actors not classified here |
 | 161 | doze_off | visual | standing guard lets the head drop |
 | 162 | asleep_standing | binary+data+visual | soldier 0x4a403f: sub-posture 16; mission initial action 162 |
 | 163 | wake_standing | visual | head comes up again (reverse of 161) |
@@ -244,7 +244,7 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 242 | beg | binary | disguise (actions/disguise.rs) |
 | 243 | throw_wasps | binary | FUN_004dfcf0 |
 | 244 | strangle | binary | FUN_004df330 |
-| 245 | unused | data | only `WillScarlet.rhs` has it (8 frames, a crouching motion, sfx 159, beside 244). The three order dispatchers send 245 to their default case, no element or order maker names it, and the immediates 0xf5 in Game.exe are AI states (`0x429efb`: `(3, 0xf5)`), an icon id (`0x4ddcea`), a resource id and a line number. Left-over art [inf] |
+| 245 | unused | data | only `WillScarlet.rhs` has it (8 frames, a crouching motion, sfx 159, beside 244). The three order dispatchers send 245 to their default case, no element or order maker names it, and the immediates 0xf5 in Game.exe are AI states (`0x429efb`: `(3, 0xf5)`), an icon id (`0x4ddcea`), a resource id and a line number. No mission script plays it (the `GetActor(245)` hits are actor ids) [bin]. Left-over art: an anim id computed at run time cannot be excluded, so "unused" stays **[inf]** (absence of a caller is not provable from the code) |
 | 246 | disguise_on | binary | order 246 (actions/disguise.rs) |
 | 247 | disguise_off | binary | order 247 |
 | 248 | pick_up_item_crouched | binary | crouched variant of 126 |

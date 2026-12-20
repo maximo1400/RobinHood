@@ -3584,7 +3584,12 @@ impl Ai {
             self.examined.insert((i, b));
         }
         self.set(i, SEEKING, if wake { AWAKENING_SLEEPER } else { LOOKING_DEAD_BODY }, tick + 50);
-        scene.npc_kneel(si, b, wake);
+        // Arrival at a body (`FUN_00424d50` `0x42759c..0x42766b` dead, `0x427670..0x42774f` out cold): a dead body only
+        // turns the guard to it and sets the 50-tick timer (`FUN_00416710(0x32)`), no animation; a sleeper also
+        // posts element 0x4b to himself (`0x427704`), the wake anim 189 [bin]. The kneel 158..160 is not played.
+        if wake {
+            scene.npc_kneel(si, b, true);
+        }
     }
 
     /// Runs away from the event point ([`flee`]).

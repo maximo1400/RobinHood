@@ -612,8 +612,8 @@ Seeing a human, `FUN_00489680` **[C]**:
     posts no event.
   - **Bodies**: dead / KO / tied NPCs in the cone fill a body meter (100 × sight score every 2 ticks;
     trigger at 1000) → BODY_REACTIONTIME 0x6d → SEEKING_BODY 0x6e (run to the body; if carried away or woken before arrival, search `last_seen`; if unreachable beyond 40 px `CONTACT`, resume) →
-    LOOKING_DEAD_BODY 0x71 (dead) or AWAKENING_SLEEPER 0x72 (KO / tied: kneel 158/159/160, the
-    body gets up) → report or search (`AiEvent::Alert` is an engine notification). Woken comrades are cleared from `Npc::known` so guards react if they are downed again.
+    LOOKING_DEAD_BODY 0x71 (dead: turn to the body, 50 ticks, no animation, `0x42759c..0x42766b`) or AWAKENING_SLEEPER 0x72
+    (KO / tied: posts element 0x4b to himself → wake anim 189, `0x427704`; not the kneel 158..160 [bin]; the body gets up) → report or search (`AiEvent::Alert` is an engine notification). Woken comrades are cleared from `Npc::known` so guards react if they are downed again.
   - **Missing comrade**: a squad member whose sprite is gone or down is noticed
     (LOOKING_FOR_CHARLY 0x13 / 0x14 → DETECTED_CHARLY 0x15) → alert.
   - **Civilians**: friendly ones flee from a hero in a sword fight and from a victim's cry, and never notice

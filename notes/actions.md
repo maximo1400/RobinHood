@@ -282,7 +282,7 @@ Arrow [bin]:
 - **Arrow hit callback (`0x4a68e0`, vtable `0x678288` `+0x78`)** [bin]: calls `ranged_profile->0x4502e0(is_arc)` (`profile.cpf` section 2, `FUN_00569f40` `0x56a0b4`: 4 × 81-byte records; file offset `+0x26` -> memory `[+0x02]` direct damage, file `+0x4f` -> memory `[+0x2a]` arc damage) and posts element `0x28` (`0x586160` -> `FUN_00472070` case `0x28` at `0x473976`). Direct damage: Robin `100` (record 0), Marian / MerryManA / MerryManBow `75` (record 1), enemy Archer `10` (record 2), enemy Crossbowman `20` (record 3). (`FUN_004a6450` / `0x1c` — that is the **apple** hit callback posting `EVENT-APPLE`!)
 - A projectile that lands near an actor posts order 0x6c (108).
 - Sprite: `Characters/ACCESSORIES_Arrow.rhs`, object "ACCESSOIRES Fleche", anim 95, 16 directions × 9 frames.
-  - Frame 4 = level, by look [inf].
+  - Frame 4 = level: the pose picks `4 + round(deg / 15)` clamped 0..8 (`0x4a6da5..0x4a6dc8`) [bin].
 
 Player character records, profile.cpf section 3 (`FUN_00565490`). After the three str16:
 
@@ -672,8 +672,9 @@ Keyset1 (Level.res TEXT [151..178]):
 - NPC actions for the AI (a hit interrupts them; effects never fire on the start tick):
   - `npc_strike` (67..75);
   - `npc_shoot` (85 → 93 with the arrow → 86);
-  - `npc_kneel(i, body, wake)`: 158 → 159 → 160. With `wake`, sprites that have anim 189 play 189 instead, firing
-    the wake at its key frame [bin]; others keep kneeling with the wake at 159 **[eng]** (the original only logs a missing anim, `0x5b87d3`).
+  - `npc_kneel(i, body, wake)`: with `wake`, sprites that have anim 189 play it, firing the wake at its key frame
+    [bin]; others kneel 158 → 159 → 160 with the wake at 159 **[eng]** (the original only logs a missing anim,
+    `0x5b87d3`; every soldier file has 189). The AI calls it only with `wake`: a dead body gets no animation [bin].
   - The wake (`NpcEffect::Wake`, hero `Effect::Revive`, shared `wake_character`) sets the target's KO meter to 0
     and unties it (not when carried; never for the dead), then emits `Awakened { target, by }`. The KO timer then
     plays the get-up (49) and emits `WokeUp`.
