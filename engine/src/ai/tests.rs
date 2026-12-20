@@ -4519,3 +4519,22 @@ fn forest_merry_archer_shoots_three_arrows_and_goes() {
     }
     assert!(done, "nobody shot three arrows and left");
 }
+
+/// BORG `path2` is the alert route (`0x44cae0`): a soldier takes it on coming round from a knockout
+/// (`0x42d5b6`, `0x424db6`), once, so a later `SwitchToAlertPath` changes nothing.
+#[test]
+fn woken_soldier_takes_his_alert_path_for_good() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    let alert = (0..s.ai.rails.len()).find(|&p| !s.ai.rails[p].is_empty()).unwrap();
+    s.npc(g).path2 = Some(alert);
+    s.hit(gs, 0, 1000);
+    assert!(s.knocked_out(gs));
+    let subs = s.subs(g, 20_000, |s| s.sub(g) == WONDERING_LOOKING_1);
+    assert!(subs.contains(&SLEEPING_AWAKENING), "{subs:?}");
+    assert_eq!(s.state(g), (WONDERING, WONDERING_LOOKING_1), "{subs:?}");
+    assert_eq!((s.npc(g).path, s.npc(g).path2), (Some(alert), None));
+    assert!(!s.ai(|ai, s| ai.switch_to_alert_path(s, gs)));
+    assert_eq!(s.npc(g).path, Some(alert));
+    assert!(s.until(2000, |s| s.main(g) == DEFAULT), "back on duty");
+    assert_eq!(s.npc(g).path, Some(alert));
+}

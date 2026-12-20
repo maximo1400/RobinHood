@@ -40,6 +40,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 pub mod sub {
     pub const SLEEPING_UNCONSCIOUS: u8 = 0x02;
     pub const SLEEPING_NAPPING: u8 = 0x03;
+    /// Coming round from a knockout (`0x42d5b6`, event `0xd`), view off until he is on his feet [bin].
+    pub const SLEEPING_AWAKENING: u8 = 0x04;
     pub const GOTOROUTE: u8 = 0x09;
     pub const ONPOST: u8 = 0x0b;
     pub const ONPOST_LOOKING_SIDEWARDS: u8 = 0x0c;
@@ -961,15 +963,37 @@ impl Ai {
         }
     }
 
-    /// A placed unconscious guard starts off duty. A combat KO keeps its previous AI state.
+    /// The KO meter has run out. A soldier drops what he was doing and comes round (`(0, 4)`, `0x42d5b6..0x42d620`
+    /// [bin]); [`Ai::step`] goes on once he stands. A civilian placed unconscious goes to his duty, one knocked out
+    /// keeps his state [eng].
     pub(crate) fn on_wake(&mut self, sprite: usize) {
         self.forget_known(sprite);
-        if let Some(i) = self.npc_of(sprite)
-            && matches!(self.npcs[i].sub, SLEEPING_UNCONSCIOUS | SLEEPING_NAPPING)
-        {
-            let duty = if self.npcs[i].posted { ONPOST } else { GOTOROUTE };
+        let Some(i) = self.npc_of(sprite) else { return };
+        let n = &self.npcs[i];
+        if n.role != Role::Civilian && n.sub != SCRIPT_DRIVEN {
+            let n = &mut self.npcs[i];
+            (n.goal, n.target, n.body, n.tracking, n.head, n.meter, n.body_meter) =
+                (None, None, None, false, 0.0, 0.0, 0.0);
+            n.prog.clear();
+            self.set(i, NONE, SLEEPING_AWAKENING, 0);
+        } else if matches!(n.sub, SLEEPING_UNCONSCIOUS | SLEEPING_NAPPING) {
+            let duty = if n.posted { ONPOST } else { GOTOROUTE };
             self.set(i, DEFAULT, duty, 0);
         }
+    }
+
+    /// Takes the BORG alert route `path2`, once and for good (AI `+0x22f`, `0x44cae0`, `0x424db6`, `0x42a2f3`)
+    /// [bin]. On duty he sets out at once; otherwise it is the route he returns to.
+    fn take_alert_path(&mut self, scene: &Scene, i: usize) -> bool {
+        let Some(alert) = self.npcs[i].path2.take() else { return false };
+        let wp = self.nearest_waypoint(alert, self.pos(scene, i));
+        let n = &mut self.npcs[i];
+        if n.main == DEFAULT {
+            n.take_path(alert, wp);
+        } else {
+            (n.path, n.cursor, n.posted, n.fails) = (Some(alert), Cursor::new(wp), false, 0);
+        }
+        true
     }
 
     /// Everybody reacts to `sprite` again: a recycled prop, or a comrade back on his feet.
@@ -1409,6 +1433,13 @@ impl Ai {
             self.hear_steps(scene, i, heroes, tick);
         }
         if self.npcs[i].napping() {
+            return;
+        }
+        // View mode 0 until he is up (`0x410af8`, `0x424e00`) [bin].
+        if self.npcs[i].sub == SLEEPING_AWAKENING {
+            if !scene.npc_busy(si) {
+                self.behave(scene, i, heroes, tick);
+            }
             return;
         }
         // A hero comes to take a scroll from him (`FUN_0048be40`, `+0x500 != 0`): he waits, facing the hero.
@@ -2995,7 +3026,14 @@ impl Ai {
                 self.set(i, main, cur + 1, tick + wait);
             }
             // A civilian goes back to what he did (`0x40ca7f`).
+            // Cases 0x04 (on DONE: he stands) and 0xfc (on TIMER): the alert route, then a look around
+            // (`0x424db6..0x424e2a`, `0x42a2f3..0x42a36a`) [bin].
             SEEKING_GOT_STOP_EVENT if timed_out && n.role != Role::Civilian => {
+                self.take_alert_path(scene, i);
+                self.set(i, WONDERING, WONDERING_LOOKING_1, tick + WONDER_LOOK_TICKS);
+            }
+            SLEEPING_AWAKENING => {
+                self.take_alert_path(scene, i);
                 self.set(i, WONDERING, WONDERING_LOOKING_1, tick + WONDER_LOOK_TICKS);
             }
             // Pre-v42 saves only have a deadline. Also recover if the sequence was cancelled.
@@ -3957,15 +3995,9 @@ impl Ai {
         (n.main, n.sub, n.goal) = (DEFAULT, ENROUTE, None);
     }
 
-    /// Script `SwitchToAlertPath` (#220, `FUN_0044cae0`): the soldier patrols his BORG alert path (`path2`) from
-    /// its nearest waypoint [inf].
+    /// Script `SwitchToAlertPath` (#220, `FUN_0044cae0`): see [`Ai::take_alert_path`].
     pub fn switch_to_alert_path(&mut self, scene: &Scene, sprite: usize) -> bool {
-        let Some(i) = self.npc_of(sprite) else { return false };
-        let Some(alert) = self.npcs[i].path2 else { return false };
-        let wp = self.nearest_waypoint(alert, self.pos(scene, i));
-        self.npcs[i].path2 = self.npcs[i].path;
-        self.npcs[i].take_path(alert, wp);
-        true
+        self.npc_of(sprite).is_some_and(|i| self.take_alert_path(scene, i))
     }
 
     pub fn patrol_path(&self, sprite: usize) -> Option<usize> {

@@ -38,7 +38,7 @@ an engine stand-in.
 - Data over all missions **[D]** (review r8 recount: 2,859 non-cart programs, 82 branch sets with >1 option, cond 1 ×225, cond 2 ×304, 2,463 BORG + 427 OILE actors; the figures below are the earlier count): 2,868 programs; op counts op3 2203, op4 3450, op7 370, 0xb/0xc 364
   each; 285 probabilistic options; cond 1 ×217, cond 2 ×298. Path users: soldier `path` 2686,
   soldier `path2` 1466 (311 valid indices), civilians 465.
-- `path2` **[I]**: probably the alert path (native #220 `SwitchToAlertPath`); not used yet.
+- `path2` is the alert path, see [alert route](#alert-route-path2) **[bin]**.
 - Engine stand-ins **[I]**: turns are instant (game turns over several ticks);
   `CheckFor*` = 25-tick pause; LookLeft/Right last 25 ticks; patrol squad commands: see Patrols;
   NPCs start by walking to the nearest waypoint of their path; an unreachable waypoint is handled
@@ -648,6 +648,25 @@ Seeing a human, `FUN_00489680` **[C]**:
   - Engine (`ai::sub::WONDERING_LOOKING_n_SIDEWARDS`, `WONDER_LOOK_FIRST_TICKS`, `WONDER_LOOK_TICKS`,
     `WONDER_TURN_STEP`): as above with `npc_side_glance` (alert anims when main ≥ SEEKING) and a 20-tick fallback
     for sprites without glance anims; the engine keeps the guard's main state instead of forcing 2 **[eng]**.
+
+## Alert route (`path2`)
+
+The BORG record's second path index is the AI object's `+0x0a` (the AI is the virtual base at actor `+0x49c`, so
+BORG `+0x4a6` = AI `+0x0a`, and `path` `+0x4a4` = AI `+0x08`) **[bin]**. It is read in three places, all
+alike: if AI `+0x22f` is clear and `path2 != -1`, set `+0x22f`, give the route follower (actor `+0x4cc`) that path
+(`FUN_00550f60`) and set AI `+0x70` **[bin]**. `+0x22f` is cleared only at construction (`0x424859`), so the
+switch happens at most once and there is no way back to `path`.
+
+- Native `SwitchToAlertPath` (`0x44cae0`); in main state 1 it then calls the duty function, so he sets out at once.
+- **Coming round from a knockout.** `LOSE-CONSCIOUSNESS` sets `(0, 2)` and view mode 0 (`0x410b25`). Event `0xd`
+  (`0x42d5b6`), only from substate 2, enters `(0, 4 SLEEPING-AWAKENING)` with timer 100. On DONE or TIMER
+  (`FUN_00424d50` case 4, `0x424db6`): alert route, view mode 2, `(2, 0x1e WONDERING-LOOKING-1)` for 30, the usual
+  look around, then duty. A combat-knocked-out soldier therefore forgets what he was doing.
+- **After `EVENT-STOP`.** When `(3, 0xfc GOT-STOP-EVENT)` times out (`0x42a2f3`): alert route, then the same look
+  around.
+
+Engine: `Ai::take_alert_path` (`path2` is taken, so it doubles as the flag), `Ai::on_wake`,
+`sub::SLEEPING_AWAKENING`. Civilians are not affected.
 
 ## Script locks
 
@@ -1434,7 +1453,7 @@ CALL-YOURTALK-2, 0x40 CALL-YOURTALK-3, GOOD-STRIKE, LETHAL-STRIKE, ENEMY-NEAR, M
 
 ## Open questions
 
-- Exact purpose of `path2`.
+- Whether noises reach a man during `SLEEPING-AWAKENING` (the engine delivers them).
 - How `sight_area` is stored for OILE/BORG: it would need the BOYZ header field in `formats/actors.rs`.
 
 - Reinforcements go through officers. There are no bells or horns.

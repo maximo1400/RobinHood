@@ -212,7 +212,8 @@ patch on/off, door state and cart positions back, so the query natives see the s
   `FUN_0048cc20`) [O] → `Scene::actions.stimuli.noises` (heard by guards / civilians next step).
 - `StareAtActor` / `StareAtLocation` (#130/#131, `FUN_00575fc0`, humans only) → `Ai::stare_at`: halt,
   face, calm WONDERING-WATCHING for the duration **[I]**. `SwitchToAlertPath` (#220, soldiers,
-  `FUN_0044cae0`) → `Ai::switch_to_alert_path`: patrol BORG `path2` from its nearest waypoint **[I]**.
+  `FUN_0044cae0`) → `Ai::switch_to_alert_path`: the BORG alert route `path2`, once and for good, from its nearest
+  waypoint **[bin]** ([ai](ai.md#alert-route-path2); the starting waypoint **[I]**).
 - `IsActorRider` (#221): soldiers whose vfunc +0xf4 is true; modelled as profile class `SDRD` **[I]**.
 - `GetAttitude` (#128, `FUN_00575f00`): humans; 1 iff vfunc +0x130 returns 1: enemy soldiers (BORG not
   `ally`) and civilians with profile `+0x34` == 0 (see [AI](ai.md)) **[bin]**.

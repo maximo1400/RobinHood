@@ -219,7 +219,7 @@ Per class, after the header:
 - **BORG** [obs]: `u8 b_a38` · `u32 u_a20` (stored u16; 0..100) · `u32 u_4c0` (always 0) · `u32 wealth` (as OILE)
   · `u16 n, n × u16 squad` (vbase+0x7c0; BORG indices; 63 non-empty lists, nearly all on SDOF officers or squad
   leaders → **[inf]** the soldiers this officer commands) · `s16 path` (RAIL index, vbase+0x4a4) · `s16 path2`
-  (vbase+0x4a6, also always a valid RAIL index; **[inf]** alternative/alarm route) · `u8 hasName [str16 script]`.
+  (vbase+0x4a6; the **alert route**, -1 none, see [ai](ai.md#alert-route-path2) **[bin]**) · `u8 hasName [str16 script]`.
 - **BOOM** [obs]: `s16 x, y, z` (z<0: none) · `u32 dir` · `u32 anim` (FUN_005b76e0 with dir) · `s16 sight_area,
   s16 area, u16 layer` · `str16 rhs, str16 object` (sprite; rhs may be in Characters/ e.g. `TG_BowTarget` or
   Animations/ e.g. `Trapcr01`) · `u32 target_flags` (`+0x168`: `0x0001` arrow, `0x0002` lever/mechanism, `0x0004` handle/search, `0x0008` armoured handle, `0x0010` kick skill `0x09`, `0x0020` stone, `0x0040` apple, `0x0080` heal, `0x0100` skill `0x17`, `0x0200` listenable, `0x0400` take target; verified `0x4baf50..0x4bafea` & `0x4bb903`) · `4 × u16` · `poly`
@@ -320,7 +320,7 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 
 - STAT graph semantics (what the per-node byte list and the edge `extra` lists are; probably cell bitmaps or visibility).
 - Field names in door (`FUN_0051b2a0`), patch, and WOAW flags.
-- Actor field meanings still open: `action` id → behaviour names, BORG `b_a38`/`u_a20`, `path2` semantics, BOOM `u2`, TING second u32.
+- Actor field meanings still open: `action` id → behaviour names, BORG `b_a38`/`u_a20`, BOOM `u2`, TING second u32.
 - Remaining unnamed PC and soldier profile fields.
 - Inventory/equipment is not stored per actor in the mission; it seems to come from the profile class and scripts **[inf]**.
 - FOOT trailing u32 and SPOK's last u32.
