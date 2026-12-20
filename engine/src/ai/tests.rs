@@ -1849,6 +1849,23 @@ fn sword_duel() -> Option<(Play, usize, usize)> {
     Some((s, gs, h))
 }
 
+#[test]
+fn normal_strikes_require_positive_scores_and_wide_strikes_need_two_hits() {
+    let Some((mut s, guard, h)) = sword_duel() else { return };
+    let i = s.ai.npc_of(guard).unwrap();
+    let mut foe = Melee { h, d: 30., near: vec![h], skill: 100, drunk: 0 };
+    s.ai(|ai, scene| {
+        assert_eq!(ai.pick_strike(scene, i, &foe, &[0]), Some(0));
+        ai.strike_fatigue.insert(guard, [200; 9]);
+        assert_eq!(ai.pick_strike(scene, i, &foe, &[0]), None);
+        assert_eq!(ai.strike_fatigue[&guard][0], 190);
+        foe.drunk = 90;
+        foe.skill = 0;
+        assert!(!foe.permits(0) && foe.permits(7));
+        assert_eq!(ai.pick_strike(scene, i, &foe, &[7, 8]), None);
+    });
+}
+
 /// The sword-stance turn taking (`FUN_0047dc00`) lets Robin answer every blow, so he knocks a sturdy guard out
 /// instead of being stun-locked.
 #[test]

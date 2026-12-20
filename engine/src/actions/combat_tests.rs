@@ -703,7 +703,7 @@ fn soldier_profiles_have_knock_down_sweeps() {
 /// A crouched Robin is not invulnerable: a guard's sweep (slot 7 / 8, type 4) connects without damage
 /// but knocks him flat (`FUN_00483d90`: anim 46, posture 3). He is no longer crouched and lies until
 /// an order (pseudo-order 283, the get-up partner of 318, is handled by neither dispatcher); S gets him
-/// up (103), and the next blow hurts him.
+/// up (49, 0x46b359 → 0x473fa4), and the next blow hurts him.
 #[test]
 fn guard_sweep_floors_crouched_robin() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
@@ -765,7 +765,7 @@ fn guard_sweep_floors_crouched_robin() {
         }
     }
     assert!(!s.hero_floored(h) && !s.crouched(h) && !s.hero_down(h), "anims {:?}", seen[0]);
-    assert!(seen[0].contains(&ids::SWORD_DAZED) || seen[0].contains(&ids::GET_UP), "anims {:?}", seen[0]);
+    assert!(seen[0].contains(&ids::GET_UP), "anims {:?}", seen[0]);
     let strikes = s.usable_strikes(g);
     let mut hurt = false;
     for k in 0..40 {
@@ -784,7 +784,7 @@ fn guard_sweep_floors_crouched_robin() {
 }
 
 #[test]
-fn ai_guard_beats_crouched_robin() {
+fn lone_guard_cannot_unlock_a_sweep_by_attacking_a_crouched_hero() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
     s.ai.enabled = true;
     place_near(&mut s, h, g, 40.0);
@@ -801,21 +801,14 @@ fn ai_guard_beats_crouched_robin() {
             (Some(h), crate::ai::main_state::ATTACKING, sub::RUNNING_TO_ENEMY, hp, true);
     }
     let before = s.actions.heroes[&h].health;
-    let (mut floored, mut hurt) = (false, false);
-    for _ in 0..3000 {
-        if !s.hero_floored(h) && !s.crouched(h) && !s.actions.heroes[&h].busy() && !s.hero_down(h) {
-            let _ = s.order_crouch(h, true);
-        }
-        run(&mut s, &mut t, 1, &[h, g], &mut seen);
-        floored |= s.hero_floored(h);
-        let hero = &s.actions.heroes[&h];
-        if hero.health < before || hero.ko_meter > 0 || s.hero_down(h) {
-            hurt = true;
-            break;
-        }
-    }
-    assert!(floored, "never floored; guard anims {:?}", seen[1]);
-    assert!(hurt, "crouched Robin never hurt; guard anims {:?}", seen[1]);
+    // Guard A00's knockdowns are wide strikes. The count check at 0x4854d4
+    // still applies to a crouched opponent. Guard_sweep_floors_crouched_robin
+    // above exercises a sweep that actually lands.
+    run(&mut s, &mut t, 600, &[h, g], &mut seen);
+    assert!(seen[1].iter().any(|&a| matches!(a, 59 | 60 | 67)), "guard never attacked: {:?}", seen[1]);
+    assert!(!seen[1].iter().any(|&a| matches!(a, 71..=74)), "wide strike: {:?}", seen[1]);
+    assert!(s.crouched(h) && !s.hero_floored(h));
+    assert_eq!((s.actions.heroes[&h].health, s.actions.heroes[&h].ko_meter), (before, 0));
 }
 
 /// With KO points landed and no knock-out the get-up 49 follows on its own; without them he lies until an

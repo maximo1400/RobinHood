@@ -2476,7 +2476,7 @@ impl Scene {
         let anim = sword::anim_of_strike(slot).ok_or("no strike anim")?;
         let reach = self
             .sword_of(h)
-            .map_or(PUNCH_REACH, |p| p.reach(slot).1 * 0.8);
+            .map_or(PUNCH_REACH, |p| p.reach(slot).1 * 0.9); // 0x4e1d25, 0x678b48 [bin]
         let crouched = self.crouched(h);
         let mut steps = VecDeque::new();
         Self::stand_up(&mut steps, crouched);
@@ -2724,7 +2724,7 @@ impl Scene {
             return Err("trapped in a net");
         }
         hero.melee_lock = None;
-        // [inf]
+        // 0x46b359 → 0x473f21 [bin]
         if !crouch && self.hero_lying(h) {
             self.start_steps(h, VecDeque::new());
             return Ok(());
@@ -4154,7 +4154,8 @@ impl Scene {
 
     fn start_steps(&mut self, h: usize, mut steps: VecDeque<Step>) {
         self.shield_before_steps(h, &mut steps);
-        // [inf]
+        self.stance_exit_before_steps(h, &mut steps);
+        // 0x46b359 → 0x473f21 [bin]
         if let Some(fall) = self.actions.heroes.get(&h).and_then(|x| x.flat)
             && !self.hero_down(h)
         {

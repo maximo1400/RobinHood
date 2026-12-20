@@ -76,6 +76,27 @@ fn stuteley_puts_on_and_takes_off_the_beggar_disguise() {
 }
 
 #[test]
+fn crouch_exits_a_held_stance_before_the_new_action() {
+    for (mission, name, order, exit) in [
+        (STUTELEY_MISSION, "Stuteley", Order::Disguise, anims::DISGUISE_OFF),
+        (MARIAN_MISSION, "LadyMarian", Order::Spy, anims::LISTEN_UP),
+    ] {
+        let Some(mut s) = Scene::test_load(mission) else { return };
+        s.ai.enabled = false;
+        let h = hero_named(&s, name).unwrap();
+        let mut t = 0;
+        s.order_action(h, order, h).unwrap();
+        run(&mut s, &mut t, 40, h, |s| s.item_stance(h) == Some(order));
+        s.order_crouch(h, true).unwrap();
+        assert_eq!(s.sprites[h].anim, exit);
+        run(&mut s, &mut t, 80, h, |s| s.crouched(h));
+        assert!(s.crouched(h));
+        assert_eq!(s.item_stance(h), None);
+        assert!(s.take_spy_reveals().is_empty());
+    }
+}
+
+#[test]
 fn moving_takes_the_disguise_off_first() {
     let Some(mut s) = Scene::test_load(STUTELEY_MISSION) else { return };
     s.ai.enabled = false;
@@ -216,7 +237,7 @@ fn guards_ignore_the_disguise_unless_they_saw_the_change() {
 }
 
 #[test]
-fn intel_searcher_inspects_and_unmasks_a_disguised_hero() {
+fn intel_searcher_attacks_a_disguised_hero_after_inspection() {
     let Some((mut s, g, h)) = guard_and_stuteley() else { return };
     let gs = s.ai.npcs[g].sprite;
     let mut t = 0;
@@ -249,8 +270,16 @@ fn intel_searcher_inspects_and_unmasks_a_disguised_hero() {
     }
     let (a, b) = (identify_from.expect("the searcher looks at the disguised hero"), unmasked.expect("and stops looking"));
     assert!(b - a >= IDENTIFY_DISGUISED_TICKS, "100-tick look ({a}..{b})");
-    assert!(s.disguise_witnessed(gs, h));
-    assert!(s.ai.npcs[g].main > main_state::DEFAULT);
+    let n = &s.ai.npcs[g];
+    assert_eq!((n.main, n.target), (main_state::ATTACKING, Some(h)));
+    if n.ranged {
+        assert_eq!(n.sub, sub::BOW_SHOOTING);
+        assert_eq!(s.sprites[h].anim, anims::DISGUISE_OFF);
+    } else {
+        assert_eq!(n.sub, sub::SWORDFIGHT);
+        assert!(s.is_disguised(h));
+        assert!(!s.disguise_witnessed(gs, h));
+    }
 }
 
 fn step_sim(s: &mut Scene, rt: &mut Option<ScriptRuntime>, t: u64) {
