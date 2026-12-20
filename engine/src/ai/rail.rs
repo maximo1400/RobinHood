@@ -18,7 +18,7 @@ pub enum Cmd {
     Face(u16),
     /// [4] wait n ticks.
     Wait(u16),
-    /// [5] / [6] `(npc, wp)`: look at another NPC's post (soldiers only).
+    /// [5] `(npc, ticks)` / [6] `(npc, ticks, wp)`: check on another soldier, by BORG index (`FUN_00439080`, `ai::charly`).
     CheckFor(u16, u16),
     CheckForSync(u16, u16, u16),
     /// [7] leave the path and stand guard here (`FUN_00418600(0xffff)`).

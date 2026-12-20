@@ -4966,6 +4966,12 @@ fn knight_charges_past_rides_on_and_turns_back() {
     let charge = [RIDER_APPROACHING, RIDER_PASSING, RIDER_GETTING_DISTANCE, RIDER_RETURNING];
     assert!(subs.ends_with(&charge), "{subs:x?}");
     assert!(gallop && s.health_of(h).unwrap() < health, "gallop {gallop}, health {health}");
+    // The turn back is the turn element, a sector a tick (`FUN_00412d60`); its end decides again (`FUN_0044ca90`).
+    let start = s.m(ks).dir;
+    s.step();
+    let turned = s.m(ks).dir;
+    assert!(s.npc_busy(ks) && turned != start && (turned.wrapping_sub(start) & 15).min(start.wrapping_sub(turned) & 15) == 1);
+    assert!(s.until(20, |s| s.sub(i) != RIDER_RETURNING), "still turning");
 }
 
 /// Waypoint op 3 (`FUN_00412f70` → element 0x1a → order 0x32): anim 50 turns him one sector a tick (`0x4657fc`), and
