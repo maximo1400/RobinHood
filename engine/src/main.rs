@@ -1932,19 +1932,11 @@ impl<'tc, C> Session<'tc, C> {
                             if !self.walk_up(QuickCommand::Bonus { hero: who[0], bonus }, tick) {
                                 eprintln!("could not pick up bonus at {p:?}");
                             }
-                        } else if let Some(ti) = self
-                            .scene
-                            .target_at_tick(p, tick)
-                            // An arrow-only target needs an armed bow. A normal right
-                            // click there still belongs to the ground (mode 3, 0x4bb240).
-                            .filter(|&ti| self.scene.world.targets.targets[ti].flags & !rhviewer::world::TARGET_FLAG_ARROW != 0)
-                        {
-                            if let Some(h) = who.iter().copied().find(|&h| self.scene.target_interact_kind(h, ti).is_some()) {
-                                if !self.walk_up(QuickCommand::Interact { hero: h, target: ti }, tick) {
-                                    eprintln!("could not interact with target {ti} at {p:?}");
-                                }
-                            } else {
-                                self.gameplay_audio.on_hero_move(&self.scene, who[0], false, tick);
+                        } else if let Some(ti) = self.scene.action_target_at(&who, p, tick) {
+                            // Mode 3 (`0x4bb240`): only the one selected PC's usable flags make a target; an
+                            // arrow-only one or one he cannot use is ground.
+                            if !self.walk_up(QuickCommand::Interact { hero: who[0], target: ti }, tick) {
+                                eprintln!("could not interact with target {ti} at {p:?}");
                             }
                         } else {
                             let run = self.clicks.click(now_ms, x, y);

@@ -747,6 +747,11 @@ impl ScriptRuntime {
                         with_ai(scene, |ai, scene| ai.switch_to_alert_path(scene, s));
                     }
                 }
+                WorldOp::AbortOrder { entity } => {
+                    if let Some(s) = sprite(entity) {
+                        scene.order_stop(&[s]);
+                    }
+                }
             }
         }
         let trainers = self.host.world.entities.iter().filter(|e| e.combat_trainer);

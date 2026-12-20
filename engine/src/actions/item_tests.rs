@@ -1405,10 +1405,10 @@ fn net_pickup_survives_victim_death_and_aborts_stale_tugs() {
     let b = s.net_to_take(st, v).expect("net bonus");
     assert!(s.order_collect_bonus(st, b));
     run(&mut s, &mut t, 5, &[st, v], &mut seen);
-    assert!(s.world.bonuses.pending == Some((st, b)));
+    assert_eq!(s.world.bonuses.pending_of(st), Some(b));
     s.on_npc_hit(v, None, Hit { health: 500, ko: 0 });
     run(&mut s, &mut t, 1, &[st, v], &mut seen);
-    assert_eq!(s.world.bonuses.pending, Some((st, b)), "bonus index invalidated when victim died");
+    assert_eq!(s.world.bonuses.pending_of(st), Some(b), "bonus index invalidated when victim died");
     for _ in 0..250 {
         run(&mut s, &mut t, 1, &[st, v], &mut seen);
         if s.actions.heroes[&st].item_count(ITEM_NET) == 6 {
@@ -1483,13 +1483,13 @@ fn pickup_cancelled_carrying_stale_and_save_load() {
     };
     move_tuck(&mut s, (ap.0 + 90.0, ap.1));
     assert!(s.order_collect_bonus(tuck, b));
-    assert_eq!(s.world.bonuses.pending, Some((tuck, b)));
+    assert_eq!(s.world.bonuses.pending_of(tuck), Some(b));
     let tp = s.feet_of(tuck);
     assert!(
         s.order_move(&[tuck], (tp.0 + 30.0, tp.1), false) > 0
             || s.order_move(&[tuck], (tp.0 - 30.0, tp.1), false) > 0
     );
-    assert_eq!(s.world.bonuses.pending, None);
+    assert_eq!(s.world.bonuses.pending_of(tuck), None);
 
     move_tuck(&mut s, (ap.0 + 10.0, ap.1));
     assert!(s.order_collect_bonus(tuck, b));
@@ -1525,3 +1525,37 @@ fn pickup_cancelled_carrying_stale_and_save_load() {
     assert!(!seen[0].contains(&ids::PICK_UP), "played PICK_UP after net disappeared: {:?}", seen[0]);
 }
 
+
+/// Each PC owns its walk-and-take orders (as for scrolls, `0x4b26a0`): Tuck and Stuteley sent to two dropped items
+/// both take theirs; one global order used to let Stuteley's replace Tuck's, who then stood on his ale [bin].
+#[test]
+fn two_heroes_pick_up_their_bonuses() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    let (tuck, st) = (hero(&s, "Friar Tuck"), hero(&s, "Stuteley"));
+    let (mut t, mut seen) = (1, vec![vec![], vec![]]);
+    s.order_action(tuck, Order::SetAle, tuck).unwrap();
+    run_item(&mut s, &mut t, tuck, &[tuck, st], &mut seen);
+    s.order_at(st, Order::ThrowNet, s.feet_of(st)).unwrap();
+    run_item(&mut s, &mut t, st, &[tuck, st], &mut seen);
+    let bonus_of = |s: &Scene, sprite: usize| {
+        s.world.bonuses.bonuses.iter().find(|x| !x.collected && x.sprite == Some(sprite)).unwrap().index
+    };
+    let (ale, net) = (s.actions.items.ales[0].sprite, s.actions.items.nets[0].sprite);
+    let (ab, nb) = (bonus_of(&s, ale), bonus_of(&s, net));
+    for (h, item) in [(tuck, ale), (st, net)] {
+        let p = s.feet_of(item);
+        let away = [(80.0, 0.0), (-80.0, 0.0), (0.0, 60.0), (0.0, -60.0)];
+        assert!(away.iter().any(|d| s.order_move(&[h], (p.0 + d.0, p.1 + d.1), false) > 0));
+        run(&mut s, &mut t, 60, &[tuck, st], &mut seen);
+    }
+    let (ales, nets) = (s.actions.heroes[&tuck].item_count(ITEM_ALE), s.actions.heroes[&st].item_count(ITEM_NET));
+    assert!(s.order_collect_bonus(tuck, ab) && s.order_collect_bonus(st, nb));
+    assert_eq!((s.world.bonuses.pending_of(tuck), s.world.bonuses.pending_of(st)), (Some(ab), Some(nb)));
+    assert_eq!(super::tests::reload(&gd, &s, t).world.bonuses.pending, s.world.bonuses.pending, "save v41");
+    run(&mut s, &mut t, 150, &[tuck, st], &mut seen);
+    assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_ALE), ales + 1, "Tuck takes his ale back");
+    assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), nets + 1, "Stuteley takes his net back");
+    assert!(s.world.bonuses.pending.is_empty());
+}

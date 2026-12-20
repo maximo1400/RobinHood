@@ -889,7 +889,8 @@ impl Scene {
                 Some((enter, exit)) => nav.find_path_through_passage(fa, start, enter, exit, area, goal, caps),
                 None => nav.find_path_caps(fa, start, area, goal, caps),
             };
-            let Some(path) = path else { continue };
+            let Some(mut path) = path else { continue };
+            crate::ai::keep_pc_out_of_repulsive_points(nav, &mut path, &self.repulsive_points);
             let rhs = s.rhs.clone();
             let obj = &rhs.objects[s.object];
             let table = AnimTable::new(obj);
@@ -907,9 +908,7 @@ impl Scene {
         for i in moved {
             self.world.scrolls.cancel_pending(i);
             self.world.targets.cancel_pending(Some(i));
-            if self.world.bonuses.pending.is_some_and(|(bh, _)| bh == i) {
-                self.world.bonuses.pending = None;
-            }
+            self.world.bonuses.cancel_pending(i);
             self.drop_paused_walk(i);
         }
         n + taken
@@ -1146,7 +1145,7 @@ impl Scene {
         match self.order_walk_to_pickup(hero, target, crate::world::BONUS_PICKUP_REACH, crate::world::BONUS_PICKUP_REACH) {
             Some(true) => self.start_pick_up(hero, bonus_idx),
             Some(false) => {
-                self.world.bonuses.pending = Some((hero, bonus_idx));
+                self.world.bonuses.order_pickup(hero, bonus_idx);
                 true
             }
             None => false,
@@ -1165,7 +1164,25 @@ impl Scene {
     }
 
     pub(crate) fn target_hit(&self, p: (f32, f32), tick: u64) -> Option<usize> {
-        self.world.targets.target_at(p, &self.sprites, &self.frame_sizes, self.bank.as_deref(), tick)
+        self.world.targets.target_at(p, u32::MAX, &self.sprites, &self.frame_sizes, self.bank.as_deref(), tick)
+    }
+
+    /// Target flags `hero` can use with the plain action cursor ([`crate::world::action_mask`], `0x4baeb0`) [bin].
+    pub fn target_action_mask(&self, hero: usize) -> u32 {
+        crate::world::action_mask(|sk| self.hero_has_skill(hero, sk), self.named_hero(hero))
+    }
+
+    /// The target the plain action cursor takes at `p` for the selection: `0x4bb240` (pick mode 3) has a PC only
+    /// when exactly one is selected (`engine+0x4a00 == 1`, `0x4ccb46..0x4ccb65`), then keeps a target only if it has
+    /// one of that PC's [`Self::target_action_mask`] bits, before the pixel test. Anything else is ground [bin].
+    pub fn action_target_at(&self, selected: &[usize], p: (f32, f32), tick: u64) -> Option<usize> {
+        let &[hero] = selected else { return None };
+        let mask = self.target_action_mask(hero);
+        let exact = self.world.targets.target_at(p, mask, &self.sprites, &self.frame_sizes, self.bank.as_deref(), tick);
+        exact.or_else(|| match crate::game::near_pick(self, p, tick) {
+            Some(crate::game::NearPick::Target(i)) if self.world.targets.targets[i].flags & mask != 0 => Some(i),
+            _ => None,
+        })
     }
 
     pub fn hero_has_skill(&self, hero: usize, skill: u32) -> bool {
@@ -1183,7 +1200,7 @@ impl Scene {
     ) -> Option<crate::world::TargetInteractKind> {
         self.world
             .targets
-            .interact_kind(target, |sk| self.hero_has_skill(hero, sk), false)
+            .interact_kind(target, |sk| self.hero_has_skill(hero, sk), self.named_hero(hero))
     }
 
     pub fn order_interact_target(

@@ -1338,7 +1338,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                 step_one(&mut scene, &mut script, t);
                 let b = &scene.world.bonuses.bonuses[bi];
                 let m = scene.sprites[h].motion.as_deref().unwrap();
-                if b.collected || (scene.world.bonuses.pending.is_none() && !m.is_moving()) {
+                if b.collected || (scene.world.bonuses.pending_of(h).is_none() && !m.is_moving()) {
                     done = true;
                     break;
                 }
@@ -1351,7 +1351,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                         "bonus[{bi}] kind={kind} area={area} bp={bp:?} stuck! pos={:?} dist={:.1} pending={:?}",
                         m.pos,
                         dist(m.pos, bp),
-                        scene.world.bonuses.pending
+                        scene.world.bonuses.pending_of(h)
                     ),
                 );
             }

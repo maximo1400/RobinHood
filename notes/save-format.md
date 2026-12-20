@@ -81,7 +81,7 @@ Versions 33–36 read a sibling `<slot>.campaign.toml` (`MissionCampaign` in `en
 
 Version 37 embeds the same text before the team in the compressed payload. A synced temporary file replaces the entire slot in one rename, followed on Unix by a directory sync. Any leftover sidecar is ignored until slot deletion.
 
-## 4. Mission saves (`.rhsav`, versions 33–40)
+## 4. Mission saves (`.rhsav`, versions 33–41)
 
 Binary little-endian stream (`engine/src/save/codec.rs`). Floating-point values (`f32`/`f64`) are encoded via `.to_bits()` / `f*::from_bits()` for bit-exact deterministic restoration.
 
@@ -92,7 +92,7 @@ Uncompressed header prefix (allows `list_slots()` to scan all slots without deco
 | Offset / Field | Type | Description |
 | --- | --- | --- |
 | `magic` | `[u8; 6]` | `"RHSAV\0"` |
-| `version` | `u16` | 40. Readers accept 33–40. |
+| `version` | `u16` | 41. Readers accept 33–41. |
 | `mission_name` | `str` | `.rhm` stem (e.g. `"H01_Lin_VL"`), encoded as `u32 len + UTF-8` |
 | `mission_title` | `str` | Localized title from `.red` for UI display |
 | `timestamp_secs` | `u64` | Save wall-clock timestamp (Unix UTC seconds) |
@@ -125,7 +125,7 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - `nav`: `links[i].enabled` flags (`NavMesh`).
    - `ai` (`crate::ai::Ai`): `enabled`, `perception`, `range`, `forest`, `rng`, pending `events` (`AiEvent`, v12 adds tag 5 `SearchNothingFound`), all `npcs` (role, squad, patrol `path`/`path2`/`cursor`, `main`/`sub` state, `until` timer, `prog` `VecDeque<Cmd>`, `home`, `head`, `tracking`, `meter`, `body_meter`, `target`, `last_seen`, `lost`, `heard`, `goal`, `next_repath`, `locks`/`locked`, `fails`, `contact`, `ranged`, `body`, `known`, `next_act`, `noise`), `strike_fatigue`, `invisible`, `turn_wait`, `seek_queue`, `seek_points`, and (v12) `seek_flags` and `seek_beggars`, rebuilding `sprite_npc`. After patrol groups: v38 sword opponents as (hero, NPC) sprite indices, then v39 examined bodies as (NPC index, body sprite index).
    - `actions` (`crate::actions::Actions`): `now`, `rng`, `arrow_sprites`, `purse`, `stolen`, `items` (`pool`, `nets`, `wasps`, `nests`, `ales`, `coins`), sorted `heroes` (`ammo`, `carrying`, `health`, `max_health`, `ko`, `state`, `sword`, `recover_at`, `next_strike`, `steps`, `running`, `approaching`), sorted `npcs` (`health`, `max_health`, `ko`, `state`, `tied`, `carried_by`, `dir`, `last`, `vel`, `recover_at`, `sword`, `acts`, `running`, `netted`, `apple_until`, `drunk`), `projectiles`, `stimuli` (`noises`, `hits`), and queued `events` (`ActionEvent`, including armed `Order` tags `0..=17` and `Missile`/`Effect`/`NpcEffect` variants).
-   - `world` (`crate::world::WorldObjects`): v11 appends `beggars` after `targets`: `paid_counts` (one `usize` per beggar, count checked on load), `holding`, `carried_scrolls`, `held` `(npc, scroll)`, `take_pending` `(hero, npc)`, `detached`, `script_sync` `(scroll, status)`; `events` are not saved (UI). `scrolls` (`status`, `collected`, `sprite`, `pending`, `events`; `pending` is one `(hero, scroll)` order per hero: the first as an `Option`, v40 appends the rest; target pending orders likewise), `carts` (`pos`, `facing`, `next_wp`, `speed`, `active`, `moving`, `anim_start`, `riders`), `patches` (`active`, `anim_active`, `flag_c`, `activated_at`, v13 `opening` = `patch+0xb`, then `mask_enabled`, `obstacle_enabled`, `door_enabled`, `door_flags`, alternate door flags).
+   - `world` (`crate::world::WorldObjects`): v11 appends `beggars` after `targets`: `paid_counts` (one `usize` per beggar, count checked on load), `holding`, `carried_scrolls`, `held` `(npc, scroll)`, `take_pending` `(hero, npc)`, `detached`, `script_sync` `(scroll, status)`; `events` are not saved (UI). `scrolls` (`status`, `collected`, `sprite`, `pending`, `events`; `pending` is one `(hero, scroll)` order per hero: the first as an `Option`, v40 appends the rest; target pending orders likewise; bonus pending orders the same way after `clovers`, `lucky`, from v41, then the bonus `events`), `carts` (`pos`, `facing`, `next_wp`, `speed`, `active`, `moving`, `anim_start`, `riders`), `patches` (`active`, `anim_active`, `flag_c`, `activated_at`, v13 `opening` = `patch+0xb`, then `mask_enabled`, `obstacle_enabled`, `door_enabled`, `door_flags`, alternate door flags).
 4. **`Option<ScriptRuntime>`**:
    - `MissionVm`: `g_vars`, per-class `instances` (`class_index` + `h_vars`).
    - `EngineHost::world`: per-entity state (`pos`, `dir`, `layer`, `sprite`, `active`, `removed`, `invisible`, `blipped`, `dead`, `ko`, `tied`, `ai_locked`, `scripted`, `anim`, `path`, `walk_style`, `post`, sorted `properties`, sorted `custom`, `alert`, `ai_state`, `posture`, `action_state`, `attentive`, `emoticon`, `minimap`, `scroll_status`, `building`, `subordinates`, `character_available`, `moving`, `money`, `carried_scroll`, `forbidden_remarks`, `combat_trainer`, `take_target`), `temps`, `gates`, `patches`, `pcs`.

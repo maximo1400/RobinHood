@@ -44,6 +44,8 @@ pub enum WorldOp {
     Stare { entity: usize, at: (f32, f32), ticks: u64 },
     AlertPath { entity: usize },
     Pain { entity: usize, health: u16, ko: u16 },
+    /// The character's current order ends (`0x46bcb0(8)`): a walk stops where it is.
+    AbortOrder { entity: usize },
 }
 
 /// Sound requests of scripts for `crate::audio`; `usize` = LOUD source index (`FUN_005b4e00`).
@@ -809,8 +811,21 @@ impl EngineHost {
                     self.bad_arg("bad location", h[1]);
                     return 0;
                 }
+                // `0x5718d0`, `loc == NULL`: `+0x12 = 0`, `+0x88 = 1`, and on an NPC (`type & 0xf == 4`) whose AI is not
+                // locked (`AI+0x1c4`, `+0x660` from the element) `LockAI(actor, false)` (`0x418b80`, as #134 does at
+                // `0x576dcf`), which aborts his current order (`0x46bcb0(8)`, unless order `0x7f`). A locked NPC or a
+                // PC (`0x4e3660(0)` only) keeps walking unseen: the mover only skips the anticollision while `+0x12`
+                // is clear (`0x5b8af3..0x5b8b03`); so does `Deactivate` (#113, `+0x12 = 0` alone) [bin].
+                let abort = target.is_none() && entity.is_some_and(|e| e.kind.is_npc() && !e.ai_locked);
+                if abort && let Some(entity) = unhandle(h[0], tag::ACTOR) {
+                    self.world_ops.push(WorldOp::AbortOrder { entity });
+                }
                 i32::from(self.edit(h[0], |e| {
                     match target {
+                        None if abort => {
+                            (e.active, e.removed) = (false, true);
+                            (e.ai_locked, e.ai_lock_queues, e.moving, e.anim) = (true, false, None, None);
+                        }
                         None => (e.active, e.removed) = (false, true),
                         Some(p) => {
                             e.active |= e.removed;

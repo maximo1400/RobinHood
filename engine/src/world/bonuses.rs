@@ -193,8 +193,9 @@ pub struct BonusSystem {
     pub bonuses: Vec<BonusItem>,
     /// Static `ZORG` bonuses lead [`Self::bonuses`]; the rest are dynamic drops.
     base_count: usize,
-    /// `(hero_sprite_idx, bonus_idx)` of an in-flight walk-to-collect order.
-    pub pending: Option<(usize, usize)>,
+    /// `(hero_sprite_idx, bonus_idx)` of the in-flight walk-to-collect orders, one per hero: each PC owns its walk
+    /// and take elements, as for scrolls (`0x4b26a0`) [bin].
+    pub pending: Vec<(usize, usize)>,
     /// Script-facing collection queue (drained by `ScriptRuntime::bonuses_taken`).
     pub events: Vec<BonusEvent>,
     /// Pickup effects for the inventories, separate so script polling cannot take them.
@@ -283,7 +284,7 @@ impl BonusSystem {
         Self {
             bonuses,
             base_count,
-            pending: None,
+            pending: Vec::new(),
             events: Vec::new(),
             pending_action_effects: Vec::new(),
             clovers: 0,
@@ -489,9 +490,7 @@ impl BonusSystem {
             if !b.collected && b.sprite == Some(sprite) {
                 b.collected = true;
                 b.sprite = None;
-                if self.pending.is_some_and(|(_, bi)| bi == b.index) {
-                    self.pending = None;
-                }
+                self.pending.retain(|&(_, bi)| bi != b.index);
             }
         }
     }
@@ -541,7 +540,23 @@ impl BonusSystem {
         if let Some(b) = self.bonuses.get_mut(bonus_idx) {
             b.value = rest;
         }
-        self.pending = None;
+        self.pending.retain(|&(_, bi)| bi != bonus_idx);
+    }
+
+    /// Drop `hero`'s walk-to-collect order.
+    pub fn cancel_pending(&mut self, hero: usize) {
+        self.pending.retain(|&(h, _)| h != hero);
+    }
+
+    /// `hero` walks to take `bonus`; replaces his previous order and nobody else's.
+    pub fn order_pickup(&mut self, hero: usize, bonus: usize) {
+        self.cancel_pending(hero);
+        self.pending.push((hero, bonus));
+    }
+
+    /// `hero`'s walk-to-collect order, if any.
+    pub fn pending_of(&self, hero: usize) -> Option<usize> {
+        self.pending.iter().find(|&&(h, _)| h == hero).map(|&(_, b)| b)
     }
 
     /// Walk-to-collect orders that arrived since the last call.
@@ -569,12 +584,7 @@ impl BonusSystem {
         if bonus_idx >= self.base_count {
             b.sprite = None;
         }
-        if self
-            .pending
-            .is_some_and(|(h, bi)| h == hero && bi == bonus_idx)
-        {
-            self.pending = None;
-        }
+        self.pending.retain(|&(h, bi)| !(h == hero && bi == bonus_idx));
         let ev = BonusEvent::Collected {
             bonus: bonus_idx,
             hero,
@@ -586,40 +596,23 @@ impl BonusSystem {
         Some(ev)
     }
 
-    /// Advance pending hero walk-to-collect orders.
+    /// Advance the heroes' walk-to-collect orders, each on its own.
     pub fn step(&mut self, sprites: &mut [Sprite]) {
-        let Some((hero, bonus_idx)) = self.pending else {
-            return;
-        };
-        let Some(b) = self.bonuses.get(bonus_idx) else {
-            self.pending = None;
-            return;
-        };
-        if b.collected {
-            self.pending = None;
-            return;
-        }
-        let Some(hs) = sprites.get(hero) else {
-            self.pending = None;
-            return;
-        };
-        if hs.hidden {
-            self.pending = None;
-            return;
-        }
-        let (hx, hy, moving) = hs
-            .motion
-            .as_deref()
-            .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false), |m| {
-                (m.pos.0, m.pos.1, m.is_moving())
-            });
-        let dist = crate::actions::ground_dist((hx, hy), (b.x as f32, b.y as f32));
-        if dist <= BONUS_PICKUP_REACH {
-            self.pending = None;
-            self.arrived.push((hero, bonus_idx));
-        } else if !moving {
-            self.pending = None;
-        }
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.retain(|&(hero, bonus_idx)| {
+            let Some(b) = self.bonuses.get(bonus_idx).filter(|b| !b.collected) else { return false };
+            let Some(hs) = sprites.get(hero).filter(|hs| !hs.hidden) else { return false };
+            let (hx, hy, moving) = hs
+                .motion
+                .as_deref()
+                .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false), |m| (m.pos.0, m.pos.1, m.is_moving()));
+            if crate::actions::ground_dist((hx, hy), (b.x as f32, b.y as f32)) <= BONUS_PICKUP_REACH {
+                self.arrived.push((hero, bonus_idx));
+                return false;
+            }
+            moving
+        });
+        self.pending = pending;
     }
 
     pub fn drain_events(&mut self) -> Vec<BonusEvent> {
