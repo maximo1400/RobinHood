@@ -574,7 +574,7 @@ Seeing a human, `FUN_00489680` **[C]**:
   (`FUN_0046bcf0(0x17, 4)`: the bow stance keeps posture 0x17). Head and target points treat it as standing
   (`0x478960`). Anims 272..=281 exist only for RobinTown [data]. Engine: `Actions::contest_posture` (save v44), set
   by the script sync (`ScriptHost::posture_changes`), cleared when the hero does anything but stand or use the bow
-  **[eng]** (the game keeps `+0x8c` until an order sets another posture; the orders that keep 0x17 were not all traced); `Ai::visibility_from` gives 0, `can_order(Shoot)` refuses soldiers. The anim swap is not applied:
+  [bin] (idle orders `0x494b45` and bow shots keep it; every other call of `FUN_0046bcf0` sets another posture); `Ai::visibility_from` gives 0, `can_order(Shoot)` refuses soldiers. The anim swap is not applied:
   the engine's H07 Robin is RobinHood, who lacks 272..=281.
 - **[bin]** Sword stance flags `+0x288/+0x289/+0x28a`: see melee turn-taking. Against a passive opponent, skip 90% of ticks (`0x47dedf..0x47deef`: `rand() % 100 >= 10`).
 

@@ -85,7 +85,8 @@ impl Scene {
     }
 
     /// Posture 0x17 lasts while the hero stands (anims 0..=4) or uses the bow (85..=94, 234..=237, 272..=281); a walk,
-    /// crouch, blow or any other action sets another posture **[inf: per-order posture writes not traced]**.
+    /// crouch, blow or any other action sets another posture. Of the 178 calls of `FUN_0046bcf0` only the bow shots
+    /// (`0x475f53`, `0x47608d`) and `SetPosture` write 0x17, and the idle orders for it (`0x494b45`) write none [bin].
     fn step_contest_posture(&mut self) {
         let keeps = |s: &Scene, h: usize| {
             let Some(sp) = s.sprites.get(h) else { return false };

@@ -687,6 +687,24 @@ impl Scene {
         net.slide = slide;
     }
 
+    /// A hero's pickup (element 0x54) of a net broken off on the way is completed at once: the net goes, its victims are
+    /// free and he has it (`FUN_00479970`) [bin].
+    pub(super) fn net_pickup_broken_off(&mut self, h: usize, bonus: usize) {
+        let Some(net) = self.world.bonuses.bonuses.get(bonus).and_then(|b| b.sprite) else { return };
+        let of = |s: &Self| s.actions.items.nets.iter().position(|n| n.sprite == net);
+        let Some(k) = of(self) else { return };
+        if self.actions.items.nets[k].gone_at.is_none() {
+            self.world.bonuses.collect_applied(h, bonus, &mut self.sprites);
+            self.free_net(net, h);
+        }
+        let now = self.actions.now;
+        if let Some(k) = of(self)
+            && self.actions.items.nets[k].taker == Some(h)
+        {
+            self.actions.items.nets[k].gone_at = Some(now);
+        }
+    }
+
     /// Point of character `i`'s current animation group (`FUN_005bb520`), his feet without one [bin].
     fn hands_of(&self, i: usize) -> (f32, f32) {
         let at = self.feet_of(i);
@@ -1270,12 +1288,12 @@ impl Scene {
         }
     }
 
-    /// FUN_005861c0 [bin]
+    /// FUN_005861c0 `0x47aeb6` [bin]
     pub(crate) fn strangle(&mut self, h: usize, t: usize) {
         let Some(n) = self.actions.npcs.get(&t) else {
             return;
         };
-        if n.down() || ground_dist(self.feet_of(h), self.feet_of(t)) > STRANGLE_REACH * 1.5 {
+        if n.down() || ground_dist(self.feet_of(h), self.feet_of(t)) > PUNCH_EXEC_REACH {
             return;
         }
         let health = n.health.clamp(1, u16::MAX as i32) as u16;

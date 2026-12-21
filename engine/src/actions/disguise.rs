@@ -199,6 +199,9 @@ impl Scene {
             self.disguise_off(h, None);
             return Ok(());
         }
+        if self.stand_up_first(h, Order::Disguise) {
+            return Ok(());
+        }
         self.begin_self_item(h)?;
         let dir = sprite_dir(&self.sprites[h]);
         self.play(h, anims::DISGUISE_ON, dir, true);
@@ -224,12 +227,30 @@ impl Scene {
             self.spy_up(h, None);
             return Ok(());
         }
+        if self.stand_up_first(h, Order::Spy) {
+            return Ok(());
+        }
         self.begin_self_item(h)?;
         let dir = sprite_dir(&self.sprites[h]);
         self.play(h, anims::LISTEN_DOWN, dir, true);
         let now = self.actions.now;
         self.actions.disguise.spies.insert(h, SpyState { phase: SpyPhase::Down, since: now, after: None });
         Ok(())
+    }
+
+    /// Elements 0x5d / 0x61 / 0x63 ask for mask 1, an upright posture (`0x4960f0..0x496150`): a crouched hero stands up
+    /// before he takes the stance [bin].
+    pub(super) fn stand_up_first(&mut self, h: usize, order: Order) -> bool {
+        if !self.crouched(h) || !self.hero_has_anim(h, super::ids::STAND_UP) {
+            return false;
+        }
+        self.cancel_actions(&[h]);
+        self.order_stop(&[h]);
+        let mut steps = VecDeque::new();
+        Self::stand_up(&mut steps, true);
+        steps.push_back(Step::SelfItem(order));
+        self.start_steps(h, steps);
+        true
     }
 
     pub(super) fn begin_self_item(&mut self, h: usize) -> Result<(), &'static str> {

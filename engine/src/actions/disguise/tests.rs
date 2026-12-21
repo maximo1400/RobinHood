@@ -75,6 +75,28 @@ fn stuteley_puts_on_and_takes_off_the_beggar_disguise() {
     assert!(s.can_disguise(robin).is_err());
 }
 
+/// `0x4960f0..0x496150`: the stances ask for an upright posture.
+#[test]
+fn a_crouched_hero_stands_up_before_he_takes_a_stance() {
+    for (mission, name, order, enter) in [
+        (STUTELEY_MISSION, "Stuteley", Order::Disguise, anims::DISGUISE_ON),
+        (MARIAN_MISSION, "LadyMarian", Order::Spy, anims::LISTEN_DOWN),
+    ] {
+        let Some(mut s) = Scene::test_load(mission) else { return };
+        s.ai.enabled = false;
+        let h = hero_named(&s, name).unwrap();
+        let mut t = 0;
+        s.order_crouch(h, true).unwrap();
+        run(&mut s, &mut t, 80, h, |s| s.crouched(h));
+        s.order_action(h, order, h).unwrap();
+        let seq = run(&mut s, &mut t, 120, h, |s| s.item_stance(h) == Some(order));
+        let at = |a| seq.iter().position(|&x| x == a);
+        let up = at(crate::actions::ids::STAND_UP);
+        assert!(up.is_some() && up < at(enter), "{name}: {seq:?}");
+        assert!(!s.crouched(h));
+    }
+}
+
 #[test]
 fn crouch_exits_a_held_stance_before_the_new_action() {
     for (mission, name, order, exit) in [

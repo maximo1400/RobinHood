@@ -986,7 +986,7 @@ fn healer_heals_a_wounded_teammate() {
     }
     assert_eq!(healed, Some(60), "marian {:?} robin {:?}", seen[0], seen[1]);
     assert!(seen[0].contains(&ids::HEAL), "marian anims {:?}", seen[0]);
-    assert!(ground_dist(s.feet_of(m), s.feet_of(r)) <= HEAL_REACH + 1.0);
+    assert!(ground_dist(s.feet_of(m), s.feet_of(r)) <= 36.0);
     assert_eq!(s.actions.heroes[&r].health, 100, "capped at 100");
     assert!(!s.hero_down(r), "the KO meter went to 0; robin anims {:?}", seen[1]);
     assert_eq!(s.actions.heroes[&m].heal_charges(), charges - 1);

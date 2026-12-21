@@ -49,7 +49,7 @@ pub const CIVILIAN_KO_PERIOD: u16 = 500;
 /// Soldier without a profile record, and BOOM targets (no KO in the original) [eng].
 const DEFAULT_KO_PERIOD: u16 = 25;
 const DEFAULT_KO_SCALE: u16 = 100;
-/// Approach in ground pixels. FUN_004e0550 0x4e06bf..0x4e0756 [bin + data]
+/// Approach in ground pixels without an anim point ([`Scene::action_reach`]) and for a repeated punch. FUN_004e0550 0x4e06bf..0x4e0756 [bin + data]
 pub const PUNCH_REACH: f32 = 30.0;
 /// Maximum punch / strangle execution distance at the key frame (`FUN_0047ac90` `0x47aeb6`,
 /// `[0x6775c4] = 1600.0` = `40²` px) [bin].
@@ -59,7 +59,7 @@ const AIM_TICKS: u64 = 25;
 const AIM_MOVED: i32 = 10;
 const ARRIVE_FACTOR: f32 = 1.05;
 const PURSUIT_SPEED: f32 = 1.2;
-/// [eng] Fallback for missing body animation points, also used for search and pickpocket.
+/// [eng] Fallback for missing body animation points, also used for pickpocket.
 pub const BODY_REACH: f32 = 39.0;
 /// [eng] Rescue fallback for a net or missing wake animation point.
 pub const REVIVE_REACH: f32 = 40.0;
@@ -74,7 +74,7 @@ const FINISH_CHECK_REACH: f32 = 45.0;
 pub const SKILL_REVIVE: u32 = 24;
 /// FUN_005460c0 FUN_004ddfb0 FUN_004df550 [bin + data]
 pub const ITEM_HEAL: u32 = 16;
-/// Approach distance in ground pixels. FUN_004df550 FUN_004a0020 [bin: value; inf: meaning]
+/// [eng] The healing still counts within 1.5 times this ground distance.
 pub const HEAL_REACH: f32 = 45.0;
 /// FUN_00484360 [bin]
 pub const HEAL_AMOUNT: i32 = 75;
@@ -138,8 +138,6 @@ pub const PURSE_RADIUS: f32 = 200.0;
 pub const STONE_HIT: Hit = Hit { health: 10, ko: 100 };
 /// FUN_004df330 FUN_004a0020 FUN_005861c0 [bin]
 pub const ITEM_STRANGLE: u32 = 8;
-/// FUN_004a0020 [bin]
-pub const STRANGLE_REACH: f32 = 25.0;
 /// FUN_004e0030 0x496510 FUN_004a5fe0 FUN_0048c5b0 [bin]
 pub const ITEM_ALE: u32 = 12;
 /// FUN_004dfe70 FUN_0049f380 0x6785dc [bin]
@@ -708,6 +706,8 @@ enum Step {
         at: (i32, i32),
         reach: f32,
     },
+    /// Take a stance (leg-up, beggar, listening) once upright.
+    SelfItem(Order),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2300,8 +2300,8 @@ impl Scene {
             steps.push_back(Step::Play { anim, face: Some(target), effect });
         };
         match order {
-            Punch => approach(PUNCH_REACH, ids::PUNCH, Effect::Punch(target)),
-            Tie => approach(self.tie_reach(h), ids::TIE_UP, Effect::Tie(target)),
+            Punch => approach(self.action_reach(h, ids::PUNCH, PUNCH_REACH), ids::PUNCH, Effect::Punch(target)),
+            Tie => approach(self.action_reach(h, ids::TIE_UP, BODY_REACH), ids::TIE_UP, Effect::Tie(target)),
             Finish => approach(FINISH_REACH, ids::FINISH_OFF, Effect::Finish(target)),
             Carry => approach(
                 self.body_approach_reach(h, ids::CARRY_LIFT, BODY_REACH),
@@ -2309,7 +2309,7 @@ impl Scene {
                 Effect::Lift(target),
             ),
             Pickpocket => approach(BODY_REACH, ids::PICKPOCKET, Effect::Pickpocket(target)),
-            Strangle => approach(STRANGLE_REACH, ids::STRANGLE, Effect::Strangle(target)),
+            Strangle => approach(self.action_reach(h, ids::STRANGLE, PUNCH_REACH), ids::STRANGLE, Effect::Strangle(target)),
             Shoot => {
                 // FUN_0047b760 [eng]
                 stand(&mut steps);
@@ -2369,7 +2369,7 @@ impl Scene {
                 } else {
                     ids::SEARCH_BODY
                 };
-                approach(BODY_REACH, anim, Effect::Search(target));
+                approach(self.action_reach(h, anim, BODY_REACH), anim, Effect::Search(target));
             }
             Revive => {
                 let table = AnimTable::new(self.sprites[h].object());
@@ -2445,7 +2445,7 @@ impl Scene {
                 } else {
                     steps.push_back(Step::Approach {
                         target,
-                        reach: HEAL_REACH,
+                        reach: self.action_reach(h, ids::HEAL, BODY_REACH),
                     });
                     ids::HEAL
                 };
@@ -3279,8 +3279,8 @@ impl Scene {
         }
     }
 
-    /// An NPC always gets up after the fall **[inf without KO points: in the game its AI's next order does]**.
-    /// FUN_00483d90 [bin] [inf: the original posture change on the next order is not traced]
+    /// FUN_00483d90. Without KO points nobody gets up until the next order asks for an upright posture and element 0x47 is
+    /// put before it (`0x46b359`, `start_steps`) [bin]; an NPC always gets up here, for its AI's next order [inf].
     fn knock_flat(&mut self, i: usize, by: usize, get_up: bool) {
         let now = self.actions.now;
         if self.actions.npcs.contains_key(&i) {
@@ -4191,9 +4191,9 @@ impl Scene {
             let tick = self.actions.now;
             self.actions.push(ActionEvent::Cancelled { tick, hero: h });
         }
+        self.break_off_running(h);
         if let Some(hero) = self.actions.heroes.get_mut(&h) {
             hero.steps = steps;
-            hero.running = None;
             hero.approaching = None;
             hero.auto_counter = None;
             hero.melee_lock = None;
@@ -4228,10 +4228,17 @@ impl Scene {
             return;
         };
         hero.steps.clear();
-        hero.running = None;
         hero.approaching = None;
         hero.melee_lock = None;
+        self.break_off_running(h);
         self.actions.push(ActionEvent::Cancelled { tick, hero: h });
+    }
+
+    fn break_off_running(&mut self, h: usize) {
+        let running = self.actions.heroes.get_mut(&h).and_then(|x| x.running.take());
+        if let Some(Running { effect: Effect::PickUp(b), .. }) = running {
+            self.net_pickup_broken_off(h, b);
+        }
     }
 
     /// Run hero `h`'s queue as far as it goes this tick.
@@ -4289,6 +4296,12 @@ impl Scene {
                 return;
             };
             match step {
+                Step::SelfItem(order) => {
+                    self.actions.heroes.get_mut(&h).unwrap().steps.pop_front();
+                    self.hero_idle(h);
+                    let _ = self.order_action(h, order, h);
+                    return;
+                }
                 Step::SetCrouched(c) => {
                     if let Some(m) = self.sprites[h].motion.as_deref_mut() {
                         m.crouched = c;
@@ -5094,7 +5107,8 @@ impl Scene {
         let woke = if let Some(x) = self.actions.heroes.get_mut(&target) {
             // The wake sets the KO meter to 0 through the PC setter `0x49b9c0` (vfunc `+0xdc`, `0x4779fb`), which pins it at
             // 300 while the hero is lucky; the flag itself is cleared only by `FUN_004a05a0` (`0x4a05af`) [bin]. A teammate
-            // cannot bring a clover-saved hero round [eng: the original's outcome of the queued stand-up is not traced].
+            // cannot bring a clover-saved hero round: the idle order queued after it (`0x464630`, element 0xa1) takes the lying
+            // pose while the KO flag is set (`0x472107`, `0x47223e`) [bin].
             if self.world.bonuses.lucky.contains(&target) {
                 false
             } else if let Some(NpcState::KnockedOut { .. }) = x.state {
@@ -5140,15 +5154,17 @@ impl Scene {
         dx.hypot(dy).trunc()
     }
 
-    /// 0x48c281..0x48c349 [bin] [eng]
-    fn tie_reach(&self, h: usize) -> f32 {
+    /// Approach of an action on a body or a man beside him: the ground length of the group point of its own anim at the
+    /// facing he has. Tie-up `0x48c2b2`, search `0x48c0d6`, heal `0x4df6ca`, strangle `0x4df49f`, punch `0x4e06bf`; the
+    /// fifth argument of `0x4a0020` (25, 45, ...) is a marker icon. The walk ends on the screen distance (`0x46dae0`) [bin].
+    fn action_reach(&self, h: usize, anim: u16, fallback: f32) -> f32 {
         let s = &self.sprites[h];
         let obj = s.object();
         let a = obj.anchor;
-        obj.group_for(ids::TIE_UP, sprite_dir(s) as usize)
+        obj.group_for(anim, sprite_dir(s) as usize)
             .map(|g| ground_dist((g.point.0 as f32, g.point.1 as f32), (a.0 as f32, a.1 as f32)))
             .filter(|r| (1.0..=BODY_REACH).contains(r))
-            .unwrap_or(BODY_REACH)
+            .unwrap_or(fallback)
     }
 
     /// 0x495304..0x49536e 0x4783b5 0x478390 [bin]
@@ -5938,6 +5954,7 @@ tagged!(Step, "Step" {
     1 => Play { anim, face, effect },
     2 => SetCrouched(crouched),
     3 => ApproachPoint { at, reach },
+    4 => SelfItem(order),
 });
 tagged!(Effect, "Effect" {
     0 => None, 1 => Punch(v), 2 => Shoot(v), 3 => Lift(v), 4 => Drop, 5 => Tie(v), 6 => Sword(t, s), 7 => Search(t),

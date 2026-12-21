@@ -243,7 +243,7 @@ impl Scene {
         matches!(self.legup_of(h), Some(LegUp::Rider { phase: RiderPhase::OnHands, .. }))
     }
 
-    fn hero_has_anim(&self, h: usize, anim: u16) -> bool {
+    pub(super) fn hero_has_anim(&self, h: usize, anim: u16) -> bool {
         self.sprites.get(h).is_some_and(|s| AnimTable::new(s.object()).has(anim))
     }
 
@@ -273,6 +273,9 @@ impl Scene {
         let now = self.actions.now;
         match self.legup_of(h) {
             None => {
+                if self.stand_up_first(h, Order::LegUp) {
+                    return Ok(());
+                }
                 self.begin_self_item(h)?;
                 let dir = sprite_dir(&self.sprites[h]);
                 self.play(h, anims::STANCE_UP, dir, true);
