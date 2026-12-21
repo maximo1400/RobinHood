@@ -33,6 +33,8 @@ use sdl3::render::Canvas;
 use sdl3::surface::Surface;
 use png::write_png;
 use rhviewer::script::ScriptRuntime;
+use rhviewer::text::TextSystem;
+use rhviewer::ui::{Ui, UiTextures};
 use std::path::PathBuf;
 
 /// A `--script` event: what happens at which second.
@@ -273,6 +275,7 @@ fn scripted(
 ) -> Result<()> {
     let ticks = |s: f64| (s / TICK_SECONDS).round() as u64;
     let last = times.iter().copied().fold(0.0, f64::max);
+    let sys = TextSystem::load(gd)?;
     for arg in missions {
         let (m, at) = arg.split_once('@').context("--script needs MISSION@X,Y")?;
         let (x, y) = at.split_once(',').context("MISSION@X,Y")?;
@@ -299,6 +302,8 @@ fn scripted(
                 let creator = canvas.texture_creator();
                 let mut r = SceneRenderer::new(&creator, bank, &scene)?;
                 r.draw(&mut canvas, &scene, &cam, t, DrawOptions::default())?;
+                let mut ui = Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys: &sys };
+                rhviewer::render::draw_ko_stars(&mut ui, &scene, &cam, t)?;
                 let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
                 write_png(&out.join(format!("{m}_{x}_{y}_t{s}.png")), &shot)?;
             }
