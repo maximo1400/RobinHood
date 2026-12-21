@@ -1307,8 +1307,8 @@ impl NavMesh {
         // straight-line length (a lower bound) and priced only when it comes up, with the
         // passage-aware estimate steering the search (A*; a settled node reopens when a
         // cheaper way turns up). Straight-line costs alone sent a hero round a bridge rather than
-        // over two stepping stones, both banks being one area (playtest 2026-12-17). Everyone else
-        // keeps the plain Dijkstra over straight walks.
+        // over two stepping stones, both banks being one area (playtest 2026-12-17); Game.exe never looks
+        // at links within one area (`0x58273f`). Everyone else keeps its search over straight walks.
         let mut estimates = if priced { vec![None; n] } else { Vec::new() };
         let mut h = |v: usize| {
             if !priced || v == s || v == t {
@@ -1394,7 +1394,7 @@ impl NavMesh {
             let interior = self.areas[area].interior;
             let mut push = |w: usize, p: Vec2, extra: f32, heap: &mut BinaryHeap<Step>| {
                 if interior || !priced {
-                    let c = g + if interior { 0.0 } else { dist(pos, p) } + extra;
+                    let c = g + if interior && priced { 0.0 } else { dist(pos, p) } + extra;
                     if c < best[w] {
                         best[w] = c;
                         prev[w] = v;
@@ -1421,9 +1421,10 @@ impl NavMesh {
                     if e.area != area || k == uid || banned.contains(&(uid, k)) || !caps.can_enter(link, side) {
                         continue;
                     }
-                    // Walk to end k, then cross to the other side: node k^1, at the link's cost
-                    // `+0x28` (length + `link_penalty`).
-                    let cross = crossing_cost(link);
+                    // Walk to end k, then cross to the other side: node k^1. `FUN_004f9d60` adds straight
+                    // walks and the link's `+0x28`, not the length of the crossing [bin]. Priced
+                    // routes count that too.
+                    let cross = if priced { crossing_cost(link) } else { link_penalty(link) };
                     push(k ^ 1, e.pos, cross, &mut heap);
                 }
             }
@@ -1463,7 +1464,7 @@ const DOOR_PENALTY: f32 = 50.0;
 /// FUN_0051b6e0
 const JUMP_PENALTY: f32 = 200.0;
 
-/// [inf]
+/// Link `+0x28`, read by the A* over links (`0x4f9c21`, `0x4f9e74`, `0x4f9ff5`) [bin].
 fn link_penalty(link: &Link) -> f32 {
     match link.kind {
         LinkKind::Jump { .. } => JUMP_PENALTY,
