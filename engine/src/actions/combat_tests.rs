@@ -1464,7 +1464,8 @@ fn ordered_strike_slots_fire_with_their_anims() {
 /// FUN_00483d90 0x483f1e..0x483f77
 #[test]
 fn sword_knock_down_with_ko_over_40_is_dazed_after_getting_up() {
-    for (ko, dazed) in [(60u16, true), (40, false)] {
+    // `later`: the meter while he rises, which no longer counts.
+    for (ko, later, get_up, dazed) in [(60u16, 10u16, true, true), (40, 60, true, false), (60, 60, false, false)] {
         let Some((mut s, h, g)) = h01_guard_a00() else { return };
         let t0 = AnimTable::new(s.sprites[h].object());
         if ![ids::FALL_KO_SWORD, ids::GET_UP_SWORD, ids::SWORD_DAZED].iter().all(|&a| t0.has(a)) {
@@ -1473,9 +1474,14 @@ fn sword_knock_down_with_ko_over_40_is_dazed_after_getting_up() {
         let dir = sprite_dir(&s.sprites[h]);
         s.play(h, 70, dir, false); // sword stance strike: posture Sword
         s.actions.heroes.get_mut(&h).unwrap().ko_meter = ko;
-        s.knock_flat(h, g, true);
+        s.knock_flat(h, g, get_up);
         assert_eq!(s.sprites[h].anim, ids::FALL_KO_SWORD);
+        s.actions.heroes.get_mut(&h).unwrap().ko_meter = later;
         let (mut t, mut seen) = (s.actions.now, vec![vec![]]);
+        if !get_up {
+            run(&mut s, &mut t, 60, &[h], &mut seen);
+            s.rise(h, ids::FALL_KO_SWORD); // his next order
+        }
         let mut floored_in_daze = true;
         for _ in 0..300 {
             run(&mut s, &mut t, 1, &[h], &mut seen);
@@ -1952,7 +1958,7 @@ fn full_circle_hits_all_around_one_after_the_other() {
         s.start_steps(h, [Step::Play {
             anim: sword::anim_of_strike(slot).unwrap(), face: Some(g), effect: Effect::Sword(g, slot),
         }].into());
-        let (mut hits, mut facings) = (Vec::new(), std::collections::BTreeSet::new());
+        let (mut hits, mut facings, mut key) = (Vec::new(), std::collections::BTreeSet::new(), None);
         for t in 1..120 {
             s.step(t);
             hits.extend(s.drain_action_events().into_iter().filter_map(|e| match e {
@@ -1963,6 +1969,7 @@ fn full_circle_hits_all_around_one_after_the_other() {
                 continue;
             }
             facings.insert(s.dir_of(h));
+            key.get_or_insert(t);
             // Saved in mid-swing.
             let mut w = BinWriter::new();
             s.actions.serialize_state(&mut w);
@@ -1970,11 +1977,12 @@ fn full_circle_hits_all_around_one_after_the_other() {
             s.actions.swings.clear();
             s.actions.restore_state(&mut BinReader::new(&data)).unwrap();
             assert!(!s.actions.swings.is_empty());
-            if stopped {
+            if stopped && !hits.is_empty() {
                 s.on_hit(h, Some(g), Hit { health: 1, ko: 0 });
             }
         }
         let who: Vec<usize> = hits.iter().map(|x| x.0).collect();
+        assert_eq!(hits[0].1, key.unwrap() + 1, "the blade starts on the key frame and strikes from the next tick on");
         if stopped {
             assert_eq!(who, [g]);
             continue;

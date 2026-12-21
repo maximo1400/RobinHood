@@ -63,15 +63,14 @@ impl Sweep {
         if a.abs() < self.ahead.abs() { a } else { self.ahead }
     }
 
-    /// Ticks after the key frame at which the blade reaches sector `s`.
+    /// Ticks after the key frame at which the blade reaches sector `s`. On the key frame itself the arc is only set up; the
+    /// blade strikes from the next tick on (`0x480506`, `0x47f723`, `0x47fdfd`) [bin].
     fn reaches(&self, dir: u8, s: u8) -> Option<u32> {
         let start = sector(dir, self.back);
-        (1..=self.ticks)
-            .find(|&n| {
-                let end = sector(dir, self.turned(n));
-                if self.step < 0.0 { within(s, end, start) } else { within(s, start, end) }
-            })
-            .map(|n| n - 1)
+        (1..=self.ticks).find(|&n| {
+            let end = sector(dir, self.turned(n));
+            if self.step < 0.0 { within(s, end, start) } else { within(s, start, end) }
+        })
     }
 }
 
@@ -158,7 +157,7 @@ impl Scene {
         self.strike_victims(a, slot, engaged, dir).iter().any(|&(t, _)| t != engaged && spared(t))
     }
 
-    /// The key frame of strike `slot`: the first victims are hit now, the others as the blade comes round.
+    /// The key frame of strike `slot`: a plain blow or a thrust hits now, a sweep as the blade comes round.
     pub(super) fn strike(&mut self, a: usize, t: usize, slot: usize) {
         let Some(ap) = self.sword_of(a).cloned() else {
             return;
@@ -166,8 +165,10 @@ impl Scene {
         let (now, dir) = (self.actions.now, self.dir_of(a));
         self.actions.swings.retain(|s| s.by != a);
         let mut pending = Vec::new();
+        // [eng] Without a key frame the blow comes at the end of the anim: whom the first step reaches is hit at once.
+        let swinging = self.swinging(a, slot);
         for (v, delay) in self.strike_victims(a, slot, t, dir) {
-            if delay > 0 {
+            if delay > u32::from(!swinging) {
                 pending.push((v, now + u64::from(delay)));
             } else if !self.is_down(v) && !self.sprites[v].hidden {
                 self.land_strike(a, v, slot, &ap);
@@ -175,7 +176,7 @@ impl Scene {
         }
         let swung = ap.strikes.get(slot);
         let spin = swung.filter(|s| matches!(s.kind, 3 | 4)).and_then(Sweep::of);
-        if !self.swinging(a, slot) || (pending.is_empty() && spin.is_none()) {
+        if !swinging || (pending.is_empty() && spin.is_none()) {
             return;
         }
         if let Some(s) = &spin {
@@ -216,9 +217,11 @@ impl Scene {
                     if a.abs() < end.abs() { a } else { end }
                 };
                 let n = now - w.start;
-                self.turn_blade(w.by, sector(from, turned(n + 1) as f32), n > 0);
-                if turned(n + 1) == end {
-                    w.spin = None;
+                if n > 0 {
+                    self.turn_blade(w.by, sector(from, turned(n) as f32), turned(n) != end);
+                    if turned(n) == end {
+                        w.spin = None;
+                    }
                 }
             }
             for &(v, _) in w.pending.iter().filter(|p| p.1 <= now) {
@@ -262,14 +265,14 @@ mod tests {
         let order = |s: &Sweep| (0..16).map(|k| s.reaches(4, k)).collect::<Vec<_>>();
         // A slash 45° back and 45° on: both ways round, in steps of 22°.
         let left = order(&strike(1, 0, 45, 45, 22));
-        assert_eq!(left[2..=6], [Some(0), Some(0), Some(0), Some(0), Some(1)]);
+        assert_eq!(left[2..=6], [Some(1), Some(1), Some(1), Some(1), Some(2)]);
         assert!(left[7..].iter().chain(&left[..2]).all(Option::is_none));
         let right = order(&strike(1, 1, 45, 45, 22));
-        assert_eq!((right[6], right[4], right[1]), (Some(0), Some(0), None));
+        assert_eq!((right[6], right[4], right[1]), (Some(1), Some(1), None));
         assert!(right[2].is_some());
         // Half a turn from 45° behind the facing, and the full circle.
         let half = order(&strike(3, 0, 45, 0, 45));
-        assert_eq!((half[2], half[10], half[11], half[1]), (Some(0), Some(2), None, None));
+        assert_eq!((half[2], half[10], half[11], half[1]), (Some(1), Some(3), None, None));
         // Eight steps of 45° leave out the sector just before the start: the range wraps onto itself.
         let full = order(&strike(4, 0, 45, 0, 45));
         assert_eq!((0..16).filter(|&k| full[k].is_none()).collect::<Vec<_>>(), [1]);

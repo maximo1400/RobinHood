@@ -59,7 +59,7 @@ const AIM_TICKS: u64 = 25;
 const AIM_MOVED: i32 = 10;
 const ARRIVE_FACTOR: f32 = 1.05;
 const PURSUIT_SPEED: f32 = 1.2;
-/// [eng] Fallback for missing body animation points, also used for pickpocket.
+/// [eng] Fallback for missing body animation points, also used for pickpocket (an order Game.exe lacks).
 pub const BODY_REACH: f32 = 39.0;
 /// [eng] Rescue fallback for a net or missing wake animation point.
 pub const REVIVE_REACH: f32 = 40.0;
@@ -353,6 +353,11 @@ pub enum ActionEvent {
         health: u16,
         ko: u16,
         parried: bool,
+    },
+    /// Hero `target` thanks the teammate who shook him awake, also when a clover-saved one stays down (`0x477a25`) [bin].
+    Shaken {
+        tick: u64,
+        target: usize,
     },
     Awakened {
         tick: u64,
@@ -956,6 +961,8 @@ pub struct Actions {
     /// Heroes in sprite posture 0x17, set by `SetPosture(pc, 100)` (`0x5765ec`: `FUN_0046bcf0(0x17, 0)`) [bin]
     /// and kept through bow orders (`0x475f42`); see [`Scene::contest_posture`]. v44.
     pub contest_posture: std::collections::BTreeSet<usize>,
+    /// Knocked flat in the sword stance with a KO meter over 40: 103 follows the get-up 110. v54.
+    dazed: std::collections::BTreeSet<usize>,
     /// Blows whose blade still travels. v51.
     swings: Vec<swing::Swing>,
     /// Where Little John still turns with a rider on his hands (sprite `+0xda`). v51.
@@ -1008,6 +1015,7 @@ impl Default for Actions {
             level_ups: 0,
             pc_ranged_skills: BTreeMap::new(),
             contest_posture: std::collections::BTreeSet::new(),
+            dazed: std::collections::BTreeSet::new(),
             swings: Vec::new(),
             legup_turns: BTreeMap::new(),
         }
@@ -2818,9 +2826,8 @@ impl Scene {
         self.freeze(target);
         self.actions.exhausted.remove(&target);
         self.actions.stimuli.hits.push((target, source));
+        self.break_off_acts(target);
         let n = self.actions.npcs.get_mut(&target)?;
-        n.acts.clear();
-        n.running = None;
         let was_down = n.down();
         // 0x48e610 FUN_00472070 [bin]
         let scale = if n.is_civilian {
@@ -3289,13 +3296,12 @@ impl Scene {
                 return;
             }
             let posture = sword::HitPosture::from_anim(self.sprites[i].anim, false);
+            self.note_daze(i, posture, get_up);
             self.freeze(i);
             self.actions.exhausted.remove(&i);
             self.actions.stimuli.hits.push((i, Some(by)));
-            let n = self.actions.npcs.get_mut(&i).unwrap();
-            n.acts.clear();
-            n.running = None;
-            let dir = n.dir;
+            self.break_off_acts(i);
+            let dir = self.actions.npcs[&i].dir;
             let t = AnimTable::new(self.sprites[i].object());
             let fall =
                 sword::pick_reaction_anim(posture.fall_ko_anim(), ids::FALL_KO, |a| t.has(a));
@@ -3318,6 +3324,7 @@ impl Scene {
             self.legup_on_hit(h, false);
         }
         let posture = sword::HitPosture::from_anim(self.sprites[h].anim, crouched);
+        self.note_daze(h, posture, get_up);
         let walk = if self.actions.heroes[&h].busy() || legup_hit {
             None
         } else {
@@ -3537,10 +3544,21 @@ impl Scene {
         [first, ids::GET_UP].into_iter().find(|&a| t.has(a))
     }
 
-    /// FUN_00483d90 0x483f1e..0x483f77 [inf]
-    fn dazed_after_get_up(&mut self, i: usize, finished: u16, ko_meter: u16, dir: u8, tick: u64) -> Option<u64> {
+    /// The daze is queued behind the get-up at the fall, so the KO meter counts as it is then, the blow included, and only
+    /// if the blow queues a get-up (`0x483e8a`, `0x483f2a`) [bin].
+    fn note_daze(&mut self, i: usize, posture: sword::HitPosture, get_up: bool) {
+        let ko = self.actions.heroes.get(&i).map(|x| x.ko_meter).or_else(|| self.actions.npcs.get(&i).map(|n| n.ko_meter));
+        if get_up && posture == sword::HitPosture::Sword && ko.is_some_and(|k| k > sword::DAZED_KO_METER) {
+            self.actions.dazed.insert(i);
+        } else {
+            self.actions.dazed.remove(&i);
+        }
+    }
+
+    /// FUN_00483d90 0x483f1e..0x483f77 [bin]
+    fn dazed_after_get_up(&mut self, i: usize, finished: u16, dir: u8, tick: u64) -> Option<u64> {
         if finished != ids::GET_UP_SWORD
-            || ko_meter <= sword::DAZED_KO_METER
+            || !self.actions.dazed.remove(&i)
             || !AnimTable::new(self.sprites[i].object()).has(ids::SWORD_DAZED)
         {
             return None;
@@ -4923,6 +4941,7 @@ impl Scene {
                     }
                     if self.actions.heroes.get(&t).is_some_and(|x| x.down()) {
                         self.wake_character(t, h);
+                        self.actions.push(ActionEvent::Shaken { tick: now, target: t });
                     }
                 }
             }
@@ -5536,10 +5555,10 @@ impl Scene {
         if let Some(at) = hero.recover_at
             && tick >= at
         {
-            let (active, rising, ko) = (hero.state == Some(Active), hero.rising, hero.ko_meter);
+            let (active, rising) = (hero.state == Some(Active), hero.rising);
             if active
                 && rising == Some(ids::GET_UP_SWORD)
-                && let Some(end) = self.dazed_after_get_up(h, ids::GET_UP_SWORD, ko, sprite_dir(&self.sprites[h]), tick)
+                && let Some(end) = self.dazed_after_get_up(h, ids::GET_UP_SWORD, sprite_dir(&self.sprites[h]), tick)
             {
                 let x = self.actions.heroes.get_mut(&h).unwrap();
                 x.rising = Some(ids::SWORD_DAZED);
@@ -5700,6 +5719,9 @@ impl Scene {
             }
         }
         self.step_swings();
+        let mut dazed = std::mem::take(&mut self.actions.dazed);
+        dazed.retain(|&i| !self.is_down(i));
+        self.actions.dazed = dazed;
         self.step_fatigue(tick);
         for &h in &heroes {
             let Some(t) = self.actions.heroes[&h].carrying else {
@@ -5804,7 +5826,7 @@ impl Scene {
                     continue;
                 }
                 if !self.actions.npcs[&i].down()
-                    && let Some(end) = self.dazed_after_get_up(i, cur_anim, self.actions.npcs[&i].ko_meter, dir, tick)
+                    && let Some(end) = self.dazed_after_get_up(i, cur_anim, dir, tick)
                 {
                     self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(end);
                     continue;
@@ -5868,6 +5890,7 @@ impl Actions {
         w.since(44, |w| w.put(&self.contest_posture));
         w.since(51, |w| w.put(&self.swings));
         w.since(51, |w| w.put(&self.legup_turns));
+        w.since(54, |w| w.put(&self.dazed));
     }
 
     pub fn restore_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
@@ -5909,6 +5932,7 @@ impl Actions {
         self.contest_posture = r.since(44, |r| r.get())?.unwrap_or_default();
         self.swings = r.since(51, |r| r.get())?.unwrap_or_default();
         self.legup_turns = r.since(51, |r| r.get())?.unwrap_or_default();
+        self.dazed = r.since(54, |r| r.get())?.unwrap_or_default();
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims
@@ -5986,6 +6010,7 @@ tagged!(ActionEvent, "ActionEvent" {
     17 => Whistled { tick, by },
     18 => Exhausted { tick, sprite },
     19 => Splash { tick, pos },
+    20 => Shaken { tick, target },
 });
 
 impl Bin for stats::Experience {

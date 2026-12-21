@@ -98,7 +98,7 @@ of the 34 `.dat` tables:
   - `E20` (`0x497ad1`): item / special action use
   - `E21` (`0x497d37`): loot body / pickpocket (zeroes victim wealth `+0x4f0`; populated only on `PCRH` & `PCLM`)
   - `E22` (`0x497eac`): healed (`0x484360(0x4b)` +75 HP, spoken by healed hero)
-  - `E23` (`0x477a25`): freed / woken up from KO or net
+  - `E23` (`0x477a25`, sole site): shaken awake by a teammate, also a clover-saved hero who stays down; not when he comes round by himself or is freed from a net [bin]
   - `E24` (`0x49f5a9` in `use_item` `0x49f520`): item charges / ammo exhausted
   - `E25` (`0x4744e7`): hit / stunned event reaction
   - (`E09`, `E17`, `E18`, `E26..E31` have no native `vtable+0x104` caller in `Game.exe` — triggered via script `RecordSpeakPC` or unused **[obs]**.)

@@ -128,7 +128,7 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 121 | body_hanging | binary+visual | Carried body of such a carrier (orders 186 / 187): `0x498e13` (`+0x1dc` = 0x79) instead of 119 (`0x498db8`); a body an NPC carries uses 119 when the carrier is a named hero (vfunc `+0xf8`), else 121 (`0x472575` / `0x47258f`); the PC hold case picks it with `FUN_0049d560(0x19)` (`0x498f3e..0x498f47`) |
 | 122 | search_body | binary | crouched search of a body; key frame takes the purse at +0x4f0 |
 | 123 | punch | binary+visual | FUN_00475bd0 case 0x2e (0x477a59): key frame FUN_00586210 KO hit 150 (item 3) / 80 / 40 (NPC) |
-| 124 | pickpocket / throw_purse | binary | FUN_004df950 (purse); pickpocket |
+| 124 | pickpocket / throw_purse | binary | FUN_004df950 (purse); pickpocket is [eng] |
 | 125 | give_alms | binary | hero gives a beggar money; the beggar answers with 265 (world/beggars.rs) |
 | 126 | pick_up_item | binary | pick up a bonus item standing |
 | 127 | roll | visual | forward roll; nearly all humans |

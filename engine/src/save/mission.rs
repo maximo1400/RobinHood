@@ -44,7 +44,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 49 `CheckFor` state (the man checked, sync waypoint, meters, route) and the last alarm tick.
 /// 50 shield target between clicks and QuickCommand::Protect.
 /// 51 sword blows whose blade still travels, Little John's turn under a rider.
-pub const SAVE_VERSION: u16 = 51;
+/// 54 whom a daze awaits after the get-up.
+pub const SAVE_VERSION: u16 = 54;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -125,6 +125,7 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - v49 appends the `CheckFor` state (`charly`) to `AiNpc` and the last alarm tick (`alarmed_at`).
    - v51 appends `swings` to the actions: sword blows whose blade still travels (`by`, `slot`, `start`, `pending: Vec<(victim, tick)>`, `spin: Option<(dir, step, end)>`). Older saves read it empty.
      Then `legup_turns` (Little John → the direction he still turns to with a rider on his hands).
+   - v54 appends `dazed` to the actions: the sprites that play 103 after the get-up 110. Older saves read it empty.
    - v50 appends `shield_aim` (shield target between clicks) to the session state; QuickCommand tag 13 is `Protect`.
    - v47 stores the soldier’s actual weapon stance in `Mover` and the requested stance and AlwaysAttentive flag in `AiNpc`. Older layouts default these to false. The current animation and its clock preserve an unfinished raise or lower.
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
