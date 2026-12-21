@@ -809,7 +809,7 @@ Engine: `Ai::take_alert_path` (`path2` is taken, so it doubles as the flag), `Ai
 
 Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
 
-- **Ale** (object type 3, only a soldier with profile `+0x50 != 0` goes for it, `FUN_004a5fe0`, registered by `FUN_0048c5b0(obj, 2)` as a seen object, kind 2 → EVENT-SEESOBJECT 0xa) **[C]**.
+- **Ale** (object type 3, `FUN_004a5fe0`, registered by `FUN_0048c5b0(obj, 2)` as a seen object, kind 2 → EVENT-SEESOBJECT 0xa) **[C]**. Only a soldier with profile `+0x50 != 0` goes for it (`0x425583`).
   - Reaction `FUN_00434710`, main states 0..3: speech 0x21, face the ale, (2, 0x35 ALE-REACTIONTIME), timer 60 **[C]**.
   - The timer handler `FUN_00424d50` has case labels equal to substate − 4 **[C]**:
     - 0x35 timeout: the ale still there → (2, 0x36 APPROACHING-ALE), speech 0x22, walk to it (reach 20), timer 20. Otherwise speech 0x23 / 0x73 and resume.
