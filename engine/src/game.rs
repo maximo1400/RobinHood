@@ -8,11 +8,12 @@ use crate::render::Camera;
 use crate::scene::{Scene, SpriteKind};
 use crate::script::ScriptRuntime;
 use crate::script::host::Outcome;
-use crate::text::{TextSystem, mission_to_red_code};
+use crate::formats::bfn::BitmapFont;
+use crate::text::{TextSystem, block_height, mission_to_red_code};
 use crate::ui::campaign_map::MapHit;
 use crate::ui::hud::item_cursor;
 use crate::ui::{CursorKind, Hud, MenuScreen, MenuSettings, RectI, Ui, UiAction};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use sdl3::render::{FRect, RenderTarget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2195,6 +2196,7 @@ fn draw_panel<T: RenderTarget>(
     ui: &mut Ui<T>,
     p: &Panel,
     [title, subtitle, body]: [&str; 3],
+    font: &BitmapFont,
     buttons: &[(FRect, &str)],
     mouse: (f32, f32),
 ) -> Result<()> {
@@ -2203,7 +2205,7 @@ fn draw_panel<T: RenderTarget>(
     let (x, w) = (r.x as i32, r.w as i32);
     ui.parchment(x, r.y as i32, r.h as i32)?;
     let sys = ui.sys;
-    let (title_font, font) = (sys.font("MissionTitle"), sys.font("PopupScroll"));
+    let title_font = sys.font("MissionTitle");
     let mut y = r.y as i32 + 26;
     let whole = RectI::new(x, y, w, 0);
     ui.centered_at(title_font, title, whole, y)?;
@@ -2227,13 +2229,41 @@ fn draw_panel<T: RenderTarget>(
     Ok(())
 }
 
-/// Draw the briefing screen of `mission`; returns its single button ("Start", Enter).
+/// The body font of a briefing and the height its scroll then needs: the largest that fits `view`.
+fn fit_briefing<T: RenderTarget>(ui: &mut Ui<T>, sub: &str, body: &str, view: (u32, u32)) -> Result<(std::rc::Rc<BitmapFont>, i32)> {
+    let width = (panel_rect(ui.sys, view, 560.0).rect.w as i32 - 80).max(40);
+    let sys = ui.sys;
+    let (title_font, base) = (sys.font("MissionTitle"), sys.font("PopupScroll"));
+    let mut fit = None;
+    for scale in [1.0, 0.9, 0.8, 0.7, 0.6] {
+        let font = ui.tex.scaled_font(base, scale);
+        let mut h = 26 + title_font.height as i32 + 8 + 70;
+        if !sub.is_empty() {
+            h += font.height as i32 + 12;
+        }
+        for para in body.split('\n') {
+            let lines = ui.wrap(&font, para, width, None).len();
+            h += block_height(&font, lines, 2).max(font.height as i32 / 2) + 6;
+        }
+        fit = Some((font, h));
+        if h <= view.1 as i32 - 40 {
+            break;
+        }
+    }
+    fit.context("no body font")
+}
+
+/// Draw the briefing screen of `mission`; returns its single button ("Start", Enter). The scroll
+/// grows with its text, and a window too short for that gets a smaller body font, so that no
+/// objective is cut off **[eng]**.
 pub fn draw_briefing<T: RenderTarget>(ui: &mut Ui<T>, mission: &str, mouse: (f32, f32)) -> Result<Vec<PanelButton<()>>> {
     let (title, sub, body) =
         briefing_text(ui.sys, mission).unwrap_or_else(|| (mission.to_string(), String::new(), String::new()));
-    let p = panel_rect(ui.sys, ui.canvas.output_size()?, 560.0);
+    let view = ui.canvas.output_size()?;
+    let (font, h) = fit_briefing(ui, &sub, &body, view)?;
+    let p = panel_rect(ui.sys, view, (h as f32).max(560.0));
     let rect = button_rects(&p, 1)[0];
-    draw_panel(ui, &p, [&title, &sub, &body], &[(rect, "Start")], mouse)?;
+    draw_panel(ui, &p, [&title, &sub, &body], &font, &[(rect, "Start")], mouse)?;
     Ok(vec![PanelButton { rect, action: () }])
 }
 
@@ -2361,6 +2391,30 @@ mod tests {
 
     fn hero_named(scene: &Scene, prefix: &str) -> usize {
         scene.actions.heroes.keys().copied().find(|&h| scene.sprites[h].label.starts_with(prefix)).unwrap()
+    }
+
+    /// No objective is cut off: every mission's briefing fits the smallest window.
+    #[test]
+    fn every_briefing_fits_an_800x600_window() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut canvas = sdl3::surface::Surface::new(800, 600, sdl3::pixels::PixelFormat::RGBA32).unwrap().into_canvas().unwrap();
+        let creator = canvas.texture_creator();
+        let mut tex = crate::ui::UiTextures::new(&creator);
+        let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys };
+        let mut seen = 0;
+        for entry in std::fs::read_dir(gd.require(&["DATA", "Levels"]).unwrap()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rhm") {
+                continue;
+            }
+            let mission = path.file_stem().unwrap().to_str().unwrap().to_string();
+            let Some((_, sub, body)) = briefing_text(&sys, &mission) else { continue };
+            let (_, h) = fit_briefing(&mut ui, &sub, &body, (800, 600)).unwrap();
+            assert!(h <= 560, "{mission}: {h}");
+            seen += 1;
+        }
+        assert!(seen > 20, "{seen}");
     }
 
     #[test]

@@ -120,7 +120,7 @@ impl<'tc, C> UiTextures<'tc, C> {
         Self { creator, profile, cursor, wrapped: Default::default(), cache: HashMap::new(), scaled_fonts: HashMap::new(), layer: None }
     }
 
-    fn scaled_font(&mut self, font: &BitmapFont, scale: f32) -> Rc<BitmapFont> {
+    pub(crate) fn scaled_font(&mut self, font: &BitmapFont, scale: f32) -> Rc<BitmapFont> {
         let pct = (scale * 100.0).round() as u16;
         Rc::clone(
             self.scaled_fonts
@@ -358,7 +358,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         self.text(font, text, r.x + (r.w - font.measure_line(text)) / 2, y).map(drop)
     }
 
-    pub(super) fn wrap(&mut self, font: &BitmapFont, text: &str, width: i32, panel: Option<(i32, i32)>) -> Rc<[String]> {
+    pub(crate) fn wrap(&mut self, font: &BitmapFont, text: &str, width: i32, panel: Option<(i32, i32)>) -> Rc<[String]> {
         let metrics = (font.strip_width, font.height, font.spacing);
         let cache = &mut self.tex.wrapped;
         if let Some(hit) = cache.iter().rev().find(|e| {
