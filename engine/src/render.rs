@@ -1348,7 +1348,7 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
         canvas.draw_line(cam.to_screen(x, y), cam.to_screen(x + 12.0 * ang.sin(), y - 6.0 * ang.cos()))?;
         dot(canvas, cam, x, y, 2.0, c)?;
     }
-    crate::ai::overlay::draw_with_alpha(canvas, scene, &scene.ai, cam, alpha_fov)?;
+    crate::ai::overlay::draw_with_alpha(canvas, scene, &scene.ai, cam, alpha_fov, true)?;
     Ok(())
 }
 
@@ -2263,7 +2263,7 @@ mod tests {
         sr.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default()).unwrap();
         draw_ko_stars(&mut Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys }, &scene, &cam, tick).unwrap();
         crate::ui::paint::save_canvas_png(&canvas, &std::path::Path::new(&dir).join("s01_nap.png")).unwrap();
-        crate::ai::overlay::draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, true).unwrap();
+        crate::ai::overlay::draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, true, true).unwrap();
         crate::ui::paint::save_canvas_png(&canvas, &std::path::Path::new(&dir).join("s01_nap_ai.png")).unwrap();
     }
 

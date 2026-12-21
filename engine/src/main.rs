@@ -2460,7 +2460,7 @@ impl<'tc, C> Session<'tc, C> {
         };
         draw_orders(ui.canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[], line_draw)?;
         if self.hud.show_enemy_fov || self.fov_held {
-            rhviewer::ai::overlay::draw_with_alpha(ui.canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov)?;
+            rhviewer::ai::overlay::draw_with_alpha(ui.canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov, false)?;
         }
         if hud {
             let (x, y) = self.hud.mouse_pos;

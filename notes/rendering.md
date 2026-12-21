@@ -232,7 +232,8 @@ Engine extra, not original parity: the player can play from higher up.
 - **Off-screen heroes**: selected heroes outside the view get a green arrow on the view edge (above
   the HUD tray) pointing at them (`draw_offscreen_hero_arrows`, `edge_arrow`).
 - **Enemy vision**: holding Display field of vision (LAlt, keyset slot 25) already shows every cone
-  while held; the HUD eye button toggles them.
+  while held; the HUD eye button toggles them. Cones only: state names, meter bars and goal lines belong
+  to the F1 debug overlay.
 
 ## Knock-out stars ("titbits", `RHtitbit.cpp`) [obs unless tagged]
 
