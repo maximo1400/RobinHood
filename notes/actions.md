@@ -256,7 +256,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 | leave a body | hero 102; victim 178 | drop | `RecordLeaveCorpse` 0x574db0: action 0x66 [bin]; 178 [vis] |
 | tie up | hero 240 (element 0x72) [bin] | posture 0x12, anim 219 | skill 27: Tuck, Stuteley, MerryManA |
 | search a body | 122 (crouched 282) | key frame takes the purse `+0x4f0` | [bin] |
-| pickpocket | 124 | standing steal from unaware NPC (RobinHood / RobinTown only) | [vis] |
+| pickpocket | 124 | standing steal from unaware NPC (RobinHood / RobinTown only); not in Game.exe | [eng] |
 | fist / staff blow | 138 / 139 | post 149 / 148 to the target | [bin] |
 | pick up an item | 126 / 248 crouched | | [bin] |
 | sword | 67–75 strikes, 59–66 low strikes | 0x27 element resolved by the victim, see §6 | [bin] |
@@ -345,7 +345,7 @@ Keyset1 (Level.res TEXT [151..178]):
 ## 4. Engine (`engine/src/actions/`)
 - Reserve 8 hidden arrow sprites before the renderer sizes its tables. Actions step after movement.
 - Search (Robin/Marian, 122 or crouched 282) transfers property 1 to the purse from KO, tied or dead bodies. Search precedes carry while money remains. Shift ties.
-- Pickpocket (RobinHood/RobinTown, 124) takes money from standing unaware NPCs (main < SEEKING). Default on civilians, Shift+right-click on others. Tuck and Will lack punch 123 and use Sword against unaware hostiles.
+- Pickpocket (RobinHood/RobinTown, 124) takes money from standing unaware NPCs (main < SEEKING) **[eng]**: Game.exe has no such order. Its click handler offers the search (element 0x55, anim 122) only on KO'd or dead people with money (`0x48c028..0x48c16b`), and 124 is queued only by element 0x5a (`0x4958ed`), the purse throw (`0x4df9dd`, `0x4dfaa2`). So there is no original distance; the engine uses `BODY_REACH`. Default on civilians, Shift+right-click on others. Tuck and Will lack punch 123 and use Sword against unaware hostiles.
 - New moves and right clicks cancel actions.
 
 ### QuickActions [bin]
@@ -443,7 +443,9 @@ Keyset1 (Level.res TEXT [151..178]):
 - The plain cursor (`0x48af40` case 3) offers the tie-up neither on riders nor on bosses in full armour, nor when
   `FUN_0048efa0` holds (a man of the player's side in a forest level: side `+0x130` = 0, `[level+0x4aa8]`, no rider) [bin], although the click function `0x48be40` would accept them; the engine refuses them too.
 - A pickup of a net broken off between its start and the end (`FUN_00479970`, `0x48d799`, `0x49d4b5`) is completed at once
-  [bin]; so does the engine for a hero (`net_pickup_broken_off`). A comrade broken off leaves the net [eng].
+  [bin]; `FUN_00479970` is slot `+0x4c` of every human, and an abort (`0x585320`, status 6) runs down the chain, so a comrade broken off
+  while tugging (elements 0x55 before 0x54, `0x427ac6`) has the net off as well [bin] (`break_off_acts`). By the same chain a PC called off on the walk
+  to a net would have it from afar; the engine does not copy that [eng].
 - Script and combat locks are independent. Recovery releases only the combat lock.
 - An arrow turned aside (`FUN_004a6b80`, `0x4a6cb0`) **[bin]**: bounces back 30 x 10 px, turns by -2/16 each tick, pitch
   frames 3-5. Engine: `flight::tumble`, 10 ticks of fall **[eng]**; it counts as landed (noise, event) at once.
@@ -516,7 +518,8 @@ Keyset1 (Level.res TEXT [151..178]):
   - Chooser `FUN_00485590` / `FUN_00482fd0`: the same geometry with the current facing. A victim on his own side rules
     the slot out unless he is a drunk soldier. Value `FUN_00482240`: damage after parry + KO after resistance, but the KO part
     is replaced by the damage part when that is > 0 (`0x482355`); 30 more per victim.
-  - Engine: `actions/swing.rs`. [eng] The first victims are hit on the key tick, not one tick (40 ms) later. Blows the
+  - Engine: `actions/swing.rs`. Types 0 and 2 hit on the key tick; the swept ones only set up the arc then and hit (3 / 4: turn)
+    from the next tick on (`0x480506`, `0x47f723`, `0x47fdfd`) [bin]. [eng] Blows the
     engine picks for a hero (auto-continue, auto-counter) spare friends and bystanders; a gesture does not.
 - Actions 59..66 are the **low strikes and ducks** [bin].
   - They are dispatched through the byte table at 0x47881c (index = order id − 0x28): 59, 60, 63, 64 → case 0xb;
@@ -1396,7 +1399,7 @@ shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5
   `0x5890c0` changes modes 6 and 10 to 0x10 and rewrites pending gait orders (`0x58921d`).
   [eng] The viewer switches gait and clears shield state in place. From standing, a fresh 0x4d
   (`0x46ba6c`) requests mask 7 (`0x46b01e`) and queues 173 (`0x475a48`) before crouching.
-- **Sword-stance knock-down daze [bin]:** `FUN_00483d90` (sword posture, order 0x13d) queues get-up 0x6e (110) and then **0x67 (103) when the KO meter `+0x1c8` > 40** (`0x483f1e..0x483f77`; `sword::DAZED_KO_METER`), checking `+0x1c8` at the fall (`0x483f2a`). The engine plays 103 when 110 ends (heroes: `rising = 103`, still floored, cannot act; NPCs: `recover_at` held, knock grace after it), reading the meter when 110 ends **[eng]**. The crouched branch of `FUN_00483d90` (postures 10/20/22 → `0x483ee0`, order 0x13e) queues **no** get-up (`0x483ee0` jumps to `0x483e27`); the engine's 46 → 49 pairing comes from `FUN_00474d60` only **[bin]**.
+- **Sword-stance knock-down daze [bin]:** `FUN_00483d90` (sword posture, order 0x13d) queues get-up 0x6e (110) and then **0x67 (103) when the KO meter `+0x1c8` > 40** (`0x483f1e..0x483f77`; `sword::DAZED_KO_METER`), checking `+0x1c8` at the fall (`0x483f2a`). The engine plays 103 when 110 ends (heroes: `rising = 103`, still floored, cannot act; NPCs: `recover_at` held, knock grace after it) and reads the meter at the fall, after the blow's KO points, and only when a get-up is queued (`0x483e8a`) [bin] (`Actions::dazed`, save v54). The crouched branch of `FUN_00483d90` (postures 10/20/22 → `0x483ee0`, order 0x13e) queues **no** get-up (`0x483ee0` jumps to `0x483e27`); the engine's 46 → 49 pairing comes from `FUN_00474d60` only **[bin]**.
 
 ### Bow shots and target rules as Game.exe has them (`actions/flight.rs`)
 Coordinates are `(x, ground y, z)`; the screen shows `y − z`.

@@ -1845,8 +1845,8 @@ fn sheriffs_civilians_act_in_their_missions() {
     });
     assert_eq!(with_civilians.into_inner(), 15);
     let idle = idle.into_inner().unwrap();
-    // One man of H07, whose script keeps making the heroes invisible.
-    assert!(idle.len() <= 2, "{idle:?}");
+    // One man of H07 never notices the hero; why is not traced.
+    assert!(idle.iter().all(|i| i == "H07_Not_MK 11"), "{idle:?}");
 }
 
 /// Puts a standing, visible hero 50 px before AI `npc`.
@@ -1858,6 +1858,10 @@ fn show_hero(m: &mut Run, npc: usize) {
     let ahead = (p.0 + f.0 * 50.0, p.1 + f.1 * 28.0);
     let Some((area, pos)) = m.scene.nav.as_ref().unwrap().resolve(ahead, Some(layer), 48) else { return };
     m.scene.actions.invulnerable.insert(h);
+    // The script's own flag (H07 sets it on Robin) is written back to the AI on every tick.
+    if let Some(e) = m.rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(h)) {
+        e.invisible = false;
+    }
     m.scene.ai.set_invisible(h, false);
     m.scene.set_blipped(s, false);
     // Out of the ambush posture of the forest missions.

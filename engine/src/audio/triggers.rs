@@ -985,11 +985,9 @@ impl GameplayAudio {
                     self.hero_bark(by, pc_sit::DROP_BODY, pos, tick);
                 }
             }
-            ActionEvent::WokeUp { target, .. } => {
-                // `0x477a25`: hero woken up / freed from KO or net -> `E23` [obs].
-                if scene.actions.heroes.contains_key(&target)
-                    && let Some(pos) = sprite_pos(scene, target)
-                {
+            ActionEvent::Shaken { target, .. } => {
+                // `0x477a25`, the only `E23`: a teammate's wake; nobody says it who comes round by himself [bin].
+                if let Some(pos) = sprite_pos(scene, target) {
                     self.hero_bark(target, pc_sit::REVIVED, pos, tick);
                 }
             }

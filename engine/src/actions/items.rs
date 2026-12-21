@@ -645,6 +645,7 @@ impl Scene {
             return;
         }
         self.freeze(v);
+        self.break_off_acts(v);
         let Some(dir) = self.actions.npcs.get(&v).map(|n| n.dir) else {
             return;
         };
@@ -652,8 +653,6 @@ impl Scene {
             return;
         };
         n.netted = Some(net);
-        n.acts.clear();
-        n.running = None;
         n.recover_at = None;
         self.drop_weapon(v);
         self.play(v, ids::NETTED, dir, false);
@@ -687,21 +686,35 @@ impl Scene {
         net.slide = slide;
     }
 
-    /// A hero's pickup (element 0x54) of a net broken off on the way is completed at once: the net goes, its victims are
+    /// A hero's pickup (element 0x54) of a net broken off is completed at once: the net goes, its victims are
     /// free and he has it (`FUN_00479970`) [bin].
     pub(super) fn net_pickup_broken_off(&mut self, h: usize, bonus: usize) {
         let Some(net) = self.world.bonuses.bonuses.get(bonus).and_then(|b| b.sprite) else { return };
-        let of = |s: &Self| s.actions.items.nets.iter().position(|n| n.sprite == net);
-        let Some(k) = of(self) else { return };
-        if self.actions.items.nets[k].gone_at.is_none() {
+        if self.actions.items.nets.iter().any(|n| n.sprite == net && n.gone_at.is_none()) {
             self.world.bonuses.collect_applied(h, bonus, &mut self.sprites);
-            self.free_net(net, h);
         }
+        self.take_net_now(net, h);
+    }
+
+    /// Clear what NPC `i` was about to do. An abort runs down the whole chain (`0x5853d9..0x58541a`), so whoever is taking a
+    /// net off, even still at the tugs, has it off at once: `FUN_00479970` is the abort of every human [bin].
+    pub(super) fn break_off_acts(&mut self, i: usize) {
+        let Some(n) = self.actions.npcs.get_mut(&i) else { return };
+        let running = n.running.take().map(|r| r.effect);
+        let net = running.into_iter().chain(std::mem::take(&mut n.acts).into_iter().map(|a| a.effect)).find_map(|e| match e {
+            NpcEffect::FreeNet { net } => Some(net),
+            _ => None,
+        });
+        if let Some(net) = net {
+            self.take_net_now(net, i);
+        }
+    }
+
+    fn take_net_now(&mut self, net: usize, taker: usize) {
+        self.free_net(net, taker);
         let now = self.actions.now;
-        if let Some(k) = of(self)
-            && self.actions.items.nets[k].taker == Some(h)
-        {
-            self.actions.items.nets[k].gone_at = Some(now);
+        if let Some(n) = self.actions.items.nets.iter_mut().find(|n| n.sprite == net && n.taker == Some(taker)) {
+            n.gone_at = Some(now);
         }
     }
 
@@ -875,9 +888,7 @@ impl Scene {
         let times = if n.apple_until > now { base * 2 } else { base };
         self.freeze(t);
         let dir = self.actions.npcs[&t].dir;
-        let n = self.actions.npcs.get_mut(&t).unwrap();
-        n.acts.clear();
-        n.running = None;
+        self.break_off_acts(t);
         self.drop_weapon(t);
         let len = self.play(t, ids::STUNG, dir, false).max(1);
         let n = self.actions.npcs.get_mut(&t).unwrap();
@@ -1277,11 +1288,7 @@ impl Scene {
         let Some(dir) = self.actions.npcs.get(&t).map(|n| n.dir) else {
             return;
         };
-        let Some(n) = self.actions.npcs.get_mut(&t) else {
-            return;
-        };
-        n.acts.clear();
-        n.running = None;
+        self.break_off_acts(t);
         self.play(t, ids::STOPPED, dir, true);
         if let Some(n) = self.actions.npcs.get_mut(&t) {
             n.recover_at = Some(now + len + 2);

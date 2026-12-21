@@ -1332,9 +1332,18 @@ fn a_teammate_cannot_wake_a_lucky_hero() {
     s.world.bonuses.clovers = 1;
     s.on_hero_hit(robin, None, Hit { health: 1000, ko: 0 });
     assert!(s.hero_lucky(robin) && s.actions.heroes[&robin].down());
-    assert!(!s.wake_character(robin, mate));
-    let (mut t, mut seen) = (s.actions.now, vec![vec![]]);
-    run(&mut s, &mut t, 200, &[robin], &mut seen);
+    place_near(&mut s, mate, robin, 60.0);
+    s.drain_action_events();
+    s.order_action(mate, Order::Revive, robin).unwrap();
+    let (mut t, mut seen, mut thanks) = (s.actions.now, vec![vec![]], 0);
+    for _ in 0..300 {
+        run(&mut s, &mut t, 1, &[robin], &mut seen);
+        for e in s.drain_action_events() {
+            assert!(!matches!(e, ActionEvent::Awakened { .. } | ActionEvent::WokeUp { .. }));
+            thanks += usize::from(matches!(e, ActionEvent::Shaken { target, .. } if target == robin));
+        }
+    }
+    assert_eq!(thanks, 1, "he thanks him all the same (`0x477a25`)");
     assert!(s.hero_lucky(robin) && s.actions.heroes[&robin].down());
 }
 
@@ -1390,6 +1399,29 @@ fn net_catches_a_soldier_with_the_ai_running() {
     assert_eq!(s.net_of(v), None);
     // 0x4279ab..0x427afd [bin]
     assert!((82..=92).contains(&(t - since)), "net off {} ticks after his arrival", t - since);
+}
+
+/// An abort runs down the chain of tugs to the pickup, whose abort `FUN_00479970` frees the victim.
+#[test]
+fn a_comrade_hit_while_tugging_has_the_net_off_at_once() {
+    let Some(mut s) = scene(false) else { return };
+    let st = hero(&s, "Stuteley");
+    let (v, mate) = (soldier(&s, 0), soldier(&s, 1));
+    place_near(&mut s, st, v, 150.0);
+    let at = s.feet_of(v);
+    s.order_at(st, Order::ThrowNet, at).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![]]);
+    run_item(&mut s, &mut t, st, &[st], &mut seen);
+    let nets = s.actions.heroes[&st].item_count(ITEM_NET);
+    place_near(&mut s, mate, v, 30.0);
+    assert!(s.npc_take_net_off(mate, v));
+    run(&mut s, &mut t, 5, &[mate], &mut seen);
+    assert_eq!(s.sprites[mate].anim, ids::SEARCH_BODY);
+    assert!(s.net_of(v).is_some());
+    s.on_npc_hit(mate, None, Hit { health: 0, ko: 300 });
+    run(&mut s, &mut t, 1, &[mate], &mut seen);
+    assert!(s.net_of(v).is_none() && s.actions.items.nets.is_empty());
+    assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), nets, "nobody gains a net");
 }
 
 /// `FUN_00479970`: Stuteley, called away while he bends for the net, has it all the same.
