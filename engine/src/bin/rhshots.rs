@@ -7,7 +7,9 @@
 //! `<mission>_<x>_<y>_t<S>.png` at every `--time S` (comma-separated seconds). Events, applied at second `T`:
 //! `--use HERO:TARGET@T` (hero label prefix walks up to and uses the `BOOM` target whose script starts with
 //! `TARGET`), `--put WHO:X,Y@T` (script actor index or sprite label prefix placed at a point), `--walk WHO:X,Y@T`
-//! (the actor walks straight there at 2 px/tick).
+//! (the actor walks straight there at 2 px/tick), `--order WHO[+WHO...]:X,Y@T` / `--order-run ...` (heroes sent
+//! there as by a click). `MISSION@WHO` centres on a character, `MISSION@camera` on the script camera at the scripted
+//! zoom. `--time A-B/N` = N stills from A to B; `--log` prints feet, animation and height of the ordered heroes.
 //! `--walk-from X,Y` runs the mission to --time, places Robin (or the starting hero) and draws the Tab
 //! overlay. Add `--cursor X,Y` to show the context cursor or `--unlock` to clear door locks.
 //! `--cones` draws the enemy view cones on every still.
@@ -42,6 +44,7 @@ enum Event {
     Use { hero: String, target: String },
     Put { who: String, at: (f32, f32) },
     Walk { who: String, to: (f32, f32) },
+    Order { who: String, to: (f32, f32), run: bool },
 }
 
 fn parse_event(kind: &str, v: &str) -> Result<(f64, Event)> {
@@ -54,9 +57,20 @@ fn parse_event(kind: &str, v: &str) -> Result<(f64, Event)> {
     let ev = match kind {
         "--use" => Event::Use { hero: who.into(), target: rest.into() },
         "--put" => Event::Put { who: who.into(), at: point()? },
+        "--order" | "--order-run" => Event::Order { who: who.into(), to: point()?, run: kind == "--order-run" },
         _ => Event::Walk { who: who.into(), to: point()? },
     };
     Ok((t.parse()?, ev))
+}
+
+/// `S,S,...` or `A-B/N`.
+fn parse_times(v: &str) -> Result<Vec<f64>> {
+    let Some((range, n)) = v.split_once('/') else {
+        return Ok(v.split(',').map(str::parse).collect::<Result<_, _>>()?);
+    };
+    let (a, b) = range.split_once('-').context("--time A-B/N")?;
+    let (a, b, n) = (a.parse::<f64>()?, b.parse::<f64>()?, n.parse::<u32>()?.max(2));
+    Ok((0..n).map(|k| ((a + (b - a) * f64::from(k) / f64::from(n - 1)) * 100.0).round() / 100.0).collect())
 }
 
 fn coords(s: &str) -> Result<(f32, f32)> {
@@ -72,7 +86,7 @@ fn main() -> Result<()> {
     let mut unlock = false;
     let mut cones = false;
     let mut hd: Option<PathBuf> = None;
-    let (mut script, mut times, mut events) = (false, Vec::new(), Vec::new());
+    let (mut script, mut log, mut times, mut events) = (false, false, Vec::new(), Vec::new());
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
         match a.as_str() {
@@ -84,11 +98,12 @@ fn main() -> Result<()> {
             "--data" => data = val()?.into(),
             "--zoom" => zoom = val()?.parse()?,
             "--time" => {
-                times = val()?.split(',').map(str::parse).collect::<Result<Vec<f64>, _>>()?;
+                times = parse_times(&val()?)?;
                 time = times[0];
             }
             "--script" => script = true,
-            "--use" | "--put" | "--walk" => {
+            "--log" => log = true,
+            "--use" | "--put" | "--walk" | "--order" | "--order-run" => {
                 let v = val()?;
                 events.push(parse_event(&a, &v)?);
             }
@@ -109,7 +124,7 @@ fn main() -> Result<()> {
     let gd = GameData::new(data)?;
     let bank = SpriteBank::open_game(&gd)?;
     if script {
-        return scripted(&gd, &bank, &out, &pos, &times, &events, zoom, size);
+        return scripted(&gd, &bank, &out, &pos, &times, &events, zoom, size, log);
     }
     let sys = cursor.map(|_| rhviewer::text::TextSystem::load(&gd)).transpose()?;
     let tick = (time / TICK_SECONDS) as u64;
@@ -272,14 +287,15 @@ fn scripted(
     events: &[(f64, Event)],
     zoom: f32,
     size: (u32, u32),
+    log: bool,
 ) -> Result<()> {
     let ticks = |s: f64| (s / TICK_SECONDS).round() as u64;
     let last = times.iter().copied().fold(0.0, f64::max);
     let sys = TextSystem::load(gd)?;
     for arg in missions {
         let (m, at) = arg.split_once('@').context("--script needs MISSION@X,Y")?;
-        let (x, y) = at.split_once(',').context("MISSION@X,Y")?;
-        let focus = (x.parse::<f32>()?, y.parse::<f32>()?);
+        let fixed = coords(at).ok();
+        let name = at.replace(',', "_");
         let mut scene = Scene::load(gd, m)?;
         let mut rt = ScriptRuntime::load(gd, &scene)?.context("mission has no script")?;
         rt.popup_auto_close = Some(5);
@@ -295,7 +311,23 @@ fn scripted(
             for e in rt.errors.drain(..) {
                 eprintln!("script error: {e}");
             }
+            if log {
+                for (_, ev) in events {
+                    let Event::Order { who, .. } = ev else { continue };
+                    for w in who.split('+') {
+                        let i = resolve(&scene, &rt, w)?.1;
+                        let m = scene.sprites[i].motion.as_deref().context("does not move")?;
+                        let z = scene.foot3(i).2;
+                        println!("t{t} {w} {:.1},{:.1} anim {} frame {} area {:?} z {z:.0}", m.pos.0, m.pos.1, m.anim, m.frame, m.area);
+                    }
+                }
+            }
             if let Some(&s) = times.iter().find(|&&s| ticks(s) == t) {
+                let focus = match fixed {
+                    Some(p) => p,
+                    None if at == "camera" => rt.camera_focus().unwrap_or_else(|| { let f = scene.default_focus(); (f.0 as f32, f.1 as f32) }),
+                    None => scene.feet_of(resolve(&scene, &rt, at)?.1),
+                };
                 let cam = Camera::centered_on(focus, size, zoom);
                 let surface = Surface::new(size.0, size.1, PixelFormat::RGBA32)?;
                 let mut canvas = Canvas::from_surface(surface)?;
@@ -305,7 +337,7 @@ fn scripted(
                 let mut ui = Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys: &sys };
                 rhviewer::render::draw_ko_stars(&mut ui, &scene, &cam, t)?;
                 let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
-                write_png(&out.join(format!("{m}_{x}_{y}_t{s}.png")), &shot)?;
+                write_png(&out.join(format!("{m}_{name}_t{s:06.2}.png")), &shot)?;
             }
         }
     }
@@ -337,6 +369,14 @@ fn apply_event(scene: &mut Scene, rt: &mut ScriptRuntime, ev: &Event) -> Result<
             m.path.clear();
             sp.pos = m.feet();
             sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
+        }
+        Event::Order { who, to, run } => {
+            let heroes = who.split('+').map(|w| Ok(resolve(scene, rt, w)?.1)).collect::<Result<Vec<_>>>()?;
+            let going = match scene.door_at(*to) {
+                Some(link) => scene.order_through_door(&heroes, link, *run),
+                None => scene.order_move(&heroes, *to, *run),
+            };
+            eprintln!("{who} to {to:?}: {going} on the way");
         }
         Event::Walk { who, to } => {
             use rhviewer::script::world::{Arrival, Movement};
