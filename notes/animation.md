@@ -31,7 +31,7 @@ Play modes of `FUN_005b7820` (third argument of `FUN_005b8050`, set up by `FUN_0
 |---|---|
 | 0, 6 | loop. Mode 6 starts at frame `unk` (key frame). Returns 1 when the last frame's last tick is reached |
 | 1 | play once, then frame 0 (returns 0) |
-| 2 | one frame per tick, ignores durations (used for ladder climbing 20/21 and guard loops 35/38) |
+| 2 | one frame per tick, ignores durations (`0x5b7a46`; not used by climbs) |
 | 3 | advance 2 frames per step |
 | 4, 5 | idle loops that start only with probability (`rand() > 0x82` / `> 0x146` → wait) |
 | 7 | turn in place: at the key frame, rotate facing by −2 (mod 16), up to 8 times |
@@ -69,7 +69,7 @@ stores it (`0x462970`) unless the current state is 0xc / 0xd and `p != 7`, and i
 same `+0x8c` and maps it through the jump table `0x5763b0` to its own codes (0, 2, 4..16, 666), a different encoding
 of the same state (1 → 0, 4 → 4, 5 → 9, 6 → 5, 8 → 0x10, 9 → 8, 10 → 0xa, 11 → 0xb, 12 → 0xf, others → 666; 3 → 2 or 0x11 by the
 KO flag `+0x1ce`).
-Ladder actions 0x12a and 0x12b play anims 0x14 and 0x15 in mode 2. Actions 0x128 and 0x129 play 0x23 and 0x26.
+Running climb actions 0x12a / 0x12b (wall) and 0x128 / 0x129 (ladder) play anims 0x14 / 0x15 and 0x23 / 0x26 in frame mode 0, twice per tick [bin].
 
 [Animation IDs](anim-ids.md) names every id of `Characters/*.rhs`, each with a
 confidence (binary, data, visual or inferred). `tools/rhanim.py` reads that table.

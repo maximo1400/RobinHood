@@ -285,7 +285,7 @@ impl Mover {
             return;
         }
         let target = self.path[self.next].pos;
-        let mut mode2 = false;
+        let mut twice = false;
         let mut fixed = None;
         // A charge keeps its own gallop until the AI ends it (`0x48162b`).
         let charging = self.running && self.anim == crate::actions::ids::CHARGE;
@@ -299,8 +299,8 @@ impl Mover {
             self.move_anim(table)
         };
         let want = match self.climb.shaft.and_then(|s| crate::climb::shaft_anim(s, target.1 < self.pos.1, self.running, table)) {
-            Some((a, m2, d)) => {
-                mode2 = m2;
+            Some((a, t2, d)) => {
+                twice = t2;
                 fixed = d;
                 self.ready_anim(a, table)
             }
@@ -318,7 +318,7 @@ impl Mover {
         }
         let still_turning = fixed.is_none() && self.dir != wanted;
         self.group = table.group(obj, self.anim, self.dir).unwrap_or(self.group);
-        let Some(mut step) = self.frame_step(obj, mode2) else { return };
+        let Some(mut step) = self.frame_step(obj, twice) else { return };
         if step == 0.0 {
             return;
         }
@@ -340,16 +340,22 @@ impl Mover {
             && self.frame_tick >= frames[frames.len() - 1].duration)
     }
 
-    /// Advance the frame clock one tick (`FUN_005b7820` loop mode, or mode 2: one frame per tick);
-    /// returns the stride |extra| × speed of a frame that starts now (0 otherwise), `None` without frames.
-    pub(crate) fn frame_step(&mut self, obj: &RhsObject, mode2: bool) -> Option<f32> {
+    /// Advance the frame clock one tick, or two when `twice`; returns the stride of the frames that
+    /// start now, `None` without frames.
+    pub(crate) fn frame_step(&mut self, obj: &RhsObject, twice: bool) -> Option<f32> {
+        let first = self.frame_stride(obj)?;
+        Some(if twice { first + self.frame_stride(obj)? } else { first })
+    }
+
+    /// One tick of the frame clock (`FUN_005b7820` mode 0): |extra| × speed of a frame that starts now, else 0.
+    fn frame_stride(&mut self, obj: &RhsObject) -> Option<f32> {
         let g = &obj.groups[self.group];
         if g.frames.is_empty() {
             return None;
         }
         self.frame %= g.frames.len();
         self.frame_tick = self.frame_tick.wrapping_add(1);
-        if self.frame_tick != 0 && (mode2 || self.frame_tick > g.frames[self.frame].duration) {
+        if self.frame_tick != 0 && self.frame_tick > g.frames[self.frame].duration {
             self.frame = (self.frame + 1) % g.frames.len();
             self.frame_tick = 0;
         }
@@ -384,25 +390,29 @@ impl Mover {
         obj.groups.get(self.group).map_or(0, anim::group_ticks)
     }
 
-    pub(crate) fn advance(&mut self, mut d: f32) {
+    /// Walk `d` along the path. A stride ends at the path point it reaches: the walker is put on it and
+    /// the rest of the stride is lost.
+    /// 0x560460 0x5b9397..0x5b9465 [bin]
+    pub(crate) fn advance(&mut self, d: f32) {
         while d > 0.0 && self.is_moving() {
             let p = self.path[self.next];
             let rem = dist(self.pos, p.pos);
-            if rem <= d {
-                self.pos = p.pos;
-                self.area = Some(p.area);
-                self.layer = p.layer;
-                d -= rem;
-                self.next += 1;
-                if p.link.is_some() && self.next < self.path.len() {
-                    // A door, lift stop or jump: `crate::climb::prepare` takes over next tick.
-                    self.climb.at_link = Some(self.next - 1);
-                    break;
-                }
-            } else {
+            if rem > d {
                 let t = d / rem;
                 self.pos = (self.pos.0 + (p.pos.0 - self.pos.0) * t, self.pos.1 + (p.pos.1 - self.pos.1) * t);
-                d = 0.0;
+                break;
+            }
+            self.pos = p.pos;
+            self.area = Some(p.area);
+            self.layer = p.layer;
+            self.next += 1;
+            if p.link.is_some() && self.next < self.path.len() {
+                // A door, lift stop or jump: `crate::climb::prepare` takes over next tick.
+                self.climb.at_link = Some(self.next - 1);
+                break;
+            }
+            if rem > 0.0 {
+                break;
             }
         }
     }
@@ -514,5 +524,16 @@ mod tests {
             m_four.pos.0,
             expected_penalized
         );
+    }
+
+    /// 0x560460 0x5b9465 [bin]
+    #[test]
+    fn a_stride_ends_at_the_path_point_it_reaches() {
+        let mut m = Mover::new((0.0, 0.0), Some(0), 0, 4, ids::WALK, 0);
+        m.path = [3.0, 20.0].map(|x| PathPoint { pos: (x, 0.0), area: 0, layer: 0, link: None }).to_vec();
+        m.advance(5.0);
+        assert_eq!((m.pos.0, m.next), (3.0, 1));
+        m.advance(5.0);
+        assert_eq!(m.pos.0, 8.0);
     }
 }
