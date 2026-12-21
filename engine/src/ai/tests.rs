@@ -1271,6 +1271,10 @@ fn purse_turns_a_guard_then_he_collects_the_scatter_without_returning_to_post() 
     });
     s.step();
     assert_eq!(s.sub(g), WONDERING_WATCHING);
+    // Half a turn, one sector a tick (`0x55f0f0`).
+    s.run(7);
+    assert_ne!(s.m(gs).dir, dir);
+    s.step();
     assert_eq!(s.m(gs).dir, dir);
     assert!(s.ai.radio_barks.is_empty());
     let money = s.actions.npcs[&gs].money;
@@ -2140,6 +2144,25 @@ fn normal_strikes_do_not_wait_for_the_turn() {
     assert!(s.until(200, |s| s.strikes(gs, h) > 0));
 }
 
+/// `0x4333be..0x43349b`, `0x42a39e..0x42a448`: he turns to the enemy (a sector a tick), 10 ticks later he decides;
+/// nearer than 50 px at once.
+#[test]
+fn soldier_turns_and_waits_ten_ticks_before_he_attacks() {
+    for (d, sectors, wait) in [(90.0, 4, 10), (40.0, 4, 0)] {
+        let Some((mut s, g, gs)) = guard_in(H01) else { return };
+        s.no_walls();
+        let (h, f) = (s.hero(), s.forward(g));
+        s.beside(h, gs, d, f);
+        s.mover(gs).dir = (s.m(gs).dir + sectors) % 16;
+        let t = s.t;
+        s.ai(|ai, s| ai.engage(s, g, h, t));
+        assert!(s.until(40, |s| s.sub(g) == RUNNING_TO_ENEMY || s.sub(g) == SWORDFIGHT));
+        let took = s.t - t;
+        let want = if wait > 0 { u64::from(sectors) + wait } else { 0 };
+        assert!((want..=want + 2).contains(&took), "{d} px: {took}, not {want}");
+    }
+}
+
 /// The approach ends `dist[1]` before the enemy (`0x42f8cd`..`0x42fc80`) with 20 ticks to the first decision
 /// (`0x42ff68`). Out of `dist[2]` of both he steps up to `dist[1]` again (`0x43e69b..0x43e769`), beyond `dist[3]`
 /// he leaves the fight and runs (`0x47dcc7..0x47dd7a`).
@@ -2448,7 +2471,8 @@ fn scroll_handover_stops_and_faces_npc() {
     s.order_take_npc_scroll(robin, cs).unwrap();
     assert_eq!(s.world.beggars.take_pending, Some((robin, cs)));
     s.step();
-    assert_eq!((s.m(cs).is_moving(), s.m(cs).dir), (false, dir));
+    assert!(!s.m(cs).is_moving());
+    assert!(s.until(9, |s| s.m(cs).dir == dir));
     assert!(s.until(119, |s| s.world.beggars.take_pending.is_none()));
     assert!(s.world.beggars.held_scroll(cs).is_none());
 }
@@ -3620,13 +3644,13 @@ fn searcher_runs_between_stops_unless_flag_4() {
 fn searcher_does_not_look_back_the_way_he_came() {
     let Some((mut s, g, gs)) = lone_guard() else { return };
     let at = s.pos(g);
+    s.mover(gs).dir = 3;
     s.ai(|ai, s| {
         ai.start_seek_search_with_flags(s, g, at, 0.0, SEEK_FLAG_LOOK_DIRECTED, 0);
-        ai.face(s, g, 3);
         ai.seek_queue.get_mut(&gs).unwrap()[0].dirs = (0..16).collect();
         ai.arrive_at_seek(s, g, 0);
     });
-    let mut looks: Vec<u8> = s.ai.seek_queue[&gs][0].dirs.iter().copied().chain([s.m(gs).dir]).collect();
+    let mut looks: Vec<u8> = s.ai.seek_queue[&gs][0].dirs.iter().copied().chain([s.actions.turning.get(&gs).copied().unwrap_or(3)]).collect();
     looks.sort_unstable();
     assert_eq!(looks, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 14, 15], "facing 3, so 10..=12 are behind him");
 }
@@ -4421,6 +4445,7 @@ fn civilian_without_a_house_runs_in_panic() {
     // Back on open ground: where he ended up he may have nowhere to run.
     let layer = s.m(cs).layer;
     s.place(cs, me, layer);
+    s.run(8); // the end of his turn
     let (p, f) = (s.pos(c), s.forward(c));
     s.place(h, (p.0 + f.0 * 40.0, p.1 + f.1 * 40.0), layer);
     // Side-0 sight recomputes every 16 ticks (`0x4895b9..0x489609`); step a full window so `c` samples the

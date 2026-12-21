@@ -48,7 +48,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 54 whom a daze awaits after the get-up.
 /// 55 falls after a crossing, the input lock; script steps: turning actors, entering walks, camera ramp and serial,
 /// cancelled orders.
-pub const SAVE_VERSION: u16 = 55;
+/// 56 NPCs turning on the spot.
+pub const SAVE_VERSION: u16 = 56;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -528,6 +529,9 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
         bail!("AI references a missing sprite");
     }
     s.actions.restore_state(r)?;
+    if s.actions.turning.keys().any(|&k| k >= n_sprites) {
+        bail!("Actions reference a missing sprite");
+    }
     read_world_objects(r, &mut s.world)?;
     s.world.bonuses.restore_clovers(&mut s.sprites);
     // Door trigger activation (`SetDoorActivation` #191) lives in `PatchSystem::door_enabled`.

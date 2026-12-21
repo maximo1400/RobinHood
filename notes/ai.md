@@ -49,8 +49,9 @@ choice, **[I]** / **[inf]** inferred or an engine stand-in for undecoded Game.ex
   0x32: weapon ready (`+0xa2c`) and posture not 7..0xb → anim 150 (`0x4a3819`) and `0x55f0f0` (`0x55f140` for 0x1c);
   else `0x48d510` → `0x475bd0` → `0x464b20` case `0x4657fc`, anim 50, 1/16 a tick. The program goes on at its DONE.
   Engine: `Scene::npc_turn` (anim 50 / 150, `NpcEffect::Turn`), `run_program` waits while the NPC is busy
-  (`ai::tests::waypoint_face_turns_a_sector_a_tick_before_the_program_goes_on`). Other turns (`Ai::face`) stay
-  instant **[eng]**, except the post arrival (GOTOPOST-TURN, below) and the knight's turn back.
+  (`ai::tests::waypoint_face_turns_a_sector_a_tick_before_the_program_goes_on`). Other turns
+  (`Ai::face` → `Actions::turning`, `Scene::step_turns`) go a sector a tick too while the state's timer runs
+  **[bin]**; an action queued meanwhile takes the turn first. They keep the standing anim instead of 50 / 150 **[eng]**.
 - **CheckFor / CheckForSync**: see [Checking on a comrade](#checking-on-a-comrade-checkfor-fun_00439080-bin).
 - **Route entry** (`FUN_00411a00` `0x411b06..0x411e4a`) **[bin]**: a man without a visible chief and with a route takes
   the nearest waypoint `k` (the first minimum; `0x5505b0` keeps the direction and sets prev = the old index). If
@@ -568,7 +569,10 @@ Seeing a human, `FUN_00489680` **[C]**:
       now carry the Game.exe type (`actions::noise_type`, save v23); the rest of the chain is in
       `Ai::behave_noise`.
 - Engine chain after these **[eng]** (stand-ins; the 0x9b re-path timer and the 0xa0 hand-over are decoded under Melee):
-  - 0x98/0x99 → 0x9b runs at the hero and re-paths every 10 ticks.
+  - Reaction **[bin]** (`FUN_00432f80`): nearer than 50 px → `(4, 0x99)` and the decision at once (`0x4333be`), else
+    `(4, 0x98)`, the turn, timer 20 as a limit (`0x433449..0x43349b`). Its DONE → 0x99 with 10 ticks, 1 within 30 px
+    (`0x42a39e..0x42a448`); the branch with `FUN_00438620(30)` tests the main state after it was set to 4 and is dead.
+    0x99 TIMER → decision `FUN_004303e0`; 0x9b re-paths every 10 ticks.
   - Within `dist[1]`: `AiEvent::ReachedHero` (combat hook) and 0xa0 (see Melee).
   - A lost hero can trigger a directional seek-point search on the loss tick (see **Lost enemy**).
 
@@ -740,7 +744,7 @@ Seeing a human, `FUN_00489680` **[C]**:
   sets a minimum alert of 1 (`0x41376e`) and immediately requests a weapon raise on enable
   (`0x444440`). Disabling it changes the default for the next state transition. See
   [Soldier weapon-ready stance](animation.md#soldier-weapon-ready-stance-bin).
-- [C] REACTIONTIME 0x98/0x99 uses 20 / 5 ticks. Hero reach comes from the sword profile. [bin] Sight call 100 px.
+- Hero reach comes from the sword profile. [bin] Sight call 100 px.
 
 - **WONDERING-LOOKING chain (WP-8) [C]** (`FUN_00424d50`, case = substate − 4; names `0x6a9dc4..`):
   - Entering `(2, 0x1e)` LOOKING-1 always sets timer 30 (`FUN_00416710(0x1e)`; e.g. case 0, wasp-away `0x42d91f`).

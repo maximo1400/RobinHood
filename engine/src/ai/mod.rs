@@ -305,6 +305,11 @@ pub const PERCEPTION_LOOKOUT_MULT: f32 = 200.0;
 pub const CHASE_REPATH_TICKS: u64 = 10;
 /// `SWORDFIGHT` (`0xa0`) decision timer (`0x42ff68`, `0x42e8b5`, `0x42a59a`, `0x43db83`) [bin].
 pub const SWORDFIGHT_INTERVAL_TICKS: u64 = 20;
+/// Reaction to an enemy: nearer than this he decides at once (`0x4333be`), else he turns, at most so long
+/// (`0x433494`), and waits (`0x429dbe`) [bin].
+const REACT_AT_ONCE: f32 = 50.0;
+const REACT_TURN_TICKS: u64 = 20;
+const REACT_TICKS: u64 = 10;
 /// [`Npc::next_act`] while his strike runs: the timer starts at its end.
 const AFTER_STRIKE: u64 = u64::MAX;
 /// He joins the fight within `dist[1]` + this (`0x42f6ab`) [bin].
@@ -1482,6 +1487,7 @@ impl Ai {
         self.step_house_exits(scene, tick);
         self.form_patrols(scene, tick);
         self.update_fights(scene);
+        scene.step_turns();
         self.stimuli(scene, tick);
         self.prune_phalanx(scene);
         self.prune_archery(scene);
@@ -2261,8 +2267,7 @@ impl Ai {
         }
         self.attention.insert(i, attention::ENEMY);
         self.npcs[i].alarmed_at = Some(tick); // `0x43314a`
-        let prev_main = self.npcs[i].main;
-        if prev_main < ATTACKING {
+        if self.npcs[i].main < ATTACKING {
             // `0x4332d5`: only the comrades next to him look there, before he changes state; the others learn of
             // the hero from the patrol chief ([`patrol`]) or an officer ([`radio`]) [bin].
             self.events.push(AiEvent::Alert { npc: i, pos: hp });
@@ -2272,10 +2277,11 @@ impl Ai {
         let n = &mut self.npcs[i];
         n.attend(hp);
         (n.target, n.lost, n.tracking, n.contact) = (Some(h), 0, true, false);
-        let (s, wait) = if dist(self.pos(scene, i), hp) < 50.0 || prev_main == SEEKING {
-            (ATTACKING_REACTIONTIME, 5)
+        // `0x4333be..0x43349b` [bin]: next to him he decides at once, else he turns first, at most 20 ticks.
+        let (s, wait) = if dist(self.pos(scene, i), hp) < REACT_AT_ONCE {
+            (ATTACKING_REACTIONTIME, 0)
         } else {
-            (ATTACKING_REACTIONTIME_TURNING, 20)
+            (ATTACKING_REACTIONTIME_TURNING, REACT_TURN_TICKS)
         };
         self.set(i, ATTACKING, s, tick + wait);
     }
@@ -3269,13 +3275,20 @@ impl Ai {
             // 0x42b7e2 [bin]: reconsider the fight on TIMER, without tracking a moving
             // target with the body during the wait.
             OFFICER_GIVING_ORDERS_WAITING if !timed_out => {}
-            ATTACKING_REACTIONTIME | ATTACKING_REACTIONTIME_TURNING | OFFICER_GIVING_ORDERS_WAITING => {
+            // `0x42a39e..0x42a448` [bin]: turned, 10 ticks (1 within 30 px) to the decision. The branch with the time
+            // by intelligence (`0x42a44a`) is dead, his main state is 4 already.
+            ATTACKING_REACTIONTIME_TURNING => {
+                if timed_out || self.turn_left(scene, i) == 0 {
+                    let near = target.is_some_and(|h| dist(self.pos(scene, i), scene.feet_of(h)) < 30.0);
+                    self.set(i, ATTACKING, ATTACKING_REACTIONTIME, tick + if near { 1 } else { REACT_TICKS });
+                }
+            }
+            ATTACKING_REACTIONTIME | OFFICER_GIVING_ORDERS_WAITING => {
                 let seen = |&h: &usize| {
                     !scene.sprites[h].hidden && !scene.is_down(h) && self.visibility(scene, i, h) > 0.0
                 };
                 if let Some(h) = target.filter(seen) {
                     let hp = scene.feet_of(h);
-                    self.face_point(scene, i, hp);
                     (self.npcs[i].last_seen, self.npcs[i].lost) = (hp, 0);
                     if timed_out && self.give_combat_orders(scene, i, hp, tick) {
                         return;
@@ -3470,8 +3483,8 @@ impl Ai {
             }
             return;
         }
-        if self.stupid_melee {
-            return; // `0x43e330`
+        if self.stupid_melee || self.turn_left(scene, i) > 1 {
+            return; // `0x43e330`, `0x43def9..0x43df07`
         }
         // `0x43e67c..0x43e764` [bin]: out of `dist[2]` of both he steps up to `dist[1]`, a combat trainer does not
         // (`+0xa39`, `0x47e263`); only trainers are `invulnerable` [eng].
@@ -4521,18 +4534,20 @@ impl Ai {
         self.npcs[i].goal = None;
     }
 
-    /// Turns to facing `dir` at once [eng]. The game turns one sector a tick (`FUN_00412d60` → `0x412f40` →
-    /// `FUN_00412f70`, element 0x1a) while the state's own timer runs; only waypoint op 3 waits for the turn
-    /// (`Scene::npc_turn`).
+    /// Turns to facing `dir`, one sector a tick (`FUN_00412d60` → `0x412f40` → `FUN_00412f70`, element 0x1a) while
+    /// the state's own timer runs [bin]. Only waypoint op 3 waits for the turn (`Scene::npc_turn`).
     fn face(&mut self, scene: &mut Scene, i: usize, dir: u8) {
-        let s = &mut scene.sprites[self.npcs[i].sprite];
-        let obj = &s.rhs.objects[s.object];
-        if let Some(m) = s.motion.as_deref_mut() {
-            m.dir = dir & 15;
-            if let Some(g) = obj.anim_table().group(obj, m.anim, m.dir) {
-                (m.group, s.group) = (g, g);
-            }
-        }
+        let si = self.npcs[i].sprite;
+        scene.actions.turning.insert(si, dir & 15);
+    }
+
+    /// Sectors left to turn.
+    fn turn_left(&self, scene: &Scene, i: usize) -> u8 {
+        let si = self.npcs[i].sprite;
+        scene.actions.turning.get(&si).map_or(0, |&dir| {
+            let d = dir.wrapping_sub(facing(&scene.sprites[si])) & 15;
+            d.min(16 - d)
+        })
     }
 
     fn face_point(&mut self, scene: &mut Scene, i: usize, p: Vec2) {

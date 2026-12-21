@@ -963,6 +963,8 @@ pub struct Actions {
     pub contest_posture: std::collections::BTreeSet<usize>,
     /// Knocked flat in the sword stance with a KO meter over 40: 103 follows the get-up 110. v54.
     dazed: std::collections::BTreeSet<usize>,
+    /// NPCs turning on the spot, with the direction to reach. v56.
+    pub(crate) turning: BTreeMap<usize, u8>,
     /// Blows whose blade still travels. v51.
     swings: Vec<swing::Swing>,
     /// Where Little John still turns with a rider on his hands (sprite `+0xda`). v51.
@@ -1016,6 +1018,7 @@ impl Default for Actions {
             pc_ranged_skills: BTreeMap::new(),
             contest_posture: std::collections::BTreeSet::new(),
             dazed: std::collections::BTreeSet::new(),
+            turning: BTreeMap::new(),
             swings: Vec::new(),
             legup_turns: BTreeMap::new(),
         }
@@ -3658,9 +3661,39 @@ impl Scene {
                 n.acts.push_back(NpcAct { anim, face: first.face, effect: NpcEffect::None });
             }
         }
+        // A turn on the spot goes first, unless the action faces somebody or turns itself.
+        if let Some(dir) = self.actions.turning.remove(&i)
+            && acts.first().is_some_and(|a| a.face.is_none() && !matches!(a.effect, NpcEffect::Turn { .. }))
+            && sp.motion.as_deref().is_some_and(|m| m.dir != dir)
+            && t.has(50)
+        {
+            n.acts.push_back(NpcAct { anim: 50, face: None, effect: NpcEffect::Turn { dir } });
+        }
         n.acts.extend(acts.iter().copied());
         self.advance_npc(i);
         true
+    }
+
+    /// The turns on the spot of `Ai::face`, one sector a tick (`0x55f0f0`) [bin]. A walk takes over the facing.
+    pub(crate) fn step_turns(&mut self) {
+        let mut turning = std::mem::take(&mut self.actions.turning);
+        turning.retain(|&i, &mut dir| {
+            if self.sprites[i].hidden || self.npc_disabled(i) {
+                return false;
+            }
+            if self.npc_busy(i) {
+                return true;
+            }
+            let s = &mut self.sprites[i];
+            let obj = &s.rhs.objects[s.object];
+            let Some(m) = s.motion.as_deref_mut().filter(|m| !m.is_moving()) else { return false };
+            m.dir = crate::orders::step_turn(m.dir, dir);
+            if let Some(g) = obj.anim_table().group(obj, m.anim, m.dir) {
+                (m.group, s.group) = (g, g);
+            }
+            m.dir != dir
+        });
+        self.actions.turning = turning;
     }
 
     /// NPC `i` swings strike `slot` (anims 67..75, or 59 / 60 for the low strikes 0xd / 0xc) at
@@ -5917,6 +5950,7 @@ impl Actions {
         w.since(51, |w| w.put(&self.swings));
         w.since(51, |w| w.put(&self.legup_turns));
         w.since(54, |w| w.put(&self.dazed));
+        w.since(56, |w| w.put(&self.turning));
     }
 
     pub fn restore_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
@@ -5959,6 +5993,7 @@ impl Actions {
         self.swings = r.since(51, |r| r.get())?.unwrap_or_default();
         self.legup_turns = r.since(51, |r| r.get())?.unwrap_or_default();
         self.dazed = r.since(54, |r| r.get())?.unwrap_or_default();
+        self.turning = r.since(56, |r| r.get())?.unwrap_or_default();
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims
