@@ -1214,12 +1214,18 @@ impl Hud {
         }
         self.draw_tooltip(ui)?;
         if self.draw_cursor {
-            let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
-            let id = self.cursor.cur_id();
-            ui.cursor(id, mx, my, tick)?;
-            if let Some((badge, scale)) = self.cursor.badge() {
-                ui.cursor_badge(id, badge, scale, mx, my)?;
-            }
+            self.draw_pointer(ui, tick)?;
+        }
+        Ok(())
+    }
+
+    /// The pointer alone, for a caller that draws something over the HUD (a message scroll).
+    pub fn draw_pointer<T: RenderTarget>(&self, ui: &mut Ui<T>, tick: u64) -> Result<()> {
+        let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
+        let id = self.cursor.cur_id();
+        ui.cursor(id, mx, my, tick)?;
+        if let Some((badge, scale)) = self.cursor.badge() {
+            ui.cursor_badge(id, badge, scale, mx, my)?;
         }
         Ok(())
     }

@@ -2509,11 +2509,22 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     fn draw_ui<T: RenderTarget<Context = C>>(&mut self, ui: &mut Ui<'_, 'tc, T>, ui_tick: u64) -> Result<()> {
+        // Message scrolls go over the HUD, so the minimap and the objectives panel do not cover their
+        // text on a small window; only the pointer stays above them.
+        let scripted = self.script.as_ref().and_then(|rt| rt.popup());
+        let scroll = self.victory_prompt_open() || scripted.is_some() || !self.dialog_popups.is_empty();
+        let pointer = self.hud.draw_cursor;
+        let (w, h) = ui.canvas.output_size()?;
+        self.hud.set_view_size(w, h);
+        self.hud.draw_cursor = pointer && !scroll;
+        let drawn = self.hud.draw(ui, &self.cam, ui_tick);
+        self.hud.draw_cursor = pointer;
+        drawn?;
         // Script popups belong to the running mission (not under the briefing / result screens).
         let boxed = if self.victory_prompt_open() {
             let text_override = Some(leave_prompt::question(ui.sys));
             Some((Popup { text_override, ..Popup::default() }, &leave_prompt::LABELS))
-        } else if let Some(id) = self.script.as_ref().and_then(|rt| rt.popup()) {
+        } else if let Some(id) = scripted {
             ui.popup(&script_popup(id), 0)?;
             None
         } else {
@@ -2527,9 +2538,10 @@ impl<'tc, C> Session<'tc, C> {
                 dialogue_menu::draw(ui, b, labels, hover, self.dialog_press == hover)?;
             }
         }
-        let (w, h) = ui.canvas.output_size()?;
-        self.hud.set_view_size(w, h);
-        self.hud.draw(ui, &self.cam, ui_tick)
+        if pointer && scroll {
+            self.hud.draw_pointer(ui, ui_tick)?;
+        }
+        Ok(())
     }
 }
 
@@ -3944,6 +3956,43 @@ mod tests {
         assert_eq!(s.input(&up, &sys, &mut dbg, &bindings), None);
         assert!(!s.popup_open());
         assert_eq!(s.sel.heroes, selected);
+    }
+
+    /// A message scroll is drawn over the HUD: the objectives panel and the minimap, both on by
+    /// default, leave its pixels alone on a small view.
+    #[test]
+    fn message_scroll_covers_the_hud() {
+        let Some((mut game, mut sys)) = TestGame::new() else { return };
+        let mut s = Session::load(
+            &test_args(), &game.gd, &game.bank, &game.creator, &mut sys, "H01_Lin_VL", (800, 450), &MenuSettings::default(), None,
+        )
+        .unwrap();
+        s.script.as_mut().unwrap().host.open_popup(UiEvent::Popup { text: 0 });
+        let mut tex = UiTextures::new(&game.creator);
+        s.hud.mouse_pos = (0.0, 440.0);
+        let mut shots = Vec::new();
+        for objectives in [true, false] {
+            s.hud.show_objectives = objectives;
+            let canvas = &mut game._canvas;
+            canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
+            canvas.clear();
+            let mut ui = Ui { canvas, tex: &mut tex, sys: &sys };
+            let mut rect = None;
+            ui.scaled(1.6, |ui| {
+                rect = ui.popup(&script_popup(s.script.as_ref().unwrap().popup().unwrap()), 0)?;
+                ui.canvas.set_draw_color(sdl3::pixels::Color::RGBA(0, 0, 0, 0));
+                ui.canvas.clear();
+                s.draw_ui(ui, 0)
+            })
+            .unwrap();
+            let r = rect.expect("popup text");
+            // The text area: the torn edges of the parchment are see-through.
+            let area = sdl3::rect::Rect::new((r.x + 42) * 8 / 5, (r.y + 42) * 8 / 5, (r.w - 84) as u32 * 8 / 5, (r.h - 84) as u32 * 8 / 5);
+            let px = ui.canvas.read_pixels(Some(area)).unwrap().convert_format(PixelFormat::RGBA32).unwrap();
+            shots.push(px.with_lock(<[u8]>::to_vec));
+        }
+        assert!(!s.hud.objectives.is_empty());
+        assert!(shots[0] == shots[1], "the objectives panel is drawn over the message");
     }
 
     type TestSession<'a> = Session<'a, sdl3::surface::SurfaceContext<'static>>;
