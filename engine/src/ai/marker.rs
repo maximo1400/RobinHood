@@ -11,8 +11,8 @@ use super::*;
 pub const SUSPICION: u8 = 1;
 pub const QUESTION: u8 = 2;
 pub const EXCLAMATION: u8 = 3;
-const RAIN_CLOUD: u8 = 5;
-const SUN: u8 = 6;
+pub const RAIN_CLOUD: u8 = 5;
+pub const SUN: u8 = 6;
 const STORM_CLOUD: u8 = 7;
 const TORNADO: u8 = 8;
 
@@ -25,24 +25,34 @@ pub struct Marker {
     pub state: u16,
 }
 
-/// What entering state `(main, sub)` does to the marker: `Some((kind, ticks))` sets it (kind 0
-/// removes it, ticks 0 = until replaced), `None` leaves it [bin: the calls beside `SetState`].
-fn on_enter(main: u8, sub: u8) -> Option<(u8, u64)> {
+/// What entering state `(main, sub)` from `(from_main, from_sub)` does to the marker:
+/// `Some((kind, ticks))` sets it (kind 0 removes it, ticks 0 = until replaced), `None` leaves it
+/// [bin: the calls beside `SetState`]. The rain cloud and the sun after looting follow no state
+/// entry; `behave_*` set them.
+fn on_enter(main: u8, sub: u8, from: (u8, u8)) -> Option<(u8, u64)> {
     Some(match (main, sub) {
         // `0x48b510`, the reset when he goes down.
         (0, 1) => (0, 0),
         (1, 0x12)
-        | (2, 0x1d | 0x1e | 0x29 | 0x2d | 0x35 | 0x42 | 0x43)
+        | (2, 0x1d | 0x1e | 0x29 | 0x2d | 0x35 | 0x3e | 0x42 | 0x43)
         | (3, 0x47 | 0x49 | 0x52 | 0x6d | 0x7c | 0x7e | 0xf8 | 0xfc) => (QUESTION, 0),
         (3, 0x5b | 0x6a | 0x7b | 0x93) => (QUESTION, 20),
         (3, 0x8c) => (QUESTION, 10),
-        (3, 0x63 | 0x71) | (4, 0xa0 | 0xa1 | 0xa6) => (EXCLAMATION, 0),
+        // Running at an enemy (`0x432f9d` → `0x432ff5`).
+        (3, 0x63 | 0x71) | (4, 0x9b | 0x9c | 0xa1 | 0xa6) => (EXCLAMATION, 0),
+        // The fight itself has none (`0x42ff4e`); drawn into one out of the blue, event `0x17`
+        // shows it for 30 ticks (`0x42e88d`).
+        (4, 0xa0) if from.0 == 4 => (0, 0),
+        (4, 0xa0) => (EXCLAMATION, 30),
+        // Raising the shield (`0x447342..0x44736a`).
+        (4, 0xb7) if from == (4, 0xb8) => (0, 0),
+        (4, 0xb7) => (EXCLAMATION, 30),
+        // Off for arrows (`0x433731`).
+        (6, 0xdf) => (EXCLAMATION, 100),
         (3, 0x56 | 0x64 | 0x89) | (4, 0xbd) => (EXCLAMATION, 20),
-        // `0x425590..0x4261c5`: the rain cloud of the other branch is a refusal by a script filter
-        // (`0x438cb0`), which changes no state.
-        (2, 0x2a | 0x34 | 0x36) => (SUN, 20),
-        (2, 0x24 | 0x2e | 0x31 | 0x38 | 0x40) => (STORM_CLOUD, 0),
-        (2, 0x30 | 0x3f | 0x41) | (3, 0x85 | 0x8a) | (4, 0xa5 | 0xa7 | 0xb2 | 0xc0 | 0xd4) => (0, 0),
+        (2, 0x2a | 0x36) => (SUN, 20),
+        (2, 0x24 | 0x26 | 0x2e | 0x31 | 0x38 | 0x40) => (STORM_CLOUD, 0),
+        (2, 0x30 | 0x3f | 0x41) | (3, 0x84 | 0x85 | 0x8a) | (4, 0xa5 | 0xa7 | 0xb2 | 0xc0 | 0xd4) => (0, 0),
         _ => return None,
     })
 }
@@ -75,13 +85,14 @@ pub enum HeadIcon {
 
 impl Npc {
     /// `0x419e40` [bin]: the suspicion indicator (size `min(meter * 0.016, 15)`) replaces the marker
-    /// while he is calm, only for a body or an object while wondering or seeking, never while
-    /// attacking. The meters are those of sighted people and bodies (`+0x648`, kinds 0..=2).
+    /// while he is calm, only for a body while seeking, never while attacking. The meters are those
+    /// of sighted people, bodies and objects (`+0x648`, kinds 0..=2); `+0x64c` is the lowest kind
+    /// that has risen since all were empty, so any person in the meter counts as a person.
     pub fn head_icon(&self, tick: u64) -> Option<HeadIcon> {
         let marker = (self.marker.kind != 0 && tick < self.marker.until).then_some(self.marker.kind);
         let meter = self.meter.max(self.body_meter);
         if meter >= 1.0 {
-            let body = self.body_meter > self.meter;
+            let body = self.meter == 0.0;
             let shows = match (marker, self.main) {
                 (None, _) | (_, 0 | 1) => true,
                 (_, 3 | 5 | 6) => body,
@@ -105,8 +116,8 @@ impl Ai {
             if state == n.marker.state {
                 continue;
             }
-            n.marker.state = state;
-            if let Some((kind, ticks)) = on_enter(n.main, n.sub) {
+            let [from_main, from_sub] = std::mem::replace(&mut n.marker.state, state).to_be_bytes();
+            if let Some((kind, ticks)) = on_enter(n.main, n.sub, (from_main, from_sub)) {
                 (n.marker.kind, n.marker.until) = (kind, if ticks == 0 { u64::MAX } else { tick + ticks });
             }
         }

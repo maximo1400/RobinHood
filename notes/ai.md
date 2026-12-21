@@ -514,16 +514,23 @@ Seeing a human, `FUN_00489680` **[C]**:
 - Kinds (switch `0x5c5156`, table `0x5c71e4`; art = `DEFAULT.RES` `PICC`, lift above the head): 1 suspicion
   `0x36` (16 sizes x 8 frames, lift 12), 2 `?` `0x37` (12), 3 `!` `0x38` (12), 4 Z `0x39` (naps), 5 rain `0x78`
   (25), 6 sun `0x7a` (15), 7 storm `0x77` (25), 8 tornado `0x79` (15).
-- Which state sets which: the table in `marker::on_enter`. The rain cloud goes with a script-filter refusal
-  (`0x438cb0`) that changes no state: not modelled.
+- Which state sets which: the table in `marker::on_enter`. "!" runs with him at an enemy (`0x432f80`:
+  `0x432ff5` before `0x42ef80` sets 0x9b / 0x9c) and goes when the fight starts (`0x42ff4e`); ENTER-SWORDFIGHT
+  (event 0x17, case `0x42e86b`) shows it 30 ticks; raising a shield not from 0xb8, 30 (`0x447351`); off for
+  arrows `(6, 0xdf)`, 100 (`0x433731`).
+- Not tied to a state: rain cloud 50 ticks on refusing ale (`0x425667`, question 6 of `FUN_00438cb0` = profile
+  `+0x50`, `0x438d5f`) or coins (`0x425b19`, question 7 = `+0x54`; also when `0x44b120` finds another man there,
+  not modelled); after looting a body, sun 20 ticks if richer, else rain (`0x4261a2..0x4261c5`).
+- No kind-8 (tornado) call with a constant was found; scripts can ask for it.
 - Selection `0x419e40`: nothing if vfunc `+0x48`, byte `+0x1ce` or posture 0x12. Meter = max(`+0x648` (largest
-  sight meter of kinds 0..2, `0x4884ad`), AI `+0x546`), capped 1000; size = `min(meter * 0.016, 15)`
-  (`0x6774e8`, `0x6774e4`). No marker: the meter shows while nonzero. With one, by AI main state (table
-  `0x419f94`): 0/1 the meter wins; 2 only for kind index `+0x64c >= 2`; 3/5/6 for `>= 1`; 4 never
-  (`+0x64c` = lowest sight-list kind still rising).
-- Engine: `+0x648` is max(`Npc::meter`, `body_meter`); kind `>= 1` is "`body_meter` is the larger" **[inf]**,
-  and the object kind 2 has no meter of its own. AI `+0x546` is not modelled. No icon over hidden, disabled
-  or still-blipped men **[inf]**. Saved since v53.
+  sight meter of kinds 0 people, 1 bodies, 2 objects; `0x4884ad`), AI `+0x546`), capped 1000; size =
+  `min(meter * 0.016, 15)` (`0x6774e8`, `0x6774e4`). No marker: the meter shows while nonzero. With one, by AI
+  main state (table `0x419f94`): 0/1 the meter wins; 2 only for `+0x64c >= 2`; 3/5/6 for `>= 1`; 4 never
+  (`+0x64c` = lowest kind that has risen since `+0x648` was last 0, `0x4882d8`, `0x4884e0`).
+- Draw (titbit type 9, `0x5c4fff`): not while the man is hidden (`+0x12 == 0`), in a sector with bit 13, or
+  still blipped (`+8`).
+- Engine: people = `Npc::meter`, bodies = `body_meter`; objects have no meter **[eng]**, so state 2 never shows
+  it. AI `+0x546` is not modelled. Saved since v53.
 
 ## Events and states
 
@@ -802,7 +809,7 @@ Engine: `Ai::take_alert_path` (`path2` is taken, so it doubles as the flag), `Ai
 
 Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
 
-- **Ale** (object type 3, `FUN_004a5fe0`, registered by `FUN_0048c5b0(obj, 2)` as a seen object, kind 2 → EVENT-SEESOBJECT 0xa) **[C]**.
+- **Ale** (object type 3, only a soldier with profile `+0x50 != 0` goes for it, `FUN_004a5fe0`, registered by `FUN_0048c5b0(obj, 2)` as a seen object, kind 2 → EVENT-SEESOBJECT 0xa) **[C]**.
   - Reaction `FUN_00434710`, main states 0..3: speech 0x21, face the ale, (2, 0x35 ALE-REACTIONTIME), timer 60 **[C]**.
   - The timer handler `FUN_00424d50` has case labels equal to substate − 4 **[C]**:
     - 0x35 timeout: the ale still there → (2, 0x36 APPROACHING-ALE), speech 0x22, walk to it (reach 20), timer 20. Otherwise speech 0x23 / 0x73 and resume.
@@ -1202,7 +1209,7 @@ human `+0x90c`, AI `+0x228` = human `+0x910`) [bin].
   rotation sides of `FUN_005fc880`; a member that leaves splits the line; 0xbc without any target breaks the line;
   the lowering wait before 0xb8 walks (10 ticks); archer range = the engine's ranged max (400 / 600) instead of
   `DAT+0x4cc0`; the barks 0x34 / 0x35 / 0x36 go out through `Ai::radio_barks`; the 30-tick `!` of `0x447351`
-  is not modelled (no phalanx state of its own to hang it on). Saved in the mission save since **v18** (`Phalanx`).
+  comes with 0xb7 (`ai::marker`). Saved in the mission save since **v18** (`Phalanx`).
 
 ## Perception and ranged combat
 
