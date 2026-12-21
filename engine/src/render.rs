@@ -1065,26 +1065,55 @@ pub fn exhausted_titbit_targets(scene: &Scene) -> Vec<usize> {
     v
 }
 
-/// Draw the overhead titbits for KO, melee exhaustion and napping. The two star
-/// groups sit 10 px above the head point, the sleeping Z 12 px above it [bin].
+/// `(sprite, picc, first frame, frames, lift)` of the icon over each soldier's head (`0x419e40`,
+/// `crate::ai::marker`): `?`, `!`, the weather markers or the suspicion indicator.
+pub fn head_icons(scene: &Scene, tick: u64) -> Vec<(usize, u32, usize, usize, f32)> {
+    use crate::ai::marker::{HeadIcon, SUSPICION, marker_art};
+    scene
+        .ai
+        .npcs
+        .iter()
+        .filter(|n| {
+            let i = n.sprite;
+            !scene.npc_disabled(i) && !scene.sprites[i].hidden && !scene.is_blipped(i)
+        })
+        .filter_map(|n| {
+            let (kind, level) = match n.head_icon(tick)? {
+                HeadIcon::Marker(kind) => (kind, None),
+                HeadIcon::Suspicion(level) => (SUSPICION, Some(usize::from(level))),
+            };
+            let (picc, lift) = marker_art(kind)?;
+            // The suspicion indicator holds 8 frames per size; a marker is one loop.
+            let (first, count) = level.map_or((0, usize::MAX), |l| (l * 8, 8));
+            Some((n.sprite, picc, first, count, lift))
+        })
+        .collect()
+}
+
+/// Draw the overhead titbits: KO stars, melee exhaustion, napping and the soldiers' head icons. The
+/// two star groups sit 10 px above the head point, the sleeping Z 12 px above it [bin].
 pub fn draw_ko_stars<T: RenderTarget>(ui: &mut Ui<T>, scene: &Scene, cam: &Camera, tick: u64) -> Result<()> {
     let (vw, vh) = ui.canvas.output_size()?;
     ui.canvas.set_blend_mode(BlendMode::Blend);
-    let stars = ko_star_targets(scene, tick).into_iter().map(|(i, meter)| (i, ko_star_picc(meter)));
-    let exhausted = exhausted_titbit_targets(scene).into_iter().map(|i| (i, EXHAUSTED_TITBIT_PICC));
+    let all = |i, picc, lift| (i, picc, 0, usize::MAX, lift);
+    let stars = ko_star_targets(scene, tick).into_iter().map(|(i, meter)| all(i, ko_star_picc(meter), TITBIT_ABOVE_HEAD));
+    let exhausted = exhausted_titbit_targets(scene).into_iter().map(|i| all(i, EXHAUSTED_TITBIT_PICC, TITBIT_ABOVE_HEAD));
     let sleeping = scene.ai.npcs.iter()
         .filter(|n| n.napping() && !scene.npc_disabled(n.sprite) && !scene.sprites[n.sprite].hidden && !scene.is_blipped(n.sprite))
-        .map(|n| (n.sprite, NAPPING_PICC));
-    for (i, id) in stars.chain(exhausted).chain(sleeping) {
-        let (Some(head), Some(frames @ [_, ..])) = (scene.head_point(i, tick), ui.sys.default_res.picc(id)) else { continue };
-        let k = ((tick / KO_STAR_FRAME_TICKS) as usize + i) % frames.len();
+        .map(|n| all(n.sprite, NAPPING_PICC, 12.0));
+    for (i, id, first, count, lift) in stars.chain(exhausted).chain(sleeping).chain(head_icons(scene, tick)) {
+        let (Some(head), Some(frames)) = (scene.head_point(i, tick), ui.sys.default_res.picc(id)) else { continue };
+        let count = count.min(frames.len().saturating_sub(first));
+        if count == 0 {
+            continue;
+        }
+        let k = first + ((tick / KO_STAR_FRAME_TICKS) as usize + i) % count;
         // Readable when zoomed out [eng]: the stars keep at least `MARKER_MIN_SCALE` of their size,
         // and so does their lift above the head.
         let ms = cam.marker_scale();
         let (w, h) = (frames[k].width as f32 * ms, frames[k].height as f32 * ms);
         // `FUN_005c3fc0` cases 1/2: centre (half the frame, `0.5`) on (x, y − z − 10) of the head point.
         let c = cam.to_screen(head.0, head.1);
-        let lift = if id == NAPPING_PICC { 12.0 } else { TITBIT_ABOVE_HEAD };
         let dst = FRect::new(c.x - w * 0.5, c.y - lift * ms - h * 0.5, w, h);
         if dst.x <= vw as f32 && dst.y <= vh as f32 && dst.x + dst.w >= 0.0 && dst.y + dst.h >= 0.0 {
             ui.image(id, k as u8, &frames[k], dst)?;

@@ -81,7 +81,7 @@ Versions 33–36 read a sibling `<slot>.campaign.toml` (`MissionCampaign` in `en
 
 Version 37 embeds the same text before the team in the compressed payload. A synced temporary file replaces the entire slot in one rename, followed on Unix by a directory sync. Any leftover sidecar is ignored until slot deletion.
 
-## 4. Mission saves (`.rhsav`, versions 33–48)
+## 4. Mission saves (`.rhsav`, versions 33–53)
 
 Binary little-endian stream (`engine/src/save/codec.rs`). Floating-point values (`f32`/`f64`) are encoded via `.to_bits()` / `f*::from_bits()` for bit-exact deterministic restoration.
 
@@ -92,7 +92,7 @@ Uncompressed header prefix (allows `list_slots()` to scan all slots without deco
 | Offset / Field | Type | Description |
 | --- | --- | --- |
 | `magic` | `[u8; 6]` | `"RHSAV\0"` |
-| `version` | `u16` | 47. Readers accept 33–47. |
+| `version` | `u16` | 53. Readers accept 33–53; 51 and 52 are reserved. |
 | `mission_name` | `str` | `.rhm` stem (e.g. `"H01_Lin_VL"`), encoded as `u32 len + UTF-8` |
 | `mission_title` | `str` | Localized title from `.red` for UI display |
 | `timestamp_secs` | `u64` | Save wall-clock timestamp (Unix UTC seconds) |
@@ -124,6 +124,7 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - v48 appends `victims` (indices of the men a charging knight still has to run down) to `AiNpc`; older saves read it empty.
    - v49 appends the `CheckFor` state (`charly`) to `AiNpc` and the last alarm tick (`alarmed_at`).
    - v50 appends `shield_aim` (shield target between clicks) to the session state; QuickCommand tag 13 is `Protect`.
+   - v53 appends the head `marker` (`kind`, `until`, applied `state`) to `AiNpc`; older saves read none.
    - v47 stores the soldier’s actual weapon stance in `Mover` and the requested stance and AlwaysAttentive flag in `AiNpc`. Older layouts default these to false. The current animation and its clock preserve an unfinished raise or lower.
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
    - `nav`: `links[i].enabled` flags (`NavMesh`).

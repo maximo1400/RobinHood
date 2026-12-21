@@ -490,6 +490,11 @@ impl ScriptRuntime {
         self.targets_activated(scene);
         self.launch_sequences();
         self.player.tick(&mut self.host, scene);
+        for e in &mut self.host.world.entities {
+            if let (Some((kind, ticks)), Some(sprite)) = (e.emoticon.take(), e.sprite) {
+                scene.ai.set_marker(sprite, kind.try_into().unwrap_or(0), ticks.max(0) as u64);
+            }
+        }
         step_movement(&mut self.host);
         self.update_zones(true);
         // EnterZone can record an immediate message which tests the same polygon

@@ -5079,3 +5079,29 @@ fn check_for_misses_a_comrade_out_of_sight() {
     s.ai(|ai, s| ai.run_program(s, g, t));
     assert!(s.npc(g).prog.is_empty(), "skipped within 3000 ticks");
 }
+
+#[test]
+fn head_icons_follow_the_state_and_the_sight_meter() {
+    use super::marker::{EXCLAMATION, HeadIcon, QUESTION};
+    let Some(mut p) = load("H05_Lin_EC") else { return };
+    let g = p.guards()[0];
+    let icon = |p: &mut Play, tick| p.npc(g).head_icon(tick);
+    // A "?" stays until another state replaces it, and returning to the post removes it.
+    p.set(g, 2, 0x1d);
+    p.ai(|ai, _| ai.step_markers(100));
+    assert_eq!(icon(&mut p, 10_000), Some(HeadIcon::Marker(QUESTION)));
+    p.set(g, 4, 0xbd);
+    p.ai(|ai, _| ai.step_markers(101));
+    assert_eq!(icon(&mut p, 120), Some(HeadIcon::Marker(EXCLAMATION)));
+    assert_eq!(p.reloaded().npc(g).head_icon(120), Some(HeadIcon::Marker(EXCLAMATION)));
+    assert_eq!(icon(&mut p, 121), None, "a timed marker lasts 20 ticks");
+    // The suspicion indicator: hidden while attacking, over a calm man at 16 sizes.
+    p.npc(g).meter = 500.0;
+    assert_eq!(icon(&mut p, 121), Some(HeadIcon::Suspicion(8)));
+    p.set(g, 4, 0xa0);
+    p.ai(|ai, _| ai.step_markers(122));
+    assert_eq!(icon(&mut p, 122), Some(HeadIcon::Marker(EXCLAMATION)));
+    p.set(g, 1, 1);
+    p.npc(g).meter = 1000.0;
+    assert_eq!(icon(&mut p, 122), Some(HeadIcon::Suspicion(15)));
+}
