@@ -147,6 +147,8 @@ pub struct Entity {
     pub character_available: bool,
     /// Scripted move in progress.
     pub moving: Option<Movement>,
+    /// Facing he turns to, a sixteenth per tick.
+    pub turn_to: Option<u8>,
     /// Index inside its own kind: scrolls and carts (`engine+0x497c`) of `Scene::world`, bonuses, targets.
     pub slot: usize,
     /// Bonus `kind` (+0xb0) that #215 matches **[I]**.
@@ -194,6 +196,8 @@ pub struct Movement {
     pub arrival: Arrival,
     /// Handed to the hero's pathfinding mover (`Scene::order_move`); the scene moves it.
     pub delegated: bool,
+    /// Straight line, never handed to the pathfinding (`RecordEnterGame`).
+    pub direct: bool,
 }
 
 impl Entity {
@@ -210,7 +214,7 @@ impl Entity {
     /// keep `scripted` until `ScriptRuntime::release_idle_npcs`, after `apply` pushed the scripted position
     /// into the sprite: Tac03's reinforcements do `EnterGame` + `UnlockAI` in one tick **[eng]**.
     pub fn release_to_ai(&mut self) {
-        if self.moving.is_none() {
+        if self.moving.is_none() && self.turn_to.is_none() {
             self.anim = None;
             self.scripted &= self.kind.is_character();
         }

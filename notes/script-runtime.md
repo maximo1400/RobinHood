@@ -99,24 +99,39 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
 - `EndSequence` (#31, `FUN_00571020`): level reset to 0, the sequence is launched with
   `FUN_0058a3d0(0x6c0560, 0, seq)`; empty sequences are an error. Several sequences can run at once.
 - RecordTimer values are ticks (25 = 1 s; shipped values 1–255, most common 25/100/50).
-- Playback **[I: the sequence player `FUN_0058a3d0` was not traced]**: all steps of a level start together; the next level starts when all are done.
-  Waits: Timer (ticks), DisplayPopupText (until the popup is closed), Speak/SpeakPC
-  (75 ticks), Move / MoveAndFace / MoveNear / SeekActor* / EnterBuilding (until arrival; walk 4 px/tick,
-  run 7 px/tick, straight line), ScrollCameraTo / MoveCameraTo (until the camera arrives;
-  20 px/tick, 10 px/tick per speed unit), PlayAnim / PlayAnimFreeze on a character (one pass of the animation).
+- Playback **[bin]**: `0x58a3d0` appends the sequence to the manager and starts its first level (`0x582560`): all
+  steps of a level start together, the next level when the pending count is 0 (`0x582620`). Immediate steps run at
+  once (`0x585b70`), the rest are drained once per tick (`0x4c7619` → `0x58ba60`, until empty), so instant levels
+  fall through in one tick. Finished sequences leave at `0x58a430`.
+  - Step states (`+0x58`, `0x585320`): 0 done, 2 running, 4 suspended, 5 refused, 6 cancelled. 5 and 6 never lower the
+    pending count and pass on to every step of a later level: **a cancelled step kills the rest of its sequence**
+    (camera, popups, messages, other actors); its own level goes on.
+  - An actor takes a step by class (`+0x5c`, `0x46ad00`): moves, turns, anims, player and AI orders are 8 and replace
+    each other (state 6); hits 5 suspend a move, which resumes; KO and death cancel; a crossing (0x13) is class 0 and
+    is never interrupted, everything queues behind it; `RecordMove` style 2 / 3 is 6 (`0x57430e`) and a player order
+    queues behind it. The engine does not model that last case (6 moves) **[eng]**.
+  - A dead, knocked out or tied actor ignores steps without ending them (`0x475810`): the sequence stops there.
+    `StopActor` (`0x571b30`) and `SetActorLocation(NULL)` cancel (`0x46bcb0`).
+  - Ends: Timer n ticks (`0x4c7964`), popup when closed, Speak / SpeakPC at once (`0x48da80`, `0x49d400`), moves on
+    arrival, TurnTo when the facing is reached at 1/16 per tick (`0x4657fc`, `0x55f0f0`), PlayAnim / PlayAnimFreeze after one
+    pass, PlayAnimLoop on a character never (`0x466dd7`: `0x5b8050` mode 1 has no end; later levels wait until an order
+    replaces it, then are lost: S02's crying woman, actor 63).
+  - Camera: one pending step (`engine+0x45ac`); a new camera step ends it. MoveCameraTo goes `speed` px per tick
+    (`0x4cea2a`). ScrollCameraTo starts at 2 px and follows the table `+0x4818` (`0x4bef7c`: even steps 6 → 32, one
+    entry per tick). No key skips a cutscene: `engine+0xd1` is only cleared (`0x4bf047`). `SetZoom` is not shown **[eng]**.
+  - `RecordEnterGame` (`0x577650`, `0x4fc8f0`): at record time the actor is put past the map edge, against `dir` from the
+    location; the step walks him straight in.
+  - `RecordMove` plans at record time (`0x5740b0`), one level per door leg, so a step recorded after it on the same
+    level starts with the last leg. The engine plans at the start and runs both together **[eng]**.
   PlayAnim on a BOOM target completes at once (`0x4bc33f..0x4bc362`: SetAnimation, then vfunc+0xc(0,1)) **[bin]**,
   so EmbTut's chariot crash timers run from the anim start. Sequences recorded by a zone event in
   `update_zones` are launched and ticked in the same tick (pit `EnterZone` → Timer 3 → PlayAnimFreeze 215).
   `InflictPain` (#102, `0x577500`): characters only (`[esi+4] & 3 == 0`); `WorldOp::Pain` → `Scene::on_hit`
   with KO 100 or 0 **[bin]**.
   Everything else is instant. H01 PostInitialize: popup 0 → popup 1 → popup 2 → camera jump to the main PC.
-- **A player order ends the hero's sequence steps**: `ScriptRuntime::player_ordered(sprite)` (called from
-  `Session::plan_each` for every direct order) drops that hero's actor steps still to come (Move, MoveAndFace,
-  MoveNear, EnterGame, EnterBuilding, TurnTo, PlayAnim*, SeekActor*, Action, Take/LeaveCorpse), stops the running
-  level waiting for his move (`Player::drop_actor`) and clears his scripted move / anim. Camera, timer, message and
-  popup steps go on **[inf: Game.exe hands each actor step to the actor as an element (`FUN_00582560` →
-  `FUN_0058bb80`), and a player order replaces the actor's elements; the element-completion path back to the
-  sequence was not traced]**.
+- **A player order** (`ScriptRuntime::player_ordered`, `Player::cancel`) cancels the step the hero is on, and with it
+  the later levels of that sequence **[bin]**. A sequence waiting for something else (timer, other actor) goes on, and
+  its next step for the hero replaces the order. A script step also ends the actor's own walk (`WorldOp::AbortOrder`).
   - [bin: script] Sherwood’s `ChooseRandomPCInScriptZone` picks idle PCs only (IsActorPC, GetAction == 0, no HasAnyActionSelected). Work routines walk out, animate and return. Deployment sends PCs away without a chosen mission.
 
 - Handing NPCs back to the AI **[eng]**: `UnlockAI` (#135) and `RecordUnlockAI` (#53) clear the engine's

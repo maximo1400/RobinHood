@@ -655,6 +655,14 @@ impl<'tc, C> Session<'tc, C> {
         }
         self.time += dt;
         let tick = self.tick();
+        // A script scroll starts from the view on screen.
+        if let Some(rt) = self.script.as_mut().filter(|rt| rt.tick <= tick)
+            && rt.camera_idle()
+        {
+            let centre = self.cam.center(view);
+            rt.host.camera.pos = Some(centre);
+            self.script_focus = Some(centre);
+        }
         while self.script.as_ref().is_some_and(|rt| rt.tick <= tick) {
             let script_tick = self.script.as_ref().unwrap().tick;
             self.advance_scene(script_tick);

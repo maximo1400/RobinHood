@@ -6,7 +6,7 @@
 //! queued messages, then the natives' requests and the script state → scene.
 
 use super::host::{EngineHost, Outcome, SoundEvent, UiEvent, WALK_SPEED, WorldOp};
-use super::player::{Player, anim_ticks, arrive, step_movement};
+use super::player::{Player, anim_ticks, arrive, place_entering, step_movement};
 use super::world::{AnimMode, AnimState, Entity, EntityKind, LocationKind, World, handle, tag, unhandle};
 use crate::actions::NpcState;
 use crate::actions::stats::Stats;
@@ -245,6 +245,7 @@ impl ScriptRuntime {
             }
         }
         let mut host = EngineHost::new(world);
+        host.map_size = (scene.backdrop.width as f32, scene.backdrop.height as f32);
         for (ei, e) in host.world.entities.iter_mut().enumerate() {
             if let Some(h) = e.sprite.and_then(|s| scene.actions.heroes.get(&s)) {
                 if let Some(st) = &h.stats {
@@ -387,6 +388,7 @@ impl ScriptRuntime {
 
     fn launch_sequences(&mut self) {
         for s in take(&mut self.host.new_sequences) {
+            place_entering(&mut self.host, &s);
             self.player.launch(s);
         }
     }
@@ -496,13 +498,9 @@ impl ScriptRuntime {
         // again (EmbTut pits). Start these sequences before the next movement
         // tick, while the triggering character is still inside [inf].
         if !self.host.new_sequences.is_empty() {
-            let mut entered = Player::default();
-            for seq in take(&mut self.host.new_sequences) {
-                entered.launch(seq);
-            }
-            entered.tick(&mut self.host, scene);
-            self.player.running.append(&mut entered.running);
-            self.player.finished += entered.finished;
+            let first = self.player.running.len();
+            self.launch_sequences();
+            self.player.tick_from(first, &mut self.host, scene);
         }
         if self.tick.is_multiple_of(anim::TICKS_PER_SECOND) {
             let sec = (self.tick / anim::TICKS_PER_SECOND) as i32;
@@ -1288,17 +1286,17 @@ impl ScriptRuntime {
         self.interrupt(e);
     }
 
-    /// Entity `e` stops what the sequences had it doing, and their steps still to come for it are dropped.
+    /// Entity `e` stops what the sequences had it doing ([`Player::cancel`]).
     fn interrupt(&mut self, e: usize) {
-        self.player.drop_actor(&self.host, e);
+        self.player.cancel(e);
         let en = &mut self.host.world.entities[e];
-        (en.moving, en.anim, en.scripted) = (None, None, false);
+        (en.moving, en.turn_to, en.anim, en.scripted) = (None, None, None, false);
     }
 
     /// Scripted moves of heroes go through the scene's pathfinding (`Scene::order_move`).
     fn delegate_moves(&mut self, scene: &mut Scene) {
         for e in &mut self.host.world.entities {
-            let Some(m) = e.moving.filter(|m| !m.delegated) else { continue };
+            let Some(m) = e.moving.filter(|m| !m.delegated && !m.direct) else { continue };
             let Some(si) = e.sprite.filter(|&s| scene.sprites.get(s).is_some_and(|sp| sp.motion.is_some())) else {
                 continue;
             };
@@ -1347,6 +1345,11 @@ impl ScriptRuntime {
         self.host.camera.pos
     }
 
+    /// No scroll or lock of a script holds the camera.
+    pub fn camera_idle(&self) -> bool {
+        self.host.camera.moving.is_none() && self.host.camera.lock.is_none()
+    }
+
     pub fn outcome(&self) -> Option<Outcome> {
         self.host.outcome
     }
@@ -1356,7 +1359,7 @@ impl ScriptRuntime {
     /// no separate "scripted" hold. Loop / freeze animations and running moves keep it.
     fn release_idle_npcs(&mut self, scene: &Scene) {
         for e in &mut self.host.world.entities {
-            if !e.kind.is_character() || !e.scripted || e.ai_locked || e.moving.is_some() {
+            if !e.kind.is_character() || !e.scripted || e.ai_locked || e.moving.is_some() || e.turn_to.is_some() {
                 continue;
             }
             let idle = e.anim.is_none_or(|a| {

@@ -77,6 +77,10 @@ pub struct CameraState {
     pub zoom: Option<f32>,
     /// Number of instant moves so far.
     pub jumps: u32,
+    /// Speed table index (`engine+0x45b4`) of an accelerating scroll, see [`scroll_ramp`].
+    pub ramp: Option<u8>,
+    /// Number of the last camera step.
+    pub serial: u32,
 }
 
 /// `CreateRepulsivePoint` (#224).
@@ -172,6 +176,10 @@ pub struct Spar {
 pub struct EngineHost {
     pub world: World,
     pub camera: CameraState,
+    /// Actors whose order a native cancelled since the last [`super::player::Player::tick`].
+    pub stopped: Vec<usize>,
+    /// Backdrop size in pixels.
+    pub map_size: (f32, f32),
     /// Script globals (engine+0x4c5c).
     pub globals: Vec<i32>,
     pub campaign: HashMap<i32, i32>,
@@ -863,12 +871,11 @@ impl EngineHost {
                     self.diag("Trying to move the camera to NULL");
                     return 0;
                 };
-                let speed = match index {
-                    18 => Some(SCROLL_SPEED),
-                    19 => Some(f32::from_bits(h[1]).max(0.1) * CAMERA_SPEED_UNIT),
-                    _ => None,
-                };
-                self.camera_to(p, speed);
+                match index {
+                    18 => self.scroll_camera(p, SCROLL_SPEED),
+                    19 => self.scroll_camera(p, f32::from_bits(h[1]).max(1.0)),
+                    _ => self.camera_to(p, None),
+                }
                 1
             }
             21 => {
@@ -932,7 +939,10 @@ impl EngineHost {
                 let abort = target.is_none() && entity.is_some_and(|e| e.kind.is_npc() && !e.ai_locked);
                 if let Some(entity) = unhandle(h[0], tag::ACTOR).filter(|&e| e < w.entities.len()) {
                     match target {
-                        None if abort => self.world_ops.push(WorldOp::AbortOrder { entity }),
+                        None if abort => {
+                            self.world_ops.push(WorldOp::AbortOrder { entity });
+                            self.stopped.push(entity);
+                        }
                         None => {}
                         Some((pos, area, layer)) => self.world_ops.push(WorldOp::Place { entity, pos, area, layer }),
                     }
@@ -942,6 +952,7 @@ impl EngineHost {
                         None if abort => {
                             (e.active, e.removed) = (false, true);
                             (e.ai_locked, e.ai_lock_queues, e.moving, e.anim) = (true, false, None, None);
+                            e.turn_to = None;
                         }
                         None => (e.active, e.removed) = (false, true),
                         Some((p, _, layer)) => {
@@ -969,7 +980,11 @@ impl EngineHost {
             }
             100 => is(|e| matches!(e.action_state, 3 | 9) || e.moving.is_some_and(|m| m.speed > WALK_SPEED)),
             101 => unhandle(h[0], tag::ACTOR).map_or(0, |e| self.current_action(e)),
-            103 => i32::from(self.edit(h[0], |e| e.moving = None)),
+            // Cancels his order (`0x571b30` → `FUN_0046bcb0`).
+            103 => {
+                self.stopped.extend(unhandle(h[0], tag::ACTOR));
+                i32::from(self.edit(h[0], |e| (e.moving, e.turn_to) = (None, None)))
+            }
             112 => {
                 self.selected_mask = i[0];
                 1
@@ -1263,6 +1278,14 @@ impl EngineHost {
             }
         }
         self.camera.lock = None;
+        self.camera.ramp = None;
+        self.camera.serial += 1;
+    }
+
+    /// Start a scroll at `speed` that then follows [`scroll_ramp`].
+    pub fn scroll_camera(&mut self, p: (f32, f32), speed: f32) {
+        self.camera_to(p, Some(speed));
+        self.camera.ramp = Some(0);
     }
 
     /// PC entity `entity` has item `action + 1` in its profile slots (`FUN_0049d4f0`: profile `+0x5fc`, three
@@ -1324,7 +1347,8 @@ part!(EngineHost {
     game_flag_57, engine_flag_4d84, context, self_object, current_handler, tick, production, screen_effect,
     dialog_boxes, popup_serial, rng, repulsors, selected_mask, beam_me, repulsive_points, picked_up_bonuses,
     pc_tables, disabled_actions, armed_mask, current_actions, anim_replacements, carried_corpses, map_displayed,
-    gate_flag_ops, target_take_ops, linked_target_patches, frozen_zones since 46 = BTreeMap::new(),
+    gate_flag_ops, target_take_ops, linked_target_patches, frozen_zones since 46 = BTreeMap::new(), camera.ramp since 52 = None,
+    camera.serial since 52 = 0, stopped since 52 = Vec::new(),
 });
 
 /// Entity handle for a script; 0 = NULL.
@@ -1352,10 +1376,23 @@ pub fn pc_type(profile: &str) -> i32 {
     names.iter().position(|n| p.starts_with(n)).map_or(-1, |t| t as i32)
 }
 
-/// Camera scroll speed of #18 / `RecordScrollCameraTo` in px per tick **[I]** (Game.exe passes 2.0).
-pub const SCROLL_SPEED: f32 = 20.0;
-/// px per tick for one unit of the #19 / `RecordMoveCameraTo` speed argument **[I]**.
-pub const CAMERA_SPEED_UNIT: f32 = 10.0;
+/// First step of a scroll (#18 / `RecordScrollCameraTo`) in px, `engine+0x45b0` **[bin]**.
+pub const SCROLL_SPEED: f32 = 2.0;
+
+/// Pixels of step `k` of a scroll: the table `engine+0x4818` that the constructor fills (`0x4bef7c`) **[bin]**.
+pub fn scroll_ramp(k: u8) -> f32 {
+    let (mut v, mut step) = (6.0f32, 0.0);
+    for _ in 0..k.min(31) {
+        if v as i32 & 1 == 1 {
+            v += 1.0;
+        }
+        step = v.floor();
+        if v < 31.0 {
+            v *= 1.05;
+        }
+    }
+    step
+}
 
 /// px per tick (frame `extra` of anims 6 and 10).
 pub const WALK_SPEED: f32 = 4.0;
@@ -1365,7 +1402,7 @@ impl Movement {
     pub fn new(target: (f32, f32), style: i32, arrival: Arrival) -> Movement {
         let (speed, anim) =
             if style == 1 { (RUN_SPEED, crate::anim::ids::RUN) } else { (WALK_SPEED, crate::anim::ids::WALK) };
-        Movement { target, near: 0.0, speed, anim, arrival, delegated: false }
+        Movement { target, near: 0.0, speed, anim, arrival, delegated: false, direct: false }
     }
 }
 

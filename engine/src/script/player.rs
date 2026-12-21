@@ -1,9 +1,11 @@
 //! Plays recorded sequences level by level.
 //!
 //! `EndSequence` launches a sequence (`FUN_00571020` → `FUN_0058a3d0`); several can run at once. All steps
-//! of a level (`0x6c0fa4`) start together, the next level when all of them are finished **[I]**.
+//! of a level (`0x6c0fa4`) start together (`FUN_00582560`), the next level when all of them are finished
+//! (`FUN_00582620`). A cancelled or refused step takes every later level of its sequence with it and never
+//! counts as finished (`FUN_00585320`); the other steps of its level go on **[bin]**.
 
-use super::host::{CAMERA_SPEED_UNIT, EngineHost, Message, SCROLL_SPEED, Spar, UiEvent};
+use super::host::{EngineHost, Message, SCROLL_SPEED, Spar, UiEvent, WorldOp, scroll_ramp};
 use super::world::{AnimMode, AnimState, Arrival, Entity, EntityKind, Movement, tag, unhandle};
 use crate::actions::ids;
 use crate::anim;
@@ -12,18 +14,32 @@ use anyhow::{Result, bail};
 use crate::scene::Scene;
 use rhvm::{RecordedAction, Sequence};
 
-/// Ticks a speech line blocks its sequence **[I]**.
-const SPEECH_TICKS: u64 = 75;
-
 /// What a started step waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wait {
     Until(u64),
     /// Popup with this serial is open.
     Popup(u64),
-    /// Entity is moving.
+    /// Entity is moving or turning.
     Move(usize),
+    /// The camera scrolls (saves before 52).
     Camera,
+    /// Entity plays an animation until this tick.
+    Anim(usize, u64),
+    /// Entity loops an animation: ends only when another order replaces it (`0x466dd7`).
+    Loop(usize),
+    /// The camera scrolls for the camera step with this serial.
+    Scroll(u32),
+}
+
+impl Wait {
+    /// The actor whose order this is.
+    fn actor(self) -> Option<usize> {
+        match self {
+            Wait::Move(e) | Wait::Anim(e, _) | Wait::Loop(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -32,6 +48,25 @@ pub struct Running {
     /// Level being played (`None` before the first one starts).
     pub level: Option<u32>,
     waits: Vec<Wait>,
+}
+
+impl Running {
+    /// The order of actor `e` is cancelled: so are the later levels.
+    fn cancel(&mut self, e: usize) {
+        let before = self.waits.len();
+        self.waits.retain(|w| w.actor() != Some(e));
+        if self.waits.len() != before {
+            self.cut();
+        }
+    }
+
+    fn cut(&mut self) {
+        self.seq.steps.retain(|s| self.level.is_some_and(|l| s.level <= l));
+    }
+
+    fn next_level(&self) -> Option<u32> {
+        self.seq.steps.iter().map(|s| s.level).filter(|&l| self.level.is_none_or(|c| l > c)).min()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -47,15 +82,31 @@ impl Player {
 
     /// Advance every sequence by one tick.
     pub fn tick(&mut self, host: &mut EngineHost, scene: &Scene) {
-        let mut runs = std::mem::take(&mut self.running);
-        for r in &mut runs {
+        self.tick_from(0, host, scene);
+    }
+
+    /// [`Self::tick`] for the sequences from index `first` on.
+    pub fn tick_from(&mut self, first: usize, host: &mut EngineHost, scene: &Scene) {
+        for e in std::mem::take(&mut host.stopped) {
+            self.cancel(e);
+        }
+        for i in first..self.running.len() {
+            for e in self.running[i].waits.iter().filter_map(|w| w.actor()).collect::<Vec<_>>() {
+                if host.world.entities.get(e).is_some_and(Entity::hs) {
+                    self.running[i].cancel(e);
+                }
+            }
             // Start levels until one has to wait (empty or instant levels fall through in one tick).
             loop {
+                let r = &mut self.running[i];
                 r.waits.retain(|w| !Self::done(*w, host));
+                let next = r.next_level();
+                if next.is_none() {
+                    r.waits.retain(|w| !matches!(w, Wait::Loop(_)));
+                }
                 if !r.waits.is_empty() {
                     break;
                 }
-                let next = r.seq.steps.iter().map(|s| s.level).filter(|&l| r.level.is_none_or(|c| l > c)).min();
                 let Some(level) = next else {
                     r.level = Some(u32::MAX);
                     break;
@@ -64,32 +115,39 @@ impl Player {
                 let actions: Vec<RecordedAction> =
                     r.seq.steps.iter().filter(|s| s.level == level).map(|s| s.action.clone()).collect();
                 for a in &actions {
+                    if let Some(e) = actor_element(a).and_then(|h| Self::ent(host, h)) {
+                        let en = &host.world.entities[e];
+                        // Script action 0 (order 0xa1) wakes a knocked out body; every other order is
+                        // ignored without ever ending (`0x475810`).
+                        let wakes = en.ko && !en.dead && matches!(a, RecordedAction::Action { action: 0, .. });
+                        if en.hs() && !wakes {
+                            self.running[i].cut();
+                            continue;
+                        }
+                        // The new order replaces the running one (`FUN_0046ad00`, 8 against 8).
+                        self.cancel(e);
+                        // His own walk ends too; `order_stop` lets a crossing finish first.
+                        if !is_walk(a) {
+                            host.world_ops.push(WorldOp::AbortOrder { entity: e });
+                        }
+                    }
                     if let Some(w) = self.start(a, host, scene) {
-                        r.waits.push(w);
+                        self.running[i].waits.push(w);
                     }
                 }
             }
         }
-        let before = runs.len();
-        runs.retain(|r| r.level != Some(u32::MAX));
-        self.finished += before - runs.len();
-        // Sequences launched while ticking (by messages) were pushed to self.running.
-        runs.append(&mut self.running);
-        self.running = runs;
+        let before = self.running.len();
+        self.running.retain(|r| r.level != Some(u32::MAX));
+        self.finished += before - self.running.len();
     }
 
-    /// A direct player order to hero `e` replaces his steps still to come, and the running step stops waiting
-    /// for his move **[inf: in Game.exe a sequence hands each actor step to the actor as an element (`FUN_00582560` →
-    /// `FUN_0058bb80`), and a player order replaces those; the camp's work routines (`sherwood.scb`
-    /// `CustomRecordWork`) otherwise walked an ordered hero back]**.
-    pub fn drop_actor(&mut self, host: &EngineHost, e: usize) {
+    /// The order the sequences gave actor `e` is cancelled (by a player order, `StopActor`, his removal):
+    /// their later levels are lost, whoever they are for **[bin: `FUN_00585320`]**. A step for him in a
+    /// sequence that waits for something else still comes and replaces the player's order.
+    pub fn cancel(&mut self, e: usize) {
         for r in &mut self.running {
-            let current = r.level;
-            r.seq.steps.retain(|st| {
-                current.is_some_and(|c| st.level <= c)
-                    || actor_element(&st.action).and_then(|h| Self::ent(host, h)) != Some(e)
-            });
-            r.waits.retain(|w| *w != Wait::Move(e));
+            r.cancel(e);
         }
     }
 
@@ -97,8 +155,14 @@ impl Player {
         match w {
             Wait::Until(t) => host.tick >= t,
             Wait::Popup(s) => !host.popups.iter().any(|p| p.0 == s),
-            Wait::Move(e) => host.world.entities.get(e).is_none_or(|e| e.moving.is_none()),
+            Wait::Move(e) => {
+                host.world.entities.get(e).is_none_or(|e| e.moving.is_none() && e.turn_to.is_none())
+            }
             Wait::Camera => host.camera.moving.is_none(),
+            Wait::Anim(_, t) => host.tick >= t,
+            Wait::Loop(_) => false,
+            // A new camera step ends the one before it (`engine+0x45ac`).
+            Wait::Scroll(serial) => host.camera.moving.is_none() || host.camera.serial != serial,
         }
     }
 
@@ -111,7 +175,7 @@ impl Player {
         let en = &mut host.world.entities[e];
         if !en.hs() {
             en.anim = Some(AnimState { id, start: host.tick, mode });
-            (en.scripted, en.moving) = (true, None);
+            (en.scripted, en.moving, en.turn_to) = (true, None, None);
         }
     }
 
@@ -127,7 +191,7 @@ impl Player {
             return None;
         }
         Self::set_anim(host, e, id, AnimMode::Once);
-        Some(Wait::Until(host.tick + ticks))
+        Some(Wait::Anim(e, host.tick + ticks))
     }
 
     /// Scripted move of `actor` to within `near` of `to`.
@@ -145,7 +209,7 @@ impl Player {
             return None;
         }
         en.moving = Some(Movement { near, ..Movement::new(to, style, arrival) });
-        en.scripted = true;
+        (en.scripted, en.turn_to) = (true, None);
         en.active |= en.removed;
         en.removed = false;
         Some(Wait::Move(e))
@@ -167,8 +231,8 @@ impl Player {
             A::PlayDialog { text_id } => host.dialog_boxes.push(text_id),
             A::Speak { human: actor, text_id } | A::SpeakPC { pc: actor, text_id, .. } => {
                 let speaker = Self::ent(host, actor);
+                // Ends at once (`0x48da80`, `0x49d400`): the scripts pace speech with timers [bin].
                 host.ui_events.push(UiEvent::Speech { speaker, text: text_id });
-                return Some(Wait::Until(tick + SPEECH_TICKS));
             }
             A::JumpCameraTo { location } => {
                 if let Some(p) = place(host, location) {
@@ -176,17 +240,25 @@ impl Player {
                 }
             }
             A::ScrollCameraTo { location } | A::MoveCameraTo { location, .. } => {
-                let speed = match *a {
-                    A::MoveCameraTo { speed, .. } => speed.max(1) as f32 * CAMERA_SPEED_UNIT,
-                    _ => SCROLL_SPEED,
-                };
                 let p = place(host, location)?;
-                host.camera_to(p, Some(speed));
-                return host.camera.moving.is_some().then_some(Wait::Camera);
+                match *a {
+                    A::MoveCameraTo { speed, .. } if speed != 0 => host.camera_to(p, Some(speed.max(1) as f32)),
+                    _ => host.scroll_camera(p, SCROLL_SPEED),
+                }
+                return host.camera.moving.is_some().then_some(Wait::Scroll(host.camera.serial));
             }
-            A::SetZoom { zoom } => host.camera.zoom = Some(zoom),
-            A::LockCameraOn { actor } => host.camera.lock = Self::ent(host, actor),
-            A::ClearCameraLock {} => host.camera.lock = None,
+            A::SetZoom { zoom } => {
+                host.camera.zoom = Some(zoom);
+                host.camera.serial += 1;
+            }
+            A::LockCameraOn { actor } => {
+                host.camera.lock = Self::ent(host, actor);
+                host.camera.serial += 1;
+            }
+            A::ClearCameraLock {} => {
+                host.camera.lock = None;
+                host.camera.serial += 1;
+            }
             A::SendMessage { target, msg } => Self::message(host, target, msg, 0, 0),
             A::SendMessageWithArguments { target, msg, arg1, arg2 } => Self::message(host, target, msg, arg1, arg2),
             A::Move { actor, location, style } => {
@@ -214,19 +286,23 @@ impl Player {
                 let arrival = Arrival::Message(Self::ent(host, msg_target), msg, arg1, arg2);
                 return Self::start_move(host, actor, actor_pos(host, target), style, arrival, distance);
             }
-            A::EnterGame { actor, location, dir, .. } => {
-                let p = place(host, location);
-                let en = host.world.entity_mut(actor)?;
-                en.pos = p.unwrap_or(en.pos);
-                if dir >= 0 {
-                    en.dir = (dir & 15) as u8;
-                }
-                (en.active, en.removed, en.scripted, en.moving) = (true, false, true, None);
+            // Straight in from the spot `place_entering` put him on (order 0x14, flags 2).
+            A::EnterGame { actor, location, style, .. } => {
+                let w = Self::start_move(host, actor, place(host, location), style, Arrival::Stand, 0.0)?;
+                host.world.entity_mut(actor)?.moving.as_mut()?.direct = true;
+                return Some(w);
             }
+            // Order 0x32: a sixteenth per tick (`0x55f0f0`).
             A::TurnTo { actor, location } => {
                 let p = place(host, location)?;
-                let en = host.world.entity_mut(actor)?;
-                en.scripted |= en.face(p);
+                let e = Self::ent(host, actor)?;
+                let en = &mut host.world.entities[e];
+                if en.hs() || p == en.pos {
+                    return None;
+                }
+                (en.scripted, en.moving) = (true, None);
+                en.turn_to = Some(anim::dir_from_vector(p.0 - en.pos.0, p.1 - en.pos.1));
+                return Some(Wait::Move(e));
             }
             A::PlayAnim { actor, anim_id } | A::PlayAnimFreeze { actor, anim_id } => {
                 let e = Self::ent(host, actor)?;
@@ -237,12 +313,13 @@ impl Player {
                 // (0x4bc33f..0x4bc362) [bin]. Timers pace the crusher's successive parts.
                 if host.world.entities[e].kind != EntityKind::Target {
                     let t = Self::anim_ticks(host, scene, e, id);
-                    return (t > 0).then_some(Wait::Until(tick + t));
+                    return (t > 0).then_some(Wait::Anim(e, tick + t));
                 }
             }
             A::PlayAnimLoop { actor, anim_id } => {
                 let e = Self::ent(host, actor)?;
                 Self::set_anim(host, e, u16::try_from(anim_id).ok()?, AnimMode::Loop);
+                return host.world.entities[e].kind.is_character().then_some(Wait::Loop(e));
             }
             A::LockAI { actor } => {
                 let en = host.world.entity_mut(actor)?;
@@ -402,7 +479,28 @@ pub(super) fn anim_ticks(en: &Entity, scene: &Scene, id: u16) -> Option<u64> {
     Some(obj.anim_table().group(obj, id, en.dir).map_or(0, |g| anim::group_ticks(&obj.groups[g])))
 }
 
-/// The actor an actor element of a sequence is given to (the steps a player order replaces).
+/// `RecordEnterGame` (`0x577650`, `FUN_004fc8f0`) puts its actor on the map when it is recorded: from the location
+/// against `dir` (-1 = his facing) to the map edge, then on in steps of 10 until his box is outside **[bin]**.
+pub fn place_entering(host: &mut EngineHost, seq: &Sequence) {
+    let (w, h) = host.map_size;
+    for step in &seq.steps {
+        let RecordedAction::EnterGame { actor, location, dir, .. } = step.action else { continue };
+        let Some(mut p) = host.world.location_pos(location) else { continue };
+        let Some(en) = host.world.entity_mut(actor) else { continue };
+        if dir >= 0 {
+            en.dir = (dir & 15) as u8;
+        }
+        let v = anim::dir_vector(en.dir);
+        let on_map = |p: (f32, f32)| p.0 + 50.0 > 0.0 && p.0 - 50.0 < w && p.1 + 20.0 > 0.0 && p.1 - 70.0 < h;
+        while on_map(p) {
+            p = (p.0 - 10.0 * v.0, p.1 - 10.0 * v.1);
+        }
+        (en.pos, en.active, en.removed, en.scripted) = (p, true, false, true);
+        (en.moving, en.turn_to, en.anim) = (None, None, None);
+    }
+}
+
+/// The actor an actor element of a sequence is given to.
 fn actor_element(a: &RecordedAction) -> Option<u32> {
     use RecordedAction as A;
     match *a {
@@ -425,13 +523,28 @@ fn actor_element(a: &RecordedAction) -> Option<u32> {
     }
 }
 
+/// Steps that replace the actor's walk by another one (`ScriptRuntime::delegate_moves`).
+fn is_walk(a: &RecordedAction) -> bool {
+    use RecordedAction as A;
+    !matches!(
+        a,
+        A::EnterGame { .. }
+            | A::TurnTo { .. }
+            | A::PlayAnim { .. }
+            | A::PlayAnimLoop { .. }
+            | A::PlayAnimFreeze { .. }
+            | A::Action { .. }
+            | A::LeaveCorpse { .. }
+    )
+}
+
 /// A scripted move ended: stand, face, enter the building or send the arrival message.
 pub fn arrive(en: &mut Entity, msgs: &mut Vec<Message>) {
     let Some(m) = en.moving.take() else { return };
     en.anim = None;
     match m.arrival {
         Arrival::Stand => {}
-        Arrival::Face(d) => en.dir = d,
+        Arrival::Face(d) => en.turn_to = Some(d),
         Arrival::EnterBuilding => en.building = Some(usize::MAX),
         Arrival::Message(target, msg, a1, a2) => msgs.push(Message { target, msg, a1, a2 }),
     }
@@ -442,6 +555,12 @@ pub fn step_movement(host: &mut EngineHost) {
     let tick = host.tick;
     let mut msgs = Vec::new();
     for en in &mut host.world.entities {
+        if let Some(to) = en.turn_to {
+            match (to + 16 - en.dir) & 15 {
+                0 => en.turn_to = None,
+                d => en.dir = (en.dir + if d <= 8 { 1 } else { 15 }) & 15,
+            }
+        }
         let Some(m) = en.moving.filter(|m| !m.delegated) else { continue };
         let (dx, dy) = (m.target.0 - en.pos.0, m.target.1 - en.pos.1);
         let dist = dx.hypot(dy);
@@ -462,20 +581,25 @@ pub fn step_movement(host: &mut EngineHost) {
         }
     }
     host.messages.extend(msgs);
-    if let (Some(pos), Some((to, speed))) = (host.camera.pos, host.camera.moving) {
+    let cam = &mut host.camera;
+    if let (Some(pos), Some((to, speed))) = (cam.pos, cam.moving) {
         let (dx, dy) = (to.0 - pos.0, to.1 - pos.1);
         let d = dx.hypot(dy);
-        (host.camera.pos, host.camera.moving) = if d <= speed {
-            (Some(to), None)
+        if d <= speed {
+            (cam.pos, cam.moving) = (Some(to), None);
         } else {
-            (Some((pos.0 + dx / d * speed, pos.1 + dy / d * speed)), host.camera.moving)
-        };
+            cam.pos = Some((pos.0 + dx / d * speed, pos.1 + dy / d * speed));
+            if let Some(k) = &mut cam.ramp {
+                *k = (*k + 1).min(31);
+                cam.moving = Some((to, scroll_ramp(*k)));
+            }
+        }
     }
     if let Some(e) = host.camera.lock.and_then(|e| host.world.entities.get(e)) {
         host.camera.pos = Some(e.pos);
     }
 }
 
-tagged!(Wait, "Wait" { 0 => Until(t), 1 => Popup(s), 2 => Move(e), 3 => Camera });
+tagged!(Wait, "Wait" { 0 => Until(t), 1 => Popup(s), 2 => Move(e), 3 => Camera, 4 => Anim(e, t), 5 => Loop(e), 6 => Scroll(n) });
 record!(Running { seq, level, waits });
 part!(Player { finished, running });
