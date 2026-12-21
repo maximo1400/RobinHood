@@ -198,6 +198,8 @@ pub struct EngineHost {
     pub outcome: Option<Outcome>,
     pub victory: VictoryGate,
     pub user_locked: bool,
+    /// Ticks since a step that leads to the unlock ran (`Player::mind_lock`).
+    pub lock_idle: u32,
     pub frozen: bool,
     pub debrief_requested: bool,
     pub ransom: i32,
@@ -298,6 +300,8 @@ pub struct EngineHost {
     pub sight_range: Option<u16>,
     /// #153 (false) / #154 (true): (zone location, entity) whose ExitZone / EnterZone the runtime fires.
     pub(crate) zone_ops: Vec<(usize, usize, bool)>,
+    /// Actors set down by #96 since the last zone pass (not saved).
+    pub(crate) placed: Vec<usize>,
 }
 
 impl EngineHost {
@@ -388,7 +392,7 @@ impl EngineHost {
             return members.clone();
         }
         let Some(loc) = self.world.sector(zone) else { return Vec::new() };
-        let inside = |e: &Entity| e.kind.is_character() && e.present() && loc.contains(e.pos);
+        let inside = |e: &Entity| e.kind.is_character() && e.present() && in_zone(e, loc);
         self.world.entities.iter().enumerate().filter(|(_, e)| inside(e)).map(|(i, _)| i).collect()
     }
 
@@ -469,14 +473,9 @@ impl EngineHost {
             27 => {
                 // Reported once: H02 and Str01 complete the same objective every second **[eng]**.
                 let text = i[0];
-                let was_done = match self.objectives.iter_mut().find(|o| o.text == text) {
-                    Some(o) => std::mem::replace(&mut o.done, true),
-                    None => {
-                        self.objectives.push(Objective { text, primary: false, done: true });
-                        false
-                    }
-                };
-                if !was_done {
+                // An unknown id is ignored (`0x5a2df0`) [bin].
+                let known = self.objectives.iter_mut().find(|o| o.text == text);
+                if known.is_some_and(|o| !std::mem::replace(&mut o.done, true)) {
                     self.ui_events.push(UiEvent::ObjectiveDone { text });
                 }
             }
@@ -938,6 +937,7 @@ impl EngineHost {
                 // a sequence's, goes on to its goal from the new spot: `WorldOp::Place` [bin].
                 let abort = target.is_none() && entity.is_some_and(|e| e.kind.is_npc() && !e.ai_locked);
                 if let Some(entity) = unhandle(h[0], tag::ACTOR).filter(|&e| e < w.entities.len()) {
+                    self.placed.push(entity);
                     match target {
                         None if abort => {
                             self.world_ops.push(WorldOp::AbortOrder { entity });
@@ -965,7 +965,7 @@ impl EngineHost {
             }
             97 => {
                 let zone = w.sector(h[1]);
-                i32::from(entity.is_some_and(|e| e.present() && zone.is_some_and(|z| z.contains(e.pos))))
+                i32::from(entity.is_some_and(|e| e.present() && zone.is_some_and(|z| in_zone(e, z))))
             }
             // `0x577cf0`: building 0 = any building (area bit 13) **[bin]**.
             98 => {
@@ -1147,10 +1147,10 @@ impl EngineHost {
                 handle(tag::REPULSOR, self.repulsors) as i32
             }
             230 | 246 => {
-                i32::from(w.sector(h[0]).is_some_and(|z| self.living_pcs().all(|p| z.contains(w.entities[p].pos))))
+                i32::from(w.sector(h[0]).is_some_and(|z| self.living_pcs().all(|p| in_zone(&w.entities[p], z))))
             }
             231 => i32::from(w.sector(h[0]).is_some_and(|z| {
-                let there = |e: &&Entity| e.kind == EntityKind::Soldier && e.present() && z.contains(e.pos);
+                let there = |e: &&Entity| e.kind == EntityKind::Soldier && e.present() && in_zone(e, z);
                 w.entities.iter().filter(there).all(Entity::hs)
             })),
             234 => i32::from(!self.blazons.is_empty() && self.blazons.values().all(|&v| v)),
@@ -1347,11 +1347,17 @@ part!(EngineHost {
     game_flag_57, engine_flag_4d84, context, self_object, current_handler, tick, production, screen_effect,
     dialog_boxes, popup_serial, rng, repulsors, selected_mask, beam_me, repulsive_points, picked_up_bonuses,
     pc_tables, disabled_actions, armed_mask, current_actions, anim_replacements, carried_corpses, map_displayed,
-    gate_flag_ops, target_take_ops, linked_target_patches, frozen_zones since 46 = BTreeMap::new(), camera.ramp since 52 = None,
-    camera.serial since 52 = 0, stopped since 52 = Vec::new(),
+    gate_flag_ops, target_take_ops, linked_target_patches, frozen_zones since 46 = BTreeMap::new(), camera.ramp since 55 = None,
+    camera.serial since 55 = 0, stopped since 55 = Vec::new(), lock_idle since 55 = u32::MAX, placed since 55 = Vec::new(),
 });
 
 /// Entity handle for a script; 0 = NULL.
+/// Whether #97, #204, #205, #230 and #231 count him in: the zone's layer, no building around him.
+/// 0x57ff00 [bin]
+fn in_zone(e: &Entity, zone: &super::world::Location) -> bool {
+    e.area_building.is_none() && zone.holds(e.layer, e.pos)
+}
+
 fn actor(entity: Option<usize>) -> i32 {
     entity.map_or(0, |e| handle(tag::ACTOR, e) as i32)
 }

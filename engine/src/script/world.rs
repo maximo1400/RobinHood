@@ -270,6 +270,10 @@ impl Location {
     pub fn contains(&self, p: (f32, f32)) -> bool {
         matches!(&self.kind, LocationKind::Sector { poly, .. } if point_in_poly(poly, p.0, p.1))
     }
+    /// Inside the sector's outline and on its layer.
+    pub fn holds(&self, layer: u16, p: (f32, f32)) -> bool {
+        self.layer == layer && self.contains(p)
+    }
     pub fn name(&self) -> Option<&str> {
         match &self.kind {
             LocationKind::Sector { name, .. } => name.as_deref(),

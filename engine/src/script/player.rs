@@ -22,7 +22,7 @@ enum Wait {
     Popup(u64),
     /// Entity is moving or turning.
     Move(usize),
-    /// The camera scrolls (saves before 52).
+    /// The camera scrolls (saves before 55).
     Camera,
     /// Entity plays an animation until this tick.
     Anim(usize, u64),
@@ -51,17 +51,23 @@ pub struct Running {
 }
 
 impl Running {
-    /// The order of actor `e` is cancelled: so are the later levels.
-    fn cancel(&mut self, e: usize) {
+    /// The order of actor `e` is cancelled: so are the later levels. Returns [`Self::cut`].
+    fn cancel(&mut self, e: usize) -> bool {
         let before = self.waits.len();
         self.waits.retain(|w| w.actor() != Some(e));
-        if self.waits.len() != before {
-            self.cut();
-        }
+        self.waits.len() != before && self.cut()
     }
 
-    fn cut(&mut self) {
+    /// Drops the later levels; whether a `RecordUnLockUser` went with them.
+    fn cut(&mut self) -> bool {
+        let lost = self.unlock_ahead();
         self.seq.steps.retain(|s| self.level.is_some_and(|l| s.level <= l));
+        lost
+    }
+
+    /// A later level gives the player his input back.
+    fn unlock_ahead(&self) -> bool {
+        self.seq.steps.iter().any(|s| self.level.is_none_or(|l| s.level > l) && matches!(s.action, RecordedAction::UnlockUser {}))
     }
 
     fn next_level(&self) -> Option<u32> {
@@ -73,7 +79,13 @@ impl Running {
 pub struct Player {
     pub running: Vec<Running>,
     pub finished: usize,
+    /// A cancelled sequence took its `RecordUnLockUser` with it.
+    lost_unlock: bool,
 }
+
+/// Ticks the player's input may stay locked without a step that leads to the unlock: the scripts lock it for a
+/// character's walk to a waypoint or a zone (Emb02, H03, Tac21) **[eng: Game.exe has no limit]**.
+pub const LOCK_LIMIT: u32 = 60 * anim::TICKS_PER_SECOND as u32;
 
 impl Player {
     pub fn launch(&mut self, seq: Sequence) {
@@ -83,6 +95,26 @@ impl Player {
     /// Advance every sequence by one tick.
     pub fn tick(&mut self, host: &mut EngineHost, scene: &Scene) {
         self.tick_from(0, host, scene);
+        self.mind_lock(host);
+    }
+
+    /// Gives the input back when nothing else will **[eng]**.
+    fn mind_lock(&mut self, host: &mut EngineHost) {
+        let lost = std::mem::take(&mut self.lost_unlock);
+        let mut ahead = self.running.iter().filter(|r| r.unlock_ahead()).peekable();
+        if !host.user_locked {
+            host.lock_idle = 0;
+        } else if host.lock_idle == u32::MAX && ahead.peek().is_some() {
+            // A save from before 55.
+            host.lock_idle = 0;
+        } else if (lost && ahead.peek().is_none()) || host.lock_idle >= LOCK_LIMIT {
+            (host.user_locked, host.lock_idle) = (false, 0);
+            host.diag("input unlocked without RecordUnLockUser");
+        } else if ahead.any(|r| r.waits.iter().any(|w| matches!(w, Wait::Until(_) | Wait::Popup(_) | Wait::Scroll(_)))) {
+            host.lock_idle = 0;
+        } else {
+            host.lock_idle += 1;
+        }
     }
 
     /// [`Self::tick`] for the sequences from index `first` on.
@@ -93,7 +125,7 @@ impl Player {
         for i in first..self.running.len() {
             for e in self.running[i].waits.iter().filter_map(|w| w.actor()).collect::<Vec<_>>() {
                 if host.world.entities.get(e).is_some_and(Entity::hs) {
-                    self.running[i].cancel(e);
+                    self.lost_unlock |= self.running[i].cancel(e);
                 }
             }
             // Start levels until one has to wait (empty or instant levels fall through in one tick).
@@ -111,6 +143,9 @@ impl Player {
                     r.level = Some(u32::MAX);
                     break;
                 };
+                if r.unlock_ahead() {
+                    host.lock_idle = 0;
+                }
                 r.level = Some(level);
                 let actions: Vec<RecordedAction> =
                     r.seq.steps.iter().filter(|s| s.level == level).map(|s| s.action.clone()).collect();
@@ -121,7 +156,7 @@ impl Player {
                         // ignored without ever ending (`0x475810`).
                         let wakes = en.ko && !en.dead && matches!(a, RecordedAction::Action { action: 0, .. });
                         if en.hs() && !wakes {
-                            self.running[i].cut();
+                            self.lost_unlock |= self.running[i].cut();
                             continue;
                         }
                         // The new order replaces the running one (`FUN_0046ad00`, 8 against 8).
@@ -147,7 +182,7 @@ impl Player {
     /// sequence that waits for something else still comes and replaces the player's order.
     pub fn cancel(&mut self, e: usize) {
         for r in &mut self.running {
-            r.cancel(e);
+            self.lost_unlock |= r.cancel(e);
         }
     }
 
@@ -330,7 +365,7 @@ impl Player {
                 (en.ai_locked, en.ai_lock_queues) = (false, false);
                 en.release_to_ai();
             }
-            A::LockUser {} => host.user_locked = true,
+            A::LockUser {} => (host.user_locked, host.lock_idle) = (true, 0),
             A::UnlockUser {} => host.user_locked = false,
             A::FreezeAll { freeze } => host.frozen = freeze,
             A::UnBlip { actor } => host.world.entity_mut(actor)?.blipped = false,
@@ -602,4 +637,4 @@ pub fn step_movement(host: &mut EngineHost) {
 
 tagged!(Wait, "Wait" { 0 => Until(t), 1 => Popup(s), 2 => Move(e), 3 => Camera, 4 => Anim(e, t), 5 => Loop(e), 6 => Scroll(n) });
 record!(Running { seq, level, waits });
-part!(Player { finished, running });
+part!(Player { finished, running, lost_unlock since 55 = false });

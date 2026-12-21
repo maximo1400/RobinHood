@@ -786,6 +786,13 @@ fn unarmed_ground_click_beside_bow_target() {
     assert_eq!(report.passed.get("move"), Some(&1));
 }
 
+/// Ends the intro's input lock.
+fn unlock_input<C>(s: &mut Session<C>) {
+    if let Some(rt) = s.script.as_mut() {
+        rt.host.user_locked = false;
+    }
+}
+
 type Display = ((u32, u32), f32, f32);
 
 fn check(gd: &Gd, names: &[String], displays: &[Display]) -> Report {
@@ -828,10 +835,12 @@ fn check(gd: &Gd, names: &[String], displays: &[Display]) -> Report {
                 m.press(&mut s, Scancode::Escape, Keycode::Escape);
             }
             assert!(!s.popup_open());
-            if s.epilogue_input_locked() {
+            if name.eq_ignore_ascii_case(rhviewer::campaign::OUTRO_FILE) {
                 report.count("mission", Err("epilogue input lock"));
                 continue;
             }
+            // The clicks are tested on the start position, under the intro's lock.
+            unlock_input(&mut s);
             let Some(h) = s.scene.heroes().into_iter().find(|&i| m.body(&mut s, i, false).is_some()) else {
                 report.count("mission", Err("no exposed hero"));
                 continue;
@@ -1306,6 +1315,7 @@ fn carried_body_drops_by_crouch_key_and_right_click() {
             let mut s = g.mission(&mut sys, mission);
             let mut m = Mouse::new(&sys, (1280, 720));
             play(&mut s, 1.);
+            unlock_input(&mut s);
             let mut npcs: Vec<_> = s.scene.actions.npcs.keys().copied().collect();
             npcs.sort_unstable();
             // A carrier (only Little John's kind can carry) next to a knocked-out enemy he may lift.
@@ -1377,6 +1387,7 @@ fn planned_rampart_move_uses_the_same_jump_zone_as_hover() {
     let Some((game, mut sys)) = TestGame::new() else { return };
     let mut s = game.mission(&mut sys, "S01_Not_VL");
     play(&mut s, 1.);
+    unlock_input(&mut s);
     let hero = s.scene.heroes().into_iter().find(|&i| s.scene.sprites[i].label.starts_with("RobinHood")).unwrap();
     s.sel.heroes = vec![hero];
     let mut mouse = Mouse::new(&sys, (1280, 720));

@@ -1898,6 +1898,8 @@ fn h02_hanged_man_is_carried_home() {
     assert!(m.run_until(600, |m| m.scene.actions.heroes[&john].carrying == Some(body)), "picked up");
     let (home, _) = m.zone("Ramene_Maison");
     assert!(m.scene.order_move(&[john], home, false) >= 1, "can walk while carrying");
+    // His mother gives the objective; completing one never given does nothing (`0x5a2df0`).
+    m.call(26, &[6, 0]);
     let done = |m: &mut Run| m.rt.host.objectives.iter().any(|o| o.text == 6 && o.done);
     assert!(m.run_until(8000, done), "objective 6 once the body is home");
 }
@@ -2503,4 +2505,109 @@ fn camera_scrolls_accelerate_and_replace_each_other() {
     assert_eq!(m.rt.player.running[0].level, Some(1), "the first scroll is over");
     let p = m.rt.camera_focus().unwrap();
     assert!((p.0 - 14.0).hypot(p.1) > 5.9 && (p.0 - 14.0).hypot(p.1) < 6.1, "3 px per tick: {p:?}");
+}
+
+/// Every shipped intro unlocks the input it locks by its own `RecordUnLockUser`, and later locks end too.
+#[test]
+fn every_mission_gives_the_input_back() {
+    let gd = game_data!();
+    let names = missions(&gd);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let locking = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                while let Some(name) = names.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let mut m = Run::load(&gd, name);
+                    let (mut locks, mut since, mut idle) = (0, 0, 0);
+                    m.run_until(25 * 200, |m| {
+                        let on = m.rt.host.user_locked;
+                        locks += usize::from(on && since == 0);
+                        since = if on { since + 1 } else { 0 };
+                        idle = idle.max(m.rt.host.lock_idle);
+                        locks > 0 && !on && m.rt.tick > 200
+                    });
+                    eprintln!("{name}: {locks} locks, {idle} idle ticks, tick {}", m.rt.tick);
+                    assert!(!m.rt.host.user_locked, "{name}: locked for {since} ticks");
+                    assert!(!m.has_diagnostic("without RecordUnLockUser"), "{name}");
+                    locking.fetch_add(locks.min(1), std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    assert!(locking.into_inner() > 25);
+}
+
+/// Whatever takes the unlock step away gives the input back **[eng]**.
+#[test]
+fn a_lost_unlock_step_gives_the_input_back() {
+    use RecordedAction as A;
+    let Some(mut m) = running("H02_Not_EC", 60) else { return };
+    m.rt.player.running.clear();
+    let pcs = m.rt.host.world.pcs.clone();
+    let a = actor(pcs[0]) as u32;
+    let locked = |m: &Run| m.rt.host.user_locked;
+    let show = |m: &mut Run| {
+        m.rt.host.user_locked = false;
+        m.sequence(vec![A::LockUser {}, A::PlayAnimLoop { actor: a, anim_id: 3 }, A::UnlockUser {}]);
+        m.run(3);
+        assert!(locked(m));
+    };
+    // The unlock runs: the sequence ends.
+    m.sequence(vec![A::LockUser {}, A::Timer { ticks: 20 }, A::UnlockUser {}]);
+    m.run(10);
+    assert!(locked(&m));
+    m.run(20);
+    assert!(!locked(&m));
+    // Another order for the actor cancels the later levels.
+    show(&mut m);
+    m.call(103, &[a as i32]);
+    m.run(2);
+    assert!(!locked(&m));
+    // The step never ends; a save in between does not start the time again.
+    show(&mut m);
+    m.run(100);
+    let idle = m.rt.host.lock_idle;
+    let mut w = crate::save::codec::BinWriter::default();
+    crate::save::codec::Part::save(&m.rt.host, &mut w);
+    m.rt.host.lock_idle = 0;
+    let bytes = w.into_bytes();
+    crate::save::codec::Part::load(&mut m.rt.host, &mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+    assert!(idle >= 100 && m.rt.host.lock_idle == idle && locked(&m));
+    m.run(u64::from(super::player::LOCK_LIMIT) - 90);
+    assert!(!locked(&m));
+    // The actor dies.
+    show(&mut m);
+    let e = m.entity_mut(pcs[0]);
+    (e.dead, e.ko) = (true, true);
+    m.rt.player.tick(&mut m.rt.host, &m.scene);
+    assert!(!locked(&m));
+}
+
+/// EnterZone and ExitZone need a walk across the zone's outline on its layer (`0x46c8f0`); a character set down
+/// by `SetActorLocation` (`0x5718d0`) fires nothing.
+#[test]
+fn zone_events_need_a_walk_across_the_outline() {
+    let Some(mut m) = running("EmbTut_FoC_EC", 5) else { return };
+    let pc = m.rt.host.world.pcs[0];
+    let z = m.rt.zones.iter().position(|&(l, _)| m.rt.host.world.locations[l].is_sector()).unwrap();
+    let zone = m.rt.host.world.locations[m.rt.zones[z].0].clone();
+    let (inside, layer) = m.zone(zone.name().unwrap());
+    let out = (1..400).map(|k| (inside.0 + 4.0 * k as f32, inside.1)).find(|&p| !zone.contains(p)).unwrap();
+    let last = (out.0 - 4.0, out.1);
+    let mut put = |p: Point, layer: u16, placed: bool| {
+        let e = m.entity_mut(pc);
+        (e.pos, e.layer, e.area_building) = (p, layer, None);
+        if placed {
+            m.rt.host.placed.push(pc);
+        }
+        m.rt.update_zones(true);
+        m.rt.occupancy[z].contains(&pc)
+    };
+    put(out, layer, true);
+    assert!(!put(last, layer, true), "set down inside");
+    put(out, layer, true);
+    assert!(put(last, layer, false), "walks in");
+    assert!(!put(out, layer, false), "walks out");
+    assert!(!put(last, layer + 1, false), "another layer");
 }
