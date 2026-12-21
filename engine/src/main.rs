@@ -362,6 +362,8 @@ struct Session<'tc, C> {
     pending_clover_barks: Vec<(usize, (f32, f32))>,
     /// Smooth zoom in progress **[eng]**: the zoom eases toward this goal ([`Session::step_zoom`]).
     zoom_goal: Option<ZoomGoal>,
+    /// Zoom of the running cutscene (`SetZoom`) and the player's own, which he gets back **[eng]**.
+    scene_zoom: Option<(f32, f32)>,
     wide_zoom: bool,
     /// HUD / popup magnification this frame (`MenuSettings::ui_scale` for the window size).
     ui_scale: f32,
@@ -574,6 +576,7 @@ impl<'tc, C> Session<'tc, C> {
             pending_lucky_notices: VecDeque::new(),
             pending_clover_barks: Vec::new(),
             zoom_goal: None,
+            scene_zoom: None,
             wide_zoom: settings.wide_zoom,
             ui_scale: settings.ui_scale.factor(view),
             stance_watch: None,
@@ -985,6 +988,17 @@ impl<'tc, C> Session<'tc, C> {
     fn zoom_to(&mut self, view: (u32, u32), anchor: Option<(f32, f32)>, zoom: f32) {
         let (lo, hi) = self.zoom_range(view);
         self.zoom_goal = Some(ZoomGoal { zoom: zoom.clamp(lo, hi), anchor });
+    }
+
+    /// Shows the script's zoom while it holds the player's input; the player's own zoom comes back after.
+    fn follow_script_zoom(&mut self, view: (u32, u32)) {
+        let want = self.script.as_ref().filter(|rt| rt.host.user_locked).and_then(|rt| rt.host.camera.zoom);
+        if want == self.scene_zoom.map(|(z, _)| z) {
+            return;
+        }
+        let own = self.scene_zoom.map_or_else(|| self.zoom_goal.map_or(self.cam.zoom, |g| g.zoom), |(_, own)| own);
+        self.scene_zoom = want.map(|z| (z, own));
+        self.zoom_to(view, None, want.unwrap_or(own));
     }
 
     fn step_zoom(&mut self, view: (u32, u32), dt: f32) {
@@ -3134,6 +3148,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             s.fov_held = active_bindings.is_pressed(&ks, BindAction::DisplayFov);
             s.shift_held = ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift);
             s.ctrl_held = ks.is_scancode_pressed(Scancode::LCtrl) || ks.is_scancode_pressed(Scancode::RCtrl);
+            s.follow_script_zoom(view);
             s.step_zoom(view, dt as f32);
             if !s.popup_open() {
                 let fast = if s.shift_held { 3.0 } else { 1.0 };
@@ -4173,6 +4188,23 @@ mod tests {
         s.sel.heroes.push(robin);
         s.sync_hud(&sys);
         assert_eq!(s.scene.sprites[stut].anim, rhviewer::actions::disguise::anims::DISGUISE_OFF);
+    }
+
+    #[test]
+    fn a_cutscene_zooms_and_gives_the_players_zoom_back() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let (mut s, ..) = shooting_session(&game, &mut sys);
+        let view = (640, 480);
+        s.zoom_goal = None;
+        s.cam.zoom = 0.8;
+        for (locked, zoom, shown) in [(false, 2.0, 0.8), (true, 2.0, 2.0), (true, 1.0, 1.0), (false, 1.0, 0.8)] {
+            let host = &mut s.script.as_mut().unwrap().host;
+            host.user_locked = locked;
+            host.set_zoom(zoom);
+            s.follow_script_zoom(view);
+            s.step_zoom(view, 10.0);
+            assert_eq!(s.cam.zoom, shown, "locked {locked}, script {zoom}");
+        }
     }
 
     #[test]

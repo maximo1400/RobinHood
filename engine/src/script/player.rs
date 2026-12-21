@@ -283,8 +283,9 @@ impl Player {
                 return host.camera.moving.is_some().then_some(Wait::Scroll(host.camera.serial));
             }
             A::SetZoom { zoom } => {
-                host.camera.zoom = Some(zoom);
+                let ticks = host.set_zoom(zoom);
                 host.camera.serial += 1;
+                return (ticks > 0).then_some(Wait::Until(tick + ticks));
             }
             A::LockCameraOn { actor } => {
                 host.camera.lock = Self::ent(host, actor);

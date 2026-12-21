@@ -2511,6 +2511,27 @@ fn camera_scrolls_accelerate_and_replace_each_other() {
     assert!((p.0 - 14.0).hypot(p.1) > 5.9 && (p.0 - 14.0).hypot(p.1) < 6.1, "3 px per tick: {p:?}");
 }
 
+/// `0x4ce79e..0x4ce8bf`: a zoom step holds its sequence for 8 ticks per level.
+#[test]
+fn a_zoom_step_ends_when_the_zoom_is_reached() {
+    let Some(mut m) = running("H02_Not_EC", 60) else { return };
+    m.rt.player.running.clear();
+    m.rt.host.camera.zoom = None;
+    let mut ticks = |zoom: f32| {
+        m.sequence(vec![RecordedAction::SetZoom { zoom }, RecordedAction::Timer { ticks: 500 }]);
+        let n = (1..100).find(|_| {
+            m.run(1);
+            m.rt.player.running.last().unwrap().level == Some(1)
+        });
+        m.rt.player.running.clear();
+        (n.unwrap() - 1, m.rt.host.camera.zoom)
+    };
+    assert_eq!(ticks(1.0), (0, Some(1.0)));
+    assert_eq!(ticks(0.5), (8, Some(0.5)));
+    assert_eq!(ticks(2.0), (16, Some(2.0)));
+    assert_eq!(ticks(1.5), (0, Some(2.0)), "not a level");
+}
+
 /// Every shipped intro unlocks the input it locks by its own `RecordUnLockUser`, and later locks end too.
 #[test]
 fn every_mission_gives_the_input_back() {

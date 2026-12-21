@@ -328,7 +328,8 @@ fn scripted(
                     None if at == "camera" => rt.camera_focus().unwrap_or_else(|| { let f = scene.default_focus(); (f.0 as f32, f.1 as f32) }),
                     None => scene.feet_of(resolve(&scene, &rt, at)?.1),
                 };
-                let cam = Camera::centered_on(focus, size, zoom);
+                let scripted = rt.host.camera.zoom.filter(|_| at == "camera").unwrap_or(1.0);
+                let cam = Camera::centered_on(focus, size, zoom * scripted);
                 let surface = Surface::new(size.0, size.1, PixelFormat::RGBA32)?;
                 let mut canvas = Canvas::from_surface(surface)?;
                 let creator = canvas.texture_creator();
