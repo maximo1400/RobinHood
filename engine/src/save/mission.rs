@@ -508,7 +508,9 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
     let n_sprites = s.sprites.len();
     let nav_links: Option<NavLinks> = r.get()?;
     if let (Some(nav), Some(links)) = (s.nav.as_mut(), nav_links) {
-        if links.len() != nav.links.len() {
+        // Saves up to v54 may predate the overlapping jump links, which `NavMesh::add_jumps` appends after
+        // all others: those keep their loaded state.
+        if links.len() > nav.links.len() || (links.len() < nav.links.len() && r.version() > 54) {
             bail!("nav link count mismatch (save {}, scene {})", links.len(), nav.links.len());
         }
         for (l, (en, active, flags)) in nav.links.iter_mut().zip(links) {

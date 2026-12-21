@@ -1304,3 +1304,22 @@ fn shield_aim_round_trips_and_v48_starts_at_target_selection() {
     assert_eq!(loaded.armed, Some(Order::Shield));
     assert_eq!(loaded.shield_aim, None);
 }
+
+/// Saves from before the overlapping jump links (S01 had 171 links, now 172) still load; the added
+/// link keeps its loaded state.
+#[test]
+fn saves_with_fewer_jump_links_still_load() {
+    let Some(gd) = test_game_data() else { return };
+    let mut scene = Scene::load(&gd, "S01_Not_VL").unwrap();
+    let nav = scene.nav.as_mut().unwrap();
+    nav.links[0].enabled = !nav.links[0].enabled;
+    let first = nav.links[0].enabled;
+    nav.links.pop();
+    let short = nav.links.len();
+    let (hdr, st) = (header(&scene, 0), session(0));
+    let old = mission::encode_old_save(39, &hdr, &st, &scene, None).unwrap();
+    let mut loaded = Scene::load(&gd, "S01_Not_VL").unwrap();
+    decode_mission_save(&old).unwrap().restore(&mut loaded, None).unwrap();
+    let nav = loaded.nav.as_ref().unwrap();
+    assert_eq!((nav.links.len(), nav.links[0].enabled), (short + 1, first));
+}
