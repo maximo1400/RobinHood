@@ -94,6 +94,13 @@ impl Flight {
         Flight { vel, g: gravity * GRAVITY, arc: false, free: false, steps: 0 }
     }
 
+    /// A straight flight, for tests.
+    #[cfg(test)]
+    pub(super) fn level(from: P3, to: P3, ticks: u64) -> Flight {
+        let (d, k) = (sub(to, from), 0.5 * items::SEGMENT_TICKS as f32 / ticks as f32);
+        Flight { vel: (d.0 * k, d.1 * k, d.2 * k), g: 0.0, arc: false, free: true, steps: 0 }
+    }
+
     /// Position at the start of step `n`, without obstacles.
     fn node(&self, from: P3, n: u64) -> P3 {
         let n = n as f32;

@@ -958,6 +958,8 @@ pub struct Actions {
     pub contest_posture: std::collections::BTreeSet<usize>,
     /// Blows whose blade still travels. v51.
     swings: Vec<swing::Swing>,
+    /// Where Little John still turns with a rider on his hands (sprite `+0xda`). v51.
+    legup_turns: BTreeMap<usize, u8>,
 }
 
 impl Default for Actions {
@@ -1007,6 +1009,7 @@ impl Default for Actions {
             pc_ranged_skills: BTreeMap::new(),
             contest_posture: std::collections::BTreeSet::new(),
             swings: Vec::new(),
+            legup_turns: BTreeMap::new(),
         }
     }
 }
@@ -5863,6 +5866,7 @@ impl Actions {
         w.put(&self.level_ups);
         w.since(44, |w| w.put(&self.contest_posture));
         w.since(51, |w| w.put(&self.swings));
+        w.since(51, |w| w.put(&self.legup_turns));
     }
 
     pub fn restore_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
@@ -5903,6 +5907,7 @@ impl Actions {
         self.level_ups = r.get()?;
         self.contest_posture = r.since(44, |r| r.get())?.unwrap_or_default();
         self.swings = r.since(51, |r| r.get())?.unwrap_or_default();
+        self.legup_turns = r.since(51, |r| r.get())?.unwrap_or_default();
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims

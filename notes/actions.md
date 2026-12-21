@@ -1098,8 +1098,8 @@ Decoded [bin] unless marked:
       `+0x18/+0x1a` = 40 / 50 on records 4 (Will), 15 (sword soldier, Soldier A) and 24, 30 / 40 on record 8
       (merry men); 0 elsewhere (the Trainer's record 13 → zero width, blocks nothing). Byte `+0x17` is 1 exactly on
       these four records [data].
-    - Engine (`Scene::shield_wall`, `shield_block`): segment vs. that box in ground space; the height band is not
-      modelled (2D flight) **[eng]**.
+    - Engine (`Scene::shield_wall`, `shield_block`): the 3D segment flown in the tick vs. that box, height band included.
+      Lobbed apples and high bow shots pass over it.
   - On a block:
     - the projectile's vfunc +0x84 runs. Arrows (`FUN_004a6a70`) stick through `FUN_004a6b80(bearer, 1)`. For apple,
       stone, purse, net and nest it is a no-op: they fly on, but cannot hit the bearer that step.
@@ -1163,6 +1163,9 @@ Tags: [bin] from Game.exe, [data] from game files, [eng] engine choice.
 - 199 (case 40, 0x498067): loop 199, posture 0xf; the rider faces Little John's dir − 8.
 - 200 (case 41, 0x49865f): Little John plays 200 and drives the rider's sprite with 129 (`+0x1dc`, frame copied); at frame 3 the rider is put on `FUN_004f5e50`'s point (else Little John's feet), posture 1, detached; `+0x5cc` = 0.
 - 128 (rider, case 19, 0x498141): Little John `+0x5cc` = rider; the rider faces him, is put on his feet position (`+0x24` copy), posture 0x10, Little John 0xf; the rider plays 128 while Little John's sprite is driven with **183**.
+  On the first tick Little John's wanted direction (`+0xda`) becomes the one towards the rider (`0x498181..0x4981cb`); his
+  sprite is frozen until 199 turns him one sixteenth per tick (`0x4980af`). The rider turns the same way to Little John's
+  dir − 8 while he climbs (`0x4982a0`). Engine: `Actions::legup_turns` (v51).
 - 129 (rider, case 20): rider plays 129, Little John driven with **200**; frame 3: rider posture 1, Little John 0xe, rider placed as in 200.
 - 130 (rider, case 21): idle on the hands facing Little John dir − 8; posture 0x10 at the end.
 - 131 (rider, case 22, 0x496c4a): detaches, sends Little John element 0x5e (→ 249), faces the jump target (`FUN_00587340(0x17)`), plays 131; at frame 3 the rider's height `+= 40` (`0x6774c8`).
@@ -1173,8 +1176,10 @@ Tags: [bin] from Game.exe, [data] from game files, [eng] engine choice.
   posture 10 → 0x10 (sneak). Case 0x2a: Little John walks with 201 (`FUN_005b86b0`), the rider is kept on his
   position (`FUN_00464530`) facing his dir − 8 and drawn with 130; each tick `FUN_0049ff70` re-checks the headroom
   and, without it, the rider gets element 0x26 with no damage (`FUN_005861c0(1, 0x26, rider, 0, 0)`) and the walk
-  ends; on arrival posture 0xf again. Engine: `Scene::legup_walk` (path without doors / ladders / jumps, else the
-  rider gets off first **[eng]**), `step_base_walk`, gait override `legup::step_gait` (hook in `Scene::step`).
+  ends; on arrival posture 0xf again. Every part of a route is an element of its own and checks the posture when it starts
+  (`0x46b045`: link kinds 0 / 4 / 5 door and stairs → mask 0x3041, posture 0xf allowed; kinds 1, 2, 3, 7 → upright
+  only, so `0x4962fb` inserts 0x5e). He carries the rider through doors and up stairs, and sets him down at the foot of
+  a ladder, wall or jump [bin]. Engine: `Scene::legup_walk` / `legup_route`, `legup_reach_link`, `step_base_walk`, gait override `legup::step_gait` (hook in `Scene::step`).
 - 185–188, 184 are **not** the leg-up — WP-5 **[bin]**: PC accept element 0x65 → order 0xb9 = 185 (`0x494f99`),
   0x66 → 188 (`0x494fe6`). Case 0x24 (185, `0x4988da`): first tick links the body (`+0x5cc`), turns it to the
   carrier's dir − 4 and copies his frame; the body is drawn with **118 when the carrier has skill 25**
@@ -1199,9 +1204,9 @@ Tags: [bin] from Game.exe, [data] from game files, [eng] engine choice.
 
 **Engine** [eng unless noted]:
 - `Order::LegUp` (tag 21, `on_self`: armed by the slot, fired by any map click) → `Scene::order_legup`: stance 180 → 182 loop; again → 181. `slot_order`: item 10 → `Order::LegUp`.
-- Click on Little John in the stance with a jumper selected (`Scene::legup_rider_for`, interact cursor in `game::context_cursor_with_modifier`, `main.rs` left click) → `Scene::order_legup_mount`: walk to within 8 px, then 128 / 183 (synced, both 20 ticks [data]) → 130 / 199.
+- Click on Little John in the stance with a jumper selected (`Scene::legup_rider_for`, interact cursor in `game::context_cursor_with_modifier`, `main.rs` left click) → `Scene::order_legup_mount`: walk to within 8 px (sneaking when crouched, `0x490f61`), turn to him (0x1b), stand up (0x5f wants mask 1, `0x496147`), then 128 / 183 (synced, both 20 ticks [data]) → 130 / 199.
 - A move order to the rider on the hands: path planned with `Caps::legup`; if it starts with a jump whose take-off is within 40 px (`LAUNCH_REACH`) and is not a drop, he jumps from the hands (`ClimbState::from_hands` → `climb::prepare`: 131 / 26 / 27 or 132 / 32 / 33, take-off 40 higher) and Little John plays 249. Otherwise 129 / 200 first, then he walks.
-- A move order to Little John holding a rider: he walks with the rider (201, see above); with a door / ladder / jump on the path the rider gets off first, then 181, then he walks [eng]. A second slot click: rider off, 181.
+- A move order to Little John holding a rider: he walks with the rider (201, see above) as far as the first ladder, wall or jump; there the rider gets off, then 181, then he goes on [bin]. A second slot click: rider off, 181.
 - A blow, KO, net or another order on either hero ends the leg-up on the spot (the rider stays on Little John's feet position).
 - State: `ClimbState::legup` / `from_hands`, saved (save version 12).
 - **Headroom [bin]**: `FUN_0049ff70` = `FUN_004eff80((x, y, z + 90), (x, y, z + 50), 1)` from Little John's
