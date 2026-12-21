@@ -53,6 +53,16 @@ pub const SHIELD_ORIGIN_NPC: f32 = 20.0;
 /// 0x49fcd0 [bin]
 pub const SHIELD_WIDTH_WILL: f32 = 40.0;
 pub const SHIELD_WIDTH_A: f32 = 30.0;
+
+/// The box of a raised shield (human `+0x294`): the middle of its foot, half its width, and its height band.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShieldWall {
+    centre: (f32, f32),
+    half_width: f32,
+    bottom: f32,
+    top: f32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShieldState {
     pub dir: u8,
@@ -359,7 +369,8 @@ impl Scene {
     }
 
     /// FUN_004b8890
-    pub fn shield_block(&self, from: (f32, f32), to: (f32, f32), shooter: usize) -> Option<usize> {
+    /// Points are (x, ground y, height).
+    pub fn shield_block(&self, from: (f32, f32, f32), to: (f32, f32, f32), shooter: usize) -> Option<usize> {
         let v = (to.0 - from.0, (to.1 - from.1) * Y_STRETCH);
         let mut best: Option<(f32, usize)> = None;
         for &b in self.actions.shields.raised.keys() {
@@ -371,12 +382,18 @@ impl Scene {
             if f.0 * v.0 + f.1 * v.1 >= 0.0 {
                 continue;
             }
-            let Some((c, half_w)) = self.shield_wall(b, f) else { continue };
+            let Some(wall) = self.shield_wall(b, f) else { continue };
+            let c = wall.centre;
+            let (mid, half_h) = ((wall.bottom + wall.top) * 0.5, (wall.top - wall.bottom) * 0.5);
             let rel = ((from.0 - c.0), (from.1 - c.1) * Y_STRETCH);
             let (a0, a1) = (rel.0 * f.0 + rel.1 * f.1, v.0 * f.0 + v.1 * f.1);
             let (b0, b1) = (-rel.0 * f.1 + rel.1 * f.0, -v.0 * f.1 + v.1 * f.0);
             let (mut lo, mut hi) = (0.0f32, 1.0f32);
-            for (p0, d, h) in [(a0, a1, SHIELD_WALL_DEPTH * 0.5), (b0, b1, half_w)] {
+            for (p0, d, h) in [
+                (a0, a1, SHIELD_WALL_DEPTH * 0.5),
+                (b0, b1, wall.half_width),
+                (from.2 - mid, to.2 - from.2, half_h),
+            ] {
                 if d.abs() < 1e-6 {
                     if p0.abs() > h {
                         lo = 1.0;
@@ -395,22 +412,28 @@ impl Scene {
         best.map(|(_, b)| b)
     }
 
-    /// [bin]
-    pub fn shield_wall(&self, b: usize, f: (f32, f32)) -> Option<((f32, f32), f32)> {
-        let (origin, width) = match self.actions.heroes.get(&b) {
-            Some(h) => {
-                let will = h.stats.as_ref().is_some_and(|s| s.has_item(ITEM_SHIELD));
-                (SHIELD_ORIGIN_PC, if will { SHIELD_WIDTH_WILL } else { SHIELD_WIDTH_A })
+    /// PCs `0x49fcd0`, soldiers `0x4a5a50` [bin].
+    pub fn shield_wall(&self, b: usize, f: (f32, f32)) -> Option<ShieldWall> {
+        let (origin, width, bottom, height) = match self.actions.heroes.get(&b) {
+            Some(h) if h.stats.as_ref().is_some_and(|s| s.has_item(ITEM_SHIELD)) => (SHIELD_ORIGIN_PC, SHIELD_WIDTH_WILL, 10.0, 50.0),
+            Some(_) => (SHIELD_ORIGIN_PC, SHIELD_WIDTH_A, 20.0, 40.0),
+            // [eng] A bearer without a sword profile carries Will's.
+            None => {
+                let (h, w) = self.sword_of(b).map_or((50.0, SHIELD_WIDTH_WILL), |p| (p.extra[2] as f32, p.extra[3] as f32));
+                (SHIELD_ORIGIN_NPC, w, if h >= 40.0 { 10.0 } else { 50.0 - h }, h)
             }
-            // [eng]
-            None => (SHIELD_ORIGIN_NPC, self.sword_of(b).map_or(SHIELD_WIDTH_WILL, |p| p.extra[3] as f32)),
         };
         if width <= 0.0 {
             return None;
         }
-        let p = self.feet_of(b);
+        let p = self.foot3(b);
         let ahead = origin + SHIELD_WALL_AHEAD;
-        Some(((p.0 + f.0 * ahead, p.1 + f.1 * ahead / Y_STRETCH), width * 0.5))
+        Some(ShieldWall {
+            centre: (p.0 + f.0 * ahead, p.1 + f.1 * ahead / Y_STRETCH),
+            half_width: width * 0.5,
+            bottom: p.2 + bottom,
+            top: p.2 + bottom + height,
+        })
     }
 
     /// A projectile struck bearer `b`'s shield: order 172 unless it is current (element 0x6c).
@@ -496,18 +519,12 @@ impl Scene {
     /// FUN_004a6a70 FUN_004a6b80
     pub(super) fn shield_flight_step(&mut self, i: usize, tick: u64) -> FlightBlock {
         let p = self.actions.projectiles[i];
-        if p.landed.is_some() || self.actions.shields.raised.is_empty() {
+        // An alms coin, the only missile without a trajectory, is never aimed past a shield.
+        if p.landed.is_some() || p.flight.is_none() || self.actions.shields.raised.is_empty() {
             return FlightBlock::None;
         }
         let prev = Self::arrow_at(&p, tick.saturating_sub(1).max(p.start));
         let cur = Self::arrow_at(&p, tick.max(p.start));
-        // [eng]
-        let lift = match p.flight {
-            Some(_) if self.actions.npcs.contains_key(&p.target) || self.actions.heroes.contains_key(&p.target) => self.foot3(p.target).2,
-            Some(_) => p.to.2,
-            None => 0.0,
-        };
-        let (prev, cur) = ((prev.0, prev.1 - lift), (cur.0, cur.1 - lift));
         let Some(b) = self.shield_block(prev, cur, p.shooter) else {
             return FlightBlock::None;
         };
@@ -702,11 +719,21 @@ mod tests {
         let w = hero(&s, "WillScarlet");
         let p = s.feet_of(w);
         s.order_shield(w, Some((p.0 + 100.0, p.1)), None).unwrap();
-        assert_eq!(s.shield_block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), usize::MAX), Some(w));
-        assert_eq!(s.shield_block((p.0 + 200.0, p.1 + 40.0), (p.0 - 50.0, p.1 + 40.0), usize::MAX), None);
-        assert_eq!(s.shield_block((p.0 - 200.0, p.1), (p.0 + 50.0, p.1), usize::MAX), None);
+        let z = s.foot3(w).2;
+        let block = |from: (f32, f32), to: (f32, f32), h: (f32, f32), shooter: usize| {
+            s.shield_block((from.0, from.1 + z, z + h.0), (to.0, to.1 + z, z + h.1), shooter)
+        };
+        let level = (30.0, 30.0);
+        assert_eq!(block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), level, usize::MAX), Some(w));
+        assert_eq!(block((p.0 + 200.0, p.1 + 40.0), (p.0 - 50.0, p.1 + 40.0), level, usize::MAX), None);
+        assert_eq!(block((p.0 - 200.0, p.1), (p.0 + 50.0, p.1), level, usize::MAX), None);
         // The bearer's own projectiles are never stopped.
-        assert_eq!(s.shield_block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), w), None);
+        assert_eq!(block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), level, w), None);
+        // His shield covers 10 to 60 above the ground: below it, above it, and down onto its top edge.
+        assert_eq!(block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), (5.0, 5.0), usize::MAX), None);
+        assert_eq!(block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), (65.0, 65.0), usize::MAX), None);
+        assert_eq!(block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), (400.0, 0.0), usize::MAX), None);
+        assert_eq!(block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), (130.0, 0.0), usize::MAX), Some(w));
     }
 
     #[test]
@@ -805,21 +832,27 @@ mod tests {
         assert!(s.shield_raised(w));
     }
 
+    fn shield_bearer(s: &Scene) -> usize {
+        *s.actions.shields.raised.keys().next().unwrap()
+    }
+
     fn fly(s: &mut Scene, kind: Missile, shooter: usize, from: (f32, f32), to: (f32, f32), ticks: u64) {
+        let z = s.foot3(shield_bearer(s)).2;
+        let (from, to) = ((from.0, from.1 + z, z + 40.0), (to.0, to.1 + z, z + 30.0));
         let p = Projectile {
             kind,
             sprite: usize::MAX,
             shooter,
             target: usize::MAX,
-            from: (from.0, from.1, 40.0),
-            to: (to.0, to.1, 30.0),
+            from,
+            to,
             start: s.actions.now,
             ticks,
             peak: 0.001,
-            flight: None,
+            flight: Some(flight::Flight::level(from, to, ticks)),
             landed: None,
             beggar_ignored: false,
-            origin: ((from.0, from.1), 0),
+            origin: ((from.0, from.1 - z), 0),
         };
         s.actions.projectiles.push(p);
     }
@@ -907,7 +940,9 @@ mod tests {
         let p = s.feet_of(g);
         let throw = |s: &mut Scene| {
             let w = s.foot3(g);
-            let path = s.missile_path(Missile::Apple, (w.0 + 100.0, w.1, w.2 + 25.0), (w.0, w.1, w.2 + 45.0), (0.0, 0.0));
+            // A lobbed apple goes over the shield, this one comes in flat.
+            let (from, to) = ((w.0 + 100.0, w.1, w.2 + 30.0), (w.0 - 20.0, w.1, w.2 + 30.0));
+            let path = (flight::Flight::level(from, to, 24), from, to, 24);
             s.launch_flight(r, Missile::Apple, g, path);
         };
         s.npc_raise_shield(g, (p.0 + 100.0, p.1)).unwrap();

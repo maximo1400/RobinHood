@@ -377,18 +377,13 @@ fn stuteley_takes_back_a_net_with_somebody_in_it() {
     }
     let pickup = s.actions.heroes[&st].running.unwrap();
     let delay = pickup.key.unwrap_or(pickup.len);
-    assert!(delay > 1);
-    run(&mut s, &mut t, delay - 1, &[st, v], &mut seen);
-    s.cancel_actions(&[st]);
-    assert!(s.order_collect_bonus(st, b));
-    let restart = t;
+    let start = t;
     while s.sprites[net].anim != items::NET_TAKEN {
         run(&mut s, &mut t, 1, &[st, v], &mut seen);
         assert!(t < from + 400, "{:?}", seen[0]);
     }
-    assert_eq!(t - restart, delay, "interrupted pickup must restart before the key frame");
+    assert!(t - start <= delay, "taken at the key frame");
     assert_eq!(s.sprites[st].anim, ids::PICK_UP);
-    s.cancel_actions(&[st]);
     assert!(!s.order_collect_bonus(st, b));
     assert!(!s.npc_take_net_off(soldier(&s, 1), v));
     assert_eq!(s.net_of(v), Some(net));
@@ -533,6 +528,7 @@ fn strangle_kills_a_guard() {
     run_item(&mut s, &mut t, w, &[w, v], &mut seen);
     assert!(seen[0].contains(&ids::STRANGLE), "will anims {:?}", seen[0]);
     assert!(seen[1].contains(&ids::STOPPED), "guard anims {:?}", seen[1]);
+    assert!(ground_dist(s.feet_of(w), s.feet_of(v)) <= 31.0, "as near as his anim point");
     assert_eq!(s.npc_state(v), Some(NpcState::Dead));
 }
 
@@ -941,6 +937,7 @@ fn damaging_sweep_preserves_hero_resume() {
     let mut seen = vec![vec![]];
     for _ in 0..40 {
         let hp_before = s.actions.heroes[&h].health;
+        s.face_dir(g, s.facing_to(g, h));
         s.strike(g, h, sweep);
         if s.actions.heroes[&h].health < hp_before && s.hero_floored(h) && !s.hero_down(h) {
             assert!(s.hero_walk_pending(h));
@@ -1393,6 +1390,35 @@ fn net_catches_a_soldier_with_the_ai_running() {
     assert_eq!(s.net_of(v), None);
     // 0x4279ab..0x427afd [bin]
     assert!((82..=92).contains(&(t - since)), "net off {} ticks after his arrival", t - since);
+}
+
+/// `FUN_00479970`: Stuteley, called away while he bends for the net, has it all the same.
+#[test]
+fn a_net_pickup_broken_off_is_completed_at_once() {
+    let Some(mut s) = scene(false) else { return };
+    let st = hero(&s, "Stuteley");
+    let v = soldier(&s, 0);
+    place_near(&mut s, st, v, 150.0);
+    let at = s.feet_of(v);
+    s.order_at(st, Order::ThrowNet, at).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![]]);
+    run_item(&mut s, &mut t, st, &[st], &mut seen);
+    let had = s.actions.heroes[&st].item_count(ITEM_NET);
+    let b = s.net_to_take(st, v).expect("net to take");
+    assert!(s.order_collect_bonus(st, b));
+    let bends = |s: &Scene| s.actions.heroes[&st].running.is_some_and(|r| matches!(r.effect, Effect::PickUp(_)));
+    for _ in 0..400 {
+        run(&mut s, &mut t, 1, &[st], &mut seen);
+        if bends(&s) {
+            break;
+        }
+    }
+    assert!(bends(&s) && s.net_of(v).is_some(), "bending, before the key frame");
+    s.order_stop(&[st]);
+    s.cancel_actions(&[st]);
+    run(&mut s, &mut t, 1, &[st], &mut seen);
+    assert!(s.net_of(v).is_none() && s.actions.items.nets.is_empty());
+    assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), had + 1);
 }
 
 #[test]

@@ -16,7 +16,7 @@ Work in progress, but playable from the main menu to the end of the campaign:
 - **Missions:** mission scripts run.
 - **Campaign:** Sherwood, the campaign map (including strategic defences, coats of arms and ambushes), team selection and save/load work.
 - **Heroes** can be moved RTS-style, climb ladders and stairs, jump gaps, sneak, fight with swords
-  (context melee with optional auto-continue or directional right-drag sword gestures), punch, shoot,
+  (context melee with optional auto-continue, and right-drag sword strokes during a fight), punch, shoot,
   carry and tie up bodies, revive and heal each other, free netted teammates, launch saved QuickActions
   from the HUD Horn or hotkeys, and use their items: purse (scatters coins), apple, catapult, whistle,
   meat, net, wasps' nest, ale and strangle, with thrown missiles drawn in flight.

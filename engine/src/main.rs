@@ -1879,21 +1879,10 @@ impl<'tc, C> Session<'tc, C> {
                 if self.sel.middle_pan {
                     return None;
                 }
-                self.sel.combat_drag = if self.armed.is_none() {
-                    let fighting = self.sel.heroes.iter().find_map(|&h| {
-                        let v = self.scene.ai.first_opponent(&self.scene, h)?;
-                        self.scene.can_order(h, Order::Sword, v).ok()?;
-                        Some((h, v))
-                    });
-                    fighting.or_else(|| {
-                        let h = *self.sel.heroes.first()?;
-                        let v = game::pick_npc(&self.scene, self.to_map(x, y), tick)?;
-                        self.scene.can_order(h, Order::Sword, v).ok()?;
-                        self.scene.is_hostile_npc(v).then_some((h, v))
-                    }).map(|(hero, target)| CombatDrag { hero, target, points: vec![(x, y)] })
-                } else {
-                    None
-                };
+                // Outside a fight a drag is no sword stroke (0x4e1aa1..0x4e1aa9).
+                self.sel.combat_drag = self.sel.heroes.iter().copied().filter(|_| self.armed.is_none()).find(|&h| {
+                    self.scene.ai.first_opponent(&self.scene, h).is_some_and(|v| self.scene.can_order(h, Order::Sword, v).is_ok())
+                }).map(|hero| CombatDrag { hero, points: vec![(x, y)] });
                 // Right-drag over empty ground with a group lays out a formation line (playtest:
                 // left drag box-selects, right drag forms up); otherwise it pans.
                 let p = self.to_map(x, y);
@@ -1942,35 +1931,6 @@ impl<'tc, C> Session<'tc, C> {
                             return None;
                         }
                         self.sel.pan_from = Some((x, y));
-                    } else {
-                        let hp_scr = {
-                            let hf = self.scene.feet_of(drag.hero);
-                            self.cam.to_screen(hf.0, hf.1)
-                        };
-                        let tp_scr = {
-                            let tf = self.scene.feet_of(drag.target);
-                            self.cam.to_screen(tf.0, tf.1)
-                        };
-                        if let Some(gesture) = rhviewer::actions::sword::classify_gesture(
-                            &drag.points,
-                            (tp_scr.x - hp_scr.x, tp_scr.y - hp_scr.y),
-                        ) {
-                            self.sel.pan_from = None;
-                            // [eng] Store a plain attack when planning a drag outside a fight.
-                            if self.plan_or_direct(QuickCommand::Action { hero: drag.hero, order: Order::Sword, target: drag.target }) {
-                                return None;
-                            }
-                            match self.scene.order_sword_gesture(drag.hero, drag.target, gesture) {
-                                Ok(_) => {
-                                    self.gameplay_audio.on_hero_order(&self.scene, drag.hero, Order::Sword, true, tick);
-                                }
-                                Err(e) => {
-                                    self.gameplay_audio.on_hero_move(&self.scene, drag.hero, false, tick);
-                                    eprintln!("{}: {e}", self.scene.sprites[drag.hero].label);
-                                }
-                            }
-                            return None;
-                        }
                     }
                 }
                 if self.sel.pan_from.take().is_some_and(|(px, py)| (px - x).abs() <= 4.0 && (py - y).abs() <= 4.0) {
@@ -4290,7 +4250,7 @@ mod tests {
             s.script.as_mut().unwrap().host.victory.prompt = modal;
             s.sel.press = Some((1.0, 2.0, 3.0, 4.0));
             s.sel.pan_from = Some((1.0, 2.0));
-            s.sel.combat_drag = Some(CombatDrag { hero: 0, target: 1, points: vec![(1.0, 2.0)] });
+            s.sel.combat_drag = Some(CombatDrag { hero: 0, points: vec![(1.0, 2.0)] });
             s.go_behind_house_held = true;
             s.clicks = ClickTracker::default();
             assert!(!s.clicks.click(0, 1.0, 2.0));
@@ -4927,9 +4887,10 @@ mod tests {
         }
     }
 
+    /// `0x4e1aa1..0x4e1aa9`: only a fighter with an opponent takes the stroke; otherwise the same drag strikes nobody.
     #[test]
-    fn right_drag_on_hostile_triggers_sword_gesture() {
-        use rhviewer::actions::sword::{CombatGesture, anim_of_strike, classify_gesture};
+    fn right_drag_strikes_only_during_a_fight() {
+        use rhviewer::actions::sword::{SwordDrag, anim_of_strike, combat_drag};
 
         let Some((game, mut sys)) = TestGame::new() else { return };
         let mut s = game.mission(&mut sys, "H01_Lin_VL");
@@ -4975,48 +4936,29 @@ mod tests {
         s.cam.y = p.1 - 360.0;
         let at = (640.0, 360.0);
 
-        let hp_scr = {
-            let hf = s.scene.feet_of(robin);
-            s.cam.to_screen(hf.0, hf.1)
-        };
-        let tp_scr = {
-            let tf = s.scene.feet_of(v);
-            s.cam.to_screen(tf.0, tf.1)
-        };
-        let hero_to_target = (tp_scr.x - hp_scr.x, tp_scr.y - hp_scr.y);
-        // Drag 135 px sideways relative to hero->target so it classifies cleanly as a heavy slash.
-        let len = hero_to_target.0.hypot(hero_to_target.1).max(1.0);
-        let perp = (-hero_to_target.1 / len, hero_to_target.0 / len);
-        let pts = [
-            at,
-            (at.0 + perp.0 * 45.0, at.1 + perp.1 * 45.0),
-            (at.0 + perp.0 * 90.0, at.1 + perp.1 * 90.0),
-            (at.0 + perp.0 * 135.0, at.1 + perp.1 * 135.0),
-        ];
-        let gesture = classify_gesture(&pts, hero_to_target).expect("valid gesture");
-        assert!(matches!(gesture, CombatGesture::HeavySlashLeft | CombatGesture::HeavySlashRight));
-        let expected_slot = s
-            .scene
-            .sword_of(robin)
-            .unwrap()
-            .pick_gesture_slot(gesture, &s.scene.hero_strikes(robin))
-            .unwrap();
-        let expected_anim = anim_of_strike(expected_slot).expect("strike anim");
-
+        let pts = [at, (at.0 + 45.0, at.1), (at.0 + 90.0, at.1), (at.0 + 135.0, at.1)];
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
-        let cam0 = (s.cam.x, s.cam.y);
-        let [down, _] = click(MouseButton::Right, pts[0]);
-        s.input(&down, &sys, &mut dbg, &bindings);
-        assert!(s.sel.combat_drag.is_some());
-        for &(mx, my) in &pts[1..] {
-            s.input(&motion(mx, my), &sys, &mut dbg, &bindings);
+        for fighting in [false, true] {
+            if fighting {
+                s.scene.ai.fights.insert((robin, v));
+            }
+            let cam0 = (s.cam.x, s.cam.y);
+            let [down, _] = click(MouseButton::Right, pts[0]);
+            s.input(&down, &sys, &mut dbg, &bindings);
+            assert_eq!(s.sel.combat_drag.is_some(), fighting);
+            for &(mx, my) in &pts[1..] {
+                s.input(&motion(mx, my), &sys, &mut dbg, &bindings);
+            }
+            let [_, up] = click(MouseButton::Right, pts[3]);
+            s.input(&up, &sys, &mut dbg, &bindings);
+            assert!(s.sel.combat_drag.is_none());
+            assert_eq!((s.cam.x, s.cam.y), cam0, "a stroke must not pan the camera");
+            assert_eq!(s.scene.actions.heroes[&robin].busy(), fighting);
         }
-        let [_, up] = click(MouseButton::Right, pts[3]);
-        s.input(&up, &sys, &mut dbg, &bindings);
-        assert!(s.sel.combat_drag.is_none());
-        assert_eq!((s.cam.x, s.cam.y), cam0, "combat drag must not pan the camera");
-        assert!(s.scene.actions.heroes[&robin].busy());
+        let dir = rhviewer::anim::dir_vector(s.scene.sprites[robin].motion.as_deref().unwrap().dir);
+        let SwordDrag::Strike(slot) = combat_drag(&pts, dir) else { panic!("no stroke") };
+        let expected_anim = anim_of_strike(slot).unwrap();
 
         let mut hit_anim = false;
         for _ in 0..200 {
@@ -5029,7 +4971,7 @@ mod tests {
                 break;
             }
         }
-        assert!(hit_anim, "expected Robin to play strike anim {expected_anim} for {gesture:?}");
+        assert!(hit_anim, "expected Robin to play strike anim {expected_anim}");
     }
 
     /// P2-2 regression: closing the Options menu with a different difficulty must not rescale
@@ -5166,7 +5108,6 @@ fn playing_shortcut<C>(session: Option<&mut Session<'_, C>>, ev: &Event, flow: &
 
 struct CombatDrag {
     hero: usize,
-    target: usize,
     points: Vec<(f32, f32)>,
 }
 
@@ -5192,7 +5133,7 @@ struct Selection {
     /// Right press position (pan vs click). Middle drags only pan.
     pan_from: Option<(f32, f32)>,
     middle_pan: bool,
-    /// Right-drag sword gesture points while dragging over a hostile enemy.
+    /// Points of a sword stroke drawn with the right button during a fight.
     combat_drag: Option<CombatDrag>,
 }
 

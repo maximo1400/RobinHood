@@ -550,3 +550,65 @@ fn non_move_action_gets_off_or_lowers_stance_first() {
     let icr = seq[1].iter().position(|&a| a == ids::CROUCH_DOWN);
     assert!(i200.is_some() && i200 < i181 && i181 < icr, "Little John 200 -> 181 -> crouch: {:?}", seq[1]);
 }
+
+/// `0x490f61`, `0x49105e`, `0x496147`: a crouched rider sneaks up, turns to Little John and stands up before he climbs.
+/// `0x498181`, `0x4980af`: with him on the hands Little John turns to where he came from.
+#[test]
+fn crouched_rider_stands_up_first_and_little_john_turns_to_him() {
+    let Some(mut x) = setup() else { return };
+    let (john, robin) = (x.john, x.robin);
+    x.s.order_crouch(robin, true).unwrap();
+    run(&mut x.s, &mut x.t, 40, &[robin], |s| s.crouched(robin));
+    let (a, b) = (x.s.feet_of(john), x.s.feet_of(robin));
+    let toward_robin = dir_from_vector(b.0 - a.0, b.1 - a.1);
+    x.s.face_dir(john, (toward_robin + 5) & 15);
+    x.s.order_legup_mount(robin, john).unwrap();
+    let seq = run(&mut x.s, &mut x.t, 400, &[robin], |s| s.on_legup_hands(robin));
+    let at = |a: u16| seq[0].iter().position(|&x| x == a).unwrap_or_else(|| panic!("no {a}: {:?}", seq[0]));
+    assert!(at(ids::CROUCH_WALK) < at(ids::STAND_UP) && at(ids::STAND_UP) < at(anims::RIDER_MOUNT));
+    assert!(!x.s.crouched(robin));
+    let mut turned = Vec::new();
+    for _ in 0..8 {
+        turned.push(sprite_dir(&x.s.sprites[john]));
+        assert_eq!(sprite_dir(&x.s.sprites[robin]), (turned.last().unwrap() + 8) & 15);
+        x.t += 1;
+        x.s.step(x.t);
+    }
+    let off = (turned.last().unwrap().wrapping_sub(toward_robin)) & 15;
+    assert!(matches!(off, 0 | 1 | 15), "{turned:?} towards {toward_robin}");
+    assert!(turned[0] != turned[2] && turned[6] == turned[7], "{turned:?}");
+}
+
+/// `0x46b045` / `0x4962fb`: Little John carries the rider to the foot of a wall or ladder and sets him down there.
+#[test]
+fn little_john_carries_the_rider_to_the_ladder() {
+    let Some(mut x) = setup() else { return };
+    mount(&mut x);
+    let (john, robin) = (x.john, x.robin);
+    let from = x.s.feet_of(john);
+    let nav = x.s.nav.as_ref().unwrap();
+    let area = x.s.sprites[john].motion.as_deref().unwrap().area.unwrap();
+    let (goal, foot) = nav
+        .links
+        .iter()
+        .filter(|l| l.enabled && !Scene::link_ok_with_rider(l.kind))
+        .flat_map(|l| [l.a, l.b])
+        .find_map(|e| {
+            let path = nav.find_path_caps(area, from, e.area, e.pos, caps(&x.s, john))?;
+            let k = path.iter().position(|p| p.link.is_some_and(|i| !Scene::link_ok_with_rider(nav.links[i].kind)))?;
+            let walk = (path[k].pos.0 - from.0).hypot(path[k].pos.1 - from.1);
+            (walk > 60.0 && walk < 600.0).then(|| (e, path[k].pos))
+        })
+        .expect("a ladder, wall or jump on Little John's way");
+    assert_eq!(x.s.order_move_into(&[john], goal.area, goal.pos, false), 1);
+    let mut off_at = None;
+    run(&mut x.s, &mut x.t, 3000, &[john], |s| {
+        if off_at.is_none() && s.sprites[john].anim == anims::BASE_GET_OFF {
+            off_at = Some(s.feet_of(john));
+        }
+        off_at.is_some() && s.legup_of(john).is_none() && s.sprites[john].motion.as_deref().is_some_and(|m| m.is_moving())
+    });
+    let at = off_at.expect("the rider got off");
+    assert!((at.0 - foot.0).hypot(at.1 - foot.1) <= MOUNT_REACH, "got off at {at:?}, the foot is {foot:?}");
+    assert!(x.s.legup_of(robin).is_none());
+}

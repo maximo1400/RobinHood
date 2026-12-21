@@ -243,7 +243,7 @@ impl Scene {
         matches!(self.legup_of(h), Some(LegUp::Rider { phase: RiderPhase::OnHands, .. }))
     }
 
-    fn hero_has_anim(&self, h: usize, anim: u16) -> bool {
+    pub(super) fn hero_has_anim(&self, h: usize, anim: u16) -> bool {
         self.sprites.get(h).is_some_and(|s| AnimTable::new(s.object()).has(anim))
     }
 
@@ -273,6 +273,9 @@ impl Scene {
         let now = self.actions.now;
         match self.legup_of(h) {
             None => {
+                if self.stand_up_first(h, Order::LegUp) {
+                    return Ok(());
+                }
                 self.begin_self_item(h)?;
                 let dir = sprite_dir(&self.sprites[h]);
                 self.play(h, anims::STANCE_UP, dir, true);
@@ -326,15 +329,12 @@ impl Scene {
             let m = self.sprites[base].motion.as_deref().ok_or("no motion")?;
             (m.pos, m.area.ok_or("no walk area")?)
         };
-        if let Some(m) = self.sprites[r].motion.as_deref_mut() {
-            m.crouched = false;
-        }
         let near = self.sprites[r].motion.as_deref().is_some_and(|m| dist(m.pos, bp) <= MOUNT_REACH + 0.5);
         if !near && self.order_move_into(&[r], barea, bp, false) == 0 {
             return Err("no path");
         }
-        // 0x490f70, 0x490ffc: the approach is a walk. Only 0x5f requires
-        // lowering the shield (0x475a48), once the rider reaches the base.
+        // 0x490f61..0x490f73: he sneaks there if he is crouched. Only 0x5f requires standing and
+        // lowering the shield (0x496147, 0x475a48), once the rider reaches the base.
         self.set_legup(r, Some(LegUp::Rider { phase: RiderPhase::Approach, base, since: now, after: None }));
         if let Some(LegUp::Base { phase, quit, after, since, .. }) = self.legup_of(base) {
             self.set_legup(base, Some(LegUp::Base { phase, rider: Some(r), since, quit, after }));
@@ -847,6 +847,23 @@ impl Scene {
                 Base { phase, rider, since, quit, after } => {
                     let done = tick.saturating_sub(since) >= self.anim_len(h);
                     match phase {
+                        // Order 199 turns him, the rider opposite (0x498067..0x4980af).
+                        BasePhase::Hold => {
+                            if let Some(wanted) = self.actions.legup_turns.get(&h).copied() {
+                                let dir = sprite_dir(&self.sprites[h]);
+                                let next = crate::orders::step_turn(dir, wanted);
+                                self.face_dir(h, next);
+                                if let Some(r) = rider {
+                                    self.face_dir(r, (next + 8) & 15);
+                                }
+                                if next == wanted || walking {
+                                    self.actions.legup_turns.remove(&h);
+                                }
+                            }
+                            if after.is_some() && !walking {
+                                self.legup_reach_link(h, rider, after);
+                            }
+                        }
                         BasePhase::Raise if done && quit => self.base_lower(h, after),
                         BasePhase::Raise if done => {
                             let dir = sprite_dir(&self.sprites[h]);
@@ -903,9 +920,32 @@ impl Scene {
                                 if self.sprites[h].anim == super::shield::SHIELD_LOWER && !done {
                                     continue;
                                 }
+                                // Element 0x1b (0x49105e): he turns to Little John, then stands up.
+                                let rdir = sprite_dir(&self.sprites[h]);
+                                let toward = if d >= 1.0 { dir_from_vector(bp.0 - rp.0, bp.1 - rp.1) } else { rdir };
+                                if rdir != toward {
+                                    self.hero_idle(h);
+                                    self.face_dir(h, crate::orders::step_turn(rdir, toward));
+                                    continue;
+                                }
+                                if self.crouched(h) {
+                                    if self.sprites[h].anim != ids::STAND_UP {
+                                        self.play(h, ids::STAND_UP, rdir, true);
+                                        self.set_legup(h, Some(Rider { phase, base, since: tick, after }));
+                                        continue;
+                                    }
+                                    if !done {
+                                        continue;
+                                    }
+                                    if let Some(m) = self.sprites[h].motion.as_deref_mut() {
+                                        m.crouched = false;
+                                    }
+                                }
+                                // 0x498181..0x4981cb: Little John is to face where the rider came from.
+                                self.actions.legup_turns.insert(base, (toward + 8) & 15);
                                 self.place_on(h, base);
                                 let bdir = sprite_dir(&self.sprites[base]);
-                                self.play(h, anims::RIDER_MOUNT, (bdir + 8) & 15, true);
+                                self.play(h, anims::RIDER_MOUNT, toward, true);
                                 self.play(base, anims::BASE_MOUNT, bdir, true);
                                 self.set_legup(h, Some(Rider { phase: RiderPhase::Mount, base, since: tick, after }));
                                 if let Some(Base { quit, after, .. }) = self.legup_of(base) {
@@ -917,7 +957,12 @@ impl Scene {
                                 self.legup_break(h);
                             }
                         }
-                        RiderPhase::Mount if done => {
+                        RiderPhase::Mount if !done => {
+                            // 0x4982a0..0x4982bf
+                            let wanted = (sprite_dir(&self.sprites[base]) + 8) & 15;
+                            self.face_dir(h, crate::orders::step_turn(sprite_dir(&self.sprites[h]), wanted));
+                        }
+                        RiderPhase::Mount => {
                             let bdir = sprite_dir(&self.sprites[base]);
                             self.play(h, anims::RIDER_ON_HANDS, (bdir + 8) & 15, false);
                             self.play(base, anims::BASE_HOLD, bdir, false);
@@ -1123,17 +1168,8 @@ impl Scene {
         if !self.on_legup_hands(r) || !self.hero_has_anim(base, ids::LEGUP_WALK) {
             return false;
         }
-        let Some(nav) = self.nav.as_ref() else { return false };
-        let Some(m) = self.sprites[base].motion.as_deref() else { return false };
-        if m.climb.transit.is_some() {
-            return false;
-        }
-        let Some(fa) = m.area else { return false };
-        let caps = self.actions.heroes.get(&base).and_then(|h| h.stats.as_ref()).map_or(Caps::ALL, |st| Caps::from_skills(&st.skills));
-        let Some(path) = nav.find_path_caps(fa, m.pos, area, goal, caps) else { return false };
-        if path.iter().filter_map(|p| p.link).any(|li| !Self::link_ok_with_rider(nav.links[li].kind)) {
-            return false;
-        }
+        let Some((path, whole)) = self.legup_route(base, area, goal) else { return false };
+        let after = (!whole).then_some(Goal { area, pos: goal, run });
         let s = &mut self.sprites[base];
         let obj = &s.rhs.objects[s.object];
         let table = AnimTable::new(obj);
@@ -1142,9 +1178,39 @@ impl Scene {
             return false;
         }
         if let Some(LegUp::Base { phase, rider, since, quit, .. }) = self.legup_of(base) {
-            self.set_legup(base, Some(LegUp::Base { phase, rider, since, quit, after: None }));
+            self.set_legup(base, Some(LegUp::Base { phase, rider, since, quit, after }));
         }
         true
+    }
+
+    /// The part of his route Little John can walk with a rider, and whether it is all of it. The posture is checked
+    /// when each part of a route starts (`0x46b045`, `0x4962fb`) [bin], so he carries the rider to the foot of the
+    /// ladder, wall or jump that needs his hands. `None` when he stands there already.
+    fn legup_route(&self, base: usize, area: usize, goal: (f32, f32)) -> Option<(Vec<PathPoint>, bool)> {
+        let nav = self.nav.as_ref()?;
+        let m = self.sprites[base].motion.as_deref().filter(|m| m.climb.transit.is_none())?;
+        let caps = self.actions.heroes.get(&base).and_then(|h| h.stats.as_ref()).map_or(Caps::ALL, |st| Caps::from_skills(&st.skills));
+        let mut path = nav.find_path_caps(m.area?, m.pos, area, goal, caps)?;
+        let Some(k) = path.iter().position(|p| p.link.is_some_and(|li| !Self::link_ok_with_rider(nav.links[li].kind))) else {
+            return Some((path, true));
+        };
+        if path[..k].iter().all(|p| p.link.is_none()) && dist(path[k].pos, m.pos) <= MOUNT_REACH {
+            return None;
+        }
+        path.truncate(k + 1);
+        path[k].link = None;
+        Some((path, false))
+    }
+
+    /// Little John stopped with a goal beyond a ladder or jump: at its foot the rider gets off and he goes on alone;
+    /// anywhere else he was halted.
+    fn legup_reach_link(&mut self, base: usize, rider: Option<usize>, after: Option<Goal>) {
+        let (Some(r), Some(g)) = (rider, after) else { return };
+        if self.legup_route(base, g.area, g.pos).is_none() {
+            self.rider_get_off(r, base, None, true, after);
+        } else if let Some(LegUp::Base { phase, rider, since, quit, .. }) = self.legup_of(base) {
+            self.set_legup(base, Some(LegUp::Base { phase, rider, since, quit, after: None }));
+        }
     }
 
     fn stop_base_walk(&mut self, base: usize) {

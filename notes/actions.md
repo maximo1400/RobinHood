@@ -369,7 +369,7 @@ Keyset1 (Level.res TEXT [151..178]):
 
 | quantity | value | source |
 |---|---|---|
-| punch reach (approach / exec) | 30 / 40 ground px | `.rhs` anim 123 key-frame offset (`FUN_004e0550`) [bin + data] / `40² = 1600` (`FUN_0047ac90` `0x47aeb6`) [bin] |
+| punch reach (approach / exec) | ground length of the anim point, Robin about 35, Little John 32 (`Scene::action_reach`, also tie, search, heal, strangle) / 40 ground px | `.rhs` anim 123 key-frame offset (`FUN_004e0550`) [bin + data] / `40² = 1600` (`FUN_0047ac90` `0x47aeb6`) [bin] |
 | lift / wake approach | facing-specific animation point | `0x483726` / `0x4835d8` [bin] |
 | bow range | 400 (Robin / Archer / Crossbowman), 250 (Marian / MerryManA / MerryManBow) | `profile.cpf` section 2 `FUN_004500a0` (`y_stretch = 1.33`, downhill `tan(0.3)` in `FUN_0047b8a0`) [bin + data] |
 | arrow flight & arc | direct: `1 + floor(d * 0.003)` steps (`4` ticks `<333.33`, `12` ticks `333..666`), `h = 0.001`; arc: `h = max(1, 0.1*d)`, `g = 0.9`, `2n+1` segs × 4 ticks | `FUN_0047bb60` (`0x47bd02` / `0x47bd5d`) + `FUN_004b4260` + `0x4b52b2` [bin] |
@@ -405,7 +405,8 @@ Keyset1 (Level.res TEXT [151..178]):
     0x23 only when `FUN_0047b760` returns 0): no walk into range. Plan mode (`param_2 != 0`) stores the shot
     without the range test.
 
-    [unk] Does element 0x23 recheck QuickAction range? [eng] Playback, cursor and launch reject distant BOOM targets. For humans the engine walks into range by choice, though `FUN_004df070` refuses the shot.
+    Element 0x23 checks the range itself [bin]: the accept (`0x472a87`, a refusal queues nothing) and the first tick of the draw
+    (`0x475f7e`, vfunc `+0x108`, a refusal ends the order), so a QuickAction shot gone out of range ends silently. [eng] Playback, cursor and launch reject distant BOOM targets. For humans the engine walks into range by choice, though `FUN_004df070` refuses the shot.
 
   - A shot at a character out of range walks into range first (`approach` with reach 0.9 × bow range) **[eng]**;
     a `BOOM` target out of range is refused (R43, see above). The ranged approach tries
@@ -440,9 +441,9 @@ Keyset1 (Level.res TEXT [151..178]):
 ## 5. Open questions
 
 - The plain cursor (`0x48af40` case 3) offers the tie-up neither on riders nor on bosses in full armour, nor when
-  `FUN_0048efa0` (not decoded) holds, although the click function `0x48be40` would accept them; the engine refuses them too.
+  `FUN_0048efa0` holds (a man of the player's side in a forest level: side `+0x130` = 0, `[level+0x4aa8]`, no rider) [bin], although the click function `0x48be40` would accept them; the engine refuses them too.
 - A pickup of a net broken off between its start and the end (`FUN_00479970`, `0x48d799`, `0x49d4b5`) is completed at once
-  [bin]; in the engine the countdown simply runs out, and before the key frame the net stays.
+  [bin]; so does the engine for a hero (`net_pickup_broken_off`). A comrade broken off leaves the net [eng].
 - Script and combat locks are independent. Recovery releases only the combat lock.
 - An arrow turned aside (`FUN_004a6b80`, `0x4a6cb0`) **[bin]**: bounces back 30 x 10 px, turns by -2/16 each tick, pitch
   frames 3-5. Engine: `flight::tumble`, 10 ticks of fall **[eng]**; it counts as landed (noise, event) at once.
@@ -502,7 +503,21 @@ Keyset1 (Level.res TEXT [151..178]):
 ### Strikes [bin]
 - Actions 67..75 → strike slots 0, 1, 4, 3, 8, 7, 6, 5, 2 (`FUN_004820e0`, case 0xd of `FUN_00475bd0`).
   - Dispatch by strike type: 0 `FUN_00481ef0`, 1 `FUN_004801d0`, 2 `FUN_004808f0`, 3..6 `FUN_00480e90`.
-  - A sweep (`FUN_0047f520`) collects every enemy within the reach window and arc, then posts element 0x27 to each.
+  - Distance is the plain 3D length attacker → victim (`0x482003..0x48202f`, no iso stretch), window `[+0x2c, +0x2e]`.
+  - Victims (`FUN_00483070`): any active human but himself, not KO'd / dead / netted / posture 0x16, no full armour unless the
+    attacker is Robin or no PC, free line between the arrow aim points. **No side test: friends and civilians are hit too.**
+  - Type 0 hits only the opponent. Type 2: along the facing inside the window, aside ≤ `+0x36`/2, |dz| ≤ 40, all at once.
+  - Swept types take the raw direction to the victim, nearest of 16 (`0x5fcc50(1.0)`), and a cursor that starts at the facing and
+    turns `+0x34` degrees per tick (side 1 = down, else up). Whoever lies between the start (`+0x30` degrees back) and
+    the cursor is hit on that tick. End: type 1 `+0x32` degrees on; 3 / 5 half a turn from the start; 4 / 6 a full turn.
+  - Types 3 / 4 (`0x481050`) hold the key frame and turn the sprite with the cursor, then finish the anim facing the
+    last direction. Types 5 / 6 move the cursor on the key tick only, so they reach one step past the facing.
+  - An unfinished sweep ends with the anim.
+  - Chooser `FUN_00485590` / `FUN_00482fd0`: the same geometry with the current facing. A victim on his own side rules
+    the slot out unless he is a drunk soldier. Value `FUN_00482240`: damage after parry + KO after resistance, but the KO part
+    is replaced by the damage part when that is > 0 (`0x482355`); 30 more per victim.
+  - Engine: `actions/swing.rs`. [eng] The first victims are hit on the key tick, not one tick (40 ms) later. Blows the
+    engine picks for a hero (auto-continue, auto-counter) spare friends and bystanders; a gesture does not.
 - Actions 59..66 are the **low strikes and ducks** [bin].
   - They are dispatched through the byte table at 0x47881c (index = order id − 0x28): 59, 60, 63, 64 → case 0xb;
     61, 62, 65, 66 → case 0xc; 67..75 → case 0xd.
@@ -577,12 +592,13 @@ Keyset1 (Level.res TEXT [151..178]):
   `+0x90`). The PC dispatcher 0x496510 handles only orders ≥ 14, so crouching has **no combat check** in the order
   code. The crouch command `FUN_004d21b0` → `FUN_0046b9e0` and the validators
   of orders 0x51 / 0x52 have no test for a fight, so nothing found refuses it [bin]; what the running element
-  does with it (its vfunc `+0x98`) was not traced **[unk]**.
+  does with it is only a change of gait: vfunc `+0x98` (`0x46e2e0`) picks a walk's start, gait and stop anims anew for the mode and
+  posture [bin].
 - `FUN_0047e7d0` on posture 10: strikes 0xc / 0xd → code 0, others → code 4; nothing is dealt. The blow reaction
   vfunc `+0xb8` (PC `0x474d60`) returns at once for code 4 at posture 10 / 11.
 - **But case 0x27 of `FUN_00472070` calls vfunc `+0xb4` before it looks at the code**, for strike types 2, 4, 6 or
   slot 9. For a PC, `+0xb4` (vtable `0x677dfc+0xb4`) = `FUN_0049e850`: sprite posture 0xb → `FUN_0049bb20(0xc,
-  1)`, posture 0xe..0x10 → `FUN_0049e8f0` **[not decoded]**, any other → `FUN_00483d90`, the knock-down [bin]. Civilian `0x677824+0xb4` also holds `FUN_00483d90`.
+  1)`, posture 0xe..0x10 → `FUN_0049e8f0` (fall 0x2c first, or 0x12d for the rider, and element 0x2d to the partner; see leg-up), any other → `FUN_00483d90`, the knock-down [bin]. Civilian `0x677824+0xb4` also holds `FUN_00483d90`.
   - sprite posture 10 (also 0x14, 0x16) → pseudo-order **318** (case 0x48) → `FUN_00484050(…, 46)`: anim **46**,
     pushed back along the blow; it ends in posture 3 (lying), or 13 if dead.
   - **No get-up is queued for this case** [bin]: the partner order is 0x11b = 283, queued only
@@ -636,7 +652,6 @@ Keyset1 (Level.res TEXT [151..178]):
   - `sword::resolve` returns `low_blocked` (code 0, nothing dealt) for such a target [bin].
   - `Scene::strikes_against(i, target)` offers the usable strikes, plus the low strikes against a crouched target
     (the chooser ignores the crouch; each stance turn adds a low strike) [bin]. `Ai::pick_strike` applies the gates and scores above [bin].
-    [eng] It estimates victims from the opponent and nearby heroes, omitting full arc and friend tests.
     A missed normal pick can use a low strike to approximate the separate stance beat (`0x47e06f`).
   - `sword::knocks_down(profile, slot)` (types 2/4/6, slot 9) [bin]. In `Scene::strike`:
     - on a crouched hero: `Scene::knock_flat(…, get_up = false)` without the blow: the hero leaves the crouch
@@ -667,8 +682,8 @@ Keyset1 (Level.res TEXT [151..178]):
       (`Scene::drop_paused_walk`). [eng] Only standalone walks are saved this way. The engine cancels a busy action approach.
   - **Healing**: `Order::Heal`, armed by the slot holding item 16 (`ITEM_HEAL`; `slot_order` → G/H/J,
     `armed_hero`) [bin]. `can_order` needs item 16 with charges (`Hero::heal_charges`), anim 217 (238 on
-    oneself), a living hero target, no carried body. The healer stands up if crouched, walks to `HEAL_REACH` 45
-    (not for herself) and plays 217 / 238 facing the target. Key frame (`Scene::heal`): health + 75 capped at
+    oneself), a living hero target, no carried body. The healer stands up if crouched, walks up to the length of
+    her 217 group point (`0x4df6ca`; the 45 beside it is a marker icon) (not for herself) and plays 217 / 238 facing the target. Key frame (`Scene::heal`): health + 75 capped at
     100, KO meter 0 (a knocked-out target is woken through `wake_character`), one charge used, event
     `Healed { target, by, amount }` [bin]. Only heroes are healed **[bin]** (`0x4df588 → 0x4e04c0 → 0x4c7d80` at `0x4c7d9a` iterates only the PC vector `[engine+0x48fc]`). In the viewer the armed click on a hero (the healer included) fires it (`main.rs`), and
     [bin] `context_cursor` uses `Item(Heal, ok)`, CUR 0x69 / 0x6a (`0x4ddb50..0x4ddb86`, picker mode 10). The engine keeps the item at 0 charges and refuses ("no charges").
@@ -763,7 +778,7 @@ Keyset1 (Level.res TEXT [151..178]):
 - Arrow flight (`FUN_0047bb60` + `FUN_004b4260` + `0x4b52b2`, `stats::arrow_flight`): direct `1 + floor(d * 0.003)` steps (1 seg = 4 ticks `<333.33`, 3 segs = 12 ticks `333..666`), `h = 0.001`; arc `h = max(1, 0.1 * d)`, `g = 0.9`, `2n+1` segs × 4 ticks (20 ticks at 250..400 px). Arrow hit radius = **15.0** (`FUN_004b7b30` `0x4b7e25`, `[0x6774e4]`).
 - Melee damage scaling (`FUN_005c1dd0`): `1 + 0.01 * melee_skill` applies only to tier-0 regular soldiers (`type & 0x1f == 0x14`, section 4 `+0x58 == 0`), not PCs or officers/knights.
 - Strike reach slack = **0.0** (`FUN_00481ef0` `0x482033..0x482072`); `Order::Sword` prefers a usable strike already within `reach_max` (`FUN_00485240`).
-- Punch: approach ~30 px (`FUN_004e0550` anim 123 key-frame offset), exec **40.0** px (`FUN_0047ac90` `0x47aeb6`, `1600.0`), Hard-mode PC punch KO **×1.5** (`0x477ba6`, `sword::punch_ko_for_difficulty`).
+- Punch: approach to the anim 123 group point (`FUN_004e0550`, `Scene::action_reach`), exec **40.0** px (`FUN_0047ac90` `0x47aeb6`, `1600.0`), Hard-mode PC punch KO **×1.5** (`0x477ba6`, `sword::punch_ko_for_difficulty`).
 - Tie-up uses the group point (`0x48c281`) and **40.0** execution range (`0x49c7f3`/`0x47b56a`). Civilian default health = **100** (`0x486453`).
 - Noise table (`FUN_0048cc20` jump table `0x48cc64`): type 0 = 300 (projectile impact `0x4b87c4`), 1 = 70 (net), 2 = 50 (arrow impact `0x4b82c7`), 4 = 500, 5/6 = 200 (4/5/6 = startled animals by kind `+0x1d0`, `0x46f290`; soldiers ignore them), 7 = 70 (hit/KO/death cry `0x48ed82`), 8 = 200 (net wriggle `0x478238`), 9 = 200 (purse), 10 = 400 (whistle), 11/12 = 400/500 (script `MakeNoise`). WP-8: that is every emitter in Game.exe [bin]; the engine's wriggle now uses 200 (`NET_WRIGGLE_NOISE`).
 
@@ -927,7 +942,7 @@ All projectiles share the trajectory solver `FUN_004b4260`.
   - Order 324 is case 0x4a of `FUN_00475bd0`: anim 133 looped. Each pass has a `rand() % 31` chance of the order-0x85 wriggle (random turn, speech 0x1a / 0x5b, noise type 8).
 - Victims stay caught until a comrade frees them (`notes/ai.md`).
 - Engine:
-  - The catch is resolved at the landing tick (`FUN_004b0e50` uses 3D distance `< 40`; engine uses ground distance `< 40` **[eng]**). If any active character in range is an armoured/mounted soldier (`armoured || rider`), a VIP civilian (`Npc::vip_civilian`, `profile.cpf` section-6 kind `== 5` via `stats::Profiles::civilian_is_vip`), or a visible hero holding `ITEM_NET` (Stuteley), the net plays anim 224 (`NET_TORN`) and catches nobody [bin]. Otherwise caught guards, civilians, and non-Stuteley heroes (`Hero::netted`) struggle in `NETTED` (133) until freed.
+  - The catch is resolved at the landing tick (`FUN_004b0e50` uses 3D distance `< 40`; so does the engine). If any active character in range is an armoured/mounted soldier (`armoured || rider`), a VIP civilian (`Npc::vip_civilian`, `profile.cpf` section-6 kind `== 5` via `stats::Profiles::civilian_is_vip`), or a visible hero holding `ITEM_NET` (Stuteley), the net plays anim 224 (`NET_TORN`) and catches nobody [bin]. Otherwise caught guards, civilians, and non-Stuteley heroes (`Hero::netted`) struggle in `NETTED` (133) until freed.
   - Victims: `freeze`, `Npc::netted = Some(net sprite)`, anim 133 looped, combat lock held, AI (2, 0x3a). Hits on a victim play their reaction, then 133 again.
   - Wriggle: on each pass of 133, 1 in 31: a random facing and a noise of radius **200** (`FUN_0048cc20` type 8 at `0x48cc41`, `items::NET_WRIGGLE_NOISE = 200.0`) **[bin]**.
   - The net plays 221, then 222 while it holds someone. Freed → 223, gone after 8 ticks. Empty, or all its victims knocked out → 195, and it stays.
@@ -966,10 +981,11 @@ All projectiles share the trajectory solver `FUN_004b4260`.
 - Engine: the ale is set at the current group's `point − anchor` (fallback 25 px ahead **[eng]**), crouched → 248 when the anim exists; drinking adds `Npc::ale_drunk` (profile `+0x50`) capped at 100 [bin]. Guards' reaction, cone wobble, and combat penalties: `notes/ai.md`.
 
 **Strangle** (item 8, order 244, `FUN_004df330`) [bin]:
-- Element 0x73, approach `FUN_004a0020` with reach 25 (0x19), from behind.
+- Element 0x73, approach `FUN_004a0020` to the length of the hero's own 244 group point (`0x4df49f`; 24..30 ground px), from any side:
+  the 25 (0x19) beside it is a marker icon.
 - The soldier gets EVENT-STOP 0x46: accept → speech 6, order 0x60 (96). AI `FUN_0042e450` case 0x46 stops the soldier unless main is 0 or certain main-4 substates.
 - PC case 0x34: at the end of the anim, `FUN_005861c0(1, 0x26, victim, victim+0xcc(), 0)`: health damage equal to the victim's whole health (lethal). Also `FUN_0049b490(0xa4)` and speech 0x1f / 0x55.
-- Engine: approach to 25 (not specifically from behind; `FUN_004a0020` `0x4a0112..0x4a017b` offsets using victim facing via `0x5bdd30` **[bin]**). At the start of 244 the victim is frozen in anim 96 for the length of 244. At the end, if the victim is within 37.5 px and conscious, `Hit{health: its health}`. No charge is used. `EVENT-STOP` (`0x42ed93..0x42edc5` **[bin]**) ignores `main == 0` and the 7 melee substates of `main == 4` (table `0x42ef24`); engine skips `NONE` and `ATTACKING` **[eng]**.
+- Engine: `Scene::action_reach`. At the start of 244 the victim is frozen in anim 96 for the length of 244. At the end, if the victim is within 40 px (`0x47aeb6`) and conscious, `Hit{health: its health}`. No charge is used. `EVENT-STOP` (`0x42ed93..0x42edc5` **[bin]**) ignores `main == 0` and the 7 melee substates of `main == 4` (table `0x42ef24`); engine skips `NONE` and `ATTACKING` **[eng]**.
 
 **Purse** (item 4, order 124, `FUN_0049f080`) [bin]:
 - `FUN_00450b60(1, -50)` takes 50 from the campaign purse. Purse value `+0x168` = 5.
@@ -1001,8 +1017,9 @@ All projectiles share the trajectory solver `FUN_004b4260`.
     Classes 2..6 approach the first opponent at 0.9 × reach (`0x4e1cbc`, `0x4e1d25`). Classes
     7..10 strike immediately (`0x4e1e0c`). Dispatch bypasses QuickAction storage (`0x4e1e7a`).
   - [eng] The viewer samples the right drag at 3 px intervals up to 64 points and draws a golden trail.
-    It prefers the current lock when reconstructing opponent order. Outside combat it retains a shortcut
-    from a hostile sprite, using the 28 / 110 px length thresholds and the hero's available strikes.
+    It prefers the current lock when reconstructing opponent order.
+  - Without an opponent (`+0x268` == 0, `0x4e1aa9`) no fighter takes the stroke, `0x4e1a40` returns 0 and the button-up runs
+    as usual (`0x4de2dd`): box selection or a click, never a blow. The engine's right drag then pans or forms a line.
 - RecordAction #59: 0 get up, 1 face, 2 crouch, 3 stand, 4 shoot, 5 draw/strike, 6–7 end combat/guard, 8–16 strike slots, 17 draw bow, 18 stow, 19 remark, 20 kneel.
 
 ### "Protect with the shield" (Will item 7, MerryManA item 6)
@@ -1049,7 +1066,8 @@ Decoded [bin] unless marked:
     element's `+0x3c` is 0xa (posture copied at `0x46470b`), order 0xd (crouch down) is queued first [bin]. On its first tick
     319 links the protégé (`FUN_004a0cc0`); when more than **25 px** from the bearer and the bearer is reachable
     (`FUN_004f9260`) it queues element 0x15 (mode 0x10, distance 0, flag 0x400) and 0x6d again. The bearer gets no
-    escort. No UI path posting 0x6d to a PC was found (only `0x49a054`, the case itself) **[unk]**.
+    escort. Only `0x49a054`, the case itself, posts 0x6d by a constant (`0x43464c` and `0x58506d` push it as an AI state and a
+    log line) [bin]; so no direct UI path is known.
     Engine: `Scene::order_take_cover` / `can_take_cover`; the protégé stops [`COVER_GAP`] 20 px from the bearer on
     the side he comes from, arriving within 4 px [bin/eng, see below]; `ShieldState::cover` (save v17) skips the escort.
     WP-8 trail **[bin, partial]**: element 0x15 is built by `FUN_00588530` (vtable `0x679d88`: `+0x94` distance,
@@ -1085,8 +1103,8 @@ Decoded [bin] unless marked:
       `+0x18/+0x1a` = 40 / 50 on records 4 (Will), 15 (sword soldier, Soldier A) and 24, 30 / 40 on record 8
       (merry men); 0 elsewhere (the Trainer's record 13 → zero width, blocks nothing). Byte `+0x17` is 1 exactly on
       these four records [data].
-    - Engine (`Scene::shield_wall`, `shield_block`): segment vs. that box in ground space; the height band is not
-      modelled (2D flight) **[eng]**.
+    - Engine (`Scene::shield_wall`, `shield_block`): the 3D segment flown in the tick vs. that box, height band included.
+      Lobbed apples and high bow shots pass over it.
   - On a block:
     - the projectile's vfunc +0x84 runs. Arrows (`FUN_004a6a70`) stick through `FUN_004a6b80(bearer, 1)`. For apple,
       stone, purse, net and nest it is a no-op: they fly on, but cannot hit the bearer that step.
@@ -1150,6 +1168,9 @@ Tags: [bin] from Game.exe, [data] from game files, [eng] engine choice.
 - 199 (case 40, 0x498067): loop 199, posture 0xf; the rider faces Little John's dir − 8.
 - 200 (case 41, 0x49865f): Little John plays 200 and drives the rider's sprite with 129 (`+0x1dc`, frame copied); at frame 3 the rider is put on `FUN_004f5e50`'s point (else Little John's feet), posture 1, detached; `+0x5cc` = 0.
 - 128 (rider, case 19, 0x498141): Little John `+0x5cc` = rider; the rider faces him, is put on his feet position (`+0x24` copy), posture 0x10, Little John 0xf; the rider plays 128 while Little John's sprite is driven with **183**.
+  On the first tick Little John's wanted direction (`+0xda`) becomes the one towards the rider (`0x498181..0x4981cb`); his
+  sprite is frozen until 199 turns him one sixteenth per tick (`0x4980af`). The rider turns the same way to Little John's
+  dir − 8 while he climbs (`0x4982a0`). Engine: `Actions::legup_turns` (v51).
 - 129 (rider, case 20): rider plays 129, Little John driven with **200**; frame 3: rider posture 1, Little John 0xe, rider placed as in 200.
 - 130 (rider, case 21): idle on the hands facing Little John dir − 8; posture 0x10 at the end.
 - 131 (rider, case 22, 0x496c4a): detaches, sends Little John element 0x5e (→ 249), faces the jump target (`FUN_00587340(0x17)`), plays 131; at frame 3 the rider's height `+= 40` (`0x6774c8`).
@@ -1160,8 +1181,10 @@ Tags: [bin] from Game.exe, [data] from game files, [eng] engine choice.
   posture 10 → 0x10 (sneak). Case 0x2a: Little John walks with 201 (`FUN_005b86b0`), the rider is kept on his
   position (`FUN_00464530`) facing his dir − 8 and drawn with 130; each tick `FUN_0049ff70` re-checks the headroom
   and, without it, the rider gets element 0x26 with no damage (`FUN_005861c0(1, 0x26, rider, 0, 0)`) and the walk
-  ends; on arrival posture 0xf again. Engine: `Scene::legup_walk` (path without doors / ladders / jumps, else the
-  rider gets off first **[eng]**), `step_base_walk`, gait override `legup::step_gait` (hook in `Scene::step`).
+  ends; on arrival posture 0xf again. Every part of a route is an element of its own and checks the posture when it starts
+  (`0x46b045`: link kinds 0 / 4 / 5 door and stairs → mask 0x3041, posture 0xf allowed; kinds 1, 2, 3, 7 → upright
+  only, so `0x4962fb` inserts 0x5e). He carries the rider through doors and up stairs, and sets him down at the foot of
+  a ladder, wall or jump [bin]. Engine: `Scene::legup_walk` / `legup_route`, `legup_reach_link`, `step_base_walk`, gait override `legup::step_gait` (hook in `Scene::step`).
 - 185–188, 184 are **not** the leg-up — WP-5 **[bin]**: PC accept element 0x65 → order 0xb9 = 185 (`0x494f99`),
   0x66 → 188 (`0x494fe6`). Case 0x24 (185, `0x4988da`): first tick links the body (`+0x5cc`), turns it to the
   carrier's dir − 4 and copies his frame; the body is drawn with **118 when the carrier has skill 25**
@@ -1186,9 +1209,9 @@ Tags: [bin] from Game.exe, [data] from game files, [eng] engine choice.
 
 **Engine** [eng unless noted]:
 - `Order::LegUp` (tag 21, `on_self`: armed by the slot, fired by any map click) → `Scene::order_legup`: stance 180 → 182 loop; again → 181. `slot_order`: item 10 → `Order::LegUp`.
-- Click on Little John in the stance with a jumper selected (`Scene::legup_rider_for`, interact cursor in `game::context_cursor_with_modifier`, `main.rs` left click) → `Scene::order_legup_mount`: walk to within 8 px, then 128 / 183 (synced, both 20 ticks [data]) → 130 / 199.
+- Click on Little John in the stance with a jumper selected (`Scene::legup_rider_for`, interact cursor in `game::context_cursor_with_modifier`, `main.rs` left click) → `Scene::order_legup_mount`: walk to within 8 px (sneaking when crouched, `0x490f61`), turn to him (0x1b), stand up (0x5f wants mask 1, `0x496147`), then 128 / 183 (synced, both 20 ticks [data]) → 130 / 199.
 - A move order to the rider on the hands: path planned with `Caps::legup`; if it starts with a jump whose take-off is within 40 px (`LAUNCH_REACH`) and is not a drop, he jumps from the hands (`ClimbState::from_hands` → `climb::prepare`: 131 / 26 / 27 or 132 / 32 / 33, take-off 40 higher) and Little John plays 249. Otherwise 129 / 200 first, then he walks.
-- A move order to Little John holding a rider: he walks with the rider (201, see above); with a door / ladder / jump on the path the rider gets off first, then 181, then he walks [eng]. A second slot click: rider off, 181.
+- A move order to Little John holding a rider: he walks with the rider (201, see above) as far as the first ladder, wall or jump; there the rider gets off, then 181, then he goes on [bin]. A second slot click: rider off, 181.
 - A blow, KO, net or another order on either hero ends the leg-up on the spot (the rider stays on Little John's feet position).
 - State: `ClimbState::legup` / `from_hands`, saved (save version 12).
 - **Headroom [bin]**: `FUN_0049ff70` = `FUN_004eff80((x, y, z + 90), (x, y, z + 50), 1)` from Little John's
@@ -1225,7 +1248,7 @@ click handling). `FUN_004e0bf0` (item 15) queues element **0x63** = 99 (cursor c
   `FUN_0048c700(pc, 5)`: the PC joins its beggar list).
 - 247: play 247; at the end posture 1, HUD event 0x17 for item 0x12, `FUN_004a06e0(0)`.
 - 251: play 251; at the end posture 1 / movement state 0x11, HUD event 0x16 for item 0xf.
-- 252: while `+0x14c` counts down (reset to 25 while byte `+0x148` is set, **[unk]**) loop 252. At 0: for every world
+- 252: while `+0x14c` counts down (set to 25 on the order's first tick, byte `+0x148` [bin]) loop 252. At 0: for every world
   object (`+0x48dc`): blipped (`+8`) civilians (`type & 0xf == 4`) or soldiers (`type & 3 == 3`) within 750 (`FUN_004a05f0`:
   `dx² + (1.7434·dy)² + dz² < 562500`, no line of sight) get vfunc +0x34 (UnBlip); targets (`type & 0xf == 9`) in range
   get `FUN_004bc3d0`: if flag 0x200 is set (and `DAT_006c0691`), clear it and fire `ActivatedByListenable`
@@ -1367,7 +1390,7 @@ shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5
   (`0x490f70`, `0x490ffc`) uses walk mode 6, whose mask 0x2a3 permits the shield (`0x46af11`).
   Mount 0x5f (`0x491099`) requires mask 1 (`0x4960f0..0x496150`). The rider lowers the shield
   at the base before 128, whether he walked there or started beside it. The self items 0x5d,
-  0x61 and 0x63 also request mask 1. [eng] No shipped shield bearer has these items. The engine
+  0x61 and 0x63 also request mask 1; a crouched hero stands up first (`stand_up_first`). [eng] No shipped shield bearer has these items. The engine
   defensively clears the shield on such a combination.
 - **Crouch while walking [bin].** `0x46ba05` calls the current element's `+0x20`. The move handler
   `0x5890c0` changes modes 6 and 10 to 0x10 and rewrites pending gait orders (`0x58921d`).
@@ -1425,8 +1448,7 @@ Coordinates are `(x, ground y, z)`; the screen shows `y − z`.
 | 0x58 apple, 0x59 stone | enemy soldier; stone: no full armour |
 
 Engine: `flight.rs`, `Scene::can_order`, `can_grapple`, `target_in_bow_range`. Choices **[eng]**: with several characters in
-reach the one aimed at is taken first, then the nearest (Game.exe: the last of its list); shields are still tested in
-feet coordinates. See BOOM below. Arrows in flight save their velocity (mission
+reach the one aimed at is taken first, then the nearest (Game.exe: the last of its list); shields: see the shield box. See BOOM below. Arrows in flight save their velocity (mission
 save v26).
 
 ### Throws, `BOOM` shots, water, empty quivers

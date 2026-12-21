@@ -28,7 +28,7 @@ pub mod rail;
 mod weapon;
 
 use crate::actions::legup::{LegUp, RiderPhase};
-use crate::actions::{HeardKind, NpcState, STRIKE_SLACK, noise_type};
+use crate::actions::{HeardKind, NpcState, noise_type};
 use crate::anim::{AnimTable, dir_from_vector};
 use crate::formats::actors::ActorKind;
 use crate::nav::{NavArea, NavMesh, PathPoint, Vec2};
@@ -3374,13 +3374,13 @@ impl Ai {
         {
             return;
         }
-        let d = dist(me, hp);
+        let d = scene.blow_dist(si, h);
         let strikes = scene.strikes_against(si, h);
         let sword = scene.sword_of(si);
         let reach_of = |k: usize| sword.map_or(0.0, |p| p.reach(k).1);
         let max_reach = strikes.iter().map(|&k| reach_of(k)).fold(0.0f32, f32::max).max(CONTACT);
         let in_reach = |&hi: &usize| {
-            dist(me, scene.feet_of(hi)) <= max_reach + STRIKE_SLACK
+            scene.blow_dist(si, hi) <= max_reach
         };
         let foe = Melee {
             h,
@@ -3502,36 +3502,42 @@ impl Ai {
         for f in fatigue.iter_mut() {
             *f = f.saturating_sub(10); // `0x485332..0x485357`
         }
+        let skill = scene.strike_skill(si);
         let expected = |slot: usize, target: usize| -> i32 {
             let Some(st) = ap.strikes.get(slot) else { return 1 };
             let health = scene.actions.heroes.get(&target).map(|x| x.health)
                 .or_else(|| scene.actions.npcs.get(&target).map(|x| x.health))
                 .unwrap_or(100).max(0) as u16;
-            let (parry, resist) = scene.sword_of(target).map_or((0, 0), |vp| {
-                let tp = scene.feet_of(target);
-                let from = dir_from_vector(me.0 - tp.0, me.1 - tp.1);
-                let parry = vp.parry_chance(from, facing(&scene.sprites[target]), ap.side(slot), false);
-                (parry.min(100), vp.ko_resist.min(100))
-            });
-            let left = |v: u16, percent: u16| (u32::from(v) * u32::from(100 - percent) / 100) as i32;
-            left(st.damage.min(health), parry) + left(st.ko, resist)
+            let raw = i32::from(crate::actions::sword::strike_damage(ap, slot, skill).min(health));
+            let Some(vp) = scene.sword_of(target) else { return raw + i32::from(st.ko) };
+            let tp = scene.feet_of(target);
+            let from = dir_from_vector(me.0 - tp.0, me.1 - tp.1);
+            let parry = vp.parry_chance(from, facing(&scene.sprites[target]), ap.side(slot), false);
+            let left = |v: i32, percent: u16| v * i32::from(100 - percent.min(100)) / 100;
+            // `0x482355..0x48235a`: the damage that gets through also replaces the knock-out part.
+            match left(raw, parry) {
+                0 => raw + left(i32::from(st.ko), vp.ko_resist),
+                through => 2 * through,
+            }
         };
+        let facing_foe = scene.facing_to(si, foe.h);
         let mut best = None;
         let mut top = 0;
         for &k in strikes {
             if k >= 9 || !foe.permits(k) {
                 continue;
             }
-            let rmax = ap.reach(k).1 + STRIKE_SLACK;
+            // A friend in the way rules the strike out, unless he is drunk (`0x482fd0`).
+            if foe.drunk == 0 && scene.strike_hits_friend(si, k, foe.h, facing_foe) {
+                continue;
+            }
             let mut sum = 0;
             let mut hits = 0;
-            for &hi in foe.near.iter().filter(|&&hi| k >= 5 || hi == foe.h) {
-                if dist(me, scene.feet_of(hi)) <= rmax {
-                    let value = expected(k, hi);
-                    if value > 0 {
-                        hits += 1;
-                        sum += value + 30;
-                    }
+            for (hi, _) in scene.strike_victims(si, k, foe.h, facing_foe) {
+                let value = expected(k, hi);
+                if value > 0 {
+                    hits += 1;
+                    sum += value + 30;
                 }
             }
             if hits == 0 || k >= 5 && hits == 1 {

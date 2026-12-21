@@ -94,6 +94,13 @@ impl Flight {
         Flight { vel, g: gravity * GRAVITY, arc: false, free: false, steps: 0 }
     }
 
+    /// A straight flight, for tests.
+    #[cfg(test)]
+    pub(super) fn level(from: P3, to: P3, ticks: u64) -> Flight {
+        let (d, k) = (sub(to, from), 0.5 * items::SEGMENT_TICKS as f32 / ticks as f32);
+        Flight { vel: (d.0 * k, d.1 * k, d.2 * k), g: 0.0, arc: false, free: true, steps: 0 }
+    }
+
     /// Position at the start of step `n`, without obstacles.
     fn node(&self, from: P3, n: u64) -> P3 {
         let n = n as f32;
@@ -272,7 +279,7 @@ impl Scene {
         (p.0 + o.0 + out.0, p.1 + o.1 + out.1, p.2 + up)
     }
 
-    fn facing_to(&self, i: usize, t: usize) -> u8 {
+    pub(crate) fn facing_to(&self, i: usize, t: usize) -> u8 {
         let (a, b) = (self.feet_of(i), self.feet_of(t));
         if (a.0 - b.0).abs() + (a.1 - b.1).abs() < 1.0 {
             sprite_dir(&self.sprites[i])
