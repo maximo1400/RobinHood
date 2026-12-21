@@ -57,7 +57,9 @@ Mapped in `Game.exe` (`0x492300..0x492b00`) and verified pixel-by-pixel against 
   `+0xe0`, `+0xe1` and the queue. Engine: `Hud::{reveal_scrolls, tick_reveal, restore_reveal}`, `minimap_rect`
   centred while `reveal.popped`; the minimap toggle button cancels the pop-up; the queue (`entries`, `timer`,
   `popped`) is saved in `.rhsav` v12 (`SessionState::minimap_reveal`);
-  the minimap opens without the `0x124` animation **[eng]**.
+  `+0x124` is the open/close zoom (1 = collapsed): opening halves it per frame and snaps to 0 under 0.05,
+  closing starts at 0.1, doubles and ends past 0.8 (`0x54aa68..0x54aac3`, `0x54a738`) **[bin]**. Engine:
+  `ui::hud::minimap_size`, towards the toggle button (the original's rect `+0x10c`) **[inf]**.
 - **HQ campaign button** **[bin]**: `BTTN 0xfb` is `hud+0x22b0` (ctor `0x50d2b3`, tooltip `0x129` =
   `[297]` "Select mission"); a click (`0x510cc8`) runs `FUN_0050e880`, which builds the campaign map `FUN_00525de0`.
   It shares its rect with `hud+0x21e4` = `BTTN 0xf1` (`0x50d107`, `[299]` "Select team", click `FUN_00578d80(0,

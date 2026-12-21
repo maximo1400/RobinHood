@@ -5097,10 +5097,49 @@ fn head_icons_follow_the_state_and_the_sight_meter() {
     // The suspicion indicator: hidden while attacking, over a calm man at 16 sizes.
     p.npc(g).meter = 500.0;
     assert_eq!(icon(&mut p, 121), Some(HeadIcon::Suspicion(8)));
-    p.set(g, 4, 0xa0);
+    p.npc(g).meter = 0.0;
+    // Running at an enemy shows "!", the fight itself nothing; drawn into one from a calm state, 30 ticks.
+    p.set(g, 4, 0x9b);
     p.ai(|ai, _| ai.step_markers(122));
     assert_eq!(icon(&mut p, 122), Some(HeadIcon::Marker(EXCLAMATION)));
+    p.set(g, 4, 0xa0);
+    p.ai(|ai, _| ai.step_markers(123));
+    assert_eq!(icon(&mut p, 123), None);
+    p.set(g, 1, 1);
+    p.ai(|ai, _| ai.step_markers(124));
+    p.set(g, 4, 0xa0);
+    p.ai(|ai, _| ai.step_markers(125));
+    assert_eq!(icon(&mut p, 154), Some(HeadIcon::Marker(EXCLAMATION)));
+    assert_eq!(icon(&mut p, 155), None);
     p.set(g, 1, 1);
     p.npc(g).meter = 1000.0;
     assert_eq!(icon(&mut p, 122), Some(HeadIcon::Suspicion(15)));
+}
+
+#[test]
+fn a_soldier_who_cannot_get_drunk_refuses_ale_under_a_rain_cloud() {
+    use super::marker::{HeadIcon, RAIN_CLOUD};
+    let Some(mut s) = load("H02_Not_EC") else { return };
+    let g = s
+        .guards()
+        .into_iter()
+        .find(|&i| {
+            let (v, at) = (s.ai.view(&s, i), s.ahead(i, 45.0));
+            s.m(s.sp(i)).layer == 0
+                && s.nav.as_ref().unwrap().locate(at, Some(0)).is_some()
+                && v.sees_point(&s.ai.prisms, |_| true, &[], [at.0, at.1, 30.0], v.range).is_some()
+        })
+        .unwrap();
+    let (gs, at, tuck) = (s.sp(g), s.ahead(g, 45.0), s.named("Friar Tuck"));
+    s.hold_others(&[g]);
+    s.post(g);
+    s.sprites[tuck].hidden = true;
+    s.actions.npcs.get_mut(&gs).unwrap().ale_drunk = 0;
+    s.lay(Prop::Ale, at);
+    assert!(s.until(8, |s| s.sub(g) == ALE_REACTIONTIME));
+    assert!(s.until(64, |s| s.ai.radio_barks.iter().any(|b| b.sprite == gs && b.bark == 35)));
+    assert_eq!(s.actions.items.ales.len(), 1, "the ale is left");
+    assert_eq!(s.main(g), DEFAULT);
+    let t = s.t;
+    assert_eq!(s.npc(g).head_icon(t), Some(HeadIcon::Marker(RAIN_CLOUD)));
 }

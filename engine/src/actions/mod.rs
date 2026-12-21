@@ -1989,6 +1989,11 @@ impl Scene {
         self.actions.soldier_curiosity.get(&i).copied().unwrap_or(0)
     }
 
+    /// `FUN_00438cb0` question 6: only a soldier whom ale can make drunk goes for it [bin].
+    pub fn soldier_takes_ale(&self, i: usize) -> bool {
+        self.actions.npcs.get(&i).is_some_and(|a| a.ale_drunk != 0)
+    }
+
     pub fn soldier_takes_money(&self, i: usize) -> bool {
         self.soldier_greed(i) != 0
     }

@@ -2811,6 +2811,7 @@ impl Ai {
             MONEY_REACTIONTIME if !scene.soldier_takes_money(si) => {
                 // FUN_00438cb0(7, 0) -> profile +0x54 (0x425a0b, 0x438d80) [bin].
                 self.emit_radio_bark(si, 41, radio::BARK_FLAGS_PLAIN);
+                self.set_marker(si, marker::RAIN_CLOUD, 50); // 0x425b19
                 self.resume(scene, i);
             }
             MONEY_REACTIONTIME | APPROACHING_MONEY | RUNNING_FOR_MONEY => {
@@ -2850,6 +2851,13 @@ impl Ai {
                     self.resume(scene, i);
                     return true;
                 };
+                if !scene.soldier_takes_ale(si) {
+                    // FUN_00438cb0(6, 0) -> profile +0x50 (0x425583, 0x438d5f) [bin].
+                    self.emit_radio_bark(si, 35, radio::BARK_FLAGS_PLAIN);
+                    self.set_marker(si, marker::RAIN_CLOUD, 50); // 0x425667
+                    self.resume(scene, i);
+                    return true;
+                }
                 self.npcs[i].last_seen = at;
                 self.leave_patrol(scene, i);
                 self.set(i, WONDERING, APPROACHING_ALE, u64::MAX);

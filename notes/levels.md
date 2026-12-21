@@ -272,7 +272,7 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 | key | meaning |
 |---|---|
 | `kind` | `hero` (SCOT), `pc` (TOTO), `civilian` (OILE), `soldier` (BORG), `target` (BOOM), `scroll` (SKRO), `cart` (TING) |
-| `chunk`, `index` | source sub-chunk tag and index inside it (BORG `squad` refers to BORG indices; which list CAVE indices use is **[unk]**) |
+| `chunk`, `index` | source sub-chunk tag and index inside it (BORG `squad` refers to BORG indices; CAVE indices go into the vector `+0x48d8` in the order `FUN_004d8460` registered the actors **[bin]**; which chunk order that gives is not traced and the engine does not use tenants) |
 | `team` | `player` (hero/pc), `neutral` (civilian), `enemy`/`ally` (soldier; `RHSoldier::vfunc+0x130` `0x4a5d30`: `profile+0x5c & 1 == 0` → ally: `SDMD`, `*05` green soldiers, `Knight02`; `SDTM` `Trainer` has bit 0 = 1) **[bin]**; null otherwise |
 | `x`, `y` | backdrop pixels (cart: its position field) |
 | `facing` | `dir & 15`, 0 = up, clockwise (null for carts) |

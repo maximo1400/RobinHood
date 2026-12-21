@@ -136,6 +136,8 @@ impl Ai {
                 // 0x42619b..0x4261d6 compares the purse after the animation.
                 let gained = scene.actions.npcs[&si].money > i32::from(self.npcs[i].loot_before);
                 self.emit_radio_bark(si, if gained { 0x2b } else { 0x2c }, 0);
+                let icon = if gained { super::marker::SUN } else { super::marker::RAIN_CLOUD };
+                self.set_marker(si, icon, 20); // 0x4261a2..0x4261c5
                 self.next_loot(scene, i, tick);
             }
             BRAWL_GOTHIT => {
