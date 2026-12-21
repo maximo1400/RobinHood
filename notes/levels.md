@@ -49,7 +49,7 @@ on the same 2D image (ground, rock tops, wall walks, tower floors…). Polygons 
 - Lighting masks: `DARK.modes`, `LOUD.modes` and the sprite-patch masks are ANDed with `FOOT.mode`, so objects only exist in some
   lighting variants (e.g. DARK modes=4 → night only) **[obs]**.
 - Sprites: elements and patches name an `.rhs` file stem plus an object name inside it (e.g. `Linriver` / `Lincoln - Riviere_b1`,
-  `Treecr01` / `Croisement01 - Arbre01`). These exist in `DATA/Animations/{Day,Fog,Night}/`. `RHSpriteScriptor.cpp` (`0x5bf46e..0x5bf568`) prefixes `Data\Animations` (`0x6a72bc` → `0x6c0630` at `0x40a541`) and appends the same `[level+0x4ad0]` lighting subdirectory (`\Day\`, `\Fog\`, `\Night\`, `\Attack\`, `\Custom1\`..`\Custom4\`) **[bin]**.
+  `Treecr01` / `Croisement01 - Arbre01`). These exist in `DATA/Animations/{Day,Fog,Night}/`. `RHSpriteScriptor.cpp` (`0x5bf46e..0x5bf568`) prefixes `Data\Animations` (`0x6a72bc` → `0x6c0630` at `0x40a541`) and appends the same `[level+0x4ad0]` lighting subdirectory (`\Day\`, `\Fog\`, `\Night\`, `\Attack\`, `\Custom1\`..`\Custom4\`) **[bin]**. A file missing there is tried in `\Day\`, then in `Data\Animations\` itself (`0x5bf6bd`, `0x5bf7d4`) **[bin]**. So Day-only files (e.g. `not_concours`, the Nottingham banners, whose frames carry patches of daylit wall) look daylit on fog maps in the original too.
 - Script hooks: many names carry a script-object id suffix, e.g. hero `hidden_pc01_800000c1`, sector `ZP06Sud_80000170`,
   `BOOM` target `Cible1_800001bb`. `0x46e90c` binds the full name directly to a class in the `.scb` VM (`SBSimpleVirtualMachine::Bind` `0x639a30` → `0x639280`, logging `"Bind failed, unable to find the class %s"`) **[bin]**.
 
