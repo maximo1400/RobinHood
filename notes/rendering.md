@@ -127,8 +127,8 @@ b = (((c & 0x1f)*keep)/100 + ((col & 0x1f)*q)/100) & 0x1f
 **DARK zones** (`FUN_004ebab0`): `u16 n` × {`u16 layer`, poly, `u32 modeMask`}; object type `0x4000`,
 only registered when `modeMask & mode`. `FUN_004e9570(pos, layer)` returns true when the point is inside
 one; then the character's tint is cancelled [bin]. Despite the tag name these are *lit* areas: almost all have
-modes = 4 (night) [data], so at night a character inside one is drawn untinted. That the polygons sit on torches,
-fires and lit doorways is **[inf]** from the map layout only: the zones were not overlaid on the backdrops.
+modes = 4 (night) [data], so at night a character inside one is drawn untinted. Overlaid on the night backdrops the
+polygons sit on lantern-lit ground and lit gateways and alleys (H05, H02) [data].
 
 ## Engine implementation
 

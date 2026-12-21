@@ -322,4 +322,5 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 - Remaining unnamed PC and soldier profile fields.
 - Inventory/equipment is not stored per actor in the mission: soldiers load sword/ranged profile IDs from `profile.cpf` (`0x4a208d` → `0x47ab00`), and PCs load slots/starting ammo from `profile.cpf` (`0x565490`) via campaign `RHHumanStatus` (`0x4a0f2d` / `0x4a1053`) plus script commands **[bin]**.
 - FOOT trailing u32 and SPOK's last u32.
-- The RAIL waypoint `isScript` payload is RHD script text ("Structural error in RHD: a Waypoint…"); not decoded here.
+- (Settled) A RAIL waypoint with `isScript` holds a script class name: 110 of 8,494 waypoints in 14 missions [data].
+  The engine runs that class's `ReachPoint` (`ai::rail::Program::Script`, `ScriptRuntime`).
