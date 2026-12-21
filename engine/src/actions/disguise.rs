@@ -1,8 +1,8 @@
 //! Stuteley's beggar disguise (18) and Marian's spy action (15). See notes/actions.md.
 //! Disguise and coins — [bin] FUN_004e09d0 0x494920 0x496510 FUN_0046bcf0 FUN_004a06e0 0x678410 0x489b30
 //!   FUN_0048c620 FUN_0048c700
-//! Detection — FUN_004dce20 FUN_00485990 0x427ed8..0x4280d0 0x4271cd
-//! Idle and sight — [inf] FUN_00488f60 0x494ab7 0x49ab05 FUN_004a0670 0x48912f..0x48917c
+//! Detection — FUN_004dce20 FUN_00485990 0x427ed8..0x4280d0 0x428143..0x428241
+//! Idle and sight — [bin] FUN_00488f60 0x494ab7 0x49ab05 FUN_004a0670 0x48912f..0x48917c
 //! Listening — FUN_004e0bf0 FUN_004a05f0 FUN_004bc3d0; first-tick byte +0x148 (0x49b4e0, 0x49ac34)
 //! Stance item mode — HUD events 0x16 / 0x17 (0x5460c0, FUN_004dcfd0, FUN_0049d680) FUN_004dce20 [bin]
 
@@ -241,9 +241,22 @@ impl Scene {
             }
             m.crouched = false;
         }
-        // [inf]
+        // [eng] No shipped PC combines these self items with a shield.
         self.drop_shield(h);
         Ok(())
+    }
+
+    /// Upright orders prepend 0x62 for posture 20 (0x496380), or 253 for
+    /// subposture 17 (0x46b708). Movement uses the deferred goal path below.
+    pub(super) fn stance_exit_before_steps(&mut self, h: usize, steps: &mut VecDeque<Step>) {
+        let anim = if self.is_disguised(h) {
+            anims::DISGUISE_OFF
+        } else if self.actions.disguise.spies.get(&h).is_some_and(|s| s.phase == SpyPhase::Listen) {
+            anims::LISTEN_UP
+        } else {
+            return;
+        };
+        steps.push_front(Step::Play { anim, face: None, effect: Effect::None });
     }
 
     fn disguise_off(&mut self, h: usize, after: Option<Goal>) {

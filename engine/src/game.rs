@@ -1941,6 +1941,18 @@ pub fn context_cursor_with_modifier(
             scene.can_throw_at(h, o, p).is_ok()
         };
         let owns = (0..3).any(|k| scene.slot_order(h, k) == Some(o));
+        // The mode jump table (0x4ddf50) sends food, whistle and stance activation to CUR 0x16.
+        if owns && o.on_self() && o != Order::SetAle {
+            return SelfAction;
+        }
+        if owns && o == Order::Shield {
+            let small = scene.actions.heroes[&h].stats.as_ref()
+                .is_some_and(|st| st.has_item(crate::actions::shield::ITEM_SHIELD_A));
+            if hud.shield_aim.is_some_and(|(bearer, _)| bearer == h) {
+                return ShieldAim { small };
+            }
+            return Shield { small, over_hero: pick_hero(scene, p, tick).is_some() };
+        }
         return match (item_cursor(o).filter(|_| owns), ok) {
             (Some(_), _) => Item(o, ok),
             (None, true) if o.targets_ground() => Target,
@@ -1957,7 +1969,7 @@ pub fn context_cursor_with_modifier(
         }
         // Little John with his hands cupped: a selected jumper climbs onto them (`0x490f10`).
         if scene.legup_rider_for(selected, h).is_some() {
-            return Interact;
+            return Mount;
         }
         // Stuteley takes the net off a teammate like off anybody (`0x4b14a0`) on a plain click.
         if !modifier && selected.first().is_some_and(|&x| scene.net_to_take(x, h).is_some()) {
@@ -1968,7 +1980,7 @@ pub fn context_cursor_with_modifier(
             && let Some(&lead) = selected.iter().find(|&&x| x != h)
         {
             return if scene.can_order(lead, Order::Revive, h).is_ok() {
-                Interact
+                if scene.hero_down(h) { Revive } else { Interact }
             } else {
                 Cancel
             };
@@ -3238,21 +3250,29 @@ mod tests {
         assert_eq!(at_open(&scene, &[john], ThrowNet), CursorKind::Cancel);
         assert_eq!(at_open(&scene, &[], ThrowPurse), CursorKind::Cancel);
 
-        // Nobody eats at full health (order 0x69, FUN_0047ac90).
-        assert_eq!(at_open(&scene, &[tuck], EatMeat), CursorKind::Item(EatMeat, false));
+        // Food (13/14) uses CUR 0x16 even when the order would fail. Mode 9 owns 0xb6/0xb7.
+        assert_eq!(at_open(&scene, &[will], Shield).cur_id(), 0x10c);
+        assert_eq!(at_open(&scene, &[john], Whistle).cur_id(), 0x16);
+        assert_eq!(CursorKind::Item(Punch, false).cur_id(), 0x5f);
+        assert_eq!(at_open(&scene, &[tuck], EatMeat), CursorKind::SelfAction);
         scene.actions.heroes.get_mut(&tuck).unwrap().health = 50;
         for (h, order, want) in [
-            (tuck, EatMeat, CursorKind::Item(EatMeat, true)),
+            (tuck, EatMeat, CursorKind::SelfAction),
             (tuck, SetAle, CursorKind::Item(SetAle, true)),
-            (john, Whistle, CursorKind::Interact),
+            (john, Whistle, CursorKind::SelfAction),
             (robin, Whistle, CursorKind::Cancel),
             (will, Catapult, CursorKind::Item(Catapult, false)),
             (stuteley, ThrowApple, CursorKind::Item(ThrowApple, false)),
         ] {
             assert_eq!(at_open(&scene, &[h], order), want);
         }
+        scene.actions.heroes.get_mut(&robin).unwrap().state = Some(crate::actions::NpcState::KnockedOut { until: 999 });
+        let (x, y) = scene.feet_of(robin);
+        let pt = (-64..=4).map(|dy| (x, y + dy as f32)).find(|&p| pick_hero(&scene, p, 0) == Some(robin)).unwrap();
+        assert_eq!(context_cursor(&scene, &hud, &[john], None, pt, 0).cur_id(), 0x5d);
+        assert_eq!(context_cursor(&scene, &hud, &[will], Some(Shield), pt, 0).cur_id(), 0x62);
         scene.actions.heroes.get_mut(&tuck).unwrap().ammo = [0, 0, 0];
-        for order in [ThrowWasps, SetAle, EatMeat] {
+        for order in [ThrowWasps, SetAle] {
             assert_eq!(at_open(&scene, &[tuck], order), CursorKind::Item(order, false));
         }
     }

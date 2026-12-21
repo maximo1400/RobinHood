@@ -275,6 +275,7 @@ fn shield_bearer_climbs_onto_the_hands() {
         let seq = run(&mut x.s, &mut x.t, 400, &[will, john], |s| s.on_legup_hands(will));
         assert!(x.s.on_legup_hands(will), "Will on the hands (offset {offset}): {seq:?}");
         assert!(!x.s.shield_raised(will));
+        assert!(seq[0].contains(&crate::actions::shield::SHIELD_LOWER), "{seq:?}");
         assert!(seq[0].ends_with(&[anims::RIDER_MOUNT, anims::RIDER_ON_HANDS]), "rider anims {:?}", seq[0]);
         run(&mut x.s, &mut x.t, 30, &[will], |_| false);
         assert!(x.s.on_legup_hands(will));

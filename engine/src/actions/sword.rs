@@ -310,7 +310,99 @@ impl SwordProfile {
     }
 }
 
-/// [inf]
+/// Game.exe 0x547600. A click falls through to picking. An unrecognised
+/// stroke consumes the drag without posting an attack (0x4e1b0d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwordDrag {
+    Click,
+    Ignore,
+    Strike(usize),
+}
+
+pub fn combat_drag(points: &[(f32, f32)], facing: (f32, f32)) -> SwordDrag {
+    use SwordDrag::*;
+    if points.len() < 2 {
+        return Click;
+    }
+    let first = points[0];
+    let last = points[points.len() - 1];
+    let sub = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0, a.1 - b.1);
+    let cross = |a: (f32, f32), b: (f32, f32)| a.0 * b.1 - a.1 * b.0;
+    let chord = sub(last, first);
+    // 0x547819..0x547924: the four indices are extrema on diagonal axes.
+    // Keep the first occurrence on each axis. The bounds use ordinary x/y.
+    let (mut min_sum, mut max_sum, mut min_diff, mut max_diff) = (0, 0, 0, 0);
+    let mut lo = first;
+    let mut hi = first;
+    let (mut positive, mut negative) = (0.0f32, 0.0f32);
+    let sum = |i: usize| points[i].0 + points[i].1;
+    let diff = |i: usize| points[i].0 - points[i].1;
+    for (i, &p) in points.iter().enumerate() {
+        lo = (lo.0.min(p.0), lo.1.min(p.1));
+        hi = (hi.0.max(p.0), hi.1.max(p.1));
+        if sum(i) < sum(min_sum) { min_sum = i; }
+        if sum(i) > sum(max_sum) { max_sum = i; }
+        if diff(i) < diff(min_diff) { min_diff = i; }
+        if diff(i) > diff(max_diff) { max_diff = i; }
+        let side = cross(chord, sub(p, first));
+        positive = positive.max(side);
+        negative = negative.max(-side);
+    }
+    let (width, height) = sub(hi, lo);
+    let fallback = if width < 10.0 && height < 10.0 { Click } else { Ignore };
+    if points.len() <= 2 {
+        return fallback;
+    }
+    // 0x6107e0 tests non-adjacent segments for an intersection.
+    let crossed = points.windows(2).enumerate().any(|(i, a)| {
+        points.windows(2).skip(i + 2).any(|b| {
+            let v = sub(a[1], a[0]);
+            let w = sub(b[1], b[0]);
+            let d = cross(v, w);
+            if d == 0.0 { return false; }
+            let offset = sub(b[0], a[0]);
+            (0.0..=1.0).contains(&(cross(offset, w) / d)) && (0.0..=1.0).contains(&(cross(offset, v) / d))
+        })
+    });
+    let cyclic = |a: [usize; 4]| (0..4).filter(|&i| a[i] > a[(i + 1) % 4]).count() <= 1;
+    if crossed {
+        // 0x5483b0: test the two diagonals in stroke order, starting at
+        // the earliest (or latest for the reverse traversal) extremum.
+        let mut indices = [min_sum, max_sum, max_diff, min_diff];
+        let forward = min_sum < max_sum;
+        let start = (0..4).min_by_key(|&i| if forward { indices[i] } else { usize::MAX - indices[i] }).unwrap();
+        indices.rotate_left(start);
+        if indices.windows(2).all(|w| if forward { w[0] <= w[1] } else { w[0] >= w[1] }) {
+            return Strike(2);
+        }
+    }
+    // 0x547f00: endpoints subtend less than a right angle at the box centre.
+    let centre = (lo.0 + width * 0.5, lo.1 + height * 0.5);
+    let (a, b) = (sub(first, centre), sub(last, centre));
+    if a.0 * b.0 + a.1 * b.1 > 0.0 {
+        return Strike(if cyclic([min_sum, max_diff, max_sum, min_diff]) { 7 } else { 8 });
+    }
+    if crossed {
+        return fallback;
+    }
+    // 0x548050: perpendicular distance divided by chord length, on one side only.
+    let threshold = 0.3 * (chord.0 * chord.0 + chord.1 * chord.1);
+    match (negative > threshold, positive > threshold) {
+        (true, false) => return Strike(5),
+        (false, true) => return Strike(6),
+        _ => {}
+    }
+    // 0x548280 and 0x548120 use the projected facing, not stroke length.
+    let along = facing.0 * chord.0 + facing.1 * chord.1;
+    let across = cross(facing, chord);
+    if along > across.abs() { Strike(1) }
+    else if along < -across.abs() { Strike(0) }
+    else if across > along.abs() { Strike(3) }
+    else if across < -along.abs() { Strike(4) }
+    else { fallback }
+}
+
+/// [eng] The viewer also accepts a drag to initiate melee outside a fight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CombatGesture {
     Thrust,
@@ -660,6 +752,23 @@ mod tests {
     use super::*;
     use crate::actions::stats::Stats;
     use crate::gamedata::test_game_data;
+
+    #[test]
+    fn combat_strokes_dispatch_fixed_slots() {
+        use SwordDrag::*;
+        let drag = |p: &[(f32, f32)]| combat_drag(p, (1., 0.));
+        assert_eq!(drag(&[(0., 0.), (9., 9.)]), Click);
+        assert_eq!(drag(&[(0., 0.), (10., 0.)]), Ignore);
+        assert_eq!(drag(&[(0., 0.), (5., 0.), (130., 0.)]), Strike(1));
+        assert_eq!(drag(&[(0., 0.), (-5., 0.), (-20., 0.)]), Strike(0));
+        assert_eq!(drag(&[(0., 0.), (0., 5.), (0., 40.)]), Strike(3));
+        assert_eq!(drag(&[(0., 0.), (0., -5.), (0., -40.)]), Strike(4));
+        assert_eq!(drag(&[(0., 0.), (20., -13.), (40., 0.)]), Strike(5));
+        assert_eq!(drag(&[(0., 0.), (20., 13.), (40., 0.)]), Strike(6));
+        assert_eq!(drag(&[(0., 0.), (40., 40.), (40., 0.), (0., 40.)]), Strike(2));
+        assert_eq!(drag(&[(0., 0.), (40., 0.), (40., 40.), (0., 40.), (0., 5.)]), Strike(7));
+        assert_eq!(drag(&[(0., 0.), (0., 40.), (40., 40.), (40., 0.), (5., 0.)]), Strike(8));
+    }
 
     #[test]
     fn classify_gesture_recognizes_thrusts_slashes_and_sweeps() {

@@ -472,7 +472,7 @@ impl<'a> Mouse<'a> {
                 s,
                 p,
                 Right,
-                Cursor::Interact,
+                Cursor::Revive,
                 QuickCommand::Context {
                     hero,
                     target,
@@ -865,6 +865,37 @@ fn check(gd: &Gd, names: &[String], displays: &[Display]) -> Report {
         report.missing
     );
     report
+}
+
+#[test]
+fn shield_selects_a_teammate_then_aims_and_records_both() {
+    let Some((g, mut sys)) = TestGame::new() else { return };
+    let mut s = g.mission(&mut sys, "H02_Not_EC");
+    let mut m = Mouse::new(&sys, (1280, 720));
+    play(&mut s, 1.);
+    s.paused = true;
+    let hero = s.scene.heroes().into_iter().find(|&h| s.scene.sprites[h].label.starts_with("WillScarlet")).unwrap();
+    let slot = (0..3).find(|&k| s.scene.slot_order(hero, k) == Some(Order::Shield)).unwrap();
+    s.sel.heroes = vec![hero];
+    s.quick_actions.plan_slot(0);
+    s.arm_slot(slot);
+    let (target, p) = s.scene.heroes().into_iter().filter(|&t| t != hero)
+        .find_map(|t| Some((t, m.body(&mut s, t, false)?))).unwrap();
+    assert_eq!(m.hover(&mut s, p).cur_id(), 0x62);
+    m.click(&mut s, Left, p, Mod::empty());
+    assert_eq!(s.hud.shield_aim, Some((hero, target)));
+    assert!(!s.quick_actions.has(hero, 0));
+    let aim = (p.0 + 90., p.1);
+    assert_eq!(m.hover(&mut s, aim).cur_id(), 0xf6);
+    let at = s.to_map(aim.0, aim.1);
+    m.click(&mut s, Left, aim, Mod::empty());
+    assert_eq!(s.hud.shield_aim, None);
+    assert_eq!(s.armed, None);
+    let expected = QuickCommand::Protect { hero, target, at };
+    assert!(s.quick_command_valid(&expected));
+    assert!(s.quick_actions.launch(hero, 0, |c| *c == expected));
+    s.step_quick_action(s.tick());
+    assert_eq!(s.scene.shield_protege(hero), Some(target));
 }
 
 #[test]
@@ -1265,33 +1296,35 @@ fn carried_body_drops_by_crouch_key_and_right_click() {
         .find(|&k| InputBindings::wasd().action_for(k) == Some(rhviewer::input::BindAction::CrouchDown))
         .expect("a crouch key");
     let keycode = Keycode::from_scancode(crouch, Mod::empty(), false).unwrap();
-    let mut tested = 0;
-    for mission in ["Tac03_FoC_MP", "H04_Lei_VL", "H02_Not_EC"] {
-        let mut s = g.mission(&mut sys, mission);
-        let mut m = Mouse::new(&sys, (1280, 720));
-        play(&mut s, 1.);
-        let mut npcs: Vec<_> = s.scene.actions.npcs.keys().copied().collect();
-        npcs.sort_unstable();
-        // A carrier (only Little John's kind can carry) next to a knocked-out enemy he may lift.
-        let Some((h, v)) = s.scene.heroes().into_iter().find_map(|h| {
-            npcs.iter().copied().find(|&v| {
-                let f = s.scene.feet_of(v);
-                let d = s.scene.feet_of(h);
-                ((f.0 - d.0).powi(2) + (f.1 - d.1).powi(2)).sqrt() < 400. && s.scene.is_hostile_npc(v) && {
-                    let saved = s.scene.actions.npcs[&v].clone();
-                    s.scene.on_npc_hit(v, None, ko);
-                    let ok = s.scene.can_order(h, Order::Carry, v).is_ok();
-                    *s.scene.actions.npcs.get_mut(&v).unwrap() = saved;
-                    ok
-                }
-            }).map(|v| (h, v))
-        }) else { continue };
-        s.scene.ai.enabled = false;
-        s.scene.on_npc_hit(v, None, ko);
-        play(&mut s, 2.);
-        for way in ["crouch", "right click"] {
+    // A close lift (0x483726) can leave the dropped sprite behind the
+    // crouched carrier. Exercise each input from a fresh, exposed body.
+    for way in ["crouch", "right click"] {
+        let mut tested = false;
+        for mission in ["Tac03_FoC_MP", "H04_Lei_VL", "H02_Not_EC"] {
+            let mut s = g.mission(&mut sys, mission);
+            let mut m = Mouse::new(&sys, (1280, 720));
+            play(&mut s, 1.);
+            let mut npcs: Vec<_> = s.scene.actions.npcs.keys().copied().collect();
+            npcs.sort_unstable();
+            // A carrier (only Little John's kind can carry) next to a knocked-out enemy he may lift.
+            let Some((h, v)) = s.scene.heroes().into_iter().find_map(|h| {
+                npcs.iter().copied().find(|&v| {
+                    let f = s.scene.feet_of(v);
+                    let d = s.scene.feet_of(h);
+                    ((f.0 - d.0).powi(2) + (f.1 - d.1).powi(2)).sqrt() < 400. && s.scene.is_hostile_npc(v) && {
+                        let saved = s.scene.actions.npcs[&v].clone();
+                        s.scene.on_npc_hit(v, None, ko);
+                        let ok = s.scene.can_order(h, Order::Carry, v).is_ok();
+                        *s.scene.actions.npcs.get_mut(&v).unwrap() = saved;
+                        ok
+                    }
+                }).map(|v| (h, v))
+            }) else { continue };
+            s.scene.ai.enabled = false;
+            s.scene.on_npc_hit(v, None, ko);
+            play(&mut s, 2.);
             m.select(&mut s, h, false).unwrap();
-            let Some(p) = m.body(&mut s, v, true) else { break };
+            let Some(p) = m.body(&mut s, v, true) else { continue };
             m.click(&mut s, Right, p, Mod::empty());
             for _ in 0..200 {
                 play(&mut s, 0.04);
@@ -1311,14 +1344,12 @@ fn carried_body_drops_by_crouch_key_and_right_click() {
             }
             assert_eq!(s.scene.actions.heroes[&h].carrying, None, "{mission}: dropped by {way}");
             assert_eq!(s.scene.actions.npcs[&v].carried_by, None);
-            assert!(!s.scene.crouched(h) || way != "crouch", "the crouch key put the body down instead of crouching");
-            tested += 1;
-        }
-        if tested > 0 {
+            assert_eq!(s.scene.crouched(h), way == "crouch", "only the crouch key queues a crouch after drop");
+            tested = true;
             break;
         }
+        assert!(tested, "no carrier next to an exposed enemy for {way}");
     }
-    assert_eq!(tested, 2, "no carrier next to an enemy in the sampled missions");
 }
 
 #[test]

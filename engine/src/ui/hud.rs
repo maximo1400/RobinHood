@@ -33,6 +33,11 @@ pub enum CursorKind {
     Attack,
     AttackRed,
     Knockout,
+    Revive,
+    Mount,
+    SelfAction,
+    Shield { small: bool, over_hero: bool },
+    ShieldAim { small: bool },
     Bow,
     Interact,
     Tie,
@@ -90,6 +95,13 @@ impl CursorKind {
             Self::AttackRed | Self::TargetMechanism => 0xc5,
             Self::TargetHandle => 0xc6,
             Self::Knockout => 0x5e,
+            Self::Mount => 0x63, // 0x490ede [bin]
+            Self::Revive => 0x5d, // 0x483846 [bin]
+            Self::SelfAction => 0x16, // 0x4ddeff [bin]
+            // Item 6 / 7 before selecting a protégé (0x4ddca9..0x4ddd10) [bin].
+            Self::Shield { small, over_hero: true } => if small { 0xf5 } else { 0x62 },
+            Self::Shield { small, over_hero: false } => 0x10c + u32::from(small),
+            Self::ShieldAim { small } => 0xf6 + u32::from(small), // 0x4ddd15 [bin]
             Self::Bow | Self::Target | Self::TargetWalk => 0x34,
             Self::TargetRed => 0x35,
             Self::Interact => 0x5b,
@@ -134,7 +146,7 @@ pub fn item_cursor(order: Order) -> Option<u32> {
         Order::ThrowWasps => 0xaf,
         Order::ThrowApple => 0xb1,
         Order::Catapult => 0xb3,
-        Order::EatMeat => 0xb6,
+        Order::Punch => 0x5e,
         _ => return None,
     })
 }
@@ -455,6 +467,8 @@ pub struct Hud {
     previous_heroes: Vec<HudHero>,
     /// Slots of every hero, those of the lead hero (the one G/H/J arm first) in front.
     pub action_slots: Vec<HudActionSlot>,
+    /// Bearer and protected PC, between the two clicks (0x4e101b, saved at 0x4c5fe1).
+    pub shield_aim: Option<(usize, usize)>,
     action_owner: Option<usize>,
     pub actor_dots: Vec<((f32, f32), MinimapDotKind)>,
     pub objectives: Vec<HudObjective>,
@@ -831,6 +845,10 @@ impl Hud {
             // On a QuickAction slot: clear it (msg 3); on the horn: clear every hero's first
             // QuickAction (`0x510d6e`: event 4 → msg 3, no hero, slot 0) [bin].
             Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } => {
+                // 0x5dad62 → 0x5dab00: an active radio button posts its +0xdc message.
+                if let Some(slot) = self.slot_hit(x, y).filter(|s| s.armed) {
+                    return Some(UiAction::DisarmHeroSlot(slot.hero));
+                }
                 if let Some(Target::Quick(i, s)) = self.portrait_at(x, y)
                     && self.heroes[i].quick_icon[s].is_some()
                 {

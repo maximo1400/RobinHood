@@ -58,10 +58,9 @@ const AIM_TICKS: u64 = 25;
 const AIM_MOVED: i32 = 10;
 const ARRIVE_FACTOR: f32 = 1.05;
 const PURSUIT_SPEED: f32 = 1.2;
-/// Reach for lifting / tying up a body: `FUN_00483500` approaches to 39 px (`FUN_0049c7f3` /
-/// `FUN_0047b56a` execution check = 40 px) [bin].
+/// [eng] Fallback for missing body animation points, also used for search and pickpocket.
 pub const BODY_REACH: f32 = 39.0;
-/// FUN_00483500 FUN_0049ffe0 [bin: value; inf: that it is the approach distance]
+/// [eng] Rescue fallback for a net or missing wake animation point.
 pub const REVIVE_REACH: f32 = 40.0;
 /// 0x48c243 [bin + data]
 pub const SKILL_TIE: u32 = 0x1b;
@@ -2299,7 +2298,11 @@ impl Scene {
             Punch => approach(PUNCH_REACH, ids::PUNCH, Effect::Punch(target)),
             Tie => approach(self.tie_reach(h), ids::TIE_UP, Effect::Tie(target)),
             Finish => approach(FINISH_REACH, ids::FINISH_OFF, Effect::Finish(target)),
-            Carry => approach(BODY_REACH, self.take_body_anim(h), Effect::Lift(target)),
+            Carry => approach(
+                self.body_approach_reach(h, ids::CARRY_LIFT, BODY_REACH),
+                self.take_body_anim(h),
+                Effect::Lift(target),
+            ),
             Pickpocket => approach(BODY_REACH, ids::PICKPOCKET, Effect::Pickpocket(target)),
             Strangle => approach(STRANGLE_REACH, ids::STRANGLE, Effect::Strangle(target)),
             Shoot => {
@@ -2366,7 +2369,12 @@ impl Scene {
                 } else {
                     ids::CROUCH_DOWN
                 };
-                approach(REVIVE_REACH, anim, Effect::Revive(target));
+                let reach = if self.hero_down(target) {
+                    self.body_approach_reach(h, ids::WAKE_COMRADE, REVIVE_REACH)
+                } else {
+                    REVIVE_REACH
+                };
+                approach(reach, anim, Effect::Revive(target));
             }
             ThrowApple | Catapult => {
                 if !self.in_throw_range(h, order, self.feet_of(target), Some(target)) {
@@ -2476,11 +2484,15 @@ impl Scene {
         let anim = sword::anim_of_strike(slot).ok_or("no strike anim")?;
         let reach = self
             .sword_of(h)
-            .map_or(PUNCH_REACH, |p| p.reach(slot).1 * 0.8);
+            .map_or(PUNCH_REACH, |p| p.reach(slot).1 * 0.9); // 0x4e1d25, 0x678b48 [bin]
         let crouched = self.crouched(h);
         let mut steps = VecDeque::new();
         Self::stand_up(&mut steps, crouched);
-        steps.push_back(Step::Approach { target, reach });
+        // 0x4e1cbc posts an approach for classes 2..6. The wide strokes
+        // (7..10) go straight to their strike at 0x4e1e0c.
+        if slot < 5 || !self.ai.has_opponents(self, h) {
+            steps.push_back(Step::Approach { target, reach });
+        }
         steps.push_back(Step::Play {
             anim,
             face: Some(target),
@@ -2724,7 +2736,7 @@ impl Scene {
             return Err("trapped in a net");
         }
         hero.melee_lock = None;
-        // [inf]
+        // 0x46b359 → 0x473f21 [bin]
         if !crouch && self.hero_lying(h) {
             self.start_steps(h, VecDeque::new());
             return Ok(());
@@ -2737,12 +2749,10 @@ impl Scene {
         if !(t.has(ids::CROUCH_DOWN) && t.has(ids::CROUCH_IDLE) && t.has(ids::STAND_UP)) {
             return Err("cannot crouch");
         }
-        if self.actions.heroes[&h].carrying.is_some() && crouch {
-            return Err("carrying a body");
-        }
+        let carrying = self.actions.heroes[&h].carrying.is_some();
         let moving = s.motion.as_deref().is_some_and(|m| m.is_moving()) && !self.in_legup_stance(h);
-        if moving {
-            // [inf]
+        if moving && !carrying {
+            // 0x46ba05 → 0x5890c0 changes a running move in place.
             self.drop_shield(h);
             let now = self.actions.now;
             let s = &mut self.sprites[h];
@@ -2777,17 +2787,14 @@ impl Scene {
         } else {
             ids::STAND_UP
         };
-        self.start_steps(
-            h,
-            VecDeque::from([
-                Step::Play {
-                    anim,
-                    face: None,
-                    effect: Effect::None,
-                },
-                Step::SetCrouched(crouch),
-            ]),
-        );
+        let mut steps = VecDeque::new();
+        if carrying && crouch {
+            // 0x46b01e → 0x496327: posture mask 1 forces 0x66 before 0x4d.
+            steps.push_back(Step::Play { anim: self.leave_body_anim(h), face: None, effect: Effect::Drop });
+        }
+        steps.push_back(Step::Play { anim, face: None, effect: Effect::None });
+        steps.push_back(Step::SetCrouched(crouch));
+        self.start_steps(h, steps);
         Ok(())
     }
 
@@ -4173,7 +4180,8 @@ impl Scene {
 
     fn start_steps(&mut self, h: usize, mut steps: VecDeque<Step>) {
         self.shield_before_steps(h, &mut steps);
-        // [inf]
+        self.stance_exit_before_steps(h, &mut steps);
+        // 0x46b359 → 0x473f21 [bin]
         if let Some(fall) = self.actions.heroes.get(&h).and_then(|x| x.flat)
             && !self.hero_down(h)
         {
@@ -4559,6 +4567,15 @@ impl Scene {
             return self.pursue(h, target, reach, moving, runs, matches!(blow, Effect::Sword(..)));
         }
         let tp = self.feet_of(target);
+        // 0x4a01c6..0x4a01f4: no approach element when already in range
+        // in the same walk area. This test uses projected feet (scale 1).
+        if matches!(blow, Some(Effect::Lift(_) | Effect::Revive(_))) && self.is_down(target) {
+            let hp = self.feet_of(h);
+            let area = |i: usize| self.sprites[i].motion.as_deref().and_then(|m| m.area);
+            if area(h) == area(target) && (hp.0 - tp.0).hypot(hp.1 - tp.1) <= reach {
+                return true;
+            }
+        }
         let target_layer = self
             .sprites
             .get(target)
@@ -5126,6 +5143,18 @@ impl Scene {
             });
         }
         woke
+    }
+
+    /// 0x4835d8..0x483661 (wake) and 0x483726..0x4837a9 (lift) use
+    /// trunc(length(group point - anchor)) at the actor's current facing.
+    /// The adjacent 0x28 and 0x27 arguments are marker icons (0x4a00ec).
+    fn body_approach_reach(&self, h: usize, anim: u16, fallback: f32) -> f32 {
+        let sprite = &self.sprites[h];
+        let obj = sprite.object();
+        let Some(group) = obj.group_for(anim, sprite_dir(sprite) as usize) else { return fallback };
+        let dx = group.point.0 as f32 - obj.anchor.0 as f32;
+        let dy = group.point.1 as f32 - obj.anchor.1 as f32;
+        dx.hypot(dy).trunc()
     }
 
     /// 0x48c281..0x48c349 [bin] [eng]

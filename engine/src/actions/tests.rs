@@ -673,8 +673,10 @@ fn carry_and_drop_a_body() {
         run(&mut s, &mut t, 3 * 65, &[h, v], &mut seen);
         assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
         assert_eq!(s.actions.npcs[&v].ko_meter, KO_UP_THRESHOLD);
-        s.order_drop(h).unwrap();
-        run(&mut s, &mut t, 30, &[h, v], &mut seen);
+        s.order_crouch(h, true).unwrap();
+        run(&mut s, &mut t, 45, &[h, v], &mut seen);
+        assert!(s.crouched(h));
+        assert!(contains_seq(&seen[0], &[s.leave_body_anim(h), ids::CROUCH_DOWN]));
         assert!(seen[0].contains(&s.leave_body_anim(h)), "{:?}", seen[0]);
         assert!(seen[1].contains(&ids::BODY_DROPPED));
         assert_eq!(s.actions.heroes[&h].carrying, None);

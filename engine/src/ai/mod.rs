@@ -3182,10 +3182,24 @@ impl Ai {
                     return;
                 }
                 self.npcs[i].body = None;
-                // A disguised hero looked at for long enough is seen through (state 0x51) [inf].
+                // A PC goes straight to combat (0x4281f3), bypassing the real
+                // beggar's 0x51. Only a bow user posts undisguise (0x428241).
                 if let Some(h) = body.filter(|&b| scene.is_disguised(b) && !scene.hero_down(b)) {
-                    scene.note_disguise_witness(si, h);
-                    self.on_view(scene, i, h, tick);
+                    self.events.push(AiEvent::Detected { npc: i, hero: h });
+                    self.attention.insert(i, attention::ENEMY);
+                    if self.npcs[i].ranged {
+                        let _ = scene.order_disguise(h);
+                        self.drop_task(scene, i, scene.feet_of(h));
+                        let n = &mut self.npcs[i];
+                        (n.target, n.lost, n.tracking) = (Some(h), 0, true);
+                        self.set(i, ATTACKING, BOW_SHOOTING, tick);
+                        if scene.npc_shoot(si, h) {
+                            let left = self.archery.quiver.entry(si).or_insert(archery::QUIVER);
+                            *left = left.saturating_sub(1);
+                        }
+                    } else {
+                        self.on_enter_swordfight(scene, si, h); // 0x42bb7c → 0x42ff55
+                    }
                 } else {
                     self.advance_seek(scene, i, tick);
                 }
@@ -3371,19 +3385,14 @@ impl Ai {
         let foe = Melee {
             h,
             d,
-            near: heroes.iter().map(|hero| hero.sprite).filter(in_reach).collect(),
+            near: std::iter::once(h)
+                .chain(heroes.iter().map(|hero| hero.sprite).filter(|&other| other != h && in_reach(&other)))
+                .collect(),
             skill: scene.soldier_skill(si),
             drunk: drunkenness(scene, si),
-            crouched: scene.crouched(h),
         };
         // He closes to 0.9 × the longest reach of the strikes he can choose right now.
-        let usable = |&k: &usize| match k {
-            9.. => true,
-            7 | 8 if foe.drunk > 0 => true,
-            _ if foe.drunk > 0 => foe.drunk <= STRIKE_MAX_DRUNK[k],
-            5..=8 => foe.near.len() > 1 || foe.crouched && k >= 7,
-            _ => foe.skill >= STRIKE_MIN_SKILL[k],
-        };
+        let usable = |&k: &usize| k >= 9 || foe.permits(k) && (k < 5 || foe.near.len() > 1);
         let usable_reach = strikes.iter().copied().filter(|k| usable(k)).map(reach_of).fold(0.0f32, f32::max);
         if d <= (if usable_reach > 0.0 { usable_reach } else { max_reach }) * 0.9 {
             if !self.npcs[i].contact {
@@ -3458,7 +3467,19 @@ impl Ai {
         if tick < self.npcs[i].next_act || self.turn_wait.contains_key(&si) || idle || self.stupid_melee {
             return;
         }
-        let Some(k) = self.pick_strike(scene, i, foe, strikes) else { return };
+        // The normal strike roll precedes counter decay (0x485279). A separate stance beat
+        // can still give a low strike (0x47e06f). We model it when no normal strike won [eng].
+        let normal = if self.next_rand() % 100 < foe.skill.max(50) {
+            self.pick_strike(scene, i, foe, strikes)
+        } else {
+            None
+        };
+        let Some(k) = normal.or_else(|| {
+            let profile = scene.sword_of(si)?;
+            let mut low = strikes.iter().copied().filter(|&k| k >= 9 && d <= profile.reach(k).1);
+            let n = low.clone().count();
+            if n == 0 { None } else { low.nth(self.next_rand() as usize % n) }
+        }) else { return };
         let hand_over = if scene.npc_strike(si, h, k) {
             // `SWORDFIGHT` (`0xa0`) uses a fixed 20-tick (`0x14`) decision timer (`0x42ff68`, `0x43db83`) [bin].
             self.npcs[i].next_act = tick + SWORDFIGHT_INTERVAL_TICKS;
@@ -3471,27 +3492,21 @@ impl Ai {
         }
     }
 
-    /// Choice of a strike (`FUN_00485240`, `FUN_00485590`, `FUN_00482240`) [bin]: expected damage + KO after parry
-    /// and resistance, +30 per enemy reached, −3 × fatigue; slots 5..=8 need more than one enemy, except the
-    /// sweeps 7/8 of a drunk (+500, `0x4854c1`) or against a crouched hero.
+    /// Normal strike chooser (0x485240). Every wide slot needs two effective hits,
+    /// even when a drunk soldier bypasses the skill gate on slots 7/8 (0x4854d4).
     fn pick_strike(&mut self, scene: &Scene, i: usize, foe: &Melee, strikes: &[usize]) -> Option<usize> {
         let si = self.npcs[i].sprite;
         let ap = scene.sword_of(si)?;
-        let fit: Vec<usize> =
-            strikes.iter().copied().filter(|&k| foe.d <= ap.reach(k).1 + STRIKE_SLACK).collect();
-        let pool = if fit.is_empty() { strikes } else { &fit };
-        if pool.is_empty() {
-            return None;
-        }
+        let me = self.pos(scene, i);
         let fatigue = self.strike_fatigue.entry(si).or_insert([0; 9]);
         for f in fatigue.iter_mut() {
             *f = f.saturating_sub(10); // `0x485332..0x485357`
         }
-        let fatigue = *fatigue;
-        let me = self.pos(scene, i);
         let expected = |slot: usize, target: usize| -> i32 {
             let Some(st) = ap.strikes.get(slot) else { return 1 };
-            let health = scene.actions.heroes.get(&target).map_or(100, |x| x.health.max(0) as u16);
+            let health = scene.actions.heroes.get(&target).map(|x| x.health)
+                .or_else(|| scene.actions.npcs.get(&target).map(|x| x.health))
+                .unwrap_or(100).max(0) as u16;
             let (parry, resist) = scene.sword_of(target).map_or((0, 0), |vp| {
                 let tp = scene.feet_of(target);
                 let from = dir_from_vector(me.0 - tp.0, me.1 - tp.1);
@@ -3501,65 +3516,37 @@ impl Ai {
             let left = |v: u16, percent: u16| (u32::from(v) * u32::from(100 - percent) / 100) as i32;
             left(st.damage.min(health), parry) + left(st.ko, resist)
         };
-        let mut best: Option<(i32, usize)> = None;
-        let mut fallback: Vec<usize> = Vec::new();
-        for &k in pool {
-            let score = if k >= 9 {
-                // The low strikes 0xc / 0xd against a crouched hero.
-                15 + i32::from(self.roll() % 25)
-            } else {
-                let sweep = k == 7 || k == 8;
-                let multi = (5..=8).contains(&k);
-                let crowd = foe.near.len() > 1;
-                let skilled = foe.skill >= STRIKE_MIN_SKILL[k];
-                let allowed = if sweep {
-                    foe.drunk > 0 || foe.crouched || skilled && crowd
-                } else {
-                    let sober = foe.drunk <= STRIKE_MAX_DRUNK[k] && (!multi || crowd);
-                    if sober {
-                        fallback.push(k);
-                    }
-                    sober && skilled
-                };
-                if !allowed {
-                    continue;
-                }
-                let rmax = ap.reach(k).1 + STRIKE_SLACK;
-                let mut sum = 0;
-                let mut hits = 0;
-                for &hi in foe.near.iter().filter(|&&hi| multi || hi == foe.h) {
-                    if dist(me, scene.feet_of(hi)) <= rmax {
-                        let value = expected(k, hi);
-                        sum += value;
-                        if value > 0 || foe.crouched {
-                            hits += 1;
-                            sum += 30;
-                        }
+        let mut best = None;
+        let mut top = 0;
+        for &k in strikes {
+            if k >= 9 || !foe.permits(k) {
+                continue;
+            }
+            let rmax = ap.reach(k).1 + STRIKE_SLACK;
+            let mut sum = 0;
+            let mut hits = 0;
+            for &hi in foe.near.iter().filter(|&&hi| k >= 5 || hi == foe.h) {
+                if dist(me, scene.feet_of(hi)) <= rmax {
+                    let value = expected(k, hi);
+                    if value > 0 {
+                        hits += 1;
+                        sum += value + 30;
                     }
                 }
-                if hits == 0 {
-                    continue;
-                }
-                if sweep && foe.drunk > 0 {
-                    sum + 500
-                } else {
-                    sum - 3 * i32::from(fatigue[k]) + i32::from(self.roll() % 8) // `0x4854b2`; the roll varies ties
-                }
-            };
-            if best.is_none_or(|(top, _)| score > top) {
-                best = Some((score, k));
+            }
+            if hits == 0 || k >= 5 && hits == 1 {
+                continue;
+            }
+            // 0x485496..0x4854df: the multiplier at 0x677480 is exactly 3.0.
+            // Strict signed comparison against zero, then the previous winner. No tie roll.
+            let score = if k >= 7 && foe.drunk > 0 { sum + 500 } else { sum - 3 * i32::from(fatigue[k]) };
+            if score > top {
+                top = score;
+                best = Some(k);
             }
         }
-        let chosen = match best {
-            Some((_, k)) => k,
-            None => {
-                let any = if fallback.is_empty() { pool } else { &fallback };
-                any[self.roll() as usize % any.len()]
-            }
-        };
-        if let Some(f) = self.strike_fatigue.get_mut(&si).and_then(|f| f.get_mut(chosen)) {
-            *f = f.saturating_add(50);
-        }
+        let chosen = best?;
+        fatigue[chosen] = fatigue[chosen].wrapping_add(50);
         Some(chosen)
     }
 
@@ -4489,14 +4476,24 @@ impl Ai {
 
 /// The hand-to-hand situation of a soldier.
 struct Melee {
-    /// His opponent's sprite and distance, the latter crouched.
+    /// His opponent's sprite and distance.
     h: usize,
     d: f32,
-    crouched: bool,
-    /// Heroes within his longest reach.
+    /// Current opponent (including an NPC) and nearby heroes.
     near: Vec<usize>,
     skill: u16,
     drunk: u8,
+}
+
+impl Melee {
+    /// 0x485365..0x4853d8. The last two bytes of the drunk cap table are never read.
+    fn permits(&self, slot: usize) -> bool {
+        if slot >= 7 {
+            self.drunk != 0 || self.skill >= STRIKE_MIN_SKILL[slot]
+        } else {
+            self.skill >= STRIKE_MIN_SKILL[slot] && self.drunk <= STRIKE_MAX_DRUNK[slot]
+        }
+    }
 }
 
 /// Merges `HIRN/HOLE` records of a layer within [`SEEK_MERGE_RADIUS`] (`0x418390`, `0x521c10`, `0x522070`) [bin].

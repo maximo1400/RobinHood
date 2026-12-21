@@ -42,7 +42,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 47 requested and actual soldier weapon stance, SetAlwaysAttentive.
 /// 48 the victims of a knight's charge.
 /// 49 `CheckFor` state (the man checked, sync waypoint, meters, route) and the last alarm tick.
-pub const SAVE_VERSION: u16 = 49;
+/// 50 shield target between clicks and QuickCommand::Protect.
+pub const SAVE_VERSION: u16 = 50;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +81,7 @@ pub struct SessionState {
     pub cam_zoom: f32,
     pub selected_heroes: Vec<usize>,
     pub armed: Option<Order>,
+    pub shield_aim: Option<(usize, usize)>,
     pub script_focus: Option<(f32, f32)>,
     pub show_minimap: bool,
     pub show_objectives: bool,
@@ -101,6 +103,7 @@ impl Default for SessionState {
             cam_zoom: 1.0,
             selected_heroes: Vec::new(),
             armed: None,
+            shield_aim: None,
             script_focus: None,
             show_minimap: true,
             show_objectives: true,
@@ -434,7 +437,7 @@ record!(MinimapReveal { entries, timer, popped });
 // `minimap_reveal`: v12, `0x549650`. `quick_actions`: v13, `0x493da0`.
 record!(SessionState {
     time_bits, sim_tick, cam_x, cam_y, cam_zoom, selected_heroes, armed, script_focus, show_minimap, show_objectives,
-    show_enemy_fov, minimap_reveal, music_track, music_pos_secs, quick_actions,
+    show_enemy_fov, minimap_reveal, music_track, music_pos_secs, quick_actions, shield_aim since 50 = None,
 });
 
 // ------ Scene ------

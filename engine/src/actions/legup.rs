@@ -322,8 +322,6 @@ impl Scene {
         }
         self.cancel_actions(&[r]);
         let now = self.actions.now;
-        // 0x4128cd [bin] [inf]
-        let raised = self.shield_raised(r);
         let (bp, barea) = {
             let m = self.sprites[base].motion.as_deref().ok_or("no motion")?;
             (m.pos, m.area.ok_or("no walk area")?)
@@ -335,13 +333,8 @@ impl Scene {
         if !near && self.order_move_into(&[r], barea, bp, false) == 0 {
             return Err("no path");
         }
-        if raised {
-            if near {
-                self.lower_shield(r);
-            } else {
-                self.drop_shield(r);
-            }
-        }
+        // 0x490f70, 0x490ffc: the approach is a walk. Only 0x5f requires
+        // lowering the shield (0x475a48), once the rider reaches the base.
         self.set_legup(r, Some(LegUp::Rider { phase: RiderPhase::Approach, base, since: now, after: None }));
         if let Some(LegUp::Base { phase, quit, after, since, .. }) = self.legup_of(base) {
             self.set_legup(base, Some(LegUp::Base { phase, rider: Some(r), since, quit, after }));
@@ -900,6 +893,15 @@ impl Scene {
                                 self.order_stop(&[h]);
                                 if self.sprites[h].motion.as_deref().is_some_and(|m| m.is_moving()) {
                                     continue; // finishing a crossing
+                                }
+                                if self.shield_raised(h) {
+                                    self.drop_shield(h);
+                                    self.play(h, super::shield::SHIELD_LOWER, sprite_dir(&self.sprites[h]), true);
+                                    self.set_legup(h, Some(Rider { phase, base, since: tick, after }));
+                                    continue;
+                                }
+                                if self.sprites[h].anim == super::shield::SHIELD_LOWER && !done {
+                                    continue;
                                 }
                                 self.place_on(h, base);
                                 let bdir = sprite_dir(&self.sprites[base]);

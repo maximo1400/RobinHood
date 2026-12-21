@@ -498,6 +498,7 @@ impl<'tc, C> Session<'tc, C> {
         let map = (scene.backdrop.width, scene.backdrop.height);
         let (lo, hi) = zoom_range(map, view, settings.wide_zoom);
         let (cam, heroes) = if let Some(st) = saved {
+            hud.shield_aim = st.shield_aim;
             hud.show_minimap = st.show_minimap;
             hud.show_objectives = st.show_objectives;
             hud.show_enemy_fov = st.show_enemy_fov;
@@ -611,6 +612,7 @@ impl<'tc, C> Session<'tc, C> {
             cam_zoom: self.cam.zoom,
             selected_heroes: self.sel.heroes.clone(),
             armed: self.armed,
+            shield_aim: self.hud.shield_aim,
             script_focus: self.script_focus,
             show_minimap: self.hud.show_minimap,
             show_objectives: self.hud.show_objectives,
@@ -1075,13 +1077,19 @@ impl<'tc, C> Session<'tc, C> {
         }
         self.hud.paused = self.paused;
         let q = &self.quick_actions;
-        let heroes = &self.scene.actions.heroes;
-        self.hud.sync_quick_actions(|h| q.icons(h, |i| heroes.contains_key(&i)), q.planning(), q.any_first(), q.is_playing());
+        self.hud.sync_quick_actions(|h| q.icons(h, &self.scene), q.planning(), q.any_first(), q.is_playing());
         self.hud.crouching = self.sel.heroes.first().is_some_and(|&h| self.scene.crouched(h));
         if let Some(rt) = self.script.as_ref() {
             self.hud.sync_objectives(&rt.host.objectives, sys);
         }
         self.sync_item_stances();
+        if let Some((bearer, target)) = self.hud.shield_aim
+            && (self.armed != Some(Order::Shield)
+                || self.scene.armed_hero(&self.sel.heroes, Order::Shield) != Some(bearer)
+                || !self.scene.hero_in_play(target))
+        {
+            self.hud.shield_aim = None;
+        }
         self.hud.sync_action_slots(&self.scene, &self.sel.heroes, self.armed);
         self.hud.ui_scale = self.ui_scale;
         self.scene.set_pick_zoom(self.cam.zoom);
@@ -1127,6 +1135,9 @@ impl<'tc, C> Session<'tc, C> {
         match *a {
             MoveCamera(x, y) => self.cam = game::camera_on(&self.scene, view, self.cam.zoom, (x, y)),
             ZoomDelta(d) => self.zoom_by(view, None, 1.0 + d),
+            SelectHero(h) if self.armed == Some(Order::Shield) && self.hud.shield_aim.is_none() => {
+                self.pick_shield_target(Some(h));
+            }
             SelectHero(h) if self.armed == Some(Order::Heal) => {
                 self.armed = None;
                 self.fire_armed(Order::Heal, h);
@@ -1174,6 +1185,12 @@ impl<'tc, C> Session<'tc, C> {
             }
             ArmActionSlot(slot) => self.arm_slot(slot),
             ArmHeroSlot(h, slot) => self.arm_hero_slot(h, slot),
+            DisarmHeroSlot(h) => {
+                self.armed = None;
+                if self.quick_actions.planning().is_none() && !self.scene.ai.has_opponents(&self.scene, h) {
+                    self.scene.cancel_item_stance(h);
+                }
+            }
             CenterOnHero(h) => {
                 if !self.sel.heroes.contains(&h) {
                     self.sel.pick(h, add);
@@ -1227,17 +1244,10 @@ impl<'tc, C> Session<'tc, C> {
         self.stance_watch = Some((stances, sel));
     }
 
-    /// The slot of a stance item while in the stance: it is shown armed, so pressing it again ends
-    /// the stance (the cancel `FUN_004dce20`) instead of arming it for a click **[inf]**.
-    fn leave_item_stance(&mut self, h: usize, order: Order) -> bool {
-        if self.quick_actions.planning().is_some() || self.scene.item_stance(h) != Some(order) {
-            return false;
-        }
-        if self.armed == Some(order) {
-            self.armed = None;
-        }
-        self.scene.cancel_item_stance(h);
-        true
+    // A repeated left press has no message (+0xd8, 0x5daa89). The slot hotkey
+    // resends the same mode (0x5461f2), skipping cancel at 0x4dd0fb.
+    fn stance_slot_active(&self, h: usize, order: Order) -> bool {
+        self.quick_actions.planning().is_none() && self.scene.item_stance(h) == Some(order)
     }
 
     fn arm_hero_slot(&mut self, h: usize, slot: usize) {
@@ -1251,7 +1261,7 @@ impl<'tc, C> Session<'tc, C> {
         {
             return;
         }
-        if self.leave_item_stance(h, order) {
+        if self.stance_slot_active(h, order) {
             return;
         }
         if order == Order::ThrowPurse && !self.can_afford_purse() {
@@ -1273,7 +1283,29 @@ impl<'tc, C> Session<'tc, C> {
             self.sel.heroes.insert(0, h);
         }
         self.sel.cancel_drag();
+        self.hud.shield_aim = None;
         self.armed = Some(order);
+    }
+
+    // 0x4e1a8d..0x4e1edf classifies the same stroke for each selected
+    // fighter, using that actor's facing and first opponent.
+    fn combat_stroke(&mut self, points: &[(f32, f32)], tick: u64) -> bool {
+        use rhviewer::actions::sword::{SwordDrag, combat_drag};
+        let mut consumed = false;
+        for &hero in &self.sel.heroes {
+            let Some(target) = self.scene.ai.first_opponent(&self.scene, hero) else { continue };
+            let Some(motion) = self.scene.sprites[hero].motion.as_deref() else { continue };
+            match combat_drag(points, rhviewer::anim::dir_vector(motion.dir)) {
+                SwordDrag::Click => continue,
+                SwordDrag::Ignore => {}
+                SwordDrag::Strike(slot) => {
+                    let ok = self.scene.order_sword_strike(hero, target, slot).is_ok();
+                    self.gameplay_audio.on_hero_order(&self.scene, hero, Order::Sword, ok, tick);
+                }
+            }
+            consumed = true;
+        }
+        consumed
     }
 
     fn empty_ground(&self, p: (f32, f32), tick: u64) -> bool {
@@ -1307,7 +1339,7 @@ impl<'tc, C> Session<'tc, C> {
         }
         if let Some(o) = order
             && let Some(h) = self.scene.armed_hero(&self.sel.heroes, o)
-            && self.leave_item_stance(h, o)
+            && self.stance_slot_active(h, o)
         {
             return;
         }
@@ -1322,6 +1354,7 @@ impl<'tc, C> Session<'tc, C> {
             eprintln!("action {} is not available for the selected heroes", slot + 1);
         }
         self.sel.cancel_drag();
+        self.hud.shield_aim = None;
         self.armed = if order == self.armed { None } else { order };
     }
 
@@ -1350,8 +1383,27 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
+    // 0x4e0fe3..0x4e1021: a miss keeps the picker active. Portraits can
+    // supply the same PC directly (0x4e1861).
+    fn pick_shield_target(&mut self, target: Option<usize>) {
+        let Some(hero) = self.scene.armed_hero(&self.sel.heroes, Order::Shield) else { return };
+        self.armed = Some(Order::Shield);
+        self.hud.shield_aim = target.filter(|&t| self.scene.hero_in_play(t)).map(|t| (hero, t));
+    }
+
     fn fire_armed_at(&mut self, order: Order, p: (f32, f32)) {
         let Some(h) = self.scene.armed_hero(&self.sel.heroes, order) else { return };
+        if order == Order::Shield {
+            let Some((_, target)) = self.hud.shield_aim.take().filter(|&(b, _)| b == h) else {
+                self.pick_shield_target(game::pick_hero(&self.scene, p, self.tick()));
+                return;
+            };
+            // 0x4e1026, 0x4e122e: only the aim click posts or plans the order.
+            if let Some(ok) = self.plan_or_run(QuickCommand::Protect { hero: h, target, at: p }) {
+                self.gameplay_audio.on_hero_order(&self.scene, h, order, ok, self.tick());
+            }
+            return;
+        }
         if self.plan_or_direct(QuickCommand::ActionAt { hero: h, order, at: p }) {
             return;
         }
@@ -1369,14 +1421,11 @@ impl<'tc, C> Session<'tc, C> {
 
     fn crouch(&mut self, crouch: bool) {
         for h in self.sel.heroes.clone() {
-            // Crouching while carrying a body puts it down (`order_drop`).
-            let carrying = self.scene.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some());
-            let command = if carrying && crouch { QuickCommand::Drop { hero: h } } else { QuickCommand::Crouch { hero: h, crouch } };
-            if self.plan_or_direct(command) {
+            // 0x4d2228 stores type 1. The body check belongs to execution.
+            if self.plan_or_direct(QuickCommand::Crouch { hero: h, crouch }) {
                 continue;
             }
-            let r = if carrying && crouch { self.scene.order_drop(h) } else { self.scene.order_crouch(h, crouch) };
-            if let Err(e) = r {
+            if let Err(e) = self.scene.order_crouch(h, crouch) {
                 eprintln!("{}: {e}", self.scene.sprites[h].label);
             }
         }
@@ -1830,17 +1879,18 @@ impl<'tc, C> Session<'tc, C> {
                 if self.sel.middle_pan {
                     return None;
                 }
-                self.sel.combat_drag = if self.armed.is_none()
-                    && let Some(&h) = self.sel.heroes.first()
-                    && let Some(v) = game::pick_npc(&self.scene, self.to_map(x, y), tick)
-                    && self.scene.is_hostile_npc(v)
-                    && self.scene.can_order(h, Order::Sword, v).is_ok()
-                {
-                    Some(CombatDrag {
-                        hero: h,
-                        target: v,
-                        points: vec![(x, y)],
-                    })
+                self.sel.combat_drag = if self.armed.is_none() {
+                    let fighting = self.sel.heroes.iter().find_map(|&h| {
+                        let v = self.scene.ai.first_opponent(&self.scene, h)?;
+                        self.scene.can_order(h, Order::Sword, v).ok()?;
+                        Some((h, v))
+                    });
+                    fighting.or_else(|| {
+                        let h = *self.sel.heroes.first()?;
+                        let v = game::pick_npc(&self.scene, self.to_map(x, y), tick)?;
+                        self.scene.can_order(h, Order::Sword, v).ok()?;
+                        self.scene.is_hostile_npc(v).then_some((h, v))
+                    }).map(|(hero, target)| CombatDrag { hero, target, points: vec![(x, y)] })
                 } else {
                     None
                 };
@@ -1886,33 +1936,41 @@ impl<'tc, C> Session<'tc, C> {
                     {
                         drag.points.push((x, y));
                     }
-                    let hp_scr = {
-                        let hf = self.scene.feet_of(drag.hero);
-                        self.cam.to_screen(hf.0, hf.1)
-                    };
-                    let tp_scr = {
-                        let tf = self.scene.feet_of(drag.target);
-                        self.cam.to_screen(tf.0, tf.1)
-                    };
-                    if let Some(gesture) = rhviewer::actions::sword::classify_gesture(
-                        &drag.points,
-                        (tp_scr.x - hp_scr.x, tp_scr.y - hp_scr.y),
-                    ) {
-                        self.sel.pan_from = None;
-                        // Planned as a plain sword attack on the target **[inf]**.
-                        if self.plan_or_direct(QuickCommand::Action { hero: drag.hero, order: Order::Sword, target: drag.target }) {
+                    if self.scene.ai.has_opponents(&self.scene, drag.hero) {
+                        if self.combat_stroke(&drag.points, tick) {
+                            self.sel.pan_from = None;
                             return None;
                         }
-                        match self.scene.order_sword_gesture(drag.hero, drag.target, gesture) {
-                            Ok(_) => {
-                                self.gameplay_audio.on_hero_order(&self.scene, drag.hero, Order::Sword, true, tick);
+                        self.sel.pan_from = Some((x, y));
+                    } else {
+                        let hp_scr = {
+                            let hf = self.scene.feet_of(drag.hero);
+                            self.cam.to_screen(hf.0, hf.1)
+                        };
+                        let tp_scr = {
+                            let tf = self.scene.feet_of(drag.target);
+                            self.cam.to_screen(tf.0, tf.1)
+                        };
+                        if let Some(gesture) = rhviewer::actions::sword::classify_gesture(
+                            &drag.points,
+                            (tp_scr.x - hp_scr.x, tp_scr.y - hp_scr.y),
+                        ) {
+                            self.sel.pan_from = None;
+                            // [eng] Store a plain attack when planning a drag outside a fight.
+                            if self.plan_or_direct(QuickCommand::Action { hero: drag.hero, order: Order::Sword, target: drag.target }) {
+                                return None;
                             }
-                            Err(e) => {
-                                self.gameplay_audio.on_hero_move(&self.scene, drag.hero, false, tick);
-                                eprintln!("{}: {e}", self.scene.sprites[drag.hero].label);
+                            match self.scene.order_sword_gesture(drag.hero, drag.target, gesture) {
+                                Ok(_) => {
+                                    self.gameplay_audio.on_hero_order(&self.scene, drag.hero, Order::Sword, true, tick);
+                                }
+                                Err(e) => {
+                                    self.gameplay_audio.on_hero_move(&self.scene, drag.hero, false, tick);
+                                    eprintln!("{}: {e}", self.scene.sprites[drag.hero].label);
+                                }
                             }
+                            return None;
                         }
-                        return None;
                     }
                 }
                 if self.sel.pan_from.take().is_some_and(|(px, py)| (px - x).abs() <= 4.0 && (py - y).abs() <= 4.0) {
@@ -2134,12 +2192,9 @@ impl<'tc, C> Session<'tc, C> {
         ok != Some(false)
     }
 
-    /// Whether QuickAction `c` can be carried out now. `FUN_004904c0` checks **every** stored order
-    /// with the PC's accept vfunc `+0x108` (`0x49c680`, called with the distance flag off: target
-    /// alive / down as the order needs, item counts, posture) and refuses non-move orders (elements
-    /// other than 0x14 / 0x15) while the PC carries a body (`+0x268`) [bin]. The engine checks with
-    /// the same distance-free order preconditions ([`Scene::can_order`] and friends); a body drop
-    /// and a crouch count as moves **[inf]**.
+    /// Sequence elements other than moves (0x14/15) require no melee opponents (+0x268,
+    /// 0x490664..0x490688). Crouch/get up use the separate simple-action path (0x4908b9/c2).
+    /// A stored drop (0x66) requires a carried body (+0x5cc, 0x49c81a) [bin].
     fn quick_command_valid(&self, c: &QuickCommand) -> bool {
         let sc = &self.scene;
         let hero = c.hero();
@@ -2147,24 +2202,13 @@ impl<'tc, C> Session<'tc, C> {
             return false;
         }
         let visible = |i: usize| i < sc.sprites.len() && !sc.sprites[i].hidden;
-        let carrying = sc.actions.heroes.get(&hero).is_some_and(|x| x.carrying.is_some());
-        let is_move = matches!(
-            c,
-            QuickCommand::Move { .. }
-                | QuickCommand::MoveInto { .. }
-                | QuickCommand::Door { .. }
-                | QuickCommand::Drop { .. }
-                | QuickCommand::Crouch { .. }
-        );
-        if carrying && !is_move {
-            return false;
-        }
         match *c {
             QuickCommand::Move { .. }
             | QuickCommand::MoveInto { .. }
             | QuickCommand::Door { .. }
-            | QuickCommand::Drop { .. }
             | QuickCommand::Crouch { .. } => true,
+            _ if sc.ai.has_opponents(sc, hero) => false,
+            QuickCommand::Drop { .. } => sc.actions.heroes.get(&hero).is_some_and(|x| x.carrying.is_some()),
             QuickCommand::Action { order, target, .. } => visible(target) && sc.can_order(hero, order, target).is_ok(),
             QuickCommand::Context { target, modifier, .. } => visible(target) && self.context_valid(hero, target, modifier),
             QuickCommand::Collect { scroll, .. } => sc.world.scrolls.scrolls.get(scroll).is_some_and(|sc| !sc.collected),
@@ -2183,6 +2227,10 @@ impl<'tc, C> Session<'tc, C> {
             }
             QuickCommand::Interact { target, .. } => {
                 sc.world.targets.targets.get(target).is_some_and(|t| t.active) && sc.target_interact_kind(hero, target).is_some()
+            }
+            QuickCommand::Protect { target, .. } => {
+                visible(target) && sc.actions.heroes.contains_key(&target) && !sc.hero_down(target)
+                    && sc.can_order(hero, Order::Shield, target).is_ok()
             }
             QuickCommand::Mount { base, .. } => {
                 sc.actions.heroes.contains_key(&base) && !sc.hero_down(base) && !sc.hero_netted(base)
@@ -2369,6 +2417,9 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 None => false,
             },
+            Protect { hero, target, at } => {
+                self.scene.hero_in_play(target) && self.scene.order_shield(hero, Some(at), (target != hero).then_some(target)).is_ok()
+            }
             Mount { hero, base } => self.scene.order_legup_mount(hero, base).is_ok(),
         }
     }
@@ -4050,7 +4101,7 @@ mod tests {
 
     /// HUD events 0x16 / 0x17 around Stuteley's disguise (`0x49aa07`, `0x546367`, `0x4dc0d1`,
     /// `FUN_004dce20`): the slot shows armed while he begs and he is left selected alone; pressing
-    /// the slot again gets him up; selecting a second hero cancels the mode (247) too.
+    /// the right button on the slot gets him up; selecting a second hero cancels the mode (247) too.
     #[test]
     fn disguise_keeps_its_slot_armed_and_a_group_selection_ends_it() {
         let Some((game, mut sys)) = TestGame::new() else { return };
@@ -4074,7 +4125,12 @@ mod tests {
         assert_eq!(s.sel.heroes, vec![stut]);
         assert_eq!(s.armed, None);
         assert!(s.hud.action_slots.iter().any(|x| x.hero == stut && x.slot == k && x.armed));
-        s.arm_hero_slot(stut, k);
+        let r = s.hud.hero_slot_rect(stut, k).unwrap();
+        let at = ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
+        s.send(&sys, &click(MouseButton::Left, at));
+        s.arm_slot(k);
+        assert!(s.scene.is_disguised(stut));
+        s.send(&sys, &click(MouseButton::Right, at));
         assert_eq!(s.armed, None);
         assert_eq!(s.scene.sprites[stut].anim, rhviewer::actions::disguise::anims::DISGUISE_OFF);
         play(&mut s, 1.0);
@@ -4461,6 +4517,7 @@ mod tests {
             cam_zoom: s.cam.zoom,
             selected_heroes: s.sel.heroes.clone(),
             armed: s.armed,
+            shield_aim: s.hud.shield_aim,
             script_focus: s.script_focus,
             show_minimap: s.hud.show_minimap,
             show_objectives: s.hud.show_objectives,
@@ -4658,6 +4715,7 @@ mod tests {
             cam_zoom: s.cam.zoom,
             selected_heroes: s.sel.heroes.clone(),
             armed: None,
+            shield_aim: None,
             script_focus: None,
             show_minimap: true,
             show_objectives: true,
@@ -4756,6 +4814,28 @@ mod tests {
     }
 
     #[test]
+    fn quick_launch_distinguishes_opponents_from_a_carried_body() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
+        play(&mut s, 0.5);
+        let hero = s.sel.heroes[0];
+        let guard = s.scene.ai.npcs.iter().find(|n| !s.scene.sprites[n.sprite].hidden && !s.scene.is_down(n.sprite)).unwrap().sprite;
+        let drop = QuickCommand::Drop { hero };
+        let crouch = QuickCommand::Crouch { hero, crouch: true };
+        assert!(!s.quick_command_valid(&drop));
+        s.scene.actions.heroes.get_mut(&hero).unwrap().carrying = Some(guard);
+        assert!(s.quick_command_valid(&drop));
+        s.quick_actions.plan_slot(0);
+        s.crouch(true);
+        assert_eq!(s.quick_actions.icons(hero, &s.scene)[0], Some(rhviewer::actions::quick::icon::CROUCH));
+        assert!(s.quick_command_valid(&crouch));
+        s.scene.ai.fights.insert((hero, guard));
+        assert!(!s.quick_command_valid(&drop));
+        assert!(s.quick_command_valid(&crouch));
+        assert!(s.quick_command_valid(&QuickCommand::Move { hero, target: (0., 0.), run: false }));
+    }
+
+    #[test]
     fn launch_keeps_a_slot_whose_order_can_no_longer_be_done() {
         // Review R26 P3-1: `FUN_004904c0` checks every order with the PC's accept vfunc first.
         let Some((game, mut sys)) = TestGame::new() else { return };
@@ -4797,8 +4877,12 @@ mod tests {
         let marks = s.quick_actions.markers(&s.scene, &s.sel.heroes, None, 0);
         assert!(marks.iter().any(|m| m.hero == robin && m.slot == 0));
         assert!(s.quick_actions.markers(&s.scene, &[], None, 0).is_empty(), "not selected, not hovered");
-        let blink: Vec<usize> = (0..10).map(|t| s.quick_actions.markers(&s.scene, &[], Some((None, 0)), t).len()).collect();
-        assert!(blink.contains(&0) && blink.iter().any(|&n| n > 0), "horn hover (msg 0xa) blinks: {blink:?}");
+        for t in 0..32 {
+            for selected in [&[][..], &[robin][..]] {
+                let on = !s.quick_actions.markers(&s.scene, selected, Some((None, 0)), t).is_empty();
+                assert_eq!(on, t % 16 < 11, "horn hover at {t}, selected {selected:?}");
+            }
+        }
 
         s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
         assert_eq!(s.quick_actions.planning(), None);
@@ -4814,6 +4898,33 @@ mod tests {
         s.apply_hud(&UiAction::ClearQuickAction(Some(robin), 0), (1280, 720), false);
         assert!(!s.quick_actions.has(robin, 0));
         assert_eq!(s.quick_actions.planning(), None);
+    }
+
+    #[test]
+    fn combat_drag_uses_each_fighters_facing_and_bypasses_planning() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H02_Not_EC");
+        play(&mut s, 0.5);
+        let fighters: Vec<_> = s.scene.heroes().into_iter().filter(|&h| {
+            let slots = s.scene.hero_strikes(h);
+            slots.contains(&3) && slots.contains(&4)
+        }).take(2).collect();
+        assert_eq!(fighters.len(), 2);
+        s.sel.heroes = fighters.clone();
+        for (&h, dir) in fighters.iter().zip([4, 12]) {
+            let target = *s.scene.actions.npcs.keys().find(|&&v| {
+                !s.scene.sprites[v].hidden && s.scene.is_hostile_npc(v)
+                    && s.scene.can_order(h, Order::Sword, v).is_ok()
+            }).unwrap();
+            s.scene.sprites[h].motion.as_deref_mut().unwrap().dir = dir;
+            s.scene.ai.fights.insert((h, target));
+        }
+        s.quick_actions.plan_slot(0);
+        assert!(s.combat_stroke(&[(0., 0.), (0., 60.), (0., 125.)], s.tick()));
+        assert!(!s.quick_actions.any_first());
+        for h in fighters {
+            assert!(s.scene.actions.heroes[&h].busy());
+        }
     }
 
     #[test]
