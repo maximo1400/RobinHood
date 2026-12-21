@@ -59,9 +59,10 @@ pub struct Shaft {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
-    /// Move to `to` with stride steps; `mode2`: one frame per tick; `dir`: fixed facing.
-    Walk { anim: u16, to: Vec2, mode2: bool, dir: Option<u8> },
-    /// [data + inf: the key-frame move itself is not traced in Game.exe]
+    /// Move to `to` with stride steps; `twice`: the anim is stepped twice per tick (running); `dir`: fixed facing.
+    Walk { anim: u16, to: Vec2, twice: bool, dir: Option<u8> },
+    /// Stands at `from` until the key frame, then at `to`.
+    /// 0x4659a9 0x465b06 [bin]
     Play { anim: u16, dir: u8, from: Vec2, to: Vec2 },
     /// Straight flight over `ticks` (anim held on its last frame), lifted `arc` px over its middle third (rising and
     /// falling over the outer thirds, the hop's trajectory points).
@@ -118,6 +119,8 @@ pub struct ClimbState {
     pub pick: Option<Pick>,
     /// Link whose lock was just picked; the scene clears its lock flags the same tick.
     pub unlocked: Option<usize>,
+    /// Fall of a character struck down on a crossing: a crossing is never broken off, he falls once across.
+    pub fall: Option<u16>,
 }
 
 /// 0x582640 0x583630 [bin]
@@ -226,22 +229,25 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
     let switch = |inside| Phase::Switch { area: to_area, layer: to_layer, inside };
     match link.kind {
         LinkKind::Door => {
-            ph.push(Phase::Walk { anim: mv, to: door, mode2: false, dir: None });
+            ph.push(Phase::Walk { anim: mv, to: door, twice: false, dir: None });
             ph.push(switch(None));
-            ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
+            ph.push(Phase::Walk { anim: mv, to: p1, twice: false, dir: None });
         }
         LinkKind::BuildingDoor => {
             // FUN_00469300 FUN_00489680
-            ph.push(Phase::Walk { anim: mv, to: door, mode2: false, dir: None });
+            ph.push(Phase::Walk { anim: mv, to: door, twice: false, dir: None });
             ph.push(switch(Some(from_a)));
-            ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
+            ph.push(Phase::Walk { anim: mv, to: p1, twice: false, dir: None });
         }
         LinkKind::Lift { kind: 1 } => {
             let stairs = m.ready_anim(pick(anims::STAIRS_WALK), table);
-            let (first, second) = if from_a { (mv, if m.running { mv } else { stairs }) } else { (if m.running { mv } else { stairs }, mv) };
-            ph.push(Phase::Walk { anim: first, to: door, mode2: false, dir: None });
+            // Running keeps the stairs walk, stepped twice per tick.
+            // FUN_0046a900 0x466b75 [bin]
+            let run = m.running && has(anims::STAIRS_WALK);
+            let ((first, twice1), (second, twice2)) = if from_a { ((mv, false), (stairs, run)) } else { ((stairs, run), (mv, false)) };
+            ph.push(Phase::Walk { anim: first, to: door, twice: twice1, dir: None });
             ph.push(switch(None));
-            ph.push(Phase::Walk { anim: second, to: p1, mode2: false, dir: None });
+            ph.push(Phase::Walk { anim: second, to: p1, twice: twice2, dir: None });
         }
         LinkKind::Lift { kind } => {
             let ids = if kind == 3 { anims::WALL } else { anims::LADDER.map(|a| m.ready_anim(a, table)) };
@@ -251,16 +257,16 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
             let up_dir = if bottom { dir_to(door, inner) } else { dir_to(inner, door) };
             let climb = |anim: u16, to: Vec2| {
                 if has(anim) {
-                    Phase::Walk { anim, to, mode2: true, dir: Some(up_dir) }
+                    Phase::Walk { anim, to, twice: false, dir: Some(up_dir) }
                 } else {
-                    Phase::Walk { anim: mv, to, mode2: false, dir: None }
+                    Phase::Walk { anim: mv, to, twice: false, dir: None }
                 }
             };
             let play = |anim: u16, at: Vec2| Phase::Play { anim, dir: up_dir, from: at, to: at };
             let below_top = toward(door, inner, top_reach(kind));
             match (from_a, bottom) {
                 (true, true) => {
-                    ph.push(Phase::Walk { anim: mv, to: door, mode2: false, dir: None });
+                    ph.push(Phase::Walk { anim: mv, to: door, twice: false, dir: None });
                     if has(mount_bottom) {
                         ph.push(play(mount_bottom, door));
                     }
@@ -273,16 +279,15 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                         ph.push(play(off_bottom, door));
                     }
                     ph.push(switch(None));
-                    ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
+                    ph.push(Phase::Walk { anim: mv, to: p1, twice: false, dir: None });
                 }
                 (true, false) => {
-                    ph.push(Phase::Walk { anim: mv, to: door, mode2: false, dir: None });
+                    ph.push(Phase::Walk { anim: mv, to: door, twice: false, dir: None });
                     if has(mount_top) {
-                        ph.push(Phase::Play { anim: mount_top, dir: up_dir, from: door, to: below_top });
+                        // The key frame (24) or the end (37) sets him on the inside point.
+                        // 0x465b06 0x466633 [bin]
+                        ph.push(Phase::Play { anim: mount_top, dir: up_dir, from: door, to: p1 });
                         ph.push(switch(None));
-                        if dist(door, p1) > dist(door, below_top) + 0.5 {
-                            ph.push(climb(down, p1));
-                        }
                     } else {
                         ph.push(switch(None));
                         ph.push(climb(down, p1));
@@ -297,7 +302,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                     }
                     ph.push(Phase::Play { anim: off_top, dir: up_dir, from: start, to: door });
                     ph.push(switch(None));
-                    ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
+                    ph.push(Phase::Walk { anim: mv, to: p1, twice: false, dir: None });
                 }
                 (false, false) => {
                     // The layer switch is applied with it so that the ledge masks do not cover the get-off
@@ -314,7 +319,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                     } else {
                         ph.push(climb(up, door));
                     }
-                    ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
+                    ph.push(Phase::Walk { anim: mv, to: p1, twice: false, dir: None });
                 }
             }
         }
@@ -501,7 +506,7 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
             }
         }
         let done = match phase {
-            Phase::Walk { to, mode2, dir, .. } => walk_tick(m, obj, table, to, mode2, dir),
+            Phase::Walk { to, twice, dir, .. } => walk_tick(m, obj, table, to, twice, dir),
             Phase::Play { from, to, .. } => {
                 let total = m.group_ticks(obj).max(1);
                 t.elapsed += 1;
@@ -550,7 +555,7 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
 }
 
 /// One tick of a walk/climb toward `to`; true when arrived.
-fn walk_tick(m: &mut Mover, obj: &RhsObject, table: &AnimTable, to: Vec2, mode2: bool, dir: Option<u8>) -> bool {
+fn walk_tick(m: &mut Mover, obj: &RhsObject, table: &AnimTable, to: Vec2, twice: bool, dir: Option<u8>) -> bool {
     if dist(m.pos, to) <= 0.5 {
         m.pos = to;
         return true;
@@ -568,7 +573,7 @@ fn walk_tick(m: &mut Mover, obj: &RhsObject, table: &AnimTable, to: Vec2, mode2:
         }
     }
     m.group = table.group(obj, m.anim, m.dir).unwrap_or(m.group);
-    let Some(step) = m.frame_step(obj, mode2) else { return false };
+    let Some(step) = m.frame_step(obj, twice) else { return false };
     let mut step = step;
     if step == 0.0 {
         // Anim without strides (e.g. a missing climb anim): keep moving slowly.
@@ -590,16 +595,17 @@ fn walk_tick(m: &mut Mover, obj: &RhsObject, table: &AnimTable, to: Vec2, mode2:
     false
 }
 
+/// Anim, stepped twice per tick and fixed facing of a leg inside a shaft; running doubles the steps.
+/// 0x57dcf0 0x57dd90 0x466b75 0x466451 0x4663b9 [bin]
 pub fn shaft_anim(shaft: Shaft, going_up: bool, running: bool, table: &AnimTable) -> Option<(u16, bool, Option<u8>)> {
-    let pick = |a: u16| table.has(a).then_some(a);
-    match shaft.kind {
-        1 if !running => pick(anims::STAIRS_WALK).map(|a| (a, false, None)),
-        1 => None,
+    let (anim, dir) = match shaft.kind {
+        1 => (anims::STAIRS_WALK, None),
         k => {
             let ids = if k == 3 { anims::WALL } else { anims::LADDER };
-            pick(if going_up { ids[1] } else { ids[4] }).map(|a| (a, true, Some(shaft.up_dir)))
+            (if going_up { ids[1] } else { ids[4] }, Some(shaft.up_dir))
         }
-    }
+    };
+    table.has(anim).then_some((anim, running, dir))
 }
 
 
@@ -609,12 +615,13 @@ part!(ClimbState {
     legup, from_hands,
     // Lock being picked (save version 27).
     pick,
+    fall since 55 = None,
 });
 record!(Shaft { kind, up_dir });
 record!(Pick { link, elapsed });
 tagged!(LinkKind, "LinkKind" { 0 => Door, 1 => BuildingDoor, 2 => Lift { kind }, 3 => Jump { kind } });
 tagged!(Phase, "Phase" {
-    0 => Walk { anim, to, mode2, dir },
+    0 => Walk { anim, to, twice, dir },
     1 => Play { anim, dir, from, to },
     2 => Fly { anim, dir, from, to, ticks, arc },
     3 => Switch { area, layer, inside },
@@ -794,8 +801,8 @@ mod tests {
         let mount: Vec<&Tick> = down.iter().filter(|x| x.anim == anims::WALL[3]).collect();
         assert!(dist(mount[0].pos, door) < 0.5);
         let hang = mount.last().unwrap().pos;
-        assert!((dist(hang, door) - WALL_TOP_REACH).abs() < 0.5);
-        // Climbing down never goes back up toward the ledge (no snap to the shaft's inner point).
+        assert!(dist(hang, t.b.pos) < 0.5, "24 ends on the inside point");
+        // Climbing down never goes back up toward the ledge.
         let first_down = down.iter().position(|x| x.anim == anims::WALL[4]).unwrap();
         let mut last = dist(hang, door);
         for x in &down[first_down..] {
@@ -818,6 +825,30 @@ mod tests {
         assert!(anim_seq(&ticks).contains(&anims::STAIRS_WALK));
         assert!(ticks.iter().any(|x| x.label == Some("stairs")));
         assert_eq!(ticks.last().unwrap().layer, nav.areas[t.a.area].layer);
+    }
+
+    /// 0x466b75 0x466451 [bin]
+    #[test]
+    fn running_doubles_the_steps_in_a_shaft() {
+        let (Some(nav), Some(robin)) = (level("derby"), character("RobinHood")) else { return };
+        let table = AnimTable::new(&robin);
+        // Pixels over 24 ticks in a shaft of this kind.
+        let speed = |kind: u8, running: bool| {
+            let area = nav.links[lift(&nav, kind).0].b.area;
+            let layer = nav.areas[area].layer;
+            let mut m = Mover::new((0.0, 0.0), Some(area), layer, 0, ids_walk(), table.group(&robin, ids_walk(), 0).unwrap());
+            m.climb.shaft = shaft_of(&nav, area);
+            m.path = vec![crate::nav::PathPoint { pos: (0.0, -5000.0), area, layer, link: None }];
+            m.running = running;
+            for _ in 0..24 {
+                m.step(&robin, &table);
+            }
+            (m.anim, (-m.pos.1).round())
+        };
+        assert_eq!(speed(1, false), (anims::STAIRS_WALK, 120.0));
+        assert_eq!(speed(1, true), (anims::STAIRS_WALK, 240.0));
+        assert_eq!(speed(2, false), (anims::LADDER[1], 36.0));
+        assert_eq!(speed(2, true), (anims::LADDER[1], 72.0));
     }
 
     #[test]
@@ -923,6 +954,7 @@ mod tests {
 mod scene_tests {
     use super::anims;
     use crate::gamedata::test_game_data;
+    use super::dist;
     use crate::nav::{Link, LinkKind, NavMesh, Vec2};
     use crate::scene::Scene;
 
@@ -1042,29 +1074,29 @@ mod scene_tests {
         panic!("never climbed");
     }
 
-    /// Knocked out or killed on a ladder: the crossing is dropped on the spot, the hero stays put and
-    /// keeps the KO / death anim instead of climbing on to the far side.
+    /// Knocked out or killed on a ladder: he climbs on to the far side and falls there.
     #[test]
-    fn hero_downed_mid_climb_stops_and_keeps_anim() {
+    fn hero_downed_mid_climb_falls_once_across() {
         for (health, ko) in [(1000u16, 0u16), (0, 1000)] {
             let Some((mut s, h, _)) = on_ladder(false) else { return };
-            let now = 7000;
+            let end = *s.sprites[h].motion.as_deref().unwrap().climb.transit.as_ref().unwrap().end();
             s.on_hero_hit(h, None, crate::actions::Hit { health, ko });
             assert!(s.hero_down(h));
-            let anim = s.sprites[h].anim;
-            assert!([crate::actions::ids::HIT_DEAD, crate::actions::ids::FALL_KO].contains(&anim), "anim {anim}");
-            s.step(now);
-            let m = s.sprites[h].motion.as_deref().unwrap();
-            assert!(m.climb.transit.is_none() && !m.is_moving());
-            assert_eq!(m.climb.lift, 0.0);
-            let feet = s.sprites[h].pos;
-            for t in now + 1..now + 20 {
+            let mut t = 7000;
+            while s.sprites[h].motion.as_deref().unwrap().climb.transit.is_some() {
+                let anim = s.sprites[h].anim;
+                assert!(![crate::actions::ids::HIT_DEAD, crate::actions::ids::FALL_KO].contains(&anim), "fell on the ladder");
                 s.step(t);
-                let m = s.sprites[h].motion.as_deref().unwrap();
-                assert!(m.climb.transit.is_none() && !m.is_moving());
-                assert_eq!(s.sprites[h].pos, feet);
-                assert_eq!(s.sprites[h].anim, anim);
-                assert_eq!(m.anim, anim);
+                t += 1;
+                assert!(t < 15000, "still on the ladder");
+            }
+            let m = s.sprites[h].motion.as_deref().unwrap();
+            assert!(!m.is_moving() && dist(m.pos, end.pos) < 1.0 && m.area == Some(end.area));
+            let fall = if health > 0 { crate::actions::ids::HIT_DEAD } else { crate::actions::ids::FALL_KO };
+            let feet = s.sprites[h].pos;
+            for t in t..t + 20 {
+                s.step(t);
+                assert_eq!((s.sprites[h].pos, s.sprites[h].anim), (feet, fall));
             }
         }
     }

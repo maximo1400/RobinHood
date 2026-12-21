@@ -129,6 +129,7 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - v50 appends `shield_aim` (shield target between clicks) to the session state; QuickCommand tag 13 is `Protect`.
    - v53 appends the head `marker` (`kind`, `until`, applied `state`) to `AiNpc`; older saves read none.
    - Up to v54 a save may hold fewer nav links than the scene: the overlapping jump links came later, at the end of the list, and keep their loaded state.
+   - v55 appends `ClimbState::fall` (the fall that waits for the end of a crossing), the input lock `lock_idle` / `lost_unlock` (older saves: a stale lock ends on the first tick), `zone_pos` and `placed` of the script zones, and script steps: `Entity::turn_to`, `Movement::direct`, `camera.ramp`, `camera.serial`, `stopped`; `Wait` tags `4` Anim `e, tick` / `5` Loop `e` / `6` Scroll `serial`. Tag `3` (Camera) is only read from older saves.
    - v47 stores the soldier’s actual weapon stance in `Mover` and the requested stance and AlwaysAttentive flag in `AiNpc`. Older layouts default these to false. The current animation and its clock preserve an unfinished raise or lower.
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
    - `nav`: `links[i].enabled` flags (`NavMesh`).

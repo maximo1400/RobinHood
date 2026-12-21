@@ -1013,6 +1013,8 @@ fn pickpocket_unaware_npc_and_crouched_search() {
     assert_eq!(s.order_context(robin, tc, false), Ok(Order::Pickpocket));
     let mut seen_pickpocket = false;
     for t in 1..=800 {
+        // The meeting scene of the intro would walk both of them away.
+        rt.player.running.clear();
         s.step(t);
         rt.tick(&mut s);
         if s.sprites[robin].anim == ids::PICKPOCKET {

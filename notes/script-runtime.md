@@ -34,8 +34,9 @@ Sectors with fewer than 3 points are rejected with a warning.
 
 ### Others [O]
 - `GetPatch` (#5, `FUN_00571700`): level `+0x40a4`; `GetGate` (#4, `FUN_005716a0`): level `+0x4084`;
-  `GetPath` (#9, `FUN_00571780`): `0x6c0b9c+8` (RAIL). The runtime assumes TUPO then POUF for
-  patches and FARM doors in building order for gates **[I: the loader's fill order of `+0x40a4` / `+0x4084` was not traced]**.
+  `GetPath` (#9, `FUN_00571780`): `0x6c0b9c+8` (RAIL). Patches: TUPO then POUF, both
+  pushed by `0x4efd10` from `0x4c3930`. Gates: the FARM doors in building order (`0x4ebc80`, `0x57e740`), then the
+  ` AZ ` stops (`0x57e156`) **[bin]**; every shipped `GetGate` index is below the FARM count [data].
 - `IsPatchActive` (#144) returns the patch's first byte; `ActivatePatch` (#145, `FUN_00570e30`) calls
   `FUN_00550150` and clears `0x6c0fa8+0x48d0`. `FUN_00550150`: an inactive patch switches on
   (`0x5501d1`); an active one switches off only when repeatable (`[patch+1] == 0`, loader
@@ -99,24 +100,39 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
 - `EndSequence` (#31, `FUN_00571020`): level reset to 0, the sequence is launched with
   `FUN_0058a3d0(0x6c0560, 0, seq)`; empty sequences are an error. Several sequences can run at once.
 - RecordTimer values are ticks (25 = 1 s; shipped values 1–255, most common 25/100/50).
-- Playback **[I: the sequence player `FUN_0058a3d0` was not traced]**: all steps of a level start together; the next level starts when all are done.
-  Waits: Timer (ticks), DisplayPopupText (until the popup is closed), Speak/SpeakPC
-  (75 ticks), Move / MoveAndFace / MoveNear / SeekActor* / EnterBuilding (until arrival; walk 4 px/tick,
-  run 7 px/tick, straight line), ScrollCameraTo / MoveCameraTo (until the camera arrives;
-  20 px/tick, 10 px/tick per speed unit), PlayAnim / PlayAnimFreeze on a character (one pass of the animation).
+- Playback **[bin]**: `0x58a3d0` appends the sequence to the manager and starts its first level (`0x582560`): all
+  steps of a level start together, the next level when the pending count is 0 (`0x582620`). Immediate steps run at
+  once (`0x585b70`), the rest are drained once per tick (`0x4c7619` → `0x58ba60`, until empty), so instant levels
+  fall through in one tick. Finished sequences leave at `0x58a430`.
+  - Step states (`+0x58`, `0x585320`): 0 done, 2 running, 4 suspended, 5 refused, 6 cancelled. 5 and 6 never lower the
+    pending count and pass on to every step of a later level: **a cancelled step kills the rest of its sequence**
+    (camera, popups, messages, other actors); its own level goes on.
+  - An actor takes a step by class (`+0x5c`, `0x46ad00`): moves, turns, anims, player and AI orders are 8 and replace
+    each other (state 6); hits 5 suspend a move, which resumes; KO and death cancel; a crossing (0x13) is class 0 and
+    is never interrupted, everything queues behind it; `RecordMove` style 2 / 3 is 6 (`0x57430e`) and a player order
+    queues behind it. The engine does not model that last case (6 moves) **[eng]**.
+  - A dead, knocked out or tied actor ignores steps without ending them (`0x475810`): the sequence stops there.
+    `StopActor` (`0x571b30`) and `SetActorLocation(NULL)` cancel (`0x46bcb0`).
+  - Ends: Timer n ticks (`0x4c7964`), popup when closed, Speak / SpeakPC at once (`0x48da80`, `0x49d400`), moves on
+    arrival, TurnTo when the facing is reached at 1/16 per tick (`0x4657fc`, `0x55f0f0`), PlayAnim / PlayAnimFreeze after one
+    pass, PlayAnimLoop on a character never (`0x466dd7`: `0x5b8050` mode 1 has no end; later levels wait until an order
+    replaces it, then are lost: S02's crying woman, actor 63).
+  - Camera: one pending step (`engine+0x45ac`); a new camera step ends it. MoveCameraTo goes `speed` px per tick
+    (`0x4cea2a`). ScrollCameraTo starts at 2 px and follows the table `+0x4818` (`0x4bef7c`: even steps 6 → 32, one
+    entry per tick). No key skips a cutscene: `engine+0xd1` is only cleared (`0x4bf047`). `SetZoom` is not shown **[eng]**.
+  - `RecordEnterGame` (`0x577650`, `0x4fc8f0`): at record time the actor is put past the map edge, against `dir` from the
+    location; the step walks him straight in.
+  - `RecordMove` plans at record time (`0x5740b0`), one level per door leg, so a step recorded after it on the same
+    level starts with the last leg. The engine plans at the start and runs both together **[eng]**.
   PlayAnim on a BOOM target completes at once (`0x4bc33f..0x4bc362`: SetAnimation, then vfunc+0xc(0,1)) **[bin]**,
   so EmbTut's chariot crash timers run from the anim start. Sequences recorded by a zone event in
   `update_zones` are launched and ticked in the same tick (pit `EnterZone` → Timer 3 → PlayAnimFreeze 215).
   `InflictPain` (#102, `0x577500`): characters only (`[esi+4] & 3 == 0`); `WorldOp::Pain` → `Scene::on_hit`
   with KO 100 or 0 **[bin]**.
   Everything else is instant. H01 PostInitialize: popup 0 → popup 1 → popup 2 → camera jump to the main PC.
-- **A player order ends the hero's sequence steps**: `ScriptRuntime::player_ordered(sprite)` (called from
-  `Session::plan_each` for every direct order) drops that hero's actor steps still to come (Move, MoveAndFace,
-  MoveNear, EnterGame, EnterBuilding, TurnTo, PlayAnim*, SeekActor*, Action, Take/LeaveCorpse), stops the running
-  level waiting for his move (`Player::drop_actor`) and clears his scripted move / anim. Camera, timer, message and
-  popup steps go on **[inf: Game.exe hands each actor step to the actor as an element (`FUN_00582560` →
-  `FUN_0058bb80`), and a player order replaces the actor's elements; the element-completion path back to the
-  sequence was not traced]**.
+- **A player order** (`ScriptRuntime::player_ordered`, `Player::cancel`) cancels the step the hero is on, and with it
+  the later levels of that sequence **[bin]**. A sequence waiting for something else (timer, other actor) goes on, and
+  its next step for the hero replaces the order. A script step also ends the actor's own walk (`WorldOp::AbortOrder`).
   - [bin: script] Sherwood’s `ChooseRandomPCInScriptZone` picks idle PCs only (IsActorPC, GetAction == 0, no HasAnyActionSelected). Work routines walk out, animate and return. Deployment sends PCs away without a chosen mission.
 
 - Handing NPCs back to the AI **[eng]**: `UnlockAI` (#135) and `RecordUnlockAI` (#53) clear the engine's
@@ -128,13 +144,13 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
   `GetAttitude` on a patch logs an error and returns 0 (`FUN_00575f00`) [O]: the kind diagnostic is faithful.
 
 ## Events
-- EnterZone / ExitZone (1 param: the actor; context actor = it): fired on transitions of the set of
-  present characters inside a script sector that has a script class (bound by the sector name, e.g.
-  `ZP06Sud_80000170`). Initial contents after startup do not fire **[I: the zone tracker's first pass was not traced]**.
-  Characters hidden inside a building (`climb.inside`) are in no sector (`ScriptRuntime::in_building`):
-  H07's tower interior (building 56) lies under `DIalogMarianne`, and msg 22 used to fire while Robin
-  was still walking through it **[inf: Game.exe puts the actor on the door's inner point `+0x18`, off
-  every walk area (`FUN_00469300`); the sector test `FUN_0057fcc0` was not traced for this]**.
+- EnterZone / ExitZone (1 param: the actor; context actor = it), for sectors with a script class (bound by name, e.g.
+  `ZP06Sud_80000170`) **[bin]**: `0x46c8f0` takes each actor's step of the tick (previous position `+0x40`, set at
+  `0x464351`), finds the zone lines it crosses on the actor's layer, and enters (`0x57fcc0`) or leaves (`0x57fdb0`)
+  by point in polygon (`0x46cda8`). Who stands inside at load is listed without an event (`0x4fc7a6`).
+  `SetActorLocation` (`0x5718d0`) and building doors fire nothing; #97, #204, #205, #230, #231 (`0x57ff00`) need the
+  zone's layer, area and outline. Engine: `ScriptRuntime::update_zones`, `EngineHost::in_zone`; the area id `+0xc8`
+  is not compared (its numbering is not mapped to the engine's areas) [eng].
 - `SendMessage` (#109/#110) and recorded messages are queued and dispatched after the running handler
   (the VM cannot re-enter itself); Game.exe calls `ProcessMessage` synchronously **[deviation]**.
 - ProcessMessage on an actor with no script class is dropped with a diagnostic.
@@ -143,9 +159,30 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
   `Waypoint.script`. `ScriptRuntime::reach_point(path, wp, actor)` runs on patrol arrival.
 - Scripted movement delegates to scene movers for heroes and NPCs.
 
-## Text ids [I: the popup builder is untraced]
-`DisplayPopupText(n)` and `RecordDisplayPopupText(n)` use mission hint indices (H01 → RHLevelHA, initial 0, 1, 2). [I: as above] Hint picture supplies the portrait. The original popup builder `FUN_0053a0b0` → `FUN_0053a4c0` remains untraced. See [text](text-ui.md).
-`AddObjective(text, primary)` / `CompleteObjective(text)` index the `.red` objectives list **[I: matches the shipped texts; the objective natives were not traced]**.
+## Input lock
+- `RecordLockUser` (#54, step type 4) / `RecordUnLockUser` (#55, type 5) post UI message 0x1c / 0x1d (`0x4ca45f`,
+  `0x4ca4a1`); the dispatcher sets / clears `+0x23` (`0x546ba4`, `0x546bad`). So the player is locked out between these
+  two steps, not during every sequence; the selection stays **[bin]**.
+- While it is set the pointer stands still (`0x50f9ea`), the mouse does nothing (`0x517900`, `0x5460ee`), and of the keys
+  only those tested before `0x517dc6` work: quick save, quick load, Esc and the system keys. Popups and dialogues run
+  their own input. The flag is saved (`0x547460`) **[bin]**.
+- Engine: `Session::input_locked` gates mouse buttons, wheel, scroll and game keys; Pause and the debug keys work, the
+  pointer moves [eng].
+- The shipped scripts balance the two steps, but the unlock is often in another sequence: started by a message
+  (Emb07, Emb08, Emb09, H07, Tac03), by a guard's waypoint (Emb02, H03) or a zone (Tac21) [data]. S02's will scene
+  (`ParchmentWill`) unlocks through message 1006.
+- Game.exe has no way out if the unlock never comes. Engine **[eng]**, `Player::mind_lock`: a cancelled sequence that
+  held the only pending unlock (order cancelled, actor down) unlocks at once; otherwise the lock ends after 60 s
+  (`LOCK_LIMIT`) without a timer, popup, scroll or new level of a sequence that leads to the unlock. The count is saved;
+  an older save with a stale lock unlocks on its first tick unless a running sequence still holds the unlock.
+
+## Text ids [bin]
+- `DisplayPopupText(n)` / `RecordDisplayPopupText(n)`: `0x53a660` takes text n of the mission's text table
+  (`0x4e35a0` `+0x18`) and picture n of `mission+0x20` (`0x53a610`); a bad n only logs "Invalid popup text ID". See
+  [text](text-ui.md).
+- `AddObjective(text, primary)` (`0x5a2450`): primary list `+4`, else secondary `+0x14`; an id already listed is
+  ignored (`0x5a2fa0`). `CompleteObjective(text)` (`0x5a2df0`) sets its done byte; an unknown id is ignored. The text
+  comes by id from `mission+0x40` (`0x5a2e80`).
 
 ## World objects
 Natives that change scene objects queue a `host::WorldOp`; `ScriptRuntime::apply_world_ops` applies
@@ -188,9 +225,9 @@ patch on/off, door state and cart positions back, so the query natives see the s
   not per element switch; the `+0x100` gate is modelled as "class has the handler"]. Last ids are saved (save v20).
   Review R36 L1: an absent (inactive/removed) entity's last id is cleared, so a re-activated one does not report
   against an action from before it left **[eng]**. A standing character reports 0 (the engine's `GetAction` #101
-  value), not 283 **[inf]**: `GetAction` (`0x578060`) also returns element `+0x24` or `0x11b` without an element
-  **[bin]**, and `sherwood.scb` tests `GetAction(pc) != 0`, which would be vacuous if idle characters had no element.
-  Whether idle characters hold an element whose `+0x24` is 0 is **[unk]**.
+  value): `GetAction` (`0x578060`) returns element `+0x24`, or `0x11b` without an element. An idle actor gets the idle
+  element 0xa1, which reports 0 when upright; `0x11b` only shows between an element's end and the next tick
+  (`0x464496`, `0x464630`, `0x4681ac`) **[bin]**.
   Shipped users: H07 Sheriff (duel: flees at life <= 150, msg 6), H07 Robin (first shot 280/281, bush 135, KO 102/107),
   31 `hidden_pc*` / `BeamMe*` classes (Emb/Tac bush exits), H01 archers (previous 141 → msg 2), H10 `OffBEP01`.
 - **Carts**: `Record{Start,Stop,Active,Deactivate}MobileElement(i)` (#67/#68/#72/#73) index the cart
@@ -327,8 +364,7 @@ The last 17, by what they do in Game.exe and in the engine:
   - #141 `GetRank(soldier)` (`0x579a30`): `[+0xa1c]+0x58`, the soldier's AI role [bin]; `Scene::soldier_ai_role`.
   - #153 `RemoveActorFromScriptZone(actor, zone)` (`0x577220` → `0x57fdb0`) needs a script zone (`+0xbc == 2`)
     and an actor inside it ("wasn't inside" otherwise). It takes the actor out of the member list and runs
-    ExitZone if the zone is named (`0x408af0`) [bin]. The tracker lists him again on the next tick, with an
-    EnterZone, if he is still inside. A carried body (`+0x5cc`) goes with it. `PC+0x5f0 = 0xc` runs only when zone `+0xf4 != 0xe`,
+    ExitZone if the zone is named (`0x408af0`) [bin]. He is listed again when he next walks in over the outline. A carried body (`+0x5cc`) goes with it. `PC+0x5f0 = 0xc` runs only when zone `+0xf4 != 0xe`,
     and every GULP zone has `0xe`.
   - #154 `AddActorToScriptZone` (`0x577390` → `0x57fcc0`) has the same checks, so the actor is already inside.
     It warns "entering a script sector twice" and runs EnterZone again; it never adds anyone [bin]. Both

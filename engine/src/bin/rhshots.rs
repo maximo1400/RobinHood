@@ -341,7 +341,7 @@ fn apply_event(scene: &mut Scene, rt: &mut ScriptRuntime, ev: &Event) -> Result<
         Event::Walk { who, to } => {
             use rhviewer::script::world::{Arrival, Movement};
             let e = resolve(scene, rt, who)?.0.context("not a script actor")?;
-            let mv = Movement { target: *to, near: 0.0, speed: 2.0, anim: 0, arrival: Arrival::Stand, delegated: false };
+            let mv = Movement { target: *to, near: 0.0, speed: 2.0, anim: 0, arrival: Arrival::Stand, delegated: false, direct: false };
             rt.host.world.entities[e].moving = Some(mv);
         }
     }

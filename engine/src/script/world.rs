@@ -147,6 +147,8 @@ pub struct Entity {
     pub character_available: bool,
     /// Scripted move in progress.
     pub moving: Option<Movement>,
+    /// Facing he turns to, a sixteenth per tick.
+    pub turn_to: Option<u8>,
     /// Index inside its own kind: scrolls and carts (`engine+0x497c`) of `Scene::world`, bonuses, targets.
     pub slot: usize,
     /// Bonus `kind` (+0xb0) that #215 matches **[I]**.
@@ -194,6 +196,8 @@ pub struct Movement {
     pub arrival: Arrival,
     /// Handed to the hero's pathfinding mover (`Scene::order_move`); the scene moves it.
     pub delegated: bool,
+    /// Straight line, never handed to the pathfinding (`RecordEnterGame`).
+    pub direct: bool,
 }
 
 impl Entity {
@@ -210,7 +214,7 @@ impl Entity {
     /// keep `scripted` until `ScriptRuntime::release_idle_npcs`, after `apply` pushed the scripted position
     /// into the sprite: Tac03's reinforcements do `EnterGame` + `UnlockAI` in one tick **[eng]**.
     pub fn release_to_ai(&mut self) {
-        if self.moving.is_none() {
+        if self.moving.is_none() && self.turn_to.is_none() {
             self.anim = None;
             self.scripted &= self.kind.is_character();
         }
@@ -265,6 +269,10 @@ impl Location {
     }
     pub fn contains(&self, p: (f32, f32)) -> bool {
         matches!(&self.kind, LocationKind::Sector { poly, .. } if point_in_poly(poly, p.0, p.1))
+    }
+    /// Inside the sector's outline and on its layer.
+    pub fn holds(&self, layer: u16, p: (f32, f32)) -> bool {
+        self.layer == layer && self.contains(p)
     }
     pub fn name(&self) -> Option<&str> {
         match &self.kind {

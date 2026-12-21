@@ -35,7 +35,7 @@ class_count × Class:
     func_count × Func:          (FUN_0063b070; object 0x44 bytes, fields +0x14..+0x34)
         str32 name
         u32   start             quad index of BEGINFUNC [O: CALL operands use it]
-        u32   f1                [?] correlated with param count (2..6; ≈ max(2, nparams[+1]))
+        u32   f1                [?] unused by the VM; correlated with param count (2..6; ≈ max(2, nparams[+1]))
         u32   ret_size          [O] 4 if function returns a value (RETURN a present), else 0 (see Function header fields)
         u32   param_size        [O] bytes of caller-pushed params, 4·nparams + ret_size (every CALL site)
         u32   locals_size       [O] = BEGINFUNC operand 1 ("slSizeOfVolatile")
@@ -116,10 +116,15 @@ Compiler oddities [O]: every function ends `NOP, RETURN, RETURN, ENDFUNC`; condi
 probably break/continue) — a reimplementation should treat it as "stop" or skip it.
 
 ## VM model
-- One `VMCore` per script class instance [I: see VM questions]; quads are indexed per class [O].
+- One `VMCore` per engine object with a script [O]: each object holds its own (`0x6390b0`; the handler wrappers take
+  `[obj+0x60 / +0x64 / +0x15c / +0x160]`). The program (`+4`, classes and quads) is shared; `0x639270` finds the class by name
+  (`+0x40`) and allocates that object's class variables (`+0x1c`). Quads are indexed per class [O].
 - Frame (0x1c bytes, `FUN_0063a250`) [O]: +0 param block (taken from pending PARAM buffer),
   +4 return value, +8 return pc, +0xc locals block (S), +0x14 temps block (T); call stack list
   at `VMCore+0x14`, depth `VMCore+0x18`.
+- RETURNV (`0x634de0`) stores the value in `VMCore+0x2c` and, when the depth is not 1, in the **caller's** frame `+4`,
+  then pops (`0x63a320` returns the frame's return pc). GETRETURN (`0x635090`) reads the top frame's `+4`, by then the
+  caller's. The engine reads a handler's value from `+0x2c` (`0x639360`) [O].
 - Run loop (`FUN_00639370`): fetch quad `pc`, dispatch; exits only when RETURN pops a frame
   whose return pc is -1, i.e. the engine calls a handler synchronously to completion [O]. There
   is **no yield/wait opcode**: long-running behaviour is done with engine "sequences"
@@ -169,8 +174,10 @@ dispatching, the engine stores the relevant actor in `*0x6c100c`, read by native
 | Debrief | — | — | only from native #239 |
 
 Not engine-called: `HandleEvent` (dead), `EnterGame` (ordinary script function in one file).
-[?] exact meaning of the single int param of Initialize/Hourglass/CheckVictoryCondition/
-Finalize (StartUp), ReachPoint/IsTaken and the two of ActionChange/FilterAIEvent was not traced.
+Arguments [O]: Initialize gets 0 (`0x4c3774`); Hourglass and CheckVictoryCondition the mission's seconds (ticks / 25,
+`0x4c7196`; the check runs every third second or when `+0x4a56` asks for it, `0x4c71c6`); Finalize 0 when won
+(`0x4c7030`), 1 when lost (`0x4c70c3`); ReachPoint the arriving actor; IsTaken the taker (`0x4ba51a`). ActionChange and
+FilterAIEvent: see [events](script-runtime.md).
 
 **Message ids** [O]: ProcessMessage ids are entirely script-defined (no engine-generated ids
 were found); sent ranges include 0–40, 100–112, 200/201, 1000–1008, 2000–2010, 2987–3017,
@@ -507,11 +514,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 
 ### VM questions
 
-- [?] Handler arguments: see [runtime events](script-runtime.md#events) for known cases.
 - RecordPlayAnim* takes animation IDs (3, 54, 158–160, 206, 210, 211, 216, 250, 269, 270). See [animation](animation.md).
 
-- [?] RETURN-value frame bookkeeping: RETURNV writes the top frame's +4 and `VMCore+0x2c`
-  before popping; GETRETURN reads the (new) top frame's +4 — exact copy path not traced.
-- [I: the `VMCore` owner was not traced; `FUN_0063b2d0` allocates a 0x6c-byte object per class before
-  `FUN_0063a940`] Whether one VMCore exists per class or per object instance (class = one level object, so
-  the distinction may not matter).
+- [?] The function field `f1`: `0x63b070` reads it into `+0x18`; the VM's call path (`0x639300`, `0x634db0`,
+  `0x63a250`) never uses it.

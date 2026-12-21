@@ -2828,6 +2828,8 @@ impl Scene {
         // FUN_00474d60 [bin]
         let floored = self.npc_floored(target);
         let posture = sword::HitPosture::from_anim(self.sprites[target].anim, false);
+        // A blow that fells him leaves a crossing under way to its end.
+        let crossing = self.sprites[target].motion.as_deref().and_then(|m| m.climb.transit.clone());
         self.freeze(target);
         self.actions.exhausted.remove(&target);
         self.actions.stimuli.hits.push((target, source));
@@ -2883,6 +2885,11 @@ impl Scene {
         }
         let state = n.state;
         if matches!(state, KnockedOut { .. } | Dead) {
+            if let Some(m) = self.sprites[target].motion.as_deref_mut()
+                && crossing.is_some()
+            {
+                m.climb.transit = crossing;
+            }
             self.drop_weapon(target);
         }
         if was_down && state == Dead {
@@ -4134,8 +4141,9 @@ impl Scene {
     }
 
     /// Play `anim` on sprite `i` facing `dir` from the current clock; returns its length in ticks.
-    fn play(&mut self, i: usize, anim: u16, dir: u8, hold: bool) -> u64 {
+    pub(crate) fn play(&mut self, i: usize, anim: u16, dir: u8, hold: bool) -> u64 {
         let now = self.actions.now;
+        let down = self.hero_down(i) || self.actions.npcs.get(&i).is_some_and(|n| n.down());
         let Some(s) = self.sprites.get_mut(i) else {
             return 0;
         };
@@ -4145,6 +4153,12 @@ impl Scene {
             return 0;
         };
         let len = anim::group_ticks(&obj.groups[g]);
+        if down
+            && let Some(m) = s.motion.as_deref_mut().filter(|m| m.climb.transit.is_some())
+        {
+            m.climb.fall = Some(anim);
+            return len;
+        }
         s.anim = anim;
         s.group = g;
         s.anim_start = now;

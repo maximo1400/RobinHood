@@ -1902,6 +1902,8 @@ fn h02_hanged_man_is_carried_home() {
     assert!(m.run_until(600, |m| m.scene.actions.heroes[&john].carrying == Some(body)), "picked up");
     let (home, _) = m.zone("Ramene_Maison");
     assert!(m.scene.order_move(&[john], home, false) >= 1, "can walk while carrying");
+    // His mother gives the objective; completing one never given does nothing (`0x5a2df0`).
+    m.call(26, &[6, 0]);
     let done = |m: &mut Run| m.rt.host.objectives.iter().any(|o| o.text == 6 && o.done);
     assert!(m.run_until(8000, done), "objective 6 once the body is home");
 }
@@ -2388,4 +2390,228 @@ fn force_emergency_box_freezes_a_sector_and_remove_actor_still_works() {
     m.call(25, &[handle(tag::LOCATION, named) as i32, 3]);
     assert_eq!(m.rt.host.frozen_zones.len(), before, "a named sector is not a motion area");
     assert!(m.has_diagnostic("not a motion area"));
+}
+
+/// A cancelled step takes the later levels of its sequence with it, whoever they are for; the rest of its level
+/// goes on (`FUN_00585320`). A step for the same actor in another sequence cancels it (`FUN_0046ad00`).
+#[test]
+fn a_replaced_step_ends_its_sequence() {
+    let Some(mut m) = running("H02_Not_EC", 60) else { return };
+    m.rt.player.running.clear();
+    let pcs = m.rt.host.world.pcs.clone();
+    let (a, b) = (actor(pcs[0]) as u32, actor(pcs[1]) as u32);
+    let step = |level, action| SequenceStep { level, action };
+    let turn = |actor, arg| RecordedAction::Action { actor, action: 1, arg };
+    let d = |m: &Run| (m.entity(pcs[0]).dir, m.entity(pcs[1]).dir);
+    let set = |m: &mut Run| (m.entity_mut(pcs[0]).dir, m.entity_mut(pcs[1]).dir) = (0, 0);
+    let looping = || Sequence {
+        steps: vec![
+            step(0, RecordedAction::PlayAnimLoop { actor: a, anim_id: 3 }),
+            step(0, RecordedAction::Timer { ticks: 10 }),
+            step(1, turn(b, 5)),
+        ],
+    };
+    // A loop never ends by itself (`0x466dd7`).
+    set(&mut m);
+    m.rt.host.new_sequences.push(looping());
+    m.run(40);
+    assert_eq!((m.rt.player.running.len(), d(&m).1), (1, 0));
+    m.sequence(vec![turn(a, 7)]);
+    m.run(2);
+    assert_eq!((m.rt.player.running.len(), d(&m)), (0, (7, 0)));
+    // `StopActor`: the timer beside it still runs out, then nothing follows.
+    m.rt.host.new_sequences.push(looping());
+    m.run(3);
+    m.call(103, &[a as i32]);
+    m.run(2);
+    assert_eq!(m.rt.player.running.len(), 1);
+    m.run(12);
+    assert_eq!((m.rt.player.running.len(), d(&m).1), (0, 0));
+    // A step for a knocked out man never ends either.
+    let man = m.rt.host.world.entities.iter().position(|e| e.kind == EntityKind::Soldier && e.present()).unwrap();
+    m.knock_out(m.sprite(man));
+    assert!(m.run_until(50, |m| m.entity(man).ko));
+    m.rt.player.running.clear();
+    m.sequence(vec![RecordedAction::PlayAnim { actor: actor(man) as u32, anim_id: 3 }, turn(b, 5)]);
+    m.run(2);
+    assert_eq!((m.rt.player.running.len(), d(&m).1), (0, 0));
+}
+
+/// `RecordTurnTo` turns a sixteenth per tick (`0x55f0f0`) and `RecordSpeak` does not hold its sequence (`0x48da80`).
+#[test]
+fn turning_takes_time_and_speech_does_not() {
+    let Some(mut m) = running("H02_Not_EC", 60) else { return };
+    m.rt.player.running.clear();
+    let pc = m.rt.host.world.pcs[0];
+    let other = m.rt.host.world.pcs[1];
+    let a = actor(pc) as u32;
+    let place = m.rt.host.world.locations.iter().position(|l| !l.is_sector()).unwrap();
+    let to = m.rt.host.world.locations[place].pos;
+    let from = m.entity(pc).pos;
+    let want = crate::anim::dir_from_vector(to.0 - from.0, to.1 - from.1);
+    let s = m.sprite(pc);
+    m.scene.sprites[s].motion.as_deref_mut().unwrap().dir = (want + 6) & 15;
+    m.sequence(vec![
+        RecordedAction::TurnTo { actor: a, location: handle(tag::LOCATION, place) },
+        RecordedAction::SpeakPC { pc: a, text_id: 0, arg: 0 },
+        RecordedAction::Action { actor: actor(other) as u32, action: 1, arg: 9 },
+    ]);
+    m.entity_mut(other).dir = 0;
+    m.run(3);
+    assert_eq!((m.entity(pc).dir, m.entity(other).dir), ((want + 3) & 15, 0));
+    m.run(5);
+    assert_eq!((m.entity(pc).dir, m.entity(other).dir), (want, 9));
+}
+
+/// `RecordEnterGame` puts the actor outside the map and walks him straight in (`0x577650`).
+#[test]
+fn enter_game_walks_in_from_the_map_edge() {
+    let Some(mut m) = running("H02_Not_EC", 60) else { return };
+    m.rt.player.running.clear();
+    let pc = m.rt.host.world.pcs[0];
+    let to = m.entity(pc).pos;
+    m.rt.host.world.temps.push((to, 0));
+    let location = handle(tag::TEMP_LOCATION, m.rt.host.world.temps.len() - 1);
+    m.sequence(vec![
+        RecordedAction::EnterGame { actor: actor(pc) as u32, location, dir: 4, style: 1 },
+        RecordedAction::Timer { ticks: 1000 },
+    ]);
+    m.run(1);
+    let start = m.entity(pc).pos;
+    assert!(start.0 < -40.0 && (start.1 - to.1).abs() < 1.0, "{start:?} -> {to:?}");
+    let ticks = ((to.0 - start.0) / 7.0) as u64;
+    m.run(ticks / 2);
+    assert_eq!(m.rt.player.running[0].level, Some(0));
+    assert!(m.entity(pc).pos.0 < to.0 - 20.0);
+    m.run(ticks / 2 + 10);
+    assert_eq!((m.rt.player.running[0].level, m.entity(pc).pos), (Some(1), to));
+}
+
+/// The scroll speeds up along the table of `0x4bef7c`; a new camera step ends the one before it.
+#[test]
+fn camera_scrolls_accelerate_and_replace_each_other() {
+    let ramp: Vec<f32> = (0..32).map(crate::script::host::scroll_ramp).collect();
+    assert_eq!((ramp[0], ramp[1], ramp[31]), (0.0, 6.0, 32.0));
+    assert!(ramp.windows(2).all(|w| w[0] <= w[1]) && ramp.iter().all(|v| v % 2.0 == 0.0), "{ramp:?}");
+    let Some(mut m) = running("H02_Not_EC", 60) else { return };
+    m.rt.player.running.clear();
+    let at = |m: &mut Run, p| {
+        m.rt.host.world.temps.push((p, 0));
+        handle(tag::TEMP_LOCATION, m.rt.host.world.temps.len() - 1)
+    };
+    let (far, up) = (at(&mut m, (1000.0, 0.0)), at(&mut m, (0.0, 500.0)));
+    m.rt.host.camera_to((0.0, 0.0), None);
+    m.sequence(vec![RecordedAction::ScrollCameraTo { location: far }, RecordedAction::Timer { ticks: 500 }]);
+    m.run(3);
+    assert_eq!(m.rt.camera_focus(), Some((14.0, 0.0)), "2 + 6 + 6");
+    m.sequence(vec![RecordedAction::MoveCameraTo { location: up, speed: 3 }]);
+    m.run(2);
+    assert_eq!(m.rt.player.running[0].level, Some(1), "the first scroll is over");
+    let p = m.rt.camera_focus().unwrap();
+    assert!((p.0 - 14.0).hypot(p.1) > 5.9 && (p.0 - 14.0).hypot(p.1) < 6.1, "3 px per tick: {p:?}");
+}
+
+/// Every shipped intro unlocks the input it locks by its own `RecordUnLockUser`, and later locks end too.
+#[test]
+fn every_mission_gives_the_input_back() {
+    let gd = game_data!();
+    let names = missions(&gd);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let locking = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                while let Some(name) = names.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let mut m = Run::load(&gd, name);
+                    let (mut locks, mut since, mut idle) = (0, 0, 0);
+                    m.run_until(25 * 200, |m| {
+                        let on = m.rt.host.user_locked;
+                        locks += usize::from(on && since == 0);
+                        since = if on { since + 1 } else { 0 };
+                        idle = idle.max(m.rt.host.lock_idle);
+                        locks > 0 && !on && m.rt.tick > 200
+                    });
+                    eprintln!("{name}: {locks} locks, {idle} idle ticks, tick {}", m.rt.tick);
+                    assert!(!m.rt.host.user_locked, "{name}: locked for {since} ticks");
+                    assert!(!m.has_diagnostic("without RecordUnLockUser"), "{name}");
+                    locking.fetch_add(locks.min(1), std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    assert!(locking.into_inner() > 25);
+}
+
+/// Whatever takes the unlock step away gives the input back **[eng]**.
+#[test]
+fn a_lost_unlock_step_gives_the_input_back() {
+    use RecordedAction as A;
+    let Some(mut m) = running("H02_Not_EC", 60) else { return };
+    m.rt.player.running.clear();
+    let pcs = m.rt.host.world.pcs.clone();
+    let a = actor(pcs[0]) as u32;
+    let locked = |m: &Run| m.rt.host.user_locked;
+    let show = |m: &mut Run| {
+        m.rt.host.user_locked = false;
+        m.sequence(vec![A::LockUser {}, A::PlayAnimLoop { actor: a, anim_id: 3 }, A::UnlockUser {}]);
+        m.run(3);
+        assert!(locked(m));
+    };
+    // The unlock runs: the sequence ends.
+    m.sequence(vec![A::LockUser {}, A::Timer { ticks: 20 }, A::UnlockUser {}]);
+    m.run(10);
+    assert!(locked(&m));
+    m.run(20);
+    assert!(!locked(&m));
+    // Another order for the actor cancels the later levels.
+    show(&mut m);
+    m.call(103, &[a as i32]);
+    m.run(2);
+    assert!(!locked(&m));
+    // The step never ends; a save in between does not start the time again.
+    show(&mut m);
+    m.run(100);
+    let idle = m.rt.host.lock_idle;
+    let mut w = crate::save::codec::BinWriter::default();
+    crate::save::codec::Part::save(&m.rt.host, &mut w);
+    m.rt.host.lock_idle = 0;
+    let bytes = w.into_bytes();
+    crate::save::codec::Part::load(&mut m.rt.host, &mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+    assert!(idle >= 100 && m.rt.host.lock_idle == idle && locked(&m));
+    m.run(u64::from(super::player::LOCK_LIMIT) - 90);
+    assert!(!locked(&m));
+    // The actor dies.
+    show(&mut m);
+    let e = m.entity_mut(pcs[0]);
+    (e.dead, e.ko) = (true, true);
+    m.rt.player.tick(&mut m.rt.host, &m.scene);
+    assert!(!locked(&m));
+}
+
+/// EnterZone and ExitZone need a walk across the zone's outline on its layer (`0x46c8f0`); a character set down
+/// by `SetActorLocation` (`0x5718d0`) fires nothing.
+#[test]
+fn zone_events_need_a_walk_across_the_outline() {
+    let Some(mut m) = running("EmbTut_FoC_EC", 5) else { return };
+    let pc = m.rt.host.world.pcs[0];
+    let z = m.rt.zones.iter().position(|&(l, _)| m.rt.host.world.locations[l].is_sector()).unwrap();
+    let zone = m.rt.host.world.locations[m.rt.zones[z].0].clone();
+    let (inside, layer) = m.zone(zone.name().unwrap());
+    let out = (1..400).map(|k| (inside.0 + 4.0 * k as f32, inside.1)).find(|&p| !zone.contains(p)).unwrap();
+    let last = (out.0 - 4.0, out.1);
+    let mut put = |p: Point, layer: u16, placed: bool| {
+        let e = m.entity_mut(pc);
+        (e.pos, e.layer, e.area_building) = (p, layer, None);
+        if placed {
+            m.rt.host.placed.push(pc);
+        }
+        m.rt.update_zones(true);
+        m.rt.occupancy[z].contains(&pc)
+    };
+    put(out, layer, true);
+    assert!(!put(last, layer, true), "set down inside");
+    put(out, layer, true);
+    assert!(put(last, layer, false), "walks in");
+    assert!(!put(out, layer, false), "walks out");
+    assert!(!put(last, layer + 1, false), "another layer");
 }

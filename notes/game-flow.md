@@ -259,9 +259,8 @@ the campaign map) → AC Str03 → HI H12 → `Outro.vid` → EY SherwoodOutro (
   `Initialize` state into the scene (`ScriptRuntime::apply`) before the HUD, selection and audio read `heroes()`,
   so TOTO PCs that `Initialize` deactivates are never visible [eng]. The initial selection is `Scene::start_hero()`:
   the first visible SCOT start hero, else the first visible hero [eng]. In the epilogue (`SherwoodOutro`), while its
-  script holds `RecordLockUser` (#54, "lock player input"), the session drops the selection and ignores mouse
-  buttons and keys other than Esc, so its 11 TOTO PCs and Robin cannot be ordered [eng: Game.exe locks input in
-  every mission; the engine gates only the epilogue].
+  script holds `RecordLockUser`, the session also drops the selection, so its 11 TOTO PCs and Robin cannot be ordered
+  [eng]; the input lock itself works in every mission ([runtime](script-runtime.md#input-lock)).
 
 Left open:
 - Whether the epilogue really waits for `RecordUnLockUser` in Game.exe (rather than for some other end)

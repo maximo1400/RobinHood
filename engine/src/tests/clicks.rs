@@ -249,18 +249,20 @@ impl<'a> Mouse<'a> {
             let sc = &s.scene;
             let nav = sc.nav.as_ref().ok_or("no nav")?;
             let Some((area, goal)) = nav.resolve(at, None, 32) else { continue };
-            let goals = rhviewer::orders::group_targets(nav, area, goal, s.sel.heroes.len());
-            if !s.sel.heroes.iter().zip(&goals).all(|(&h, &(a, g))| {
+            let from: Vec<_> = s.sel.heroes.iter().map(|&h| sc.feet_of(h)).collect();
+            let goals = rhviewer::orders::group_targets(nav, area, goal, &from);
+            if !s.sel.heroes.iter().zip(&goals).all(|(&h, &g)| {
                 let m = sc.sprites[h].motion.as_ref().unwrap();
+                let (a, Some(g)) = (area, g) else { return false };
                 m.area == Some(a) && (m.pos.0 - g.0).hypot(m.pos.1 - g.1) > 5. && nav.find_path(a, m.pos, a, g).is_some()
             }) {
                 continue;
             }
             for run in [false, true] {
                 self.click(s, Right, p, Mod::empty());
-                for (&h, &(_, goal)) in s.sel.heroes.iter().zip(&goals) {
+                for (&h, &goal) in s.sel.heroes.iter().zip(&goals) {
                     let m = s.scene.sprites[h].motion.as_ref().unwrap();
-                    assert_eq!(m.path.last().map(|pt| pt.pos), Some(goal), "{h} at {at:?}");
+                    assert_eq!(m.path.last().map(|pt| pt.pos), goal, "{h} at {at:?}");
                     assert_eq!(m.running, run);
                 }
             }
@@ -784,6 +786,13 @@ fn unarmed_ground_click_beside_bow_target() {
     assert_eq!(report.passed.get("move"), Some(&1));
 }
 
+/// Ends the intro's input lock.
+fn unlock_input<C>(s: &mut Session<C>) {
+    if let Some(rt) = s.script.as_mut() {
+        rt.host.user_locked = false;
+    }
+}
+
 type Display = ((u32, u32), f32, f32);
 
 fn check(gd: &Gd, names: &[String], displays: &[Display]) -> Report {
@@ -826,10 +835,12 @@ fn check(gd: &Gd, names: &[String], displays: &[Display]) -> Report {
                 m.press(&mut s, Scancode::Escape, Keycode::Escape);
             }
             assert!(!s.popup_open());
-            if s.epilogue_input_locked() {
+            if name.eq_ignore_ascii_case(rhviewer::campaign::OUTRO_FILE) {
                 report.count("mission", Err("epilogue input lock"));
                 continue;
             }
+            // The clicks are tested on the start position, under the intro's lock.
+            unlock_input(&mut s);
             let Some(h) = s.scene.heroes().into_iter().find(|&i| m.body(&mut s, i, false).is_some()) else {
                 report.count("mission", Err("no exposed hero"));
                 continue;
@@ -1304,6 +1315,7 @@ fn carried_body_drops_by_crouch_key_and_right_click() {
             let mut s = g.mission(&mut sys, mission);
             let mut m = Mouse::new(&sys, (1280, 720));
             play(&mut s, 1.);
+            unlock_input(&mut s);
             let mut npcs: Vec<_> = s.scene.actions.npcs.keys().copied().collect();
             npcs.sort_unstable();
             // A carrier (only Little John's kind can carry) next to a knocked-out enemy he may lift.
@@ -1375,6 +1387,7 @@ fn planned_rampart_move_uses_the_same_jump_zone_as_hover() {
     let Some((game, mut sys)) = TestGame::new() else { return };
     let mut s = game.mission(&mut sys, "S01_Not_VL");
     play(&mut s, 1.);
+    unlock_input(&mut s);
     let hero = s.scene.heroes().into_iter().find(|&i| s.scene.sprites[i].label.starts_with("RobinHood")).unwrap();
     s.sel.heroes = vec![hero];
     let mut mouse = Mouse::new(&sys, (1280, 720));

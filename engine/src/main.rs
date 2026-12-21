@@ -655,6 +655,14 @@ impl<'tc, C> Session<'tc, C> {
         }
         self.time += dt;
         let tick = self.tick();
+        // A script scroll starts from the view on screen.
+        if let Some(rt) = self.script.as_mut().filter(|rt| rt.tick <= tick)
+            && rt.camera_idle()
+        {
+            let centre = self.cam.center(view);
+            rt.host.camera.pos = Some(centre);
+            self.script_focus = Some(centre);
+        }
         while self.script.as_ref().is_some_and(|rt| rt.tick <= tick) {
             let script_tick = self.script.as_ref().unwrap().tick;
             self.advance_scene(script_tick);
@@ -1093,9 +1101,9 @@ impl<'tc, C> Session<'tc, C> {
         self.hud.sync_action_slots(&self.scene, &self.sel.heroes, self.armed);
         self.hud.ui_scale = self.ui_scale;
         self.scene.set_pick_zoom(self.cam.zoom);
-        if self.popup_open() {
-            // A modal popup takes the clicks: the plain arrow, not a context cursor of the map
-            // under it **[eng]**.
+        if self.popup_open() || self.input_locked() {
+            // A modal popup or a locked input takes the clicks: the plain arrow, not a context cursor of
+            // the map under it **[eng]**.
             self.hud.cursor = rhviewer::ui::CursorKind::Default;
             return;
         }
@@ -1110,10 +1118,9 @@ impl<'tc, C> Session<'tc, C> {
         );
     }
 
-    /// The epilogue (`SherwoodOutro`) while its script holds `RecordLockUser`.
-    fn epilogue_input_locked(&self) -> bool {
-        self.scene.mission_name.eq_ignore_ascii_case(rhviewer::campaign::OUTRO_FILE)
-            && self.script.as_ref().is_some_and(|rt| rt.host.user_locked)
+    /// The script holds the player's input (`RecordLockUser`, dispatcher `+0x23`, `0x546ba4`).
+    fn input_locked(&self) -> bool {
+        self.script.as_ref().is_some_and(|rt| rt.host.user_locked)
     }
 
     fn select_hero(&mut self, h: usize, add: bool, tick: u64) {
@@ -1596,21 +1603,36 @@ impl<'tc, C> Session<'tc, C> {
             self.ui_press = release_pending;
             return None;
         }
-        // The epilogue's show runs under `RecordLockUser` (#54, "lock player input"): its 11 TOTO
-        // PCs and Robin are actors of the cut-scene, not heroes to select or order (review R36 L3).
-        // Only the epilogue is gated **[eng: Game.exe locks input in every mission; elsewhere the
-        // engine still lets the player act during locked sequences]**.
-        if self.epilogue_input_locked() {
-            self.sel.heroes.clear();
-            self.sel.press = None;
-            self.armed = None;
-            if matches!(ev, MouseButtonDown { .. } | MouseButtonUp { .. })
-                || matches!(ev, KeyDown { keycode: Some(k), .. } if *k != Keycode::Escape)
-            {
+        // `RecordLockUser` (#54): the mouse does nothing (`0x517900`, `0x5460ee`), of the keys only quick
+        // save, quick load and the menu work (`0x517af0`..`0x517dc6`); the selection stays [bin]. Pause and
+        // the debug keys work as well **[eng]**.
+        let locked = self.input_locked();
+        if locked {
+            self.cancel_play_input();
+            // The epilogue's 11 TOTO PCs and Robin are actors, not heroes to select **[eng]**.
+            if self.scene.mission_name.eq_ignore_ascii_case(rhviewer::campaign::OUTRO_FILE) {
+                self.sel.heroes.clear();
+                self.armed = None;
+            }
+            let works = match *ev {
+                MouseButtonDown { .. } | MouseButtonUp { .. } | MouseWheel { .. } => false,
+                KeyDown { keycode: Some(Keycode::Escape), .. } => true,
+                KeyDown { keycode: Some(Keycode::Space), .. } => !shift_held(mods),
+                KeyDown { keycode, scancode, .. } => {
+                    keycode.is_some_and(|k| dbg.keys && debug_key(k, shift_held(mods)))
+                        || matches!(
+                            scancode.and_then(|sc| bindings.action_for(sc)),
+                            Some(BindAction::QuickSave | BindAction::QuickLoad)
+                        )
+                }
+                _ => true,
+            };
+            if !works {
                 return None;
             }
         }
-        if matches!(ev, KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. })
+        if !locked
+            && matches!(ev, KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. })
             && (self.armed.is_some()
                 || self.hud.show_walk_overlay
                 || self.hud.show_enemy_fov
@@ -3118,7 +3140,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 let step = 700.0 * fast * dt as f32 / s.cam.zoom;
                 // Arrows / keypad scroll as a fallback only while not bound to another action.
                 let free = |sc: Scancode| ks.is_scancode_pressed(sc) && active_bindings.action_for(sc).is_none();
-                let held = |a, arrow, kp| (active_bindings.is_pressed(&ks, a) || free(arrow) || free(kp)) as i32;
+                let locked = s.input_locked();
+                let held = |a, arrow, kp| (!locked && (active_bindings.is_pressed(&ks, a) || free(arrow) || free(kp))) as i32;
                 let right = held(BindAction::ScrollRight, Scancode::Right, Scancode::Kp6);
                 let left = held(BindAction::ScrollLeft, Scancode::Left, Scancode::Kp4);
                 let down = held(BindAction::ScrollDown, Scancode::Down, Scancode::Kp2);
@@ -4214,6 +4237,7 @@ mod tests {
         assert_eq!(host.call(250, &[NativeArg::Int(0)]).unwrap().as_u32(), handle(tag::ACTOR, pc1));
 
         s.sel.heroes = vec![sp0];
+        s.script.as_mut().unwrap().host.user_locked = false;
         s.send(&sys, [&key(Scancode::G, Keycode::G)]);
         assert_eq!(s.armed, Some(Order::Shoot));
         s.advance(TICK_SECONDS, (1280, 720));
@@ -4285,6 +4309,34 @@ mod tests {
         };
         s.send(&sys, [&key_up]);
         assert!(!s.go_behind_house_held);
+    }
+
+    #[test]
+    fn a_script_lock_holds_the_mouse_and_the_keys() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
+        play(&mut s, 0.5);
+        while s.popup_open() {
+            s.send(&sys, [&key(Scancode::Return, Keycode::Return)]);
+        }
+        let h = s.scene.heroes()[0];
+        for locked in [true, false] {
+            s.script.as_mut().unwrap().host.user_locked = locked;
+            s.sel.heroes = vec![h];
+            let press = |s: &mut TestSession<'_>, sc, k| s.input(&key(sc, k), &sys, &mut Debug::default(), &InputBindings::wasd());
+            assert!(matches!(press(&mut s, Scancode::F5, Keycode::F5), Some(UiAction::SaveSlot(_))));
+            press(&mut s, Scancode::X, Keycode::X);
+            assert_eq!(s.sel.heroes.is_empty(), !locked);
+            if locked {
+                assert!(matches!(press(&mut s, Scancode::Escape, Keycode::Escape), Some(UiAction::OpenPauseMenu)));
+            }
+            s.sel.heroes = vec![h];
+            let feet = s.scene.feet_of(h);
+            s.cam = game::camera_on(&s.scene, (1280, 720), 1.0, feet);
+            let at = ((feet.0 + 40.0 - s.cam.x) * s.cam.zoom, (feet.1 - s.cam.y) * s.cam.zoom);
+            s.send(&sys, &click(MouseButton::Right, at));
+            assert_eq!(s.scene.sprites[h].motion.as_deref().unwrap().is_moving(), !locked);
+        }
     }
 
     #[test]

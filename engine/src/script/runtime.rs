@@ -6,7 +6,7 @@
 //! queued messages, then the natives' requests and the script state → scene.
 
 use super::host::{EngineHost, Outcome, SoundEvent, UiEvent, WALK_SPEED, WorldOp};
-use super::player::{Player, anim_ticks, arrive, step_movement};
+use super::player::{Player, anim_ticks, arrive, place_entering, step_movement};
 use super::world::{AnimMode, AnimState, Entity, EntityKind, LocationKind, World, handle, tag, unhandle};
 use crate::actions::NpcState;
 use crate::actions::stats::Stats;
@@ -107,12 +107,12 @@ pub struct ScriptRuntime {
     /// Script class bound to each entity.
     entity_class: Vec<Option<usize>>,
     /// (location index, class) of script sectors with a class.
-    zones: Vec<(usize, usize)>,
-    occupancy: Vec<BTreeSet<usize>>,
-    /// Entities inside a building are in no script sector: H07's tower is drawn over the zone
-    /// `DIalogMarianne` **[inf: Game.exe puts the actor at the door's inner point `+0x18`, off every walk
-    /// area (`FUN_00469300`); `FUN_0057fcc0` was not traced for it]**.
-    in_building: BTreeSet<usize>,
+    pub(super) zones: Vec<(usize, usize)>,
+    pub(super) occupancy: Vec<BTreeSet<usize>>,
+    /// Where each character on the map stood at the last zone pass.
+    zone_pos: Vec<Option<(f32, f32)>>,
+    /// Carrier → the body in his arms, this tick.
+    carried: HashMap<usize, usize>,
     /// (path, waypoint) → class of the RAIL waypoints with a script name (`<path>__<wp>___<id>`).
     pub(crate) waypoints: HashMap<(usize, usize), usize>,
     /// (serial, first tick) of the popup on screen.
@@ -245,6 +245,7 @@ impl ScriptRuntime {
             }
         }
         let mut host = EngineHost::new(world);
+        host.map_size = (scene.backdrop.width as f32, scene.backdrop.height as f32);
         for (ei, e) in host.world.entities.iter_mut().enumerate() {
             if let Some(h) = e.sprite.and_then(|s| scene.actions.heroes.get(&s)) {
                 if let Some(st) = &h.stats {
@@ -274,7 +275,8 @@ impl ScriptRuntime {
             entity_class,
             occupancy: vec![BTreeSet::new(); zones.len()],
             zones,
-            in_building: BTreeSet::new(),
+            zone_pos: Vec::new(),
+            carried: HashMap::new(),
             waypoints,
             popup_shown: None,
             started: false,
@@ -344,9 +346,8 @@ impl ScriptRuntime {
         r
     }
 
-    /// #153 / #154 of the handler that just ran: ExitZone after taking the actor out of the zone (the next
-    /// [`Self::update_zones`] puts him back and runs EnterZone if he is still inside, as the tracker `0x46ea20`
-    /// does), or EnterZone again. Game.exe runs them inside the native **[eng: after the handler]**.
+    /// #153 / #154 of the handler that just ran: ExitZone after taking the actor out of the zone, or
+    /// EnterZone again. Game.exe runs them inside the native **[eng: after the handler]**.
     fn fire_zone_ops(&mut self) {
         for (zone, e, enter) in take(&mut self.host.zone_ops) {
             let Some(z) = self.zones.iter().position(|&(l, _)| l == zone) else { continue };
@@ -377,7 +378,8 @@ impl ScriptRuntime {
         self.call_startup("PostInitialize", &[]);
         self.process_messages();
         self.launch_sequences();
-        // Initial zone contents do not fire events [I]: occupancy starts from the startup state.
+        // Who stands in a zone at the start enters its list without an event.
+        // 0x4fc7a6 [bin]
         self.update_zones(false);
     }
 
@@ -387,64 +389,79 @@ impl ScriptRuntime {
 
     fn launch_sequences(&mut self) {
         for s in take(&mut self.host.new_sequences) {
+            place_entering(&mut self.host, &s);
             self.player.launch(s);
         }
     }
 
-    fn update_zones(&mut self, notify: bool) {
-        let mut characters = Vec::new();
-        let mut members = Vec::new();
-        let mut refresh = true;
+    /// Fires EnterZone / ExitZone for the characters that walked over the outline of a script zone this tick, on the
+    /// zone's own layer; a carried body follows its carrier (`0x57fd7d`, `0x57fecb`). A character set down elsewhere by
+    /// a script or a building fires nothing. The first pass (`notify` false) lists who stands in each zone.
+    /// 0x46c8f0 0x46cda8 0x4fc7ab [bin]
+    pub(super) fn update_zones(&mut self, notify: bool) {
+        let placed = take(&mut self.host.placed);
+        let now: Vec<Option<(f32, f32)>> = self.host.world.entities.iter()
+            .map(|e| (e.kind.is_character() && e.present() && e.area_building.is_none()).then_some(e.pos))
+            .collect();
+        let before = std::mem::replace(&mut self.zone_pos, now.clone());
+        let walked = |i: usize| {
+            let (from, to) = (before.get(i).copied().flatten()?, now[i]?);
+            if self.carried.values().any(|&body| body == i) {
+                return None;
+            }
+            (from != to && !placed.contains(&i)).then_some((i, from, to))
+        };
+        if !notify {
+            for z in 0..self.zones.len() {
+                let loc = &self.host.world.locations[self.zones[z].0];
+                let inside = |e: &crate::script::world::Entity| {
+                    e.kind.is_character() && e.present() && e.area_building.is_none() && loc.holds(e.layer, e.pos)
+                };
+                self.occupancy[z] =
+                    self.host.world.entities.iter().enumerate().filter(|(_, e)| inside(e)).map(|(i, _)| i).collect();
+            }
+            return;
+        }
+        let walkers: Vec<_> = (0..now.len()).filter_map(walked).collect();
         for z in 0..self.zones.len() {
-            if refresh {
-                characters.clear();
-                for (i, e) in self.host.world.entities.iter().enumerate() {
-                    if e.kind.is_character() && e.present() && !self.in_building.contains(&i) {
-                        characters.push((i, e.pos));
-                    }
-                }
-                refresh = false;
-            }
+            let (l, ci) = self.zones[z];
             // #25 takes a zone off the tracker (`0x46ea20` tests flag 8) [bin].
-            if self.host.frozen_zones.contains_key(&self.zones[z].0) {
+            if self.host.frozen_zones.contains_key(&l) {
                 continue;
             }
-            let loc = &self.host.world.locations[self.zones[z].0];
-            members.clear();
-            if let LocationKind::Sector { poly, .. } = &loc.kind {
-                // Reject distant characters before ray casting. Leave a pixel of
-                // slack in x for rounding the intersection of an edge with the ray.
-                let (mut x0, mut y0, mut x1, mut y1) = (i16::MAX, i16::MAX, i16::MIN, i16::MIN);
-                for &(x, y) in poly {
-                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            let loc = &self.host.world.locations[l];
+            let LocationKind::Sector { poly, .. } = &loc.kind else { continue };
+            // Reject distant characters before ray casting.
+            let (mut x0, mut y0, mut x1, mut y1) = (i16::MAX, i16::MAX, i16::MIN, i16::MIN);
+            for &(x, y) in poly {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+            let near = |p: (f32, f32)| {
+                p.0 >= f32::from(x0) - 1.0 && p.0 <= f32::from(x1) + 1.0 && p.1 >= f32::from(y0) - 1.0 && p.1 <= f32::from(y1) + 1.0
+            };
+            let crossed: Vec<(usize, bool)> = walkers
+                .iter()
+                .filter(|&&(i, from, to)| self.host.world.entities[i].layer == loc.layer && (near(from) || near(to)))
+                .filter_map(|&(i, from, to)| {
+                    let enters = loc.contains(to);
+                    (loc.contains(from) != enters).then_some((i, enters))
+                })
+                .collect();
+            for (e, enters) in crossed {
+                // A callback of another zone may have taken him away.
+                if !self.host.world.entities[e].present() || self.host.placed.contains(&e) {
+                    continue;
                 }
-                for &(i, (x, y)) in &characters {
-                    if x >= f32::from(x0) - 1.0 && x <= f32::from(x1) + 1.0
-                        && y >= f32::from(y0) && y < f32::from(y1) && loc.contains((x, y))
-                    {
-                        members.push(i);
-                    }
+                for e in std::iter::once(e).chain(self.carried.get(&e).copied()) {
+                    let handler = if enters {
+                        self.occupancy[z].insert(e);
+                        "EnterZone"
+                    } else {
+                        self.occupancy[z].remove(&e);
+                        "ExitZone"
+                    };
+                    self.call(ci, handler, &[actor_arg(Some(e))], Some(e));
                 }
-            }
-            if members.iter().eq(self.occupancy[z].iter()) {
-                continue;
-            }
-            let now: BTreeSet<_> = members.iter().copied().collect();
-            if !notify {
-                self.occupancy[z] = now;
-                continue;
-            }
-            // A zone callback can move or remove a character before the next zone.
-            refresh = true;
-            let ci = self.zones[z].1;
-            let entered: Vec<usize> = now.difference(&self.occupancy[z]).copied().collect();
-            let left: Vec<usize> = self.occupancy[z].difference(&now).copied().collect();
-            self.occupancy[z] = now;
-            for e in left {
-                self.call(ci, "ExitZone", &[actor_arg(Some(e))], Some(e));
-            }
-            for e in entered {
-                self.call(ci, "EnterZone", &[actor_arg(Some(e))], Some(e));
             }
         }
     }
@@ -496,18 +513,18 @@ impl ScriptRuntime {
             }
         }
         step_movement(&mut self.host);
+        let world = &self.host.world;
+        self.carried = scene.actions.heroes.iter()
+            .filter_map(|(&h, a)| Some((world.entity_of_sprite(h)?, world.entity_of_sprite(a.carrying?)?)))
+            .collect();
         self.update_zones(true);
         // EnterZone can record an immediate message which tests the same polygon
         // again (EmbTut pits). Start these sequences before the next movement
         // tick, while the triggering character is still inside [inf].
         if !self.host.new_sequences.is_empty() {
-            let mut entered = Player::default();
-            for seq in take(&mut self.host.new_sequences) {
-                entered.launch(seq);
-            }
-            entered.tick(&mut self.host, scene);
-            self.player.running.append(&mut entered.running);
-            self.player.finished += entered.finished;
+            let first = self.player.running.len();
+            self.launch_sequences();
+            self.player.tick_from(first, &mut self.host, scene);
         }
         if self.tick.is_multiple_of(anim::TICKS_PER_SECOND) {
             let sec = (self.tick / anim::TICKS_PER_SECOND) as i32;
@@ -1241,15 +1258,11 @@ impl ScriptRuntime {
     /// Positions and world objects the scene owns; finished delegated moves arrive here.
     fn sync_from_scene(&mut self, scene: &Scene) {
         let mut msgs = Vec::new();
-        self.in_building.clear();
         let building_of = |a: Option<usize>| scene.nav.as_ref().and_then(|n| n.areas.get(a?)?.building);
-        for (i, e) in self.host.world.entities.iter_mut().enumerate() {
+        for e in self.host.world.entities.iter_mut() {
             e.area_building = None;
             let Some(sp) = e.sprite.and_then(|s| scene.sprites.get(s)) else { continue };
             if let Some(m) = sp.motion.as_deref() {
-                if m.climb.inside {
-                    self.in_building.insert(i);
-                }
                 e.area_building = building_of(m.area);
                 let delegated = e.moving.is_some_and(|m| m.delegated);
                 if delegated || m.is_moving() || !e.scripted {
@@ -1293,17 +1306,17 @@ impl ScriptRuntime {
         self.interrupt(e);
     }
 
-    /// Entity `e` stops what the sequences had it doing, and their steps still to come for it are dropped.
+    /// Entity `e` stops what the sequences had it doing ([`Player::cancel`]).
     fn interrupt(&mut self, e: usize) {
-        self.player.drop_actor(&self.host, e);
+        self.player.cancel(e);
         let en = &mut self.host.world.entities[e];
-        (en.moving, en.anim, en.scripted) = (None, None, false);
+        (en.moving, en.turn_to, en.anim, en.scripted) = (None, None, None, false);
     }
 
     /// Scripted moves of heroes go through the scene's pathfinding (`Scene::order_move`).
     fn delegate_moves(&mut self, scene: &mut Scene) {
         for e in &mut self.host.world.entities {
-            let Some(m) = e.moving.filter(|m| !m.delegated) else { continue };
+            let Some(m) = e.moving.filter(|m| !m.delegated && !m.direct) else { continue };
             let Some(si) = e.sprite.filter(|&s| scene.sprites.get(s).is_some_and(|sp| sp.motion.is_some())) else {
                 continue;
             };
@@ -1352,6 +1365,11 @@ impl ScriptRuntime {
         self.host.camera.pos
     }
 
+    /// No scroll or lock of a script holds the camera.
+    pub fn camera_idle(&self) -> bool {
+        self.host.camera.moving.is_none() && self.host.camera.lock.is_none()
+    }
+
     pub fn outcome(&self) -> Option<Outcome> {
         self.host.outcome
     }
@@ -1361,7 +1379,7 @@ impl ScriptRuntime {
     /// no separate "scripted" hold. Loop / freeze animations and running moves keep it.
     fn release_idle_npcs(&mut self, scene: &Scene) {
         for e in &mut self.host.world.entities {
-            if !e.kind.is_character() || !e.scripted || e.ai_locked || e.moving.is_some() {
+            if !e.kind.is_character() || !e.scripted || e.ai_locked || e.moving.is_some() || e.turn_to.is_some() {
                 continue;
             }
             let idle = e.anim.is_none_or(|a| {
@@ -1522,6 +1540,7 @@ impl ScriptRuntime {
 
 part!(ScriptRuntime {
     tick, popup_auto_close, handler_calls, occupancy, popup_shown, started, actions, finalized,
+    zone_pos since 55 = Vec::new(),
 });
 
 /// Sword-stance order / animation (54) of a fighter waiting for his turn (`FUN_0047dc00`) [bin].

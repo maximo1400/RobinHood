@@ -895,13 +895,14 @@ impl Scene {
         let Some(nav) = self.nav.as_ref() else {
             return if passage.is_some() { taken } else { 0 };
         };
-        let targets = crate::orders::group_targets(nav, ta, tp, who.len());
+        let who: Vec<usize> = who.iter().copied().filter(|&i| !self.hero_down(i) && !self.hero_netted(i)).collect();
+        let from: Vec<_> = who.iter().map(|&i| self.feet_of(i)).collect();
+        let targets = crate::orders::group_targets(nav, ta, tp, &from);
+        let area = ta;
         let mut n = 0;
         let mut moved = Vec::new();
-        for (&i, &(area, goal)) in who.iter().zip(&targets) {
-            if self.hero_down(i) || self.hero_netted(i) {
-                continue;
-            }
+        for (&i, &goal) in who.iter().zip(&targets) {
+            let Some(goal) = goal else { continue };
             let s = &self.sprites[i];
             let Some(m) = s.motion.as_deref() else {
                 continue;
@@ -947,16 +948,12 @@ impl Scene {
     pub fn order_stop(&mut self, who: &[usize]) {
         for &i in who {
             if self.hero_down(i) {
-                // Down mid-crossing: drop the door / ladder / jump instead of finishing it.
-                let s = &mut self.sprites[i];
-                if let Some(m) = s.motion.as_deref_mut() {
+                // A crossing under way is still finished.
+                if let Some(m) = self.sprites[i].motion.as_deref_mut() {
                     m.path.clear();
                     m.next = 0;
                     m.climb.pick = None;
                     m.climb.at_link = None;
-                    if m.cancel_transit(self.nav.as_ref()) {
-                        sync_feet(s);
-                    }
                 }
                 continue;
             }
@@ -1032,13 +1029,15 @@ impl Scene {
             .map(|i| self.sprites[i].kind == SpriteKind::Hero && self.ai.has_opponents(self, i))
             .collect();
         let mut unlocked = Vec::new();
+        let mut landed = Vec::new();
         for (i, s) in self.sprites.iter_mut().enumerate() {
             let Some(m) = s.motion.as_deref_mut() else {
                 continue;
             };
             let hero = self.actions.heroes.get(&i);
             let down = hero.is_some_and(|h| h.down());
-            if !down && (!m.is_moving() || m.changing_weapon()) {
+            let crossing = m.climb.transit.is_some() && (down || self.actions.npcs.get(&i).is_some_and(|n| n.down()));
+            if !down && !crossing && (!m.is_moving() || m.changing_weapon()) {
                 m.ticks = tick;
                 continue;
             }
@@ -1049,19 +1048,26 @@ impl Scene {
                 m.ticks = tick;
                 continue;
             }
-            if down {
-                m.ticks = tick;
+            let obj = &s.rhs.objects[s.object];
+            let table = obj.anim_table();
+            if down || crossing {
                 m.path.clear();
                 m.next = 0;
                 m.climb.pick = None;
                 m.climb.at_link = None;
-                if m.cancel_transit(self.nav.as_ref()) {
-                    sync_feet(s);
+                m.ticks = tick;
+                // Orders of a class above the crossing's wait for its end.
+                // FUN_00467a50 case 0x13 [bin]
+                if crossing {
+                    m.climb.vis_change = None;
+                    crate::climb::step(m, obj, table);
+                    if m.climb.transit.is_none() {
+                        landed.extend(m.climb.fall.take().map(|anim| (i, anim, m.dir)));
+                    }
+                    sync_motion(s);
                 }
                 continue;
             }
-            let obj = &s.rhs.objects[s.object];
-            let table = obj.anim_table();
             m.ticks = tick.saturating_sub(1);
             if let Some(nav) = self.nav.as_ref() {
                 let user = door_user(&self.actions, &self.ai, i);
@@ -1081,6 +1087,9 @@ impl Scene {
             }
             unlocked.extend(m.climb.unlocked.take());
             sync_motion(s);
+        }
+        for (i, anim, dir) in landed {
+            self.play(i, anim, dir, true);
         }
         // FUN_00496510 [bin]
         for li in unlocked {

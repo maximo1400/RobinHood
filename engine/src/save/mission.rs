@@ -46,7 +46,9 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 51 sword blows whose blade still travels, Little John's turn under a rider.
 /// 53 the icon over a soldier's head (52 was never used).
 /// 54 whom a daze awaits after the get-up.
-pub const SAVE_VERSION: u16 = 54;
+/// 55 falls after a crossing, the input lock; script steps: turning actors, entering walks, camera ramp and serial,
+/// cancelled orders.
+pub const SAVE_VERSION: u16 = 55;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -772,12 +774,12 @@ tagged!(Outcome, "Outcome" { 0 => Victory, 1 => Defeat });
 tagged!(AnimMode, "AnimMode" { 0 => Loop, 1 => Once, 2 => Freeze });
 record!(AnimState { id, start, mode });
 tagged!(Arrival, "Arrival" { 0 => Stand, 1 => Face(d), 2 => EnterBuilding, 3 => Message(t, msg, a1, a2) });
-record!(Movement { target, near, speed, anim, arrival, delegated });
+record!(Movement { target, near, speed, anim, arrival, delegated, direct since 55 = false });
 part!(Entity {
     pos, dir, layer, sprite, active, removed, invisible, blipped, dead, ko, tied, ai_locked, ai_lock_queues, scripted,
     anim, path, walk_style, post, properties, custom, alert, ai_state, posture, action_state, attentive, emoticon,
     minimap, scroll_status, building, subordinates, character_available, moving, money, carried_scroll,
-    forbidden_remarks, combat_trainer, take_target,
+    forbidden_remarks, combat_trainer, take_target, turn_to since 55 = None,
 });
 tagged!(UiEvent, "UiEvent" {
     0 => Popup { text },

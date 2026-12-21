@@ -25,8 +25,8 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 17 | crouch_walk_stop | binary+visual | posture 10 |
 | 18 | stand_up | binary+visual | case 0x12: posture 1 when done |
 | 19 | wall_mount_bottom | binary+visual | FUN_0046a000 (climbing wall, AZ lift type 3): bottom stop from the ground, after walking to the doorway (stop short by this anim's length) |
-| 20 | wall_climb_up | binary+visual | FUN_0046a000 (climbing wall, AZ lift type 3): move order toward the shaft/doorway, mode 2 (one frame per tick), 3 px/frame |
-| 21 | wall_climb_down | binary+visual | FUN_0046a000 (climbing wall, AZ lift type 3): move order down the shaft, mode 2 |
+| 20 | wall_climb_up | binary+visual | FUN_0046a000 (climbing wall, AZ lift type 3): move order toward the shaft/doorway, frame mode 0, 3 px/frame |
+| 21 | wall_climb_down | binary+visual | FUN_0046a000 (climbing wall, AZ lift type 3): move order down the shaft, frame mode 0 |
 | 22 | wall_off_top | binary+visual | FUN_0046a000 (climbing wall, AZ lift type 3): top stop from the shaft (0xff instead when the door type is 6) |
 | 23 | wall_off_bottom | binary+visual | FUN_0046a000 (climbing wall, AZ lift type 3): bottom stop from the shaft |
 | 24 | wall_mount_top | binary+visual | FUN_0046a000 (climbing wall, AZ lift type 3): top stop from the top, after 0x32 turn and 0xd crouch (PCs) |
@@ -40,10 +40,10 @@ frames: `python3 -I tools/rhanim.py json`. Meaning of the fields: `notes/animati
 | 32 | hop_flight | binary | FUN_0049dbc0 (PC jump planner); flight in PC dispatcher case 3 at 0x496914: 8 px/tick along an arc (FUN_004b6170 points) |
 | 33 | hop_land | binary | FUN_0049dbc0 (PC jump planner); flight in PC dispatcher case 3 at 0x496914: lands (then 0xd crouch if crouched before) |
 | 34 | ladder_mount_bottom | binary+visual | FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): bottom stop (type 5) from the ground |
-| 35 | ladder_climb_up | binary+visual | FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): move order up the shaft, mode 2 (0x128 in notes: action that plays it) |
+| 35 | ladder_climb_up | binary+visual | FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): move order up the shaft, frame mode 0 (0x128 in notes: action that plays it) |
 | 36 | ladder_off_top | binary+visual | FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): top stop (type 4) from the shaft, then 0x12 stand up (PCs) |
 | 37 | ladder_mount_top | binary+visual | FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): top stop from the top, after 0x32 turn and 0xd crouch (PCs) |
-| 38 | ladder_climb_down | binary+visual | FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): move order down the shaft, mode 2 |
+| 38 | ladder_climb_down | binary+visual | FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): move order down the shaft, frame mode 0 |
 | 39 | ladder_off_bottom | binary+visual | FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): bottom stop from the shaft |
 | 40 | hit_stagger | binary+visual | FUN_004748f0 (blow reaction): standing and alive -> 40 |
 | 41 | hit_dead | binary+visual | FUN_004748f0 / FUN_00474ad0: standing and killed -> 41 (falls forward) |
