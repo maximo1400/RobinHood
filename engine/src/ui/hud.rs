@@ -841,6 +841,10 @@ impl Hud {
             // On a QuickAction slot: clear it (msg 3); on the horn: clear every hero's first
             // QuickAction (`0x510d6e`: event 4 → msg 3, no hero, slot 0) [bin].
             Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } => {
+                // 0x5dad62 → 0x5dab00: an active radio button posts its +0xdc message.
+                if let Some(slot) = self.slot_hit(x, y).filter(|s| s.armed) {
+                    return Some(UiAction::DisarmHeroSlot(slot.hero));
+                }
                 if let Some(Target::Quick(i, s)) = self.portrait_at(x, y)
                     && self.heroes[i].quick_icon[s].is_some()
                 {

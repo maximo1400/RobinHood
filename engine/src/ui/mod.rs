@@ -40,6 +40,7 @@ pub enum UiAction {
     /// Arm (or put away) slot `.1` of hero sprite `.0` (a HUD slot button; with several heroes
     /// selected each one shows his own slots).
     ArmHeroSlot(usize, usize),
+    DisarmHeroSlot(usize),
     CenterOnHero(usize),
     SoundHorn,
     LaunchQuickAction(Option<usize>, usize),

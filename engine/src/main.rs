@@ -1197,6 +1197,12 @@ impl<'tc, C> Session<'tc, C> {
             }
             ArmActionSlot(slot) => self.arm_slot(slot),
             ArmHeroSlot(h, slot) => self.arm_hero_slot(h, slot),
+            DisarmHeroSlot(h) => {
+                self.armed = None;
+                if self.quick_actions.planning().is_none() && !self.scene.ai.has_opponents(&self.scene, h) {
+                    self.scene.cancel_item_stance(h);
+                }
+            }
             CenterOnHero(h) => {
                 if !self.sel.heroes.contains(&h) {
                     self.sel.pick(h, add);
@@ -1250,17 +1256,10 @@ impl<'tc, C> Session<'tc, C> {
         self.stance_watch = Some((stances, sel));
     }
 
-    /// The slot of a stance item while in the stance: it is shown armed, so pressing it again ends
-    /// the stance (the cancel `FUN_004dce20`) instead of arming it for a click **[inf]**.
-    fn leave_item_stance(&mut self, h: usize, order: Order) -> bool {
-        if self.quick_actions.planning().is_some() || self.scene.item_stance(h) != Some(order) {
-            return false;
-        }
-        if self.armed == Some(order) {
-            self.armed = None;
-        }
-        self.scene.cancel_item_stance(h);
-        true
+    // A repeated left press has no message (+0xd8, 0x5daa89). The slot hotkey
+    // resends the same mode (0x5461f2), skipping cancel at 0x4dd0fb.
+    fn stance_slot_active(&self, h: usize, order: Order) -> bool {
+        self.quick_actions.planning().is_none() && self.scene.item_stance(h) == Some(order)
     }
 
     fn arm_hero_slot(&mut self, h: usize, slot: usize) {
@@ -1274,7 +1273,7 @@ impl<'tc, C> Session<'tc, C> {
         {
             return;
         }
-        if self.leave_item_stance(h, order) {
+        if self.stance_slot_active(h, order) {
             return;
         }
         if order == Order::ThrowPurse && !self.can_afford_purse() {
@@ -1330,7 +1329,7 @@ impl<'tc, C> Session<'tc, C> {
         }
         if let Some(o) = order
             && let Some(h) = self.scene.armed_hero(&self.sel.heroes, o)
-            && self.leave_item_stance(h, o)
+            && self.stance_slot_active(h, o)
         {
             return;
         }
@@ -1857,17 +1856,14 @@ impl<'tc, C> Session<'tc, C> {
                 if self.sel.middle_pan {
                     return None;
                 }
-                self.sel.combat_drag = if self.armed.is_none()
-                    && let Some(&h) = self.sel.heroes.first()
-                    && let Some(v) = game::pick_npc(&self.scene, self.to_map(x, y), tick)
-                    && self.scene.is_hostile_npc(v)
-                    && self.scene.can_order(h, Order::Sword, v).is_ok()
-                {
-                    Some(CombatDrag {
-                        hero: h,
-                        target: v,
-                        points: vec![(x, y)],
-                    })
+                self.sel.combat_drag = if self.armed.is_none() {
+                    let fighting = self.sel.heroes.iter().find_map(|&h| Some((h, self.scene.ai.first_opponent(&self.scene, h)?)));
+                    fighting.or_else(|| {
+                        let h = *self.sel.heroes.first()?;
+                        let v = game::pick_npc(&self.scene, self.to_map(x, y), tick)?;
+                        self.scene.is_hostile_npc(v).then_some((h, v))
+                    }).filter(|&(h, v)| self.scene.can_order(h, Order::Sword, v).is_ok())
+                        .map(|(hero, target)| CombatDrag { hero, target, points: vec![(x, y)] })
                 } else {
                     None
                 };
@@ -1913,33 +1909,51 @@ impl<'tc, C> Session<'tc, C> {
                     {
                         drag.points.push((x, y));
                     }
-                    let hp_scr = {
-                        let hf = self.scene.feet_of(drag.hero);
-                        self.cam.to_screen(hf.0, hf.1)
-                    };
-                    let tp_scr = {
-                        let tf = self.scene.feet_of(drag.target);
-                        self.cam.to_screen(tf.0, tf.1)
-                    };
-                    if let Some(gesture) = rhviewer::actions::sword::classify_gesture(
-                        &drag.points,
-                        (tp_scr.x - hp_scr.x, tp_scr.y - hp_scr.y),
-                    ) {
-                        self.sel.pan_from = None;
-                        // [eng] Store a plain attack when planning a drag outside a fight.
-                        if self.plan_or_direct(QuickCommand::Action { hero: drag.hero, order: Order::Sword, target: drag.target }) {
+                    if let Some(target) = self.scene.ai.first_opponent(&self.scene, drag.hero) {
+                        use rhviewer::actions::sword::{SwordDrag, combat_drag};
+                        let dir = self.scene.sprites[drag.hero].motion.as_deref().map_or(0, |m| m.dir);
+                        match combat_drag(&drag.points, rhviewer::anim::dir_vector(dir)) {
+                            SwordDrag::Click => self.sel.pan_from = Some((x, y)),
+                            SwordDrag::Ignore => {
+                                self.sel.pan_from = None;
+                                return None;
+                            }
+                            SwordDrag::Strike(slot) => {
+                                self.sel.pan_from = None;
+                                let ok = self.scene.order_sword_strike(drag.hero, target, slot).is_ok();
+                                self.gameplay_audio.on_hero_order(&self.scene, drag.hero, Order::Sword, ok, tick);
+                                return None;
+                            }
+                        }
+                    } else {
+                        let hp_scr = {
+                            let hf = self.scene.feet_of(drag.hero);
+                            self.cam.to_screen(hf.0, hf.1)
+                        };
+                        let tp_scr = {
+                            let tf = self.scene.feet_of(drag.target);
+                            self.cam.to_screen(tf.0, tf.1)
+                        };
+                        if let Some(gesture) = rhviewer::actions::sword::classify_gesture(
+                            &drag.points,
+                            (tp_scr.x - hp_scr.x, tp_scr.y - hp_scr.y),
+                        ) {
+                            self.sel.pan_from = None;
+                            // [eng] Store a plain attack when planning a drag outside a fight.
+                            if self.plan_or_direct(QuickCommand::Action { hero: drag.hero, order: Order::Sword, target: drag.target }) {
+                                return None;
+                            }
+                            match self.scene.order_sword_gesture(drag.hero, drag.target, gesture) {
+                                Ok(_) => {
+                                    self.gameplay_audio.on_hero_order(&self.scene, drag.hero, Order::Sword, true, tick);
+                                }
+                                Err(e) => {
+                                    self.gameplay_audio.on_hero_move(&self.scene, drag.hero, false, tick);
+                                    eprintln!("{}: {e}", self.scene.sprites[drag.hero].label);
+                                }
+                            }
                             return None;
                         }
-                        match self.scene.order_sword_gesture(drag.hero, drag.target, gesture) {
-                            Ok(_) => {
-                                self.gameplay_audio.on_hero_order(&self.scene, drag.hero, Order::Sword, true, tick);
-                            }
-                            Err(e) => {
-                                self.gameplay_audio.on_hero_move(&self.scene, drag.hero, false, tick);
-                                eprintln!("{}: {e}", self.scene.sprites[drag.hero].label);
-                            }
-                        }
-                        return None;
                     }
                 }
                 if self.sel.pan_from.take().is_some_and(|(px, py)| (px - x).abs() <= 4.0 && (py - y).abs() <= 4.0) {
@@ -4042,7 +4056,7 @@ mod tests {
 
     /// HUD events 0x16 / 0x17 around Stuteley's disguise (`0x49aa07`, `0x546367`, `0x4dc0d1`,
     /// `FUN_004dce20`): the slot shows armed while he begs and he is left selected alone; pressing
-    /// the slot again gets him up; selecting a second hero cancels the mode (247) too.
+    /// the right button on the slot gets him up; selecting a second hero cancels the mode (247) too.
     #[test]
     fn disguise_keeps_its_slot_armed_and_a_group_selection_ends_it() {
         let Some((game, mut sys)) = TestGame::new() else { return };
@@ -4066,7 +4080,12 @@ mod tests {
         assert_eq!(s.sel.heroes, vec![stut]);
         assert_eq!(s.armed, None);
         assert!(s.hud.action_slots.iter().any(|x| x.hero == stut && x.slot == k && x.armed));
-        s.arm_hero_slot(stut, k);
+        let r = s.hud.hero_slot_rect(stut, k).unwrap();
+        let at = ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
+        s.send(&sys, &click(MouseButton::Left, at));
+        s.arm_slot(k);
+        assert!(s.scene.is_disguised(stut));
+        s.send(&sys, &click(MouseButton::Right, at));
         assert_eq!(s.armed, None);
         assert_eq!(s.scene.sprites[stut].anim, rhviewer::actions::disguise::anims::DISGUISE_OFF);
         play(&mut s, 1.0);

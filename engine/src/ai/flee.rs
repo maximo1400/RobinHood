@@ -71,12 +71,19 @@ fn can_fight(scene: &Scene, i: usize) -> bool {
 impl Ai {
     /// Hero `h` fights sword in hand (opponent lists `+0x264`, `+0x268`, `FUN_0047c600`) [bin].
     pub fn has_opponents(&self, scene: &Scene, h: usize) -> bool {
-        // Hidden and downed NPCs can keep their last AI state.
-        let active = |g| can_fight(scene, g);
-        can_fight(scene, h)
-            && (scene.hero_sword_opponent(h).is_some_and(active)
-                || self.npcs.iter().any(|n| n.sub == SWORDFIGHT && n.target == Some(h) && active(n.sprite))
-                || self.fights.iter().any(|&(x, g)| x == h && active(g)))
+        self.first_opponent(scene, h).is_some()
+    }
+
+    /// 0x4e1cc6 takes the first opponent. Prefer the hero's current lock when
+    /// reconstructing that list from the engine's unordered combat pairs.
+    pub fn first_opponent(&self, scene: &Scene, h: usize) -> Option<usize> {
+        if !can_fight(scene, h) {
+            return None;
+        }
+        scene.hero_sword_opponent(h).into_iter()
+            .chain(self.npcs.iter().filter(|n| n.sub == SWORDFIGHT && n.target == Some(h)).map(|n| n.sprite))
+            .chain(self.fights.iter().filter_map(|&(x, g)| (x == h).then_some(g)))
+            .find(|&g| can_fight(scene, g))
     }
 
     /// Keeps the pairs of fighters. One ends when one of them is down (`0x47ca50`), or when they are further apart

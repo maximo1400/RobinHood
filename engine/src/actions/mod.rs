@@ -2480,7 +2480,11 @@ impl Scene {
         let crouched = self.crouched(h);
         let mut steps = VecDeque::new();
         Self::stand_up(&mut steps, crouched);
-        steps.push_back(Step::Approach { target, reach });
+        // 0x4e1cbc posts an approach for classes 2..6. The wide strokes
+        // (7..10) go straight to their strike at 0x4e1e0c.
+        if slot < 5 || !self.ai.has_opponents(self, h) {
+            steps.push_back(Step::Approach { target, reach });
+        }
         steps.push_back(Step::Play {
             anim,
             face: Some(target),
