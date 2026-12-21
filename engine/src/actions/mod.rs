@@ -58,10 +58,9 @@ const AIM_TICKS: u64 = 25;
 const AIM_MOVED: i32 = 10;
 const ARRIVE_FACTOR: f32 = 1.05;
 const PURSUIT_SPEED: f32 = 1.2;
-/// Reach for lifting / tying up a body: `FUN_00483500` approaches to 39 px (`FUN_0049c7f3` /
-/// `FUN_0047b56a` execution check = 40 px) [bin].
+/// [eng] Fallback for missing body animation points, also used for search and pickpocket.
 pub const BODY_REACH: f32 = 39.0;
-/// FUN_00483500 FUN_0049ffe0 [bin: value; inf: that it is the approach distance]
+/// [eng] Rescue fallback for a net or missing wake animation point.
 pub const REVIVE_REACH: f32 = 40.0;
 /// 0x48c243 [bin + data]
 pub const SKILL_TIE: u32 = 0x1b;
@@ -2299,7 +2298,11 @@ impl Scene {
             Punch => approach(PUNCH_REACH, ids::PUNCH, Effect::Punch(target)),
             Tie => approach(self.tie_reach(h), ids::TIE_UP, Effect::Tie(target)),
             Finish => approach(FINISH_REACH, ids::FINISH_OFF, Effect::Finish(target)),
-            Carry => approach(BODY_REACH, self.take_body_anim(h), Effect::Lift(target)),
+            Carry => approach(
+                self.body_approach_reach(h, ids::CARRY_LIFT, BODY_REACH),
+                self.take_body_anim(h),
+                Effect::Lift(target),
+            ),
             Pickpocket => approach(BODY_REACH, ids::PICKPOCKET, Effect::Pickpocket(target)),
             Strangle => approach(STRANGLE_REACH, ids::STRANGLE, Effect::Strangle(target)),
             Shoot => {
@@ -2366,7 +2369,12 @@ impl Scene {
                 } else {
                     ids::CROUCH_DOWN
                 };
-                approach(REVIVE_REACH, anim, Effect::Revive(target));
+                let reach = if self.hero_down(target) {
+                    self.body_approach_reach(h, ids::WAKE_COMRADE, REVIVE_REACH)
+                } else {
+                    REVIVE_REACH
+                };
+                approach(reach, anim, Effect::Revive(target));
             }
             ThrowApple | Catapult => {
                 if !self.in_throw_range(h, order, self.feet_of(target), Some(target)) {
@@ -4540,6 +4548,15 @@ impl Scene {
             return self.pursue(h, target, reach, moving, runs, matches!(blow, Effect::Sword(..)));
         }
         let tp = self.feet_of(target);
+        // 0x4a01c6..0x4a01f4: no approach element when already in range
+        // in the same walk area. This test uses projected feet (scale 1).
+        if matches!(blow, Some(Effect::Lift(_) | Effect::Revive(_))) && self.is_down(target) {
+            let hp = self.feet_of(h);
+            let area = |i: usize| self.sprites[i].motion.as_deref().and_then(|m| m.area);
+            if area(h) == area(target) && (hp.0 - tp.0).hypot(hp.1 - tp.1) <= reach {
+                return true;
+            }
+        }
         let target_layer = self
             .sprites
             .get(target)
@@ -5102,6 +5119,18 @@ impl Scene {
             });
         }
         woke
+    }
+
+    /// 0x4835d8..0x483661 (wake) and 0x483726..0x4837a9 (lift) use
+    /// trunc(length(group point - anchor)) at the actor's current facing.
+    /// The adjacent 0x28 and 0x27 arguments are marker icons (0x4a00ec).
+    fn body_approach_reach(&self, h: usize, anim: u16, fallback: f32) -> f32 {
+        let sprite = &self.sprites[h];
+        let obj = sprite.object();
+        let Some(group) = obj.group_for(anim, sprite_dir(sprite) as usize) else { return fallback };
+        let dx = group.point.0 as f32 - obj.anchor.0 as f32;
+        let dy = group.point.1 as f32 - obj.anchor.1 as f32;
+        dx.hypot(dy).trunc()
     }
 
     /// 0x48c281..0x48c349 [bin] [eng]

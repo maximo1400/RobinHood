@@ -1265,33 +1265,35 @@ fn carried_body_drops_by_crouch_key_and_right_click() {
         .find(|&k| InputBindings::wasd().action_for(k) == Some(rhviewer::input::BindAction::CrouchDown))
         .expect("a crouch key");
     let keycode = Keycode::from_scancode(crouch, Mod::empty(), false).unwrap();
-    let mut tested = 0;
-    for mission in ["Tac03_FoC_MP", "H04_Lei_VL", "H02_Not_EC"] {
-        let mut s = g.mission(&mut sys, mission);
-        let mut m = Mouse::new(&sys, (1280, 720));
-        play(&mut s, 1.);
-        let mut npcs: Vec<_> = s.scene.actions.npcs.keys().copied().collect();
-        npcs.sort_unstable();
-        // A carrier (only Little John's kind can carry) next to a knocked-out enemy he may lift.
-        let Some((h, v)) = s.scene.heroes().into_iter().find_map(|h| {
-            npcs.iter().copied().find(|&v| {
-                let f = s.scene.feet_of(v);
-                let d = s.scene.feet_of(h);
-                ((f.0 - d.0).powi(2) + (f.1 - d.1).powi(2)).sqrt() < 400. && s.scene.is_hostile_npc(v) && {
-                    let saved = s.scene.actions.npcs[&v].clone();
-                    s.scene.on_npc_hit(v, None, ko);
-                    let ok = s.scene.can_order(h, Order::Carry, v).is_ok();
-                    *s.scene.actions.npcs.get_mut(&v).unwrap() = saved;
-                    ok
-                }
-            }).map(|v| (h, v))
-        }) else { continue };
-        s.scene.ai.enabled = false;
-        s.scene.on_npc_hit(v, None, ko);
-        play(&mut s, 2.);
-        for way in ["crouch", "right click"] {
+    // A close lift (0x483726) can leave the dropped sprite behind the
+    // crouched carrier. Exercise each input from a fresh, exposed body.
+    for way in ["crouch", "right click"] {
+        let mut tested = false;
+        for mission in ["Tac03_FoC_MP", "H04_Lei_VL", "H02_Not_EC"] {
+            let mut s = g.mission(&mut sys, mission);
+            let mut m = Mouse::new(&sys, (1280, 720));
+            play(&mut s, 1.);
+            let mut npcs: Vec<_> = s.scene.actions.npcs.keys().copied().collect();
+            npcs.sort_unstable();
+            // A carrier (only Little John's kind can carry) next to a knocked-out enemy he may lift.
+            let Some((h, v)) = s.scene.heroes().into_iter().find_map(|h| {
+                npcs.iter().copied().find(|&v| {
+                    let f = s.scene.feet_of(v);
+                    let d = s.scene.feet_of(h);
+                    ((f.0 - d.0).powi(2) + (f.1 - d.1).powi(2)).sqrt() < 400. && s.scene.is_hostile_npc(v) && {
+                        let saved = s.scene.actions.npcs[&v].clone();
+                        s.scene.on_npc_hit(v, None, ko);
+                        let ok = s.scene.can_order(h, Order::Carry, v).is_ok();
+                        *s.scene.actions.npcs.get_mut(&v).unwrap() = saved;
+                        ok
+                    }
+                }).map(|v| (h, v))
+            }) else { continue };
+            s.scene.ai.enabled = false;
+            s.scene.on_npc_hit(v, None, ko);
+            play(&mut s, 2.);
             m.select(&mut s, h, false).unwrap();
-            let Some(p) = m.body(&mut s, v, true) else { break };
+            let Some(p) = m.body(&mut s, v, true) else { continue };
             m.click(&mut s, Right, p, Mod::empty());
             for _ in 0..200 {
                 play(&mut s, 0.04);
@@ -1312,13 +1314,11 @@ fn carried_body_drops_by_crouch_key_and_right_click() {
             assert_eq!(s.scene.actions.heroes[&h].carrying, None, "{mission}: dropped by {way}");
             assert_eq!(s.scene.actions.npcs[&v].carried_by, None);
             assert_eq!(s.scene.crouched(h), way == "crouch", "only the crouch key queues a crouch after drop");
-            tested += 1;
-        }
-        if tested > 0 {
+            tested = true;
             break;
         }
+        assert!(tested, "no carrier next to an exposed enemy for {way}");
     }
-    assert_eq!(tested, 2, "no carrier next to an enemy in the sampled missions");
 }
 
 #[test]

@@ -520,6 +520,17 @@ fn guard_sees_and_attacks_hero_carrying_a_body() {
     assert_eq!(s.sprites[body].anim, ids::BODY_DROPPED);
 }
 
+#[test]
+fn body_approach_uses_facing_specific_group_points() {
+    let Some(mut s) = mission(false) else { return };
+    let john = hero(&s, "LittleJohn");
+    for (dir, wake, lift) in [(0, 15., 9.), (2, 24., 15.), (4, 32., 20.)] {
+        s.sprites[john].motion.as_deref_mut().unwrap().dir = dir;
+        assert_eq!(s.body_approach_reach(john, ids::WAKE_COMRADE, REVIVE_REACH), wake);
+        assert_eq!(s.body_approach_reach(john, ids::CARRY_LIFT, BODY_REACH), lift);
+    }
+}
+
 /// Robin cannot do it for John.
 #[test]
 fn hero_revives_a_knocked_out_teammate() {

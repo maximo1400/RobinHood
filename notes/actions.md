@@ -178,11 +178,19 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
     - **PC context action** `FUN_00483500`, a method of the clicked character. It applies when the clicked
       character is a PC (or `type & 0x1f == 0x14` on the same side, `+0x130`), its KO flag `+0x1ce` is set, and the
       acting PC has **skill 24** (`FUN_0049d560(0x18)`, which scans the skills at `+0x5c..+0x68`).
-    - It then calls `FUN_0049ffe0(element, …, 0x28)`: approach to **40** px **[bin: value; inf: meaning]**.
+    - [bin] `0x4835a6..0x48366a` looks up the acting PC's group for 189 and his current facing.
+      `0x5bdd30` returns the group point. The game adds the sprite origin, subtracts the feet, measures
+      projected length (`0x5fc6a0` with scale 1), then truncates to an integer (`0x642b7c`). This is
+      the third argument to `0x49ffe0`. In `0x4a0020` it becomes the distance check (`0x4a01c6`,
+      same area at `0x4a01e5`) and the reach of element 0x15 (`0x4a027c`). The **fourth** argument,
+      0x28, is the QuickAction icon (`0x4a00ec..0x4a00fc`).
     - [bin] PC cursor vfunc +0x1c (`0x490e39` → `0x4837f0`) returns CUR 0x5d at `0x483846` for KO + skill 24. Offset 0x17a at `0x4835d8` is 2 × animation 189 in the action lookup, not a cursor id.
     - Skill-24 holders: Little John, Marian, MerryManB [data]. Robin, Tuck, Stuteley, Will and MerryManA/C
       cannot revive.
-    - Otherwise the same function offers take-body (element 0x65, 39 px) to PCs with skill 25 or 26.
+    - Otherwise the same function offers take-body (element 0x65) to PCs with skill 25 or 26.
+      `0x4836f4..0x4837a9` uses the same formula with group 185 (`+0x172`) and icon 0x27.
+      [data] For Little John facing directions 0, 2 and 4 the resulting distances are 15, 24 and 32 for
+      waking and 9, 15 and 20 for lifting.
     - **Soldier AI** `FUN_00424d50` posts element 0x4b to itself with the body as source (0x426dcd, 0x427704). So
       guards wake comrades with **anim 189**, not with kneel 158–160 [bin; the substate of each call site is not
       checked].
@@ -362,7 +370,7 @@ Keyset1 (Level.res TEXT [151..178]):
 | quantity | value | source |
 |---|---|---|
 | punch reach (approach / exec) | 30 / 40 ground px | `.rhs` anim 123 key-frame offset (`FUN_004e0550`) [bin + data] / `40² = 1600` (`FUN_0047ac90` `0x47aeb6`) [bin] |
-| body / tie reach | 39 approach / 40 exec | `FUN_00483500` / `0x49c7f3` & `0x47b56a` [bin] |
+| lift / wake approach | facing-specific animation point | `0x483726` / `0x4835d8` [bin] |
 | bow range | 400 (Robin / Archer / Crossbowman), 250 (Marian / MerryManA / MerryManBow) | `profile.cpf` section 2 `FUN_004500a0` (`y_stretch = 1.33`, downhill `tan(0.3)` in `FUN_0047b8a0`) [bin + data] |
 | arrow flight & arc | direct: `1 + floor(d * 0.003)` steps (`4` ticks `<333.33`, `12` ticks `333..666`), `h = 0.001`; arc: `h = max(1, 0.1*d)`, `g = 0.9`, `2n+1` segs × 4 ticks | `FUN_0047bb60` (`0x47bd02` / `0x47bd5d`) + `FUN_004b4260` + `0x4b52b2` [bin] |
 | arrow hit radius | 15 px | `FUN_004b7b30` (`0x4b7e25`, `[0x6774e4] = 15.0f`) [bin] |
@@ -681,8 +689,9 @@ Keyset1 (Level.res TEXT [151..178]):
     plays the get-up (49) and emits `WokeUp`.
 - Hero revive: `Order::Revive`.
   - `order_context` on a hero target (a knocked-out teammate) picks it.
-  - It needs skill 24 and anim 189. The hero stands up if crouched, walks to `REVIVE_REACH` 40, and plays 189
-    facing the body.
+  - It needs skill 24 and anim 189. `body_approach_reach` reads the facing-specific point above [bin].
+    The hero approaches, stands if crouched and plays 189 facing the body. [eng] Missing group and net
+    rescues use the fallback of 40. The shared path planner handles the walk after the projected range check.
   - In the viewer, a right click on a downed teammate orders the first other selected hero (`main.rs`).
   - [bin] `Revive` (CUR 0x5d, `0x483846`) for a revivable teammate. [eng] A rescue from a net keeps Interact. When revive is unavailable the viewer uses Cancel, while `0x48384a` also tries carry (CUR 0x5b/0x5c).
 
@@ -754,7 +763,7 @@ Keyset1 (Level.res TEXT [151..178]):
 - Melee damage scaling (`FUN_005c1dd0`): `1 + 0.01 * melee_skill` applies only to tier-0 regular soldiers (`type & 0x1f == 0x14`, section 4 `+0x58 == 0`), not PCs or officers/knights.
 - Strike reach slack = **0.0** (`FUN_00481ef0` `0x482033..0x482072`); `Order::Sword` prefers a usable strike already within `reach_max` (`FUN_00485240`).
 - Punch: approach ~30 px (`FUN_004e0550` anim 123 key-frame offset), exec **40.0** px (`FUN_0047ac90` `0x47aeb6`, `1600.0`), Hard-mode PC punch KO **×1.5** (`0x477ba6`, `sword::punch_ko_for_difficulty`).
-- Body/tie reach: **39.0** approach (`FUN_00483500`), **40.0** exec (`0x49c7f3`/`0x47b56a`). Civilian default health = **100** (`0x486453`).
+- Tie-up uses the group point (`0x48c281`) and **40.0** execution range (`0x49c7f3`/`0x47b56a`). Civilian default health = **100** (`0x486453`).
 - Noise table (`FUN_0048cc20` jump table `0x48cc64`): type 0 = 300 (projectile impact `0x4b87c4`), 1 = 70 (net), 2 = 50 (arrow impact `0x4b82c7`), 4 = 500, 5/6 = 200 (4/5/6 = startled animals by kind `+0x1d0`, `0x46f290`; soldiers ignore them), 7 = 70 (hit/KO/death cry `0x48ed82`), 8 = 200 (net wriggle `0x478238`), 9 = 200 (purse), 10 = 400 (whistle), 11/12 = 400/500 (script `MakeNoise`). WP-8: that is every emitter in Game.exe [bin]; the engine's wriggle now uses 200 (`NET_WRIGGLE_NOISE`).
 
 **P3-10 — Turn rate (`0x55f0f0`, `0x55f140`, `0x55f210`, `FUN_005b86b0`)** [bin]:
@@ -976,7 +985,22 @@ All projectiles share the trajectory solver `FUN_004b4260`.
 ### Rescue, gestures and recorded orders
 
 - `NET_RADIUS` catches visible upright heroes except Stuteley. Capture cancels actions, crouch and melee lock. NETTED (133) loops, blocking movement, crouch and items. Saves retain hero and NPC victims. Any active non-carrying teammate can Interact → Revive (WAKE_COMRADE, else TAKE_BODY/CROUCH_DOWN).
-- [inf] Right-drag ≥28 px from a hostile draws a golden trail without panning. Pick the best usable thrust, slash or sweep slot (left/right for slash and sweep, heavy variants for thrust and slash) and lock melee. ≤4 px uses context melee.
+- **Combat gestures [bin].** `0x4de2d0` calls `0x4e1a40` before planning. A selected fighter needs an
+  opponent (`0x4e1aa1`). `0x4e1ad3` → `0x4135b0` supplies the projected facing. `0x547600` looks at
+  the first and last samples and, for more than two samples, the geometry of the stroke.
+  - `0x547819..0x547924` records the first extrema of x+y and x−y. Intersecting segments (`0x6107e0`)
+    with the two diagonals traced in sequence give class 4 (`0x5483b0`). For a sweep the endpoints
+    span less than 90° at the bounding-box centre and the order of the extrema selects 9 or 10 (`0x547f00`).
+  - `0x548050` tests for a perpendicular excursion over 30% of the chord on just one side (7 or 8).
+    `0x548280` checks forward and reverse strokes within 45° (3 and 2), `0x548120` checks lateral
+    strokes (5 or 6). Unclassified strokes under 10 px on both axes count as clicks, larger ones
+    are consumed (`0x547d28..0x547d60`, `0x4e1b0d`).
+  - Classes 2..10 map directly to elements 0x3b..0x43 and slots 0..8 (`0x4e19c0`, `0x4e1f30`).
+    Classes 2..6 approach the first opponent at 0.9 × reach (`0x4e1cbc`, `0x4e1d25`). Classes
+    7..10 strike immediately (`0x4e1e0c`). Dispatch bypasses QuickAction storage (`0x4e1e7a`).
+  - [eng] The viewer samples the right drag at 3 px intervals up to 64 points and draws a golden trail.
+    It prefers the current lock when reconstructing opponent order. Outside combat it retains a shortcut
+    from a hostile sprite, using the 28 / 110 px length thresholds and the hero's available strikes.
 - RecordAction #59: 0 get up, 1 face, 2 crouch, 3 stand, 4 shoot, 5 draw/strike, 6–7 end combat/guard, 8–16 strike slots, 17 draw bow, 18 stow, 19 remark, 20 kneel.
 
 ### "Protect with the shield" (Will item 7, MerryManA item 6)
@@ -1071,8 +1095,7 @@ Decoded [bin] unless marked:
   - **Melee is not blocked**: element 0x6c is posted only by the projectile code.
 - **How it ends**:
   - the button again (element 0x6b → 173);
-  - any other order: the pre-order posture fix-up at `0x4128cd` queues 0x6b first, the same way crouching is undone
-    before an order;
+  - an incompatible order queues 0x6b through the stance mask (`0x475a48`, see Shield transitions below),
   - KO or death (the engine drops the state).
 - **AI**: the soldier handler `FUN_00424d50` (case = substate − 4) drives the attack substates
   0xb7 PROTECTING-WITH-SHIELD, 0xb8 ADVANCING-WITH-SHIELD, 0xb9 BOW-RUNNING-BEHIND-SHIELD-BEARER, 0xbb PHALANX, 0xbc
@@ -1247,7 +1270,7 @@ shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5
 
 **Engine** (`engine/src/actions/disguise.rs`, `engine/src/actions/items.rs`, `engine/src/world/bonuses.rs`, `engine/src/formats/actors.rs`):
 - `Order::Disguise` (tag 22) / `Order::Spy` (tag 23), both `on_self`; `slot_order`: item 18 / item 15.
-- Disguise: 246 → idle 242 (`Scene::is_disguised` = posture 0x14) → slot again: 247. [bin]
+- Disguise: 246 → idle 242 (`Scene::is_disguised` = posture 0x14) → right-click the active slot for 247 [bin].
 - Guards and civilians skip a disguised hero in their sight meters unless they saw him change
   (`ai::perception::disguise_hides`, `note_disguise_change`; `Disguises::witnesses`) [bin].
 - Civilian money (`OILE` `wealth` → `Actor::wealth` → `Npc::money` / `Entity::money`, synced back via
@@ -1296,9 +1319,16 @@ shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5
   frame): a hero entering a stance while selected with others is left selected alone; a new selection of more than
   one hero cancels the stances of the selected (`Scene::cancel_item_stance` = `FUN_004dce20`: 247 / 253 / the
   leg-up's 181 or rider off); arming another item on a selected hero in a stance cancels his (not while planning).
-  Map clicks during a stance are ordinary clicks (the slot is not `Session::armed`). Pressing the stance slot again
-  cancels at once (`Session::leave_item_stance`) **[inf: the original slot button's 0x23 / 0x24 messages are not
-  decoded]**. `Ai::register_new_disguises` (`FUN_0048c620`): a disguise held since the previous tick is queued on
+  Map clicks during a stance are ordinary clicks (the slot is not `Session::armed`).
+- **Stance slot controls [bin].** `0x48fa30` constructs mode 0x16 with the item and a separate
+  0x16 with item 0 (`0x48fb1d`). `0x48fd73..0x48fda3` and `0x5d7d74..0x5d7da4` install
+  the item message at button `+0xd4`, null at `+0xd8` and the zero-mode message at `+0xdc`.
+  The button's active flag is `+0xcc` (`0x5d9700`). Repeated left press goes to `0x5daa89` via
+  `0x5dad0b` and finds the null message. The hotkey sends the same item (`0x5461f2`), skipping
+  cancellation at `0x4dd0fb`. Right press (flag 2, `0x5f4680`) clears the active button and sends
+  mode 0 (`0x5dad62..0x5dad82` → `0x5dab08`), invoking `0x4dce20` outside planning.
+  Messages 0x23 / 0x24 occupy `+0xe0/+0xe4` and select element 0x67 parameters 1 / 5 (`0x4dc8a9`).
+- `Ai::register_new_disguises` (`FUN_0048c620`) queues a disguise held since the previous tick on
   searching intel ≥ 30 soldiers in sub-states `0x49..=0x51` that see him, before their 4-tick beggar scan.
 - Saved: `Actions::disguise` (including `alms_given`), `Placed::beggar_ignored`, `Projectile::beggar_ignored`,
   `Actions::npc_money_deltas`, and dynamic coin drop bonuses in `world.bonuses`.
@@ -1328,8 +1358,17 @@ shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5
   (guards and bushes).
 
 ### Shield transitions and sword daze
-- **Shield and leg-up.** A raised shield is put away when its bearer climbs onto Little John's hands: lowered with 173 when he is already at the hands (the `Approach` phase waits while he is busy), dropped without the anim when he walks there **[inf]**; `0x4128cd` queues element 0x6b ahead of any order [bin]. The same drop happens on entering the leg-up stance and the self items (disguise, spy) **[inf]**, and `step_shields` drops the shield of any hero in a leg-up (defence in depth). Before: `step_shields` replayed 171 over the mount (128) and `step_legup` broke the leg-up.
-- **Crouch while walking with the shield up** drops the shield (`Scene::drop_shield`) before switching to the crouch gait **[inf]**; the standing branch keeps lowering it with 173 (`shield_before_steps`).
+- **Shield and leg-up [bin].** `0x475a48..0x475a55` checks inner stances 0xc..0xe. A request
+  for bit 1 without 0x200 forces 0x6b → 173 (`0x49580c`). The normal approach to the hands
+  (`0x490f70`, `0x490ffc`) uses walk mode 6, whose mask 0x2a3 permits the shield (`0x46af11`).
+  Mount 0x5f (`0x491099`) requires mask 1 (`0x4960f0..0x496150`). The rider lowers the shield
+  at the base before 128, whether he walked there or started beside it. The self items 0x5d,
+  0x61 and 0x63 also request mask 1. [eng] No shipped shield bearer has these items. The engine
+  defensively clears the shield on such a combination.
+- **Crouch while walking [bin].** `0x46ba05` calls the current element's `+0x20`. The move handler
+  `0x5890c0` changes modes 6 and 10 to 0x10 and rewrites pending gait orders (`0x58921d`).
+  [eng] The viewer switches gait and clears shield state in place. From standing, a fresh 0x4d
+  (`0x46ba6c`) requests mask 7 (`0x46b01e`) and queues 173 (`0x475a48`) before crouching.
 - **Sword-stance knock-down daze [bin]:** `FUN_00483d90` (sword posture, order 0x13d) queues get-up 0x6e (110) and then **0x67 (103) when the KO meter `+0x1c8` > 40** (`0x483f1e..0x483f77`; `sword::DAZED_KO_METER`), checking `+0x1c8` at the fall (`0x483f2a`). The engine plays 103 when 110 ends (heroes: `rising = 103`, still floored, cannot act; NPCs: `recover_at` held, knock grace after it), reading the meter when 110 ends **[eng]**. The crouched branch of `FUN_00483d90` (postures 10/20/22 → `0x483ee0`, order 0x13e) queues **no** get-up (`0x483ee0` jumps to `0x483e27`); the engine's 46 → 49 pairing comes from `FUN_00474d60` only **[bin]**.
 
 ### Bow shots and target rules as Game.exe has them (`actions/flight.rs`)
