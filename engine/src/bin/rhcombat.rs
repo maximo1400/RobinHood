@@ -2,6 +2,8 @@
 //! `notes/actions.md` §6, `notes/ai.md`), rendered offscreen with the AI on.
 //!
 //! `rhcombat OUT_DIR [--data DIR] [--mission M] [--zoom Z]`
+//! `rhcombat --stats [--data DIR] [--mission M] [--seeds N]`: Robin against every sword soldier of the map one at
+//! a time, summed up per soldier type (no screenshots).
 
 #[path = "support/stage.rs"]
 mod stage;
@@ -18,15 +20,20 @@ use std::path::PathBuf;
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut data, mut mission, mut zoom) = (PathBuf::from("../game"), "H02_Not_EC".to_string(), 2.0f32);
-    let mut out = None;
+    let (mut out, mut stats, mut seeds) = (None, false, 4u32);
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
         match a.as_str() {
             "--data" => data = val()?.into(),
             "--mission" => mission = val()?,
+            "--stats" => stats = true,
+            "--seeds" => seeds = val()?.parse()?,
             "--zoom" => zoom = val()?.parse()?,
             _ => out = Some(PathBuf::from(a)),
         }
+    }
+    if stats {
+        return fight_stats(&GameData::new(data)?, &mission, seeds);
     }
     let out = out.context("usage: rhcombat OUT_DIR [--data DIR] [--mission M] [--zoom Z]")?;
     std::fs::create_dir_all(&out)?;
@@ -175,4 +182,123 @@ fn main() -> Result<()> {
 
 fn mid(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
     ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+}
+
+#[derive(Default)]
+struct Tally {
+    fights: u32,
+    wins: u32,
+    losses: u32,
+    ticks: u64,
+    /// Blows given, and those that did damage.
+    robin: (u32, u32),
+    soldier: (u32, u32),
+    robin_health: i64,
+    /// Mean ground distance at the soldier's blows.
+    dist: f32,
+}
+
+/// Robin, who strikes again as soon as he can, against each sword soldier who comes at him from 150 px.
+fn fight_stats(gd: &GameData, mission: &str, seeds: u32) -> Result<()> {
+    const LIMIT: u64 = 3000;
+    let mut table = std::collections::BTreeMap::<(String, u16), Tally>::new();
+    let men = {
+        let s = Scene::load(gd, mission)?;
+        let mut v = soldiers(&s);
+        v.retain(|&i| s.ai.npc_of(i).is_some_and(|g| !s.ai.npcs[g].ranged) && s.sword_of(i).is_some());
+        let mut kinds = std::collections::BTreeMap::<_, u32>::new();
+        v.retain(|&i| {
+            let n = kinds.entry((s.sprites[i].object().name.clone(), s.melee_skill(i))).or_default();
+            *n += 1;
+            *n <= 4
+        });
+        v
+    };
+    for (k, &v) in men.iter().enumerate() {
+        for seed in 0..seeds {
+            let mut s = Scene::load(gd, mission)?;
+            s.ai.prisms.clear();
+            s.ai.area_prism.clear();
+            s.ai.rng = (seed * 7919 + k as u32 * 104_729) | 1;
+            let robin = hero(&s, "RobinHood");
+            let Some(g) = s.ai.npc_of(v) else { continue };
+            for (j, n) in s.ai.npcs.iter_mut().enumerate() {
+                if j != g {
+                    n.locked = true;
+                }
+            }
+            place_near(&mut s, robin, v, if seed % 2 == 0 { 150.0 } else { -150.0 });
+            let hp = s.feet_of(robin);
+            let n = &mut s.ai.npcs[g];
+            (n.locked, n.locks, n.target, n.main, n.sub, n.lost, n.last_seen) =
+                (false, 0, Some(robin), 4, sub::RUNNING_TO_ENEMY, 0, hp);
+            let key = (s.sprites[v].object().name.clone(), s.melee_skill(v));
+            let mut one = Tally { fights: 1, ..Tally::default() };
+            let (mut met, mut over) = (None, false);
+            for t in 2..LIMIT {
+                s.step(t);
+                for e in s.drain_action_events() {
+                    if let ActionEvent::Strike { by, target, health, ko, .. } = e {
+                        met.get_or_insert(t);
+                        let side = if (by, target) == (v, robin) {
+                            let (a, b) = (s.feet_of(v), s.feet_of(robin));
+                            one.dist += (a.0 - b.0).hypot(a.1 - b.1);
+                            &mut one.soldier
+                        } else {
+                            &mut one.robin
+                        };
+                        side.0 += 1;
+                        side.1 += u32::from(health > 0 || ko > 0);
+                    }
+                }
+                if s.is_down(robin) || s.is_down(v) {
+                    one.losses = u32::from(s.is_down(robin));
+                    one.wins = 1 - one.losses;
+                    one.ticks = t - met.unwrap_or(t);
+                    over = true;
+                    break;
+                }
+                let n = &s.ai.npcs[g];
+                let near = (s.feet_of(v).0 - s.feet_of(robin).0).hypot(s.feet_of(v).1 - s.feet_of(robin).1) < 80.0;
+                if n.target == Some(robin)
+                    && near
+                    && !s.actions.heroes[&robin].busy()
+                    && s.can_order(robin, Order::Sword, v).is_ok()
+                {
+                    s.order_action(robin, Order::Sword, v).ok();
+                }
+            }
+            if !over && one.soldier.0 + one.robin.0 == 0 {
+                continue; // no way to him
+            }
+            one.robin_health = i64::from(s.actions.heroes[&robin].health);
+            let a = table.entry(key).or_default();
+            a.fights += 1;
+            a.wins += one.wins;
+            a.losses += one.losses;
+            a.ticks += one.ticks;
+            a.robin = (a.robin.0 + one.robin.0, a.robin.1 + one.robin.1);
+            a.soldier = (a.soldier.0 + one.soldier.0, a.soldier.1 + one.soldier.1);
+            a.robin_health += one.robin_health;
+            a.dist += one.dist;
+        }
+    }
+    println!("{mission}: soldier, skill, fights, Robin wins/loses, mean ticks, blows (that hurt) per fight Robin / soldier, Robin's health left, px at soldier's blows");
+    for ((name, skill), a) in table {
+        let per = |n: u32| f64::from(n) / f64::from(a.fights);
+        println!(
+            "{name:<12} {skill:>3} {:>4} {:>3}/{:<3} {:>5} {:>5.1} ({:.1}) / {:.1} ({:.1}) {:>4} {:>4.0}",
+            a.fights,
+            a.wins,
+            a.losses,
+            a.ticks / u64::from((a.wins + a.losses).max(1)),
+            per(a.robin.0),
+            per(a.robin.1),
+            per(a.soldier.0),
+            per(a.soldier.1),
+            a.robin_health / i64::from(a.fights),
+            a.dist / a.soldier.0.max(1) as f32,
+        );
+    }
+    Ok(())
 }
