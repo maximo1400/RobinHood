@@ -1311,6 +1311,27 @@ impl<'tc, C> Session<'tc, C> {
         self.armed = Some(order);
     }
 
+    // 0x4e1a8d..0x4e1edf classifies the same stroke for each selected
+    // fighter, using that actor's facing and first opponent.
+    fn combat_stroke(&mut self, points: &[(f32, f32)], tick: u64) -> bool {
+        use rhviewer::actions::sword::{SwordDrag, combat_drag};
+        let mut consumed = false;
+        for &hero in &self.sel.heroes {
+            let Some(target) = self.scene.ai.first_opponent(&self.scene, hero) else { continue };
+            let Some(motion) = self.scene.sprites[hero].motion.as_deref() else { continue };
+            match combat_drag(points, rhviewer::anim::dir_vector(motion.dir)) {
+                SwordDrag::Click => continue,
+                SwordDrag::Ignore => {}
+                SwordDrag::Strike(slot) => {
+                    let ok = self.scene.order_sword_strike(hero, target, slot).is_ok();
+                    self.gameplay_audio.on_hero_order(&self.scene, hero, Order::Sword, ok, tick);
+                }
+            }
+            consumed = true;
+        }
+        consumed
+    }
+
     fn empty_ground(&self, p: (f32, f32), tick: u64) -> bool {
         game::pick_character(&self.scene, p, tick).is_none()
             && self.scene.target_at_tick(p, tick).is_none()
@@ -1890,13 +1911,17 @@ impl<'tc, C> Session<'tc, C> {
                     return None;
                 }
                 self.sel.combat_drag = if self.armed.is_none() {
-                    let fighting = self.sel.heroes.iter().find_map(|&h| Some((h, self.scene.ai.first_opponent(&self.scene, h)?)));
+                    let fighting = self.sel.heroes.iter().find_map(|&h| {
+                        let v = self.scene.ai.first_opponent(&self.scene, h)?;
+                        self.scene.can_order(h, Order::Sword, v).ok()?;
+                        Some((h, v))
+                    });
                     fighting.or_else(|| {
                         let h = *self.sel.heroes.first()?;
                         let v = game::pick_npc(&self.scene, self.to_map(x, y), tick)?;
+                        self.scene.can_order(h, Order::Sword, v).ok()?;
                         self.scene.is_hostile_npc(v).then_some((h, v))
-                    }).filter(|&(h, v)| self.scene.can_order(h, Order::Sword, v).is_ok())
-                        .map(|(hero, target)| CombatDrag { hero, target, points: vec![(x, y)] })
+                    }).map(|(hero, target)| CombatDrag { hero, target, points: vec![(x, y)] })
                 } else {
                     None
                 };
@@ -1942,22 +1967,12 @@ impl<'tc, C> Session<'tc, C> {
                     {
                         drag.points.push((x, y));
                     }
-                    if let Some(target) = self.scene.ai.first_opponent(&self.scene, drag.hero) {
-                        use rhviewer::actions::sword::{SwordDrag, combat_drag};
-                        let dir = self.scene.sprites[drag.hero].motion.as_deref().map_or(0, |m| m.dir);
-                        match combat_drag(&drag.points, rhviewer::anim::dir_vector(dir)) {
-                            SwordDrag::Click => self.sel.pan_from = Some((x, y)),
-                            SwordDrag::Ignore => {
-                                self.sel.pan_from = None;
-                                return None;
-                            }
-                            SwordDrag::Strike(slot) => {
-                                self.sel.pan_from = None;
-                                let ok = self.scene.order_sword_strike(drag.hero, target, slot).is_ok();
-                                self.gameplay_audio.on_hero_order(&self.scene, drag.hero, Order::Sword, ok, tick);
-                                return None;
-                            }
+                    if self.scene.ai.has_opponents(&self.scene, drag.hero) {
+                        if self.combat_stroke(&drag.points, tick) {
+                            self.sel.pan_from = None;
+                            return None;
                         }
+                        self.sel.pan_from = Some((x, y));
                     } else {
                         let hp_scr = {
                             let hf = self.scene.feet_of(drag.hero);
@@ -4828,6 +4843,33 @@ mod tests {
         s.apply_hud(&UiAction::ClearQuickAction(Some(robin), 0), (1280, 720), false);
         assert!(!s.quick_actions.has(robin, 0));
         assert_eq!(s.quick_actions.planning(), None);
+    }
+
+    #[test]
+    fn combat_drag_uses_each_fighters_facing_and_bypasses_planning() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H02_Not_EC");
+        play(&mut s, 0.5);
+        let fighters: Vec<_> = s.scene.heroes().into_iter().filter(|&h| {
+            let slots = s.scene.hero_strikes(h);
+            slots.contains(&3) && slots.contains(&4)
+        }).take(2).collect();
+        assert_eq!(fighters.len(), 2);
+        s.sel.heroes = fighters.clone();
+        for (&h, dir) in fighters.iter().zip([4, 12]) {
+            let target = *s.scene.actions.npcs.keys().find(|&&v| {
+                !s.scene.sprites[v].hidden && s.scene.is_hostile_npc(v)
+                    && s.scene.can_order(h, Order::Sword, v).is_ok()
+            }).unwrap();
+            s.scene.sprites[h].motion.as_deref_mut().unwrap().dir = dir;
+            s.scene.ai.fights.insert((h, target));
+        }
+        s.quick_actions.plan_slot(0);
+        assert!(s.combat_stroke(&[(0., 0.), (0., 60.), (0., 125.)], s.tick()));
+        assert!(!s.quick_actions.any_first());
+        for h in fighters {
+            assert!(s.scene.actions.heroes[&h].busy());
+        }
     }
 
     #[test]

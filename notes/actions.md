@@ -985,8 +985,9 @@ All projectiles share the trajectory solver `FUN_004b4260`.
 ### Rescue, gestures and recorded orders
 
 - `NET_RADIUS` catches visible upright heroes except Stuteley. Capture cancels actions, crouch and melee lock. NETTED (133) loops, blocking movement, crouch and items. Saves retain hero and NPC victims. Any active non-carrying teammate can Interact → Revive (WAKE_COMRADE, else TAKE_BODY/CROUCH_DOWN).
-- **Combat gestures [bin].** `0x4de2d0` calls `0x4e1a40` before planning. A selected fighter needs an
-  opponent (`0x4e1aa1`). `0x4e1ad3` → `0x4135b0` supplies the projected facing. `0x547600` looks at
+- **Combat gestures [bin].** `0x4de2d0` calls `0x4e1a40` before planning. The loop
+  (`0x4e1a8d..0x4e1edf`) applies the stroke to each selected fighter with an opponent (`0x4e1aa1`).
+  `0x4e1ad3` → `0x4135b0` supplies that fighter’s projected facing. `0x547600` looks at
   the first and last samples and, for more than two samples, the geometry of the stroke.
   - `0x547819..0x547924` records the first extrema of x+y and x−y. Intersecting segments (`0x6107e0`)
     with the two diagonals traced in sequence give class 4 (`0x5483b0`). For a sweep the endpoints
