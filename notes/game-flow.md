@@ -77,6 +77,9 @@ There is no separate "battle mode". `game+0x4a50` is the **victory reached** fla
   0x2a, 0)`; message `0x2a` with `+0x4a50` clear = lost). At mission start (`0x50e0e7`) the abort
   button is enabled only for mission `+0x34` types 1/3/6 (`FUN_00566570` `0x56685d` reads `u32` type into
   `+0x34`) **[bin]**. Callers:
+  Place **[bin]**: layout `0x50a670` makes the bottom bar `+0x1970` at `(0, H − 80)` (`0x50a6fc..0x50a791`) and puts the check in it at
+  `(W − 45, 185 − H)` (`0x50b36e..0x50b40b`), i.e. screen `(W − 45, 105)` (that child coordinates are relative is **[inf]** from the
+  arithmetic). Engine **[eng]**: top row left of the objectives button, because its minimap and zoom buttons occupy that spot.
   - script `CheckVictoryCondition == 1` while `+0x4a50 == 0` (`0x4c7215..0x4c7243`), with `show = 0`
     when the current mission (`**(campaign+0x178)`) has type 3 (ambush) or 6 (tactical), else 1;
   - `WinBlazon` #178 (`0x5795c0` → `0x579654`, `show = 1`);

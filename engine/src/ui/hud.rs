@@ -28,7 +28,6 @@ pub enum CursorKind {
     HoverUi,
     SelectHero(u8),
     Walk,
-    Run,
     Blocked,
     Attack,
     AttackRed,
@@ -87,8 +86,7 @@ impl CursorKind {
             Self::HoverUi => CUR_HOVER_UI,
             Self::SelectHero(slot) => 0xca + u32::from(slot.min(4)),
             Self::Walk => CUR_WALK,
-            // A boot; Game.exe's own run cursor was not traced [unk].
-            Self::Run | Self::TargetKick => 0x112,
+            Self::TargetKick => 0x112, // a boot
             Self::TargetPush => 0xb6,
             Self::Blocked => 0x3b,
             Self::Attack => 0xc4,
@@ -1155,7 +1153,8 @@ impl Hud {
         // The original has no such button: an unused scroll of its art **[eng]**.
         let (w, h) = sized(0x3d);
         let objectives = on(at(Objectives, 0x3d, walk.x - 4 - w, 31 - h / 2, text(269)), self.show_objectives);
-        // HUD `+0x27d0`, green check, `0x50dc83` [bin]; its place there was not traced **[eng]**.
+        // HUD `+0x27d0`, green check, `0x50dc83` [bin]. Game.exe puts it at `(W - 45, 105)`
+        // (`0x50b36e..0x50b40b`); the engine's minimap and zoom buttons are there, so it sits in the top row **[eng]**.
         if self.leave_mission {
             let (w, h) = sized(BTN_LEAVE);
             let x = objectives.rect.x - 4 - w.max(41);
