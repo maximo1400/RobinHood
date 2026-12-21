@@ -266,5 +266,7 @@ usually changes facing instantly and it stops on the destination before playing 
 - Real patrol behaviour (pauses at waypoints, waypoint scripts, `path2`) and walk vs run choice per soldier.
 - Skill ids behind the SCOT flag bits (profile.cpf PC numeric fields).
 - When "Robin des villes" (RobinTown) is used instead of RobinHood (the team composition per campaign chapter).
-- The material/footstep chain from the `FUN_0045abf0` event to `FUN_005ae380` is not traced end-to-end.
+- Footsteps: the `FUN_0045abf0` event carries `sprite+0xfc` as the ground material (9 for some action sounds,
+  `0x4a83bc`) to `FUN_005ae380`; climbs and links write it from their record (`0x4921cf`, `0x46ce3d`). The write
+  on ordinary ground is not found. Engine: `Materials::at` under the feet [data].
 - Mode-4/5 idle randomness and when the game picks idle 0/1 vs 3 at runtime.

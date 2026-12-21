@@ -142,7 +142,7 @@ reads the three words at 0x36..0x3e and v2 spacing. `0x617154..0x61716f` reads e
 ```
 0x00 "SBFONT" 00 02 00 00      magic + version 2
 0x0a char name[36]             "Lydian" / "Scroll" / "Title" / "ShortBriefing"
-0x2e u32 style (0|2) [unk]  0x32 u32 height  0x36 u32 unk (0/15/25)
+0x2e u32 style (0|2) [unk: the glyphs are pre-drawn, so no visible effect expected]  0x32 u32 height  0x36 u32 unk (0/15/25)
 0x3a u32 vertical centring height [bin: 0x616f40]
 0x3e u32 glyph_count (161/162)  0x42 i32 spacing (-4..1) [bin: 0x617080]
 0x46 glyph_count x { u16 unicode; u32 x; u32 width; i32 pre; i32 post }
