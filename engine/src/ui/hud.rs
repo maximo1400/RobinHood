@@ -420,6 +420,21 @@ pub struct MinimapReveal {
     pub popped: bool,
 }
 
+/// Fraction of its full size at which the minimap is drawn, `since` ticks after it was toggled
+/// (`+0x124` = 1 − size, `0x54aa68..0x54aac3`) [bin]: opening halves the rest each frame and snaps
+/// under 0.05; closing doubles from 0.1 and vanishes past 0.8.
+fn minimap_size(shown: bool, since: Option<u64>) -> f32 {
+    let Some(k) = since else { return f32::from(u8::from(shown)) };
+    let k = k.min(8) as i32 + 1;
+    if shown {
+        let rest = 0.5f32.powi(k);
+        if rest < 0.05 { 1.0 } else { 1.0 - rest }
+    } else {
+        let rest = 0.1 * 2f32.powi(k);
+        if rest > 0.8 { 0.0 } else { 1.0 - rest }
+    }
+}
+
 impl MinimapReveal {
     /// True while scrolls are queued.
     pub fn active(&self) -> bool {
@@ -472,6 +487,8 @@ pub struct Hud {
     pub objectives: Vec<HudObjective>,
     pub show_objectives: bool,
     pub show_minimap: bool,
+    /// Whether the minimap was shown at the last draw, and the tick it last changed.
+    minimap_seen: Option<(bool, Option<u64>)>,
     pub reveal: MinimapReveal,
     /// Short caption for the spoken reply, including with voices muted [eng].
     beggar_caption: Option<(String, u32)>,
@@ -522,6 +539,7 @@ impl Hud {
             objectives: default_objectives(sys, &scene.mission_name),
             show_objectives: true,
             show_minimap: true,
+            minimap_seen: None,
             purse_available: true,
             money: scene.campaign_money.unwrap_or(0).max(0),
             draw_cursor: true,
@@ -791,7 +809,12 @@ impl Hud {
 
     /// Where the minimap is; empty when hidden.
     pub fn minimap_rect(&self) -> RectI {
-        let Some(mm) = self.minimap.as_ref().filter(|_| self.show_minimap) else { return RectI::default() };
+        if self.show_minimap { self.minimap_place() } else { RectI::default() }
+    }
+
+    /// Where the minimap is, or would be, fully open.
+    fn minimap_place(&self) -> RectI {
+        let Some(mm) = self.minimap.as_ref() else { return RectI::default() };
         let (vw, vh) = self.last_view;
         let (w, h) = (mm.width as i32, mm.height as i32);
         if self.reveal.popped { RectI::new(0, 0, vw, vh).centre(w, h) } else { RectI::new(vw - w - 16, 66, w, h) }
@@ -1178,7 +1201,13 @@ impl Hud {
         self.draw_frame(ui)?;
         self.draw_portraits(ui)?;
         self.draw_action_slots(ui)?;
-        self.draw_minimap(ui, cam)?;
+        let shown = self.show_minimap;
+        match self.minimap_seen {
+            Some((was, _)) if was != shown => self.minimap_seen = Some((shown, Some(tick))),
+            None => self.minimap_seen = Some((shown, None)),
+            _ => {}
+        }
+        self.draw_minimap(ui, cam, tick)?;
         if self.show_objectives && !self.objectives.is_empty() {
             self.draw_objectives(ui)?;
         }
@@ -1338,9 +1367,17 @@ impl Hud {
         Ok(())
     }
 
-    fn draw_minimap<T: RenderTarget>(&self, ui: &mut Ui<T>, cam: &Camera) -> Result<()> {
-        let rect = self.minimap_rect();
-        let Some(img) = self.minimap.as_ref().filter(|_| rect.w > 0) else { return Ok(()) };
+    fn draw_minimap<T: RenderTarget>(&self, ui: &mut Ui<T>, cam: &Camera, tick: u64) -> Result<()> {
+        let since = self.minimap_seen.and_then(|s| s.1).map(|t| tick.saturating_sub(t));
+        let size = minimap_size(self.show_minimap, since);
+        let mut rect = self.minimap_place();
+        if size < 1.0 {
+            // It grows out of its button and shrinks back into it.
+            let (bx, by) = (self.last_view.0 - 141, 32);
+            let towards = |from: i32, to: i32| from + ((to - from) as f32 * size).round() as i32;
+            rect = RectI::new(towards(bx, rect.x), towards(by, rect.y), towards(0, rect.w), towards(0, rect.h));
+        }
+        let Some(img) = self.minimap.as_ref().filter(|_| size > 0.0 && rect.w > 0 && rect.h > 0) else { return Ok(()) };
         ui.image565_keyed(&self.minimap_key, img, rect)?;
 
         let inner = minimap_inner_rect(rect);
@@ -1815,6 +1852,14 @@ mod tests {
             assert_eq!(click(&mut hud, &sys, walk), Some(UiAction::ToggleWalkOverlay));
             assert_eq!(hud.show_walk_overlay, on);
         }
+    }
+
+    #[test]
+    fn minimap_opens_and_closes_over_a_few_frames() {
+        let run = |shown| (0..6).map(|k| (minimap_size(shown, Some(k)) * 100.0).round() as i32).collect::<Vec<_>>();
+        assert_eq!(run(true), [50, 75, 88, 94, 100, 100]);
+        assert_eq!(run(false), [80, 60, 20, 0, 0, 0]);
+        assert_eq!((minimap_size(true, None), minimap_size(false, None)), (1.0, 0.0));
     }
 
     /// The pixels of `r` after drawing the HUD at 1024x768.
