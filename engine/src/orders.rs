@@ -422,31 +422,91 @@ fn dist(a: Vec2, b: Vec2) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
-/// Targets for a group order: the clicked point for the first character, then free points on rings
-/// around it, so that the group does not stack up **[inf: the game's formation code is not decoded]**.
-pub fn group_targets(nav: &NavMesh, area: usize, target: Vec2, count: usize) -> Vec<(usize, Vec2)> {
-    let mut out = vec![(area, target)];
-    let a = &nav.areas[area];
-    let mut ring = 1;
-    while out.len() < count && ring < 6 {
-        let n = 6 * ring;
-        for i in 0..n {
-            if out.len() >= count {
-                break;
+/// Heroes farther apart than this do not count as a formation (`0x677df0`).
+const FORMATION_REACH: f32 = 70.0;
+/// Heroes closer than this are spread out again (`0x677438`).
+const FORMATION_CROWD: f32 = 10.0;
+/// Radius of the circle a scattered group ends on (`0xc1b80000` at `0x4cb37e`).
+const GROUP_RADIUS: f32 = 23.0;
+/// [eng] How far a spot may be moved to free ground (the game pushes the feet box out of walls).
+const SPOT_SEARCH: i32 = 48;
+
+/// Goals of a group sent to `target`, one per hero standing at `from`; `None`: no room, he stays.
+/// A group in formation keeps its offsets from its middle. Others go on a circle around the target.
+/// FUN_004cac00 [bin]
+pub fn group_targets(nav: &NavMesh, area: usize, target: Vec2, from: &[Vec2]) -> Vec<Option<Vec2>> {
+    let n = from.len();
+    let free = |p: Vec2| nav.areas[area].nearest_free(p, nav.half, SPOT_SEARCH);
+    if n < 2 {
+        return from.iter().map(|_| free(target)).collect();
+    }
+    if in_formation(from) {
+        let sum = from.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
+        let mid = (sum.0 / n as f32, sum.1 / n as f32);
+        return from.iter().map(|p| free((target.0 + p.0 - mid.0, target.1 + p.1 - mid.1))).collect();
+    }
+    let mut out = vec![None; n];
+    let mut waiting = Vec::new();
+    let mut spots = Vec::new();
+    for i in 0..n {
+        let (sin, cos) = (i as f32 * std::f32::consts::TAU / n as f32).sin_cos();
+        if let Some(p) = free((target.0 + GROUP_RADIUS * sin, target.1 - GROUP_RADIUS * cos)) {
+            spots.push(p);
+            waiting.push(i);
+        }
+    }
+    deal_spots(from, &mut waiting, &mut spots, &mut out);
+    out
+}
+
+/// Every hero in turn has a partner within reach. A pair counts once, except towards the last hero.
+/// `0x4cae34..0x4caf7b` [bin]
+fn in_formation(from: &[Vec2]) -> bool {
+    let n = from.len();
+    let mut used: Vec<(usize, usize)> = Vec::new();
+    (0..n).all(|i| {
+        let near = (0..n).find(|&j| {
+            let seen = used.contains(&(i.min(j), i.max(j)));
+            j != i && (j == n - 1 || !seen) && dist(from[i], from[j]) < FORMATION_REACH
+        });
+        near.is_some_and(|j| {
+            used.push((i.min(j), i.max(j)));
+            dist(from[i], from[j]) > FORMATION_CROWD
+        })
+    })
+}
+
+/// Each hero asks for the spot nearest to him; a spot goes to the farthest of those who ask.
+/// `0x4cb805..0x4cbda8` [bin]
+fn deal_spots(from: &[Vec2], waiting: &mut Vec<usize>, spots: &mut Vec<Vec2>, out: &mut [Option<Vec2>]) {
+    while !spots.is_empty() && !waiting.is_empty() {
+        let mut asked: Vec<Vec<usize>> = vec![Vec::new(); spots.len()];
+        for &h in waiting.iter() {
+            let mut best = 0;
+            for k in 1..spots.len() {
+                if dist(from[h], spots[k]) < dist(from[h], spots[best]) {
+                    best = k;
+                }
             }
-            let ang = i as f32 / n as f32 * std::f32::consts::TAU;
-            let r = 18.0 * ring as f32;
-            let p = (target.0 + r * ang.cos(), target.1 + r * ang.sin() * anim::ISO_Y);
-            if a.point_free(p, nav.half) && a.find_path(target, p, nav.half).is_some() {
-                out.push((area, p));
+            asked[best].push(h);
+        }
+        let mut k = 0;
+        while k < spots.len() {
+            let Some(&first) = asked[k].first() else {
+                k += 1;
+                continue;
+            };
+            let contested = asked[k].len() > 1;
+            let far = asked[k].iter().fold(first, |b, &h| if dist(from[h], spots[k]) > dist(from[b], spots[k]) { h } else { b });
+            out[far] = Some(spots.remove(k));
+            asked.remove(k);
+            waiting.retain(|&h| h != far);
+            // After a contested spot the scan goes on at the second one (`0x4cbc5a`).
+            if contested {
+                k = 1;
             }
         }
-        ring += 1;
     }
-    while out.len() < count {
-        out.push((area, target));
-    }
-    out
 }
 
 /// Double-click detection for "run" orders: a second click within `DOUBLE_CLICK_MS` and 8 screen px.
@@ -535,5 +595,47 @@ mod tests {
         assert_eq!((m.pos.0, m.next), (3.0, 1));
         m.advance(5.0);
         assert_eq!(m.pos.0, 8.0);
+    }
+
+    /// FUN_004cac00 [bin]
+    #[test]
+    fn groups_keep_their_formation_or_spread_on_a_circle() {
+        let Some(scene) = Scene::test_load("H01_Lin_VL") else { return };
+        let nav = scene.nav.as_ref().unwrap();
+        let near = |a: Vec2, b: Vec2| dist(a, b) < 0.01;
+        let open = |area: usize, c: Vec2| {
+            (0..16).all(|i| {
+                let (s, c2) = (i as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                [23.0, 50.0].iter().all(|r| {
+                    let p = (c.0 + r * s, c.1 + r * c2);
+                    nav.areas[area].nearest_free(p, nav.half, SPOT_SEARCH).is_some_and(|q| near(p, q))
+                })
+            })
+        };
+        let (area, at) = (0..nav.areas.len())
+            .find_map(|a| {
+                let b = nav.areas[a].bbox;
+                (0..400).find_map(|k| {
+                    let p = (b.0 + (b.2 - b.0) * ((k % 20) as f32 + 0.5) / 20.0, b.1 + (b.3 - b.1) * ((k / 20) as f32 + 0.5) / 20.0);
+                    let p = (p.0.floor(), p.1.floor());
+                    open(a, p).then_some((a, p))
+                })
+            })
+            .unwrap();
+        // Three men about 40 px apart walk as they stand.
+        let line = [(0.0, 0.0), (40.0, 0.0), (20.0, 30.0)];
+        let got = group_targets(nav, area, at, &line);
+        for (g, p) in got.iter().zip(line) {
+            assert!(near(g.unwrap(), (at.0 + p.0 - 20.0, at.1 + p.1 - 10.0)), "{got:?}");
+        }
+        // Two never count as a formation: they end above and below the point, each on his side.
+        let got = group_targets(nav, area, at, &[(at.0, at.1 + 300.0), (at.0, at.1 - 300.0)]);
+        assert!(near(got[0].unwrap(), (at.0, at.1 + 23.0)) && near(got[1].unwrap(), (at.0, at.1 - 23.0)), "{got:?}");
+        // Both ask for the upper spot: the farther one gets it.
+        let got = group_targets(nav, area, at, &[(at.0, at.1 - 100.0), (at.0, at.1 - 300.0)]);
+        assert!(near(got[1].unwrap(), (at.0, at.1 - 23.0)) && near(got[0].unwrap(), (at.0, at.1 + 23.0)), "{got:?}");
+        // Crowded men spread out.
+        let got = group_targets(nav, area, at, &[at, (at.0 + 5.0, at.1), (at.0, at.1 + 5.0)]);
+        assert!(got.iter().all(|g| (dist(g.unwrap(), at) - 23.0).abs() < 0.01), "{got:?}");
     }
 }

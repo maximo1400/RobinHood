@@ -895,13 +895,14 @@ impl Scene {
         let Some(nav) = self.nav.as_ref() else {
             return if passage.is_some() { taken } else { 0 };
         };
-        let targets = crate::orders::group_targets(nav, ta, tp, who.len());
+        let who: Vec<usize> = who.iter().copied().filter(|&i| !self.hero_down(i) && !self.hero_netted(i)).collect();
+        let from: Vec<_> = who.iter().map(|&i| self.feet_of(i)).collect();
+        let targets = crate::orders::group_targets(nav, ta, tp, &from);
+        let area = ta;
         let mut n = 0;
         let mut moved = Vec::new();
-        for (&i, &(area, goal)) in who.iter().zip(&targets) {
-            if self.hero_down(i) || self.hero_netted(i) {
-                continue;
-            }
+        for (&i, &goal) in who.iter().zip(&targets) {
+            let Some(goal) = goal else { continue };
             let s = &self.sprites[i];
             let Some(m) = s.motion.as_deref() else {
                 continue;

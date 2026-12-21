@@ -249,18 +249,20 @@ impl<'a> Mouse<'a> {
             let sc = &s.scene;
             let nav = sc.nav.as_ref().ok_or("no nav")?;
             let Some((area, goal)) = nav.resolve(at, None, 32) else { continue };
-            let goals = rhviewer::orders::group_targets(nav, area, goal, s.sel.heroes.len());
-            if !s.sel.heroes.iter().zip(&goals).all(|(&h, &(a, g))| {
+            let from: Vec<_> = s.sel.heroes.iter().map(|&h| sc.feet_of(h)).collect();
+            let goals = rhviewer::orders::group_targets(nav, area, goal, &from);
+            if !s.sel.heroes.iter().zip(&goals).all(|(&h, &g)| {
                 let m = sc.sprites[h].motion.as_ref().unwrap();
+                let (a, Some(g)) = (area, g) else { return false };
                 m.area == Some(a) && (m.pos.0 - g.0).hypot(m.pos.1 - g.1) > 5. && nav.find_path(a, m.pos, a, g).is_some()
             }) {
                 continue;
             }
             for run in [false, true] {
                 self.click(s, Right, p, Mod::empty());
-                for (&h, &(_, goal)) in s.sel.heroes.iter().zip(&goals) {
+                for (&h, &goal) in s.sel.heroes.iter().zip(&goals) {
                     let m = s.scene.sprites[h].motion.as_ref().unwrap();
-                    assert_eq!(m.path.last().map(|pt| pt.pos), Some(goal), "{h} at {at:?}");
+                    assert_eq!(m.path.last().map(|pt| pt.pos), goal, "{h} at {at:?}");
                     assert_eq!(m.running, run);
                 }
             }
