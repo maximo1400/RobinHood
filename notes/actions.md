@@ -502,7 +502,21 @@ Keyset1 (Level.res TEXT [151..178]):
 ### Strikes [bin]
 - Actions 67..75 → strike slots 0, 1, 4, 3, 8, 7, 6, 5, 2 (`FUN_004820e0`, case 0xd of `FUN_00475bd0`).
   - Dispatch by strike type: 0 `FUN_00481ef0`, 1 `FUN_004801d0`, 2 `FUN_004808f0`, 3..6 `FUN_00480e90`.
-  - A sweep (`FUN_0047f520`) collects every enemy within the reach window and arc, then posts element 0x27 to each.
+  - Distance is the plain 3D length attacker → victim (`0x482003..0x48202f`, no iso stretch), window `[+0x2c, +0x2e]`.
+  - Victims (`FUN_00483070`): any active human but himself, not KO'd / dead / netted / posture 0x16, no full armour unless the
+    attacker is Robin or no PC, free line between the arrow aim points. **No side test: friends and civilians are hit too.**
+  - Type 0 hits only the opponent. Type 2: along the facing inside the window, aside ≤ `+0x36`/2, |dz| ≤ 40, all at once.
+  - Swept types take the raw direction to the victim, nearest of 16 (`0x5fcc50(1.0)`), and a cursor that starts at the facing and
+    turns `+0x34` degrees per tick (side 1 = down, else up). Whoever lies between the start (`+0x30` degrees back) and
+    the cursor is hit on that tick. End: type 1 `+0x32` degrees on; 3 / 5 half a turn from the start; 4 / 6 a full turn.
+  - Types 3 / 4 (`0x481050`) hold the key frame and turn the sprite with the cursor, then finish the anim facing the
+    last direction. Types 5 / 6 move the cursor on the key tick only, so they reach one step past the facing.
+  - An unfinished sweep ends with the anim.
+  - Chooser `FUN_00485590` / `FUN_00482fd0`: the same geometry with the current facing. A victim on his own side rules
+    the slot out unless he is a drunk soldier. Value `FUN_00482240`: damage after parry + KO after resistance, but the KO part
+    is replaced by the damage part when that is > 0 (`0x482355`); 30 more per victim.
+  - Engine: `actions/swing.rs`. [eng] The first victims are hit on the key tick, not one tick (40 ms) later. Blows the
+    engine picks for a hero (auto-continue, auto-counter) spare friends and bystanders; a gesture does not.
 - Actions 59..66 are the **low strikes and ducks** [bin].
   - They are dispatched through the byte table at 0x47881c (index = order id − 0x28): 59, 60, 63, 64 → case 0xb;
     61, 62, 65, 66 → case 0xc; 67..75 → case 0xd.
@@ -636,7 +650,6 @@ Keyset1 (Level.res TEXT [151..178]):
   - `sword::resolve` returns `low_blocked` (code 0, nothing dealt) for such a target [bin].
   - `Scene::strikes_against(i, target)` offers the usable strikes, plus the low strikes against a crouched target
     (the chooser ignores the crouch; each stance turn adds a low strike) [bin]. `Ai::pick_strike` applies the gates and scores above [bin].
-    [eng] It estimates victims from the opponent and nearby heroes, omitting full arc and friend tests.
     A missed normal pick can use a low strike to approximate the separate stance beat (`0x47e06f`).
   - `sword::knocks_down(profile, slot)` (types 2/4/6, slot 9) [bin]. In `Scene::strike`:
     - on a crouched hero: `Scene::knock_flat(…, get_up = false)` without the blow: the hero leaves the crouch

@@ -941,6 +941,7 @@ fn damaging_sweep_preserves_hero_resume() {
     let mut seen = vec![vec![]];
     for _ in 0..40 {
         let hp_before = s.actions.heroes[&h].health;
+        s.face_dir(g, s.facing_to(g, h));
         s.strike(g, h, sweep);
         if s.actions.heroes[&h].health < hp_before && s.hero_floored(h) && !s.hero_down(h) {
             assert!(s.hero_walk_pending(h));

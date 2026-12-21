@@ -995,6 +995,5 @@ mod tests {
         assert_eq!(crate::actions::BODY_REACH, 39.0);
         assert_eq!(crate::actions::PUNCH_EXEC_REACH, 40.0);
         assert_eq!(crate::actions::DEFAULT_HEALTH, 100);
-        assert_eq!(crate::actions::STRIKE_SLACK, 0.0);
     }
 }

@@ -20,6 +20,7 @@ pub mod legup;
 pub mod quick;
 pub mod shield;
 pub mod stats;
+pub mod swing;
 pub mod sword;
 #[cfg(test)]
 mod tests;
@@ -154,8 +155,6 @@ pub const PUNCH_KO: u16 = 80;
 pub const DEFAULT_HEALTH: u16 = 100;
 /// Health of player characters (band member `+0x14`, initialized to 100 by `0x55bc30` / `0x55bc90`) [bin].
 pub const HERO_HEALTH: u16 = 100;
-/// FUN_00481ef0 0x482033..0x482072 [bin]
-pub const STRIKE_SLACK: f32 = 0.0;
 const ARROW_POOL: usize = 8;
 /// [inf]
 const ARROW_STUCK_TICKS: u64 = 50;
@@ -957,6 +956,8 @@ pub struct Actions {
     /// Heroes in sprite posture 0x17, set by `SetPosture(pc, 100)` (`0x5765ec`: `FUN_0046bcf0(0x17, 0)`) [bin]
     /// and kept through bow orders (`0x475f42`); see [`Scene::contest_posture`]. v44.
     pub contest_posture: std::collections::BTreeSet<usize>,
+    /// Blows whose blade still travels. v51.
+    swings: Vec<swing::Swing>,
 }
 
 impl Default for Actions {
@@ -1005,6 +1006,7 @@ impl Default for Actions {
             level_ups: 0,
             pc_ranged_skills: BTreeMap::new(),
             contest_posture: std::collections::BTreeSet::new(),
+            swings: Vec::new(),
         }
     }
 }
@@ -2323,16 +2325,22 @@ impl Scene {
                 }
                 // FUN_00485240 [bin: reach]
                 let usable = self.hero_strikes(h);
-                let dist = ground_dist(self.feet_of(h), self.feet_of(target));
+                let dist = self.blow_dist(h, target);
                 let prof = self.sword_of(h).cloned();
-                let hero = self.actions.heroes.get_mut(&h).unwrap();
-                let start = hero.next_strike % usable.len();
+                let start = self.actions.heroes[&h].next_strike % usable.len();
+                let in_reach = |o: &usize| {
+                    let s = usable[(start + o) % usable.len()];
+                    prof.as_ref().is_some_and(|p| dist <= p.reach(s).1)
+                };
+                // The blow the engine picks spares his friends, like the soldiers' chooser (`0x485590`).
+                let facing = self.facing_to(h, target);
                 let pick_off = (0..usable.len())
-                    .find(|&o| {
-                        let s = usable[(start + o) % usable.len()];
-                        prof.as_ref().is_some_and(|p| dist <= p.reach(s).1)
+                    .find(|o| {
+                        in_reach(o) && !self.strike_hits_friend(h, usable[(start + o) % usable.len()], target, facing)
                     })
+                    .or_else(|| (0..usable.len()).find(in_reach))
                     .unwrap_or(0);
+                let hero = self.actions.heroes.get_mut(&h).unwrap();
                 let slot = usable[(start + pick_off) % usable.len()];
                 hero.next_strike = start + pick_off + 1;
                 let max_reach = prof.as_ref().map_or(PUNCH_REACH, |p| p.reach(slot).1);
@@ -3124,19 +3132,6 @@ impl Scene {
         }
     }
 
-    fn strike(&mut self, a: usize, t: usize, slot: usize) {
-        let Some(ap) = self.sword_of(a).cloned() else {
-            return;
-        };
-        if self.is_down(t) || self.sprites[t].hidden {
-            return;
-        }
-        let (pa, pt) = (self.feet_of(a), self.feet_of(t));
-        if ground_dist(pa, pt) <= ap.reach(slot).1 + STRIKE_SLACK {
-            self.land_strike(a, t, slot, &ap);
-        } // else swung at the air
-    }
-
     /// Strike `slot` of a rider's charge on whoever is beside him, whatever his reach (`0x481a70`) [bin].
     pub(crate) fn ride_down(&mut self, a: usize, t: usize, slot: usize) {
         if let Some(ap) = self.sword_of(a).cloned()
@@ -3178,8 +3173,7 @@ impl Scene {
             from_above: false,
             victim_crouched: self.crouched_any(t),
             // FUN_005c1dd0 0x5c1dd7..0x5c1e11 [bin]
-            pc_skill: (self.actions.soldier_tier.get(&a) == Some(&0))
-                .then(|| self.melee_skill(a)),
+            pc_skill: self.strike_skill(a),
         };
         // FUN_00483d90 [bin]
         let knock = sword::knocks_down(ap, slot);
@@ -4829,7 +4823,8 @@ impl Scene {
             Effect::Sword(t, slot) => {
                 let reach = self.sword_of(h).map_or(PUNCH_REACH, |p| p.reach(slot).1);
                 if self.actions.auto_continue_melee
-                    && ground_dist(self.feet_of(h), self.feet_of(t)) > reach + STRIKE_SLACK
+                    && self.blow_dist(h, t) > reach
+                    && ground_dist(self.feet_of(h), self.feet_of(t)) > reach * 0.8
                     && self.npc_state(t) == Some(NpcState::Active)
                     && let Some(anim) = sword::anim_of_strike(slot)
                 {
@@ -5700,6 +5695,7 @@ impl Scene {
                 self.advance_npc(i);
             }
         }
+        self.step_swings();
         self.step_fatigue(tick);
         for &h in &heroes {
             let Some(t) = self.actions.heroes[&h].carrying else {
@@ -5866,6 +5862,7 @@ impl Actions {
         w.put(&self.experience);
         w.put(&self.level_ups);
         w.since(44, |w| w.put(&self.contest_posture));
+        w.since(51, |w| w.put(&self.swings));
     }
 
     pub fn restore_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
@@ -5905,6 +5902,7 @@ impl Actions {
         self.experience = r.get()?;
         self.level_ups = r.get()?;
         self.contest_posture = r.since(44, |r| r.get())?.unwrap_or_default();
+        self.swings = r.since(51, |r| r.get())?.unwrap_or_default();
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims

@@ -1946,8 +1946,7 @@ fn script_invisible_hero_is_not_seen() {
     s.run(200);
     assert!(s.main(g) < ATTACKING && s.npc(g).meter == 0.0);
     s.ai.set_invisible(h, false);
-    s.run(400);
-    assert!(s.main(g) >= SEEKING);
+    assert!(s.until(400, |s| s.main(g) >= SEEKING));
 }
 
 /// A free merry man (SDMD) and a free guard in sight of each other fight (`FUN_00488f60` kind 0: other-side

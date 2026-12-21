@@ -859,6 +859,7 @@ fn sweep_floors_standing_hero() {
         place_near(&mut s, h, g, (st.reach_min as f32 + st.reach_max as f32) / 2.0);
         s.drain_action_events();
         seen[0].clear();
+        s.face_dir(g, s.facing_to(g, h));
         s.strike(g, h, slot);
         let ev = s.drain_action_events();
         let Some((health, ko)) = ev.iter().find_map(|e| match *e {
@@ -922,6 +923,7 @@ fn sweep_floors_standing_soldier() {
             (n.health, n.ko_meter, n.state) = (1000, 0, NpcState::Active);
         }
         place_near(&mut s, h, g, 30.0);
+        s.face_dir(h, s.facing_to(h, g));
         s.strike(h, g, sweep);
         if !s.is_down(g) && s.sprites[g].anim == ids::FALL_KO {
             break;
@@ -1134,6 +1136,7 @@ fn parried_sweep_does_not_floor_standing_victim() {
     let st = s.actions.swords[own].strikes[sweep];
     place_near(&mut s, h, g, (st.reach_min as f32 + st.reach_max as f32) / 2.0);
     s.drain_action_events();
+    s.face_dir(g, s.facing_to(g, h));
     s.strike(g, h, sweep);
     let ev = s.drain_action_events();
     let parried = ev.iter().any(|e| {
@@ -1927,4 +1930,64 @@ fn sword_opponent_counts_from_arrival() {
         }
     }
     panic!("he never got there");
+}
+
+/// `0x480e90` / `0x481050`: the full circle hits everyone in reach as the blade comes round, north and south as far as
+/// east and west (`0x482003`), and a blow that hits the swordsman ends it.
+#[test]
+fn full_circle_hits_all_around_one_after_the_other() {
+    for stopped in [false, true] {
+        let Some((mut s, h, g)) = h01_guard_a00() else { return };
+        let behind = *s.actions.npcs.keys().find(|&&i| i != g && s.is_hostile_npc(i) && !s.sprites[i].hidden).unwrap();
+        let friend = *s.actions.npcs.iter().find(|(i, n)| n.is_civilian && !s.sprites[**i].hidden).unwrap().0;
+        let slot = (0..9).find(|&k| s.sword_of(h).unwrap().strikes[k].kind == 4).unwrap();
+        let reach = s.sword_of(h).unwrap().reach(slot).1;
+        for i in [g, behind, friend] {
+            s.actions.npcs.get_mut(&i).unwrap().health = 2000;
+        }
+        place_near(&mut s, h, g, 30.0);
+        place_near(&mut s, behind, h, 30.0);
+        place_near(&mut s, friend, h, 0.0);
+        let below = (s.feet_of(h).0, s.feet_of(h).1 + reach - 2.0);
+        s.sprites[friend].motion.as_deref_mut().unwrap().pos = below;
+        assert!(ground_dist(s.feet_of(h), below) > reach);
+        s.drain_action_events();
+        let dir = s.facing_to(h, g);
+        assert!(s.strike_hits_friend(h, slot, g, dir));
+        s.start_steps(h, [Step::Play {
+            anim: sword::anim_of_strike(slot).unwrap(), face: Some(g), effect: Effect::Sword(g, slot),
+        }].into());
+        let (mut hits, mut facings) = (Vec::new(), std::collections::BTreeSet::new());
+        for t in 1..120 {
+            s.step(t);
+            hits.extend(s.drain_action_events().into_iter().filter_map(|e| match e {
+                ActionEvent::Strike { tick, by, target, .. } if by == h => Some((target, tick)),
+                _ => None,
+            }));
+            if s.actions.swings.is_empty() {
+                continue;
+            }
+            facings.insert(s.dir_of(h));
+            // Saved in mid-swing.
+            let mut w = BinWriter::new();
+            s.actions.serialize_state(&mut w);
+            let data = w.into_bytes();
+            s.actions.swings.clear();
+            s.actions.restore_state(&mut BinReader::new(&data)).unwrap();
+            assert!(!s.actions.swings.is_empty());
+            if stopped {
+                s.on_hit(h, Some(g), Hit { health: 1, ko: 0 });
+            }
+        }
+        let who: Vec<usize> = hits.iter().map(|x| x.0).collect();
+        if stopped {
+            assert_eq!(who, [g]);
+            continue;
+        }
+        assert_eq!(who.len(), 3, "{hits:?}");
+        assert_eq!(who[0], g);
+        assert!(who.contains(&behind) && who.contains(&friend));
+        assert!(hits.windows(2).all(|w| w[0].1 < w[1].1), "{hits:?}");
+        assert!(facings.len() > 6, "{facings:?}");
+    }
 }
