@@ -444,7 +444,8 @@ Seeing a human, `FUN_00489680` **[C]**:
     reused in between;
   - other observers (friendly civilians; the sheriff's use the soldiers' formula): `s × 16`, recomputed every 16 ticks, reused in between, no V.
     In forest levels with side-0 observers `s` is the 0/1 test `FUN_0048a350` (front half-plane +
-    LOS, no cone) **[C; the engine keeps the cone score for civilians, side mapping not traced]**;
+    LOS, no cone) **[C]**. Engine: `Ai::visibility_from` uses it for everyone not on the sheriff's side
+    (`Ai::sheriff_side`: soldier rank / civilian profile);
   - V = PC profile u16 `+0x92` when `engine+0x4aa8` is set (forest), `+0x90` otherwise.
   - PC action `0xf2` forces the value to 0; actions `0xf6`/`0xf7` (beggar disguise on/off) set the observer's "saw the
     change" byte `+0x7e4` (`0x489126..0x489184`, checked every tick even on cached ticks) **[bin]**. Engine: `Disguises::witnesses`; a disguised hero (posture 0x14) is skipped by
