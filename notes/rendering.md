@@ -365,7 +365,8 @@ reversed:
 - **[bin]** In Game.exe, the comparator `0x4d1810` compares the float depth at `+0xf8`. The inlined `std::sort`
   `FUN_004d1f50` is called once at mission start (`0x4c37bd`) and sorts the FLIM elements. A PC draws through
   vtable `0x677dfc` slot `+0x24` (`FUN_00491570`). **[unk]** How Game.exe orders characters each frame (and so
-  whether layer takes precedence over y) remains open.
+  whether layer takes precedence over y) remains open: the render draws the vector at engine `+0x49bc` in its
+  order (`0x4d0c7a..0x4d0cad`, vtable `+0x24`); where that order is made is not traced.
 
 ### Masks cut the view cones [bin]
 Flag `0x04` (2,870 of the 3,027 masks; 259 have it without a `front` line) is what a mask needs to hide the
@@ -410,6 +411,8 @@ byte is which toggle and what the renderer does with them is **[unk]**. Engine *
 from `*fx.rhs` files (`Linfx`, `notfx`, `Cr01fx`, …) are effects, other FLIM elements background; with
 the toggle off a map-clock loop (`anim_start == 0`) holds its first frame (`Scene::ambient_frozen`);
 script-driven animations, patches and characters always play. Persisted in `settings.toml` v5.
+The menu rows (widgets at `+0x97c` (inverted), `+0xa8c`, `+0xb9c`, `+0xcac`) write config bytes 2, 1, 3, 0
+(`0x52cee0..0x52cf66`) **[bin]**; which label each row has is not traced.
 
 ## HD backgrounds (optional AI-upscaled backdrops) [eng]
 Not in Game.exe. Options → *HD backgrounds* (`MenuSettings::hd_backgrounds`, `settings.toml` v7, default
