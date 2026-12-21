@@ -569,7 +569,7 @@ Seeing a human, `FUN_00489680` **[C]**:
       `Ai::behave_noise`.
 - Engine chain after these **[eng]** (stand-ins; the 0x9b re-path timer and the 0xa0 hand-over are decoded under Melee):
   - 0x98/0x99 → 0x9b runs at the hero and re-paths every 10 ticks.
-  - Within 40 px: `AiEvent::ReachedHero` (combat hook) and 0xa0.
+  - Within `dist[1]`: `AiEvent::ReachedHero` (combat hook) and 0xa0 (see Melee).
   - A lost hero can trigger a directional seek-point search on the loss tick (see **Lost enemy**).
 
   - A body or missing comrade leads to a search or a physical report (`0x43ccc0`, `0x43cec0`).
@@ -702,7 +702,12 @@ Seeing a human, `FUN_00489680` **[C]**:
   - **Civilians**: friendly ones flee from a hero in a sword fight and from a victim's cry, and never notice
     bodies; the sheriff's ones run to a soldier.
   - **Melee** (RUNNING_TO_ENEMY → SWORDFIGHT 0xa0):
-    - the soldier closes to `0.9 ×` the longest reach of his usable strikes **[eng]** (`Game.exe` uses `sword.dist[1]` at `0x42f8cd`/`0x42fb0a`/`0x42fbe4`/`0x42fc80`, re-approaching in `0xad` when `dist > max(my dist[2], his dist[2])` at `0x43e69b..0x43e769`), re-pathing on a flat **10-tick** (`0xa`) timer (`FUN_0042ef80`: `0x42fc61`, `0x42fcf2`, `0x42f967`, `0x42a519 → 0x42bb8d`) **[bin]**; if the hero steps out of reach, he immediately resumes chasing;
+    - **Approach** (`FUN_0042ef80`) **[bin]**: runs to the enemy's present place with stop radius `sword.dist[1]` (`0x42f8cd`, `0x42fb0a`, `0x42fbe4`, `0x42fc80`), on a flat **10-tick** timer (`0x42fc61`, `0x42fcf2`, `0x42f967`). At a check with map distance (raw, no y stretch) `<= dist[1] + 10` (`0x42f69f..0x42f6bb`) he draws (element 0x32) and enters `(4, 0xa0)` with timer 20 (`FUN_0042fe00`, `0x42ff63`).
+    - **Decision** (`FUN_0043db20`, every 20 ticks) **[bin]**, in this order: no opponent → QUIT-SWORDFIGHT; relieve a comrade (below); cheat PAM; one time in three a tactical position (`FUN_00441650`, not ported); farther than `dist[2]` of both → `(4, 0xad)`, walk up to `dist[1]` (`0x43e69b..0x43e769`; not a combat trainer) and decide again on arrival (`0x42aba0`); enemy in a hit reaction (orders 0x66, 0x68..0x6e) or not in a sword stance → nothing; else the strike, `(4, 0xa1)`. Its end sets `(4, 0xa0)`, timer 20 (`0x42a589`); a strike broken off by a blow reports DONE at that moment (`0x48d868..0x48d8b3`), so the timer runs while he reels.
+    - **Relief** (`0x43dfcc..0x43e2fe`) **[bin]**: when his opponent has two or more opponents, he looks for the nearest comrade within 500 px with two or more, takes that man's opponent nearest to himself, and changes over if he is the nearest to him among those around his present one. If that is his present one, this decision is spent.
+    - **Leash** (`0x47dcc7..0x47dd7a`) **[bin]**: beyond the smaller `dist[3]` (150 everywhere), or with dz > 40 on different areas, the fight breaks; `(4, 0xa3)` sword away, two 3-tick timers (`0x42cec9`, `0x42abd0`), then the approach again.
+    - Engine (`Ai::chase`): 0xa1 / 0xa3 / 0xad are not substates of their own but a running action, a delay and a goal within 0xa0 **[eng]**. The blocked line of `0x47dd7a` is covered by the LOST-VIEW rule. The step back at `d < dist[0]` (`FUN_0047e1e0`) and the harmless low-strike loop need a hero stance the engine does not have **[eng]**.
+    - `rhcombat --stats --seeds 8` (Robin against each sword soldier of H01, H02, H12, S01, a blow 30 ticks after each), before → after: Robin wins 517 of 591 → 550 of 581, loses 52 → 31, no end 22 → 0; mean fight 122 → 113 ticks; a soldier's blows per fight 2.0 → 0.9; Robin's health left 68 → 83. By skill 0-20 / 30-60 / 70-100, losses 0/18/34 → 0/3/28, length 116/119/134 → 77/123/161 ticks **[obs]**.
     - he picks a strike via the weighted chooser `Ai::pick_strike` (`FUN_00485240`, `FUN_00485590`, `FUN_00482240` **[bin]**), plus low strikes 59 / 60 when the hero is crouched;
     - he uses the fixed **20-tick** (`0x14`) `SWORDFIGHT` (`0xa0`) decision interval (`0x42ff68`, `0x42e8b5`, `0x42a59a`, `0x42a62c`, `0x42a657`, `0x42aaee`, `0x42ab78`, `0x42abb6`, `0x43db83`) **[bin]**;
     - strikes are resolved by `actions::sword::resolve` (`FUN_0047e7d0` **[C]**). A type 2/4/6 strike knocks a
@@ -897,8 +902,8 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     - Multi-target sweeps `5..=8` require `enemies_hit > 1` (`0x4854d0..0x4854d8`) unless drunk or target is
       crouched (`knock_flat` fallback).
     - Expected score (`FUN_00482240` / `FUN_00485590`): `dmg.min(target_hp) * (100 - parry) / 100 + ko * (100 - ko_resist) / 100 + 30` per hit enemy, minus `3.0 * fatigue[slot]` (`0x677480` at `0x4854b2`; per-NPC `strike_fatigue` decays `-10` per call, `+50` when chosen at `0x485511`).
-- **Responsiveness** **[eng]**: Flanked attacking guards switch target when struck by a closer hero from behind (the game
-  adds the striker to the opponents on `EVENT-GOTHIT`, `0x42eacb`, and `FUN_0043db20` may switch to a closer one).
+- **Struck by somebody else in a fight** (`EVENT-GOTHIT`, `0x42eacb`) **[bin]**: the striker only joins his
+  opponents; he changes over at a decision (**Relief** above). Outside a fight he goes for the striker (`FUN_00432f80`).
 
 ## Body searches and melee turns
 
@@ -914,7 +919,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
 - **Melee turn-taking `+0x28a` (`FUN_0047ebc0`, `FUN_0047ea20`, `FUN_0047dc00`, `FUN_0047f420`, `FUN_00481d93`)** **[C]**:
   - `FUN_0047ebc0` (called at `0x47ceda` and `0x47d2da` on opponent-list changes) computes `my_skill = vfunc +0x124` (PC `0x48f9b0` = section 3 `+0x38`; soldier `0x4a1cc0` = difficulty-scaled section 4 `+0x3e`, `0x438710`: `×0.5` Easy / `×1.0` Normal / `×2.0` Hard capped at 100) vs `opp_skill_sum = FUN_0047ea20` (sum of `vfunc +0x124` over active melee opponents): `50` when equal (`0x47ebdc`), else `(my_skill * 100) / (my_skill + opp_skill_sum)` (`0x47ec04`).
   - `FUN_0047dc00` (`0x47de78..0x47deac`) hands the turn over when `rand() % 100 <= +0x28a` or `FUN_0047f420` (`dist > my_reach[2] && dist <= opp_reach[2]`). There is no fixed 60-tick timeout in `Game.exe`; turn ownership returns when the opponent hands it back (`0x47de9d` / `0x4765d6`), becomes exhausted (`0x481d93`), or drops out of combat (`0x47d4c0`).
-  - Replaced `TURN_HANDOVER = 50` and `TURN_TIMEOUT = 60` in `Ai::chase` with `sword::turn_handover_chance` (`100 - turn_skill_share`, the opponent's skill share so rookie guards yield rather than stun-locking while elites press harder, since `Ai::chase` gates real damaging strikes rather than `FUN_0047dc00`'s harmless low-strike loop **[eng]**), exhaustion turn-reclaim (`scene.is_exhausted(h)`), reach asymmetry (`FUN_0047f420`), and opponent-skill-driven idle stance beats (`TURN_BEAT_TICKS = 12` **[eng]**).
+  - The turns gate only the harmless low-strike loop of `FUN_0047dc00`; the damaging strikes of the 20-tick decision do not wait for them **[bin]**. Engine: `sword::turn_handover_chance`, exhaustion, reach (`FUN_0047f420`) and stance beats (`TURN_BEAT_TICKS = 12` **[eng]**) hold back only the low strikes against a crouched hero.
   - Note: `FUN_0047df57` (`type & 0xf == 0xc`) is actually a **PC** check (unselected PCs not in `DAT_006c0a88+0x49f8` call `FUN_00485240(0)`), whereas soldiers (`type & 0x1f == 0x14`) use `FUN_0043db20` / `FUN_00442190` for special strikes **[C]**.
 
 ## `RHSeekPoint` searches, `EVENT-ADVERSARY-WEAK`, difficulty

@@ -3542,6 +3542,13 @@ impl Scene {
             .is_some_and(|x| !x.down() && (x.flat.is_some() || x.rising.is_some()))
     }
 
+    /// In a hit reaction, a net or knocked flat: no blow is aimed at him.
+    pub(crate) fn struck_or_floored(&self, i: usize) -> bool {
+        self.hero_floored(i)
+            || self.actions.heroes.get(&i).is_some_and(|h| h.recover_at.is_some() || h.netted.is_some())
+            || self.npc_struck(i)
+    }
+
     pub fn hero_lying(&self, h: usize) -> bool {
         self.actions
             .heroes

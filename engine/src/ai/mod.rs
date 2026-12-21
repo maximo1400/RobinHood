@@ -305,6 +305,14 @@ pub const PERCEPTION_LOOKOUT_MULT: f32 = 200.0;
 pub const CHASE_REPATH_TICKS: u64 = 10;
 /// `SWORDFIGHT` (`0xa0`) decision timer (`0x42ff68`, `0x42e8b5`, `0x42a59a`, `0x43db83`) [bin].
 pub const SWORDFIGHT_INTERVAL_TICKS: u64 = 20;
+/// [`Npc::next_act`] while his strike runs: the timer starts at its end.
+const AFTER_STRIKE: u64 = u64::MAX;
+/// He joins the fight within `dist[1]` + this (`0x42f6ab`) [bin].
+const APPROACH_SLACK: f32 = 10.0;
+/// `(4, 0xa3)`: two 3-tick timers around putting the sword away (`0x42cec9`, `0x42abd0`) [bin].
+const QUIT_SWORDFIGHT_TICKS: u64 = 6;
+/// `dist[3]`, 150 in every sword record, for a man without one.
+const NO_SWORD_LEASH: f32 = 150.0;
 /// `MENACING_PC_IN_COMA` (`0xd9`) check cadence (`0x42ad32`, `0x42adb7`, `0x42bda5`) and range (`0x42bd69`) [bin].
 pub const MENACING_CHECK_TICKS: u64 = 20;
 pub const MENACING_DIST: f32 = 100.0;
@@ -2418,6 +2426,11 @@ impl Ai {
         self.unconscious.retain(|&s| knocked_out(scene, s));
         for (victim, source) in st.hits {
             let Some(i) = self.npc_of(victim) else { continue };
+            // A strike broken off by a blow reports DONE at once (`0x48d868..0x48d8b3`): his timer runs while he
+            // reels [bin].
+            if self.npcs[i].next_act == AFTER_STRIKE && scene.npc_struck(victim) {
+                self.npcs[i].next_act = tick + SWORDFIGHT_INTERVAL_TICKS;
+            }
             // The damage of an arrow (element 0x28, `0x473976`) posts no GOTHIT, only blows do
             // (`0x473665..0x473740`) [bin].
             if source.is_some_and(|s| st.arrow_hits.iter().any(|a| a.victim == victim && a.shooter == s)) {
@@ -2455,9 +2468,12 @@ impl Ai {
             } else if n.main != ATTACKING {
                 self.engage(scene, i, src, tick);
             } else if n.target != Some(src) {
-                // Struck from the flank: he turns to the attacker if that one is nearer or his target lost.
-                let (me, at) = (self.pos(scene, i), scene.feet_of(src));
-                if n.lost > 0 || n.target.is_none_or(|cur| dist(me, at) + 10.0 < dist(me, scene.feet_of(cur))) {
+                // `0x42eacb` [bin]: in a fight the striker only joins his opponents, he turns to him at the next
+                // decision that says so; otherwise (`FUN_00432f80`) he goes for the striker.
+                let at = scene.feet_of(src);
+                if n.sub == SWORDFIGHT && n.lost == 0 && n.target.is_some_and(|cur| !scene.is_down(cur)) {
+                    self.fights.insert((src, victim));
+                } else {
                     let n = &mut self.npcs[i];
                     (n.target, n.last_seen, n.lost, n.contact) = (Some(src), at, 0, false);
                     self.face_point(scene, i, at);
@@ -2779,12 +2795,16 @@ impl Ai {
         {
             return;
         }
+        if n.sub == SWORDFIGHT && n.target == Some(h) {
+            return;
+        }
         let hp = scene.feet_of(h);
         self.release_seek_sprite(sprite);
         self.turn_to(scene, i, hp);
         let n = &mut self.npcs[i];
         n.prog.clear();
         (n.target, n.last_seen, n.lost, n.body, n.head, n.next_repath) = (Some(h), hp, 0, None, 0.0, 0);
+        n.next_act = scene.actions.now + SWORDFIGHT_INTERVAL_TICKS; // `0x42e8b5`
         self.set(i, ATTACKING, SWORDFIGHT, u64::MAX);
     }
 
@@ -3271,7 +3291,7 @@ impl Ai {
                 if timed_out && !self.start_charge(scene, i, heroes, tick) {
                     self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
                     self.npcs[i].next_repath = 0;
-                    self.chase(scene, i, heroes, tick);
+                    self.chase(scene, i, tick);
                 }
             }
             RUNNING_TO_ENEMY
@@ -3283,7 +3303,7 @@ impl Ai {
             | ARCHER_RETIRE
             | ARCHER_RETIRE_TURN
             | ARCHER_RUN_ON_PATH
-            | ARCHER_FINAL_SPRINT => self.chase(scene, i, heroes, tick),
+            | ARCHER_FINAL_SPRINT => self.chase(scene, i, tick),
             RIDER_APPROACHING | RIDER_PASSING | RIDER_GETTING_DISTANCE | RIDER_RETURNING => {
                 self.behave_charge(scene, i, heroes, tick)
             }
@@ -3297,7 +3317,7 @@ impl Ai {
         }
     }
 
-    fn chase(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], tick: u64) {
+    fn chase(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let Npc { target, sprite: si, ranged, .. } = self.npcs[i];
         let Some(h) = target else {
             self.resume(scene, i);
@@ -3388,53 +3408,119 @@ impl Ai {
         {
             return;
         }
+        // Both measures are raw: the map distance (`0x5fc6a0(1.0)`) for the approach, 3D for the stance [bin].
+        let flat = (me.0 - hp.0).hypot(me.1 - hp.1);
+        let reach = |scene: &Scene, s: usize, k: usize| scene.sword_of(s).map_or(CONTACT, |p| f32::from(p.dist[k]));
+        let approach = reach(scene, si, 1);
+        if self.npcs[i].sub != SWORDFIGHT {
+            let checks = tick >= self.npcs[i].next_repath;
+            // `0x42f69f..0x42f6bb` [bin]: within `dist[1] + 10` at a 10-tick check, or arrived `dist[1]` before him.
+            let near = flat <= if checks { approach + APPROACH_SLACK } else { approach };
+            if near && self.can_cross_swords(scene, si, h) {
+                self.npcs[i].contact = true;
+                self.events.push(AiEvent::ReachedHero { npc: i, hero: h });
+                self.turn_to(scene, i, hp);
+                // `FUN_0042fe00`: `(4, 0xa0)`, timer 20 (`0x42ff63`) [bin].
+                self.set(i, ATTACKING, SWORDFIGHT, u64::MAX);
+                self.npcs[i].next_act = tick + SWORDFIGHT_INTERVAL_TICKS;
+                return;
+            }
+            let moving = self.moving(scene, i);
+            let n = &mut self.npcs[i];
+            (n.contact, n.sub) = (false, RUNNING_TO_ENEMY);
+            if checks || (!moving && n.goal.is_some()) {
+                // `FUN_0042ef80` (`0x42fc61`, `0x42fcf2`, `0x42f967`) [bin]: flat 10-tick re-path timer.
+                n.next_repath = tick + CHASE_REPATH_TICKS;
+                if !self.go_to(scene, i, last_seen, h_layer.filter(|_| visible), true) {
+                    self.npcs[i].goal = None;
+                }
+            }
+            return;
+        }
+        // The stance tick ends the fight beyond either man's `dist[3]` (`0x47dcc7..0x47dd7a`), he puts the sword
+        // away and runs after him again (`0x42cec9` → `(4, 0xa3)`, `0x42abd0`) [bin].
+        if !self.can_cross_swords(scene, si, h) {
+            self.halt(scene, i);
+            self.npcs[i].contact = false;
+            self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
+            self.npcs[i].next_repath = tick + QUIT_SWORDFIGHT_TICKS;
+            return;
+        }
+        // `(4, 0xad)`, the step up to him, is the walk (a goal) within [`SWORDFIGHT`]; on arrival he decides at once
+        // (`0x42aba0..0x42abc6`) [bin].
+        if self.npcs[i].goal.is_some() {
+            if flat > approach && self.moving(scene, i) {
+                return;
+            }
+            self.npcs[i].next_act = tick;
+        }
+        self.turn_to(scene, i, hp);
+        if self.npcs[i].next_act == AFTER_STRIKE {
+            self.npcs[i].next_act = tick + SWORDFIGHT_INTERVAL_TICKS; // `(4, 0xa1)` DONE, `0x42a589..0x42a5a1` [bin]
+        }
+        if tick < self.npcs[i].next_act {
+            return;
+        }
+        self.npcs[i].next_act = tick + SWORDFIGHT_INTERVAL_TICKS; // `0x43db83`
+        if let Some(other) = self.comrades_enemy(scene, i, h) {
+            // That may be `h` himself: the decision ends here all the same (`0x43e2f2`).
+            if other != h {
+                let n = &mut self.npcs[i];
+                (n.target, n.last_seen, n.lost, n.contact) = (Some(other), scene.feet_of(other), 0, false);
+            }
+            return;
+        }
+        if self.stupid_melee {
+            return; // `0x43e330`
+        }
+        // `0x43e67c..0x43e764` [bin]: out of `dist[2]` of both he steps up to `dist[1]`, a combat trainer does not
+        // (`+0xa39`, `0x47e263`); only trainers are `invulnerable` [eng].
+        if flat > reach(scene, si, 2).max(reach(scene, h, 2)) {
+            if !scene.actions.invulnerable.contains(&si) && !self.go_to(scene, i, hp, h_layer, false) {
+                self.npcs[i].goal = None;
+            }
+            return;
+        }
         let d = scene.blow_dist(si, h);
         let strikes = scene.strikes_against(si, h);
-        let sword = scene.sword_of(si);
-        let reach_of = |k: usize| sword.map_or(0.0, |p| p.reach(k).1);
-        let max_reach = strikes.iter().map(|&k| reach_of(k)).fold(0.0f32, f32::max).max(CONTACT);
-        let in_reach = |&hi: &usize| {
-            scene.blow_dist(si, hi) <= max_reach
-        };
         let foe = Melee {
             h,
             d,
-            near: std::iter::once(h)
-                .chain(heroes.iter().map(|hero| hero.sprite).filter(|&other| other != h && in_reach(&other)))
-                .collect(),
             skill: scene.soldier_skill(si),
             drunk: drunkenness(scene, si),
         };
-        // He closes to 0.9 × the longest reach of the strikes he can choose right now.
-        let usable = |&k: &usize| k >= 9 || foe.permits(k) && (k < 5 || foe.near.len() > 1);
-        let usable_reach = strikes.iter().copied().filter(|k| usable(k)).map(reach_of).fold(0.0f32, f32::max);
-        if d <= (if usable_reach > 0.0 { usable_reach } else { max_reach }) * 0.9 {
-            if !self.npcs[i].contact {
-                self.npcs[i].contact = true;
-                self.events.push(AiEvent::ReachedHero { npc: i, hero: h });
-            }
-            self.turn_to(scene, i, hp);
-            self.npcs[i].sub = SWORDFIGHT;
-            self.melee(scene, i, &foe, &strikes, tick);
-            return;
+        self.melee(scene, i, &foe, &strikes, tick);
+    }
+
+    /// `a` and `b` can fight with swords (`FUN_0047c600`, `0x47dcc7..0x47dd7a`) [bin]: within the last reach of both,
+    /// on one walk area or at most 40 px apart in height. The free line is left to the chase [eng].
+    fn can_cross_swords(&self, scene: &Scene, a: usize, b: usize) -> bool {
+        let reach = |s: usize| scene.sword_of(s).map_or(NO_SWORD_LEASH, |p| f32::from(p.dist[3]));
+        let area = |s: usize| scene.sprites[s].motion.as_deref().and_then(|m| m.area);
+        let dz = (self.point3(scene, a)[2] - self.point3(scene, b)[2]).abs();
+        scene.blow_dist(a, b) <= reach(a).min(reach(b)) && (dz <= 40.0 || area(a) == area(b))
+    }
+
+    /// `0x43dfcc..0x43e2fe` [bin]: when somebody else fights his opponent `h` too, he relieves the nearest comrade
+    /// within 500 px who has two or more opponents. He takes the one nearest to himself, if none of the others
+    /// around `h` is nearer to that enemy.
+    fn comrades_enemy(&self, scene: &Scene, i: usize, h: usize) -> Option<usize> {
+        let si = self.npcs[i].sprite;
+        let around = |x: usize| self.fights.iter().filter(move |f| f.0 == x).map(|f| f.1);
+        let enemies = |g: usize| self.fights.iter().filter(move |f| f.1 == g).map(|f| f.0);
+        if around(h).count() <= 1 {
+            return None;
         }
-        // A `DeclareAsCombatTrainer` soldier (#214, `+0xa39`) does not step up to an opponent out of reach
-        // (`0x47e263`) [bin]; only trainers are `invulnerable` [eng].
-        if self.npcs[i].sub == SWORDFIGHT && d <= 2.0 * max_reach && scene.actions.invulnerable.contains(&si) {
-            self.turn_to(scene, i, hp);
-            return;
-        }
-        let moving = self.moving(scene, i);
-        let n = &mut self.npcs[i];
-        (n.contact, n.sub) = (false, RUNNING_TO_ENEMY);
-        if tick >= n.next_repath || (!moving && n.goal.is_some()) {
-            // `FUN_0042ef80` (`0x42fc61`, `0x42fcf2`, `0x42f967`) [bin]: flat 10-tick re-path timer.
-            n.next_repath = tick + CHASE_REPATH_TICKS;
-            if !self.go_to(scene, i, last_seen, h_layer.filter(|_| visible), true) {
-                self.npcs[i].goal = None;
-                self.npcs[i].next_repath = tick + CHASE_REPATH_TICKS;
-            }
-        }
+        let gap = |a: usize, b: usize| dist(scene.feet_of(a), scene.feet_of(b));
+        let nearest = |to: usize, of: &mut dyn Iterator<Item = usize>| {
+            of.min_by(|&a, &b| gap(a, to).total_cmp(&gap(b, to)).then(a.cmp(&b)))
+        };
+        let mut pressed = self.npcs.iter().map(|n| n.sprite).filter(|&g| {
+            g != si && scene.sheriff_side(g) == scene.sheriff_side(si) && gap(g, si) < 500.0 && enemies(g).count() > 1
+        });
+        let comrade = nearest(si, &mut pressed)?;
+        let enemy = nearest(si, &mut enemies(comrade))?;
+        (nearest(enemy, &mut around(h)) == Some(si)).then_some(enemy)
     }
 
     /// Melee skill of the NPCs fighting `s`.
@@ -3443,7 +3529,7 @@ impl Ai {
         foes.fold(0, |sum, o| sum.saturating_add(scene.melee_skill(o.sprite)))
     }
 
-    /// Strikes and turn taking (`0x47de5b..0x47deef`, `FUN_0047ebc0`, `FUN_0047f420`, `0x481d93`) [bin]: after a
+    /// Strike of the swordfight decision, and the turn taking of the low strikes (`0x47de5b..0x47deef`, `FUN_0047ebc0`, `FUN_0047f420`, `0x481d93`) [bin]: after a
     /// strike at an opponent who fights back the turn passes with the chance `+0x28a`
     /// ([`turn_handover_chance`](crate::actions::sword::turn_handover_chance)), or at once when he reaches this
     /// soldier but not the other way round, or on exhaustion. It returns when he strikes, stops fighting back, is
@@ -3476,12 +3562,14 @@ impl Ai {
                 }
             }
         }
-        // Against an opponent busy with somebody else he does nothing in 90 % of the ticks (`0x47dedf`) [bin].
-        let idle = !fights_back && self.next_rand() % 100 >= 10;
-        if tick < self.npcs[i].next_act || self.turn_wait.contains_key(&si) || idle || self.stupid_melee {
+        // Against an opponent busy with somebody else no low strike in 90 % of the ticks (`0x47dedf`) [bin].
+        let low_turn = !self.turn_wait.contains_key(&si) && (fights_back || self.next_rand() % 100 < 10);
+        // A man reeling or on the ground is not struck (`0x43e842..`, orders 0x66, 0x68..0x6e) [bin].
+        if scene.struck_or_floored(h) {
             return;
         }
-        // The normal strike roll precedes counter decay (0x485279). A separate stance beat
+        // The turns do not hold this strike back; it comes from the 20-tick decision (`0x43db20` → `0x485240(0)`)
+        // [bin]. The roll precedes counter decay (0x485279). A separate stance beat
         // can still give a low strike (0x47e06f). We model it when no normal strike won [eng].
         let normal = if self.next_rand() % 100 < foe.skill.max(50) {
             self.pick_strike(scene, i, foe, strikes)
@@ -3489,14 +3577,16 @@ impl Ai {
             None
         };
         let Some(k) = normal.or_else(|| {
+            if !low_turn {
+                return None;
+            }
             let profile = scene.sword_of(si)?;
             let mut low = strikes.iter().copied().filter(|&k| k >= 9 && d <= profile.reach(k).1);
             let n = low.clone().count();
             if n == 0 { None } else { low.nth(self.next_rand() as usize % n) }
         }) else { return };
         let hand_over = if scene.npc_strike(si, h, k) {
-            // `SWORDFIGHT` (`0xa0`) uses a fixed 20-tick (`0x14`) decision timer (`0x42ff68`, `0x43db83`) [bin].
-            self.npcs[i].next_act = tick + SWORDFIGHT_INTERVAL_TICKS;
+            self.npcs[i].next_act = AFTER_STRIKE;
             fights_back && (self.next_rand() % 100 <= handover || !mine && his)
         } else {
             fights_back && scene.is_exhausted(si)
@@ -4499,8 +4589,6 @@ struct Melee {
     /// His opponent's sprite and distance.
     h: usize,
     d: f32,
-    /// Current opponent (including an NPC) and nearby heroes.
-    near: Vec<usize>,
     skill: u16,
     drunk: u8,
 }

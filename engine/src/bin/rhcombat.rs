@@ -2,8 +2,8 @@
 //! `notes/actions.md` §6, `notes/ai.md`), rendered offscreen with the AI on.
 //!
 //! `rhcombat OUT_DIR [--data DIR] [--mission M] [--zoom Z]`
-//! `rhcombat --stats [--data DIR] [--mission M] [--seeds N]`: Robin against every sword soldier of the map one at
-//! a time, summed up per soldier type (no screenshots).
+//! `rhcombat --stats [--data DIR] [--mission M] [--seeds N] [--pause T]`: Robin against every sword soldier of the map one at
+//! a time, summed up per soldier type (no screenshots). He strikes `T` ticks (30) after the last blow or first contact.
 
 #[path = "support/stage.rs"]
 mod stage;
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut data, mut mission, mut zoom) = (PathBuf::from("../game"), "H02_Not_EC".to_string(), 2.0f32);
-    let (mut out, mut stats, mut seeds) = (None, false, 4u32);
+    let (mut out, mut stats, mut seeds, mut pause) = (None, false, 4u32, 30u64);
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
         match a.as_str() {
@@ -28,12 +28,13 @@ fn main() -> Result<()> {
             "--mission" => mission = val()?,
             "--stats" => stats = true,
             "--seeds" => seeds = val()?.parse()?,
+            "--pause" => pause = val()?.parse()?,
             "--zoom" => zoom = val()?.parse()?,
             _ => out = Some(PathBuf::from(a)),
         }
     }
     if stats {
-        return fight_stats(&GameData::new(data)?, &mission, seeds);
+        return fight_stats(&GameData::new(data)?, &mission, seeds, pause);
     }
     let out = out.context("usage: rhcombat OUT_DIR [--data DIR] [--mission M] [--zoom Z]")?;
     std::fs::create_dir_all(&out)?;
@@ -198,8 +199,8 @@ struct Tally {
     dist: f32,
 }
 
-/// Robin, who strikes again as soon as he can, against each sword soldier who comes at him from 150 px.
-fn fight_stats(gd: &GameData, mission: &str, seeds: u32) -> Result<()> {
+/// Robin, who strikes `pause` ticks after first contact and after each of his blows, against each sword soldier who comes at him from 150 px.
+fn fight_stats(gd: &GameData, mission: &str, seeds: u32, pause: u64) -> Result<()> {
     const LIMIT: u64 = 3000;
     let mut table = std::collections::BTreeMap::<(String, u16), Tally>::new();
     let men = {
@@ -234,7 +235,7 @@ fn fight_stats(gd: &GameData, mission: &str, seeds: u32) -> Result<()> {
                 (false, 0, Some(robin), 4, sub::RUNNING_TO_ENEMY, 0, hp);
             let key = (s.sprites[v].object().name.clone(), s.melee_skill(v));
             let mut one = Tally { fights: 1, ..Tally::default() };
-            let (mut met, mut over) = (None, false);
+            let (mut met, mut over, mut ready) = (None, false, None);
             for t in 2..LIMIT {
                 s.step(t);
                 for e in s.drain_action_events() {
@@ -260,9 +261,12 @@ fn fight_stats(gd: &GameData, mission: &str, seeds: u32) -> Result<()> {
                 }
                 let n = &s.ai.npcs[g];
                 let near = (s.feet_of(v).0 - s.feet_of(robin).0).hypot(s.feet_of(v).1 - s.feet_of(robin).1) < 80.0;
+                if s.actions.heroes[&robin].busy() || !near {
+                    ready = None;
+                    continue;
+                }
                 if n.target == Some(robin)
-                    && near
-                    && !s.actions.heroes[&robin].busy()
+                    && t >= *ready.get_or_insert(t + pause)
                     && s.can_order(robin, Order::Sword, v).is_ok()
                 {
                     s.order_action(robin, Order::Sword, v).ok();

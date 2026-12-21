@@ -816,8 +816,10 @@ fn guard_detects_standing_hero_chases_and_hits() {
     let d = dist(gp, hp).max(1.0);
     s.mover(h).pos = off(hp, ((hp.0 - gp.0) / d, (hp.1 - gp.1) / d), 12.0);
     s.sprites[h].pos = s.m(h).feet();
+    let n = s.actions.npcs.get_mut(&gs).unwrap();
+    (n.health, n.ko_scale) = (500, 500); // Robin hits back by himself
     let mut landed = 0;
-    s.until(300 - s.t, |s| {
+    s.until(600, |s| {
         landed += hits(s, gs, h);
         false
     });
@@ -1859,7 +1861,7 @@ fn sword_duel() -> Option<(Play, usize, usize)> {
 fn normal_strikes_require_positive_scores_and_wide_strikes_need_two_hits() {
     let Some((mut s, guard, h)) = sword_duel() else { return };
     let i = s.ai.npc_of(guard).unwrap();
-    let mut foe = Melee { h, d: 30., near: vec![h], skill: 100, drunk: 0 };
+    let mut foe = Melee { h, d: 30., skill: 100, drunk: 0 };
     s.ai(|ai, scene| {
         assert_eq!(ai.pick_strike(scene, i, &foe, &[0]), Some(0));
         ai.strike_fatigue.insert(guard, [200; 9]);
@@ -2123,18 +2125,72 @@ fn exhaustion_titbit_and_adversary_weak_reaction_and_bark() {
     assert!(audio.pending_count() > 0);
 }
 
-/// Turn taking (`FUN_0047dc00` + `0x481d93`): an exhausted opponent yields the turn back to the soldier without a
-/// fixed wait.
+/// The turns of the stance tick (`FUN_0047dc00`) do not hold back the strikes of the 20-tick decision
+/// (`FUN_0043db20` → `0x485240(0)`).
 #[test]
-fn melee_turn_taking_reclaims_turn_on_exhausted_opponent() {
+fn normal_strikes_do_not_wait_for_the_turn() {
     let Some((mut s, g, gs, h)) = tired_hero() else { return };
     assert!(s.until(80, |s| s.is_exhausted(h)));
     assert_eq!(s.hero_melee_target(h), Some(gs));
     s.fight(g, h, 0);
     let t = s.t;
     s.ai.turn_wait.insert(gs, t + 500);
+    s.actions.auto_continue_melee = false;
     s.drain_action_events();
-    assert!(s.until(40, |s| s.strikes(gs, h) > 0));
+    assert!(s.until(200, |s| s.strikes(gs, h) > 0));
+}
+
+/// The approach ends `dist[1]` before the enemy (`0x42f8cd`..`0x42fc80`) with 20 ticks to the first decision
+/// (`0x42ff68`). Out of `dist[2]` of both he steps up to `dist[1]` again (`0x43e69b..0x43e769`), beyond `dist[3]`
+/// he leaves the fight and runs (`0x47dcc7..0x47dd7a`).
+#[test]
+fn soldier_keeps_the_distances_of_his_sword_record() {
+    let Some((mut s, g, gs)) = guard_in(H01) else { return };
+    s.no_walls();
+    let (h, f) = (s.hero(), s.forward(g));
+    s.beside(h, gs, 140.0, f);
+    s.attack(g, h);
+    s.ai.stupid_melee = true;
+    let [_, stop, step, leave] = s.sword_of(gs).unwrap().dist.map(f32::from);
+    let gap = |s: &Play| dist(s.feet_of(gs), s.feet_of(h));
+    assert!(s.until(200, |s| s.sub(g) == SWORDFIGHT));
+    assert!((stop - 5.0..=stop + 10.0).contains(&gap(&s)), "{}", gap(&s));
+    let t = s.t;
+    assert_eq!(s.npc(g).next_act, t + SWORDFIGHT_INTERVAL_TICKS);
+
+    s.ai.stupid_melee = false;
+    let at = s.feet_of(gs);
+    s.beside(h, gs, step - 2.0, f);
+    s.run(1);
+    assert_eq!((s.sub(g), s.feet_of(gs)), (SWORDFIGHT, at));
+    s.beside(h, gs, step + 10.0, f);
+    assert!(s.until(120, |s| gap(s) <= stop + 1.0), "{}", gap(&s));
+    assert_eq!(s.sub(g), SWORDFIGHT);
+
+    s.beside(h, gs, leave + 5.0, f);
+    assert!(s.until(60, |s| s.sub(g) == RUNNING_TO_ENEMY));
+}
+
+/// `0x43dfcc..0x43e2fe`: two on Robin while a third soldier faces two of the player's men: the one of the two who
+/// stands nearest takes one over.
+#[test]
+fn soldier_relieves_a_comrade_with_two_opponents() {
+    let Some(mut s) = load(EMB01) else { return };
+    let heroes = s.heroes();
+    let guards = s.npcs(|n| n.role == Role::Guard && !n.ranged);
+    let ([a, b, ..], [x, y, z, w, ..]) = (&heroes[..], &guards[..]) else { panic!("{} {}", heroes.len(), guards.len()) };
+    let [near, far, pressed] = [*x, *y, *z];
+    let sp = |s: &Play, i: usize| s.ai.npcs[i].sprite;
+    let (n, o, p, c) = (sp(&s, near), sp(&s, far), sp(&s, pressed), sp(&s, *w));
+    let at = s.feet_of(n);
+    for (who, dx) in [(*a, 40.0), (o, -60.0), (p, 200.0), (*b, 160.0), (c, 240.0)] {
+        s.mover(who).pos = off(at, (1.0, 0.0), dx);
+    }
+    s.ai.fights = [(*a, n), (*a, o), (*b, p), (c, p)].into();
+    assert_eq!(s.ai.comrades_enemy(&s.s, near, *a), Some(*b));
+    assert_eq!(s.ai.comrades_enemy(&s.s, far, *a), None);
+    s.ai.fights.remove(&(c, p));
+    assert_eq!(s.ai.comrades_enemy(&s.s, near, *a), None);
 }
 
 /// A paid beggar plays `BEGGAR_THANKS_ANIM` (265) and returns to his idle anim: H12 beggars sit, they have no anim 3.
