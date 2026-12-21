@@ -140,8 +140,6 @@ enum Style {
 #[derive(Debug, Clone, Copy)]
 struct SpriteInfo {
     style: Style,
-    /// Lower bound for the draw order of a facade with no depth line.
-    min_depth: i32,
     layer: u16,
     /// Outline colour for the silhouette option (`+0x94`).
     outline: u16,
@@ -245,7 +243,8 @@ type DrawItem = (usize, Placement, i32, i32, FRect);
 #[derive(Default)]
 struct Scratch {
     baked: Vec<usize>,
-    sorted: Vec<(i32, DrawItem)>,
+    sorted: Vec<(usize, DrawItem)>,
+    rest: Vec<(usize, DrawItem)>,
     masks: Vec<usize>,
     enemies: Vec<(usize, Placement, Vec<usize>, u16)>,
     scenery: Vec<(usize, Placement)>,
@@ -401,6 +400,7 @@ pub struct SceneRenderer<'tc, C> {
     /// patch can swap those while the character stands still.
     masked: FastMap<FrameKey, (FrameTex<'tc>, u64, Vec<usize>)>,
     info: Vec<SpriteInfo>,
+    places: Vec<Option<crate::draw_order::Place>>,
     masks: Vec<Option<DecodedMask>>,
     /// Grid over the level's FACE masks (`masks_hiding` per character without scanning them all).
     mask_index: MaskIndex,
@@ -450,6 +450,22 @@ impl Body {
 
 fn is_clear(c: u16) -> bool {
     c == crate::formats::KEY_TRANSPARENT || c == crate::formats::KEY_TRANSPARENT_ALT || c == KEY_SHADOW
+}
+
+/// Outline of `body` as `FUN_005bb850` paints it: two pixels left and right of every run of a row, in
+/// `colour` [bin]. The image is 2 pixels larger than the frame on each side.
+fn glow_rgba(body: &Body, colour: [u8; 3]) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (body.w + 4, body.h + 4);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..body.h {
+        for x in -2..body.w + 2 {
+            if !body.at(x, y) && [-2, -1, 1, 2].iter().any(|d| body.at(x + d, y)) {
+                let i = (((y + 2) * w + x + 2) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[colour[0], colour[1], colour[2], 255]);
+            }
+        }
+    }
+    (w as u32, h as u32, rgba)
 }
 
 /// An occluded-enemy outline texture, `pad` pixels larger than the frame on every side.
@@ -579,6 +595,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             frames: FastMap::default(),
             masked: FastMap::default(),
             info: sprite_infos(scene),
+            places: crate::draw_order::places(scene),
             masks,
             mask_index: MaskIndex::new(&scene.level),
             draws: 0,
@@ -672,6 +689,45 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Some(b)
     }
 
+    /// Build the outline texture `key` = (frame, ring width, colour); width 0 is [`glow_rgba`]'s.
+    fn add_ring(&mut self, key: (u32, u8, u16), body: &Body) {
+        if self.rings.contains_key(&key) {
+            return;
+        }
+        let colour = rgb565_to_rgb888(key.2);
+        let (pad, (w, h, rgba)) = match key.1 {
+            0 => (2, glow_rgba(body, colour)),
+            r => (i32::from(r) + 1, ring_rgba(body, i32::from(r), colour)),
+        };
+        let tex = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok().and_then(|mut t| {
+            t.update(None, &rgba, (w * 4) as usize).ok()?;
+            profile::texture(rgba.len());
+            t.set_blend_mode(BlendMode::Blend);
+            t.set_scale_mode(self.filter);
+            Some(t)
+        });
+        self.rings.insert(key, tex.map(|tex| RingTex { pad, w, h, tex }));
+    }
+
+    /// The fading outlines of heroes passing a building door, over all sprites (`0x4d12b5` → `FUN_004913f0`) [bin].
+    /// Drawn without the FACE masks **[unk]**.
+    fn draw_door_glows<T: RenderTarget<Context = C>>(&mut self, canvas: &mut Canvas<T>, scene: &Scene, cam: &Camera, tick: u64) -> Result<()> {
+        for (i, s) in scene.sprites.iter().enumerate().filter(|(_, s)| s.kind == SpriteKind::Hero) {
+            let Some(opacity) = s.motion.as_deref().and_then(|m| m.climb.glow_opacity()) else { continue };
+            let (Some(p), Some(info)) = (scene.sprite_placement_at(i, tick), self.info.get(i)) else { continue };
+            let key = (p.bank_frame, 0, info.outline);
+            let Some(body) = self.body(p.bank_frame) else { continue };
+            self.add_ring(key, &body);
+            if let Some(Some(ring)) = self.rings.get_mut(&key) {
+                let dst = cam.rect((p.x - ring.pad) as f32, (p.y - ring.pad) as f32, ring.w as f32, ring.h as f32);
+                ring.tex.set_alpha_mod((opacity * 255.0) as u8);
+                canvas.copy(&ring.tex, None, dst).map_err(|e| anyhow!("{e}"))?;
+                profile::copies(1);
+            }
+        }
+        Ok(())
+    }
+
     fn draw_occluded_outlines<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -716,17 +772,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 continue;
             }
             let key = (p.bank_frame, r, *colour);
-            if !self.rings.contains_key(&key) {
-                let (w, h, rgba) = ring_rgba(&body, r as i32, rgb565_to_rgb888(*colour));
-                let tex = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok().and_then(|mut t| {
-                    t.update(None, &rgba, (w * 4) as usize).ok()?;
-                    profile::texture(rgba.len());
-                    t.set_blend_mode(BlendMode::Blend);
-                    t.set_scale_mode(self.filter);
-                    Some(t)
-                });
-                self.rings.insert(key, tex.map(|tex| RingTex { pad: r as i32 + 1, w, h, tex }));
-            }
+            self.add_ring(key, &body);
             if let Some(Some(ring)) = self.rings.get(&key) {
                 let dst = cam.rect((p.x - ring.pad) as f32, (p.y - ring.pad) as f32, ring.w as f32, ring.h as f32);
                 canvas.copy(&ring.tex, None, dst).map_err(|e| anyhow!("{e}"))?;
@@ -821,25 +867,25 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let dst = cam.rect(p.x as f32, p.y as f32, fw as f32, fh as f32);
             visible(&dst).then_some((i, p, fw, fh, dst))
         };
-        // Baked sprites first, in their own order (not sorted), then only the visible sprites by
-        // depth, the original order breaking ties.
+        // Baked sprites first, in their own order (not sorted), then the visible sprites in the
+        // original order.
         sc.sorted.clear();
         for &i in &sc.baked {
             if let Some(item) = visible_sprite(i) {
-                sc.sorted.push((i32::MIN, item));
+                sc.sorted.push((i, item));
             }
         }
-        let n_baked = sc.sorted.len();
+        sc.rest.clear();
         for i in 0..self.info.len().min(scene.sprites.len()) {
             if sc.baked.contains(&i) {
                 continue;
             }
             if let Some(item) = visible_sprite(i) {
-                let depth = scene.sprites[i].sort_y_at(tick).max(self.info[i].min_depth);
-                sc.sorted.push((depth, item));
+                sc.rest.push((i, item));
             }
         }
-        sc.sorted[n_baked..].sort_unstable_by_key(|(depth, item)| (*depth, item.0));
+        crate::draw_order::sort(scene, &self.places, tick, &mut sc.rest);
+        sc.sorted.append(&mut sc.rest);
         let transparent_shadows = self.transparent_shadows && opts.transparent_shadows;
         // Occluded-enemy outlines [eng]: enemies drawn (with their FACE masks and outline colour)
         // and the scenery drawn after them, in draw order.
@@ -971,6 +1017,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         sc.enemies.clear();
         self.scratch = sc;
         r?;
+        self.draw_door_glows(canvas, scene, cam, tick)?;
         if opts.overlay {
             draw_overlay_with_alpha(canvas, scene, cam, opts.alpha_fov)?;
         }
@@ -1145,7 +1192,7 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
             .map(|e| e.flags[0])
             .unwrap_or(1)
     };
-    let mut infos: Vec<_> = scene
+    scene
         .sprites
         .iter()
         .enumerate()
@@ -1184,21 +1231,9 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
                     (Style::Character, a.map_or(0, |a| a.layer), outline)
                 }
             };
-            SpriteInfo { style, layer, outline, enemy, min_depth: i32::MIN }
+            SpriteInfo { style, layer, outline, enemy }
         })
-        .collect();
-    // [eng] Closed facades must cover their interior props. For a single-group door
-    // patch with no depth line (0x4a9f4c [bin]), sort at least as far forward as
-    // its TUPO/POUF point. Nottingham prison02: anchor y=2012, cell door 2180,
-    // patch point 2203, street 2241. Keep the original sprite indices for saves.
-    for (patch, state) in lv.patches.iter().chain(&scene.mission.patches).zip(&scene.world.patches.patches) {
-        if !state.multi_group && !patch.doors.is_empty() && patch.element.poly.is_empty()
-            && let Some(i) = state.sprite
-        {
-            infos[i].min_depth = i32::from(patch.pos.1);
-        }
-    }
-    infos
+        .collect()
 }
 
 const LAYER_COLORS: [(u8, u8, u8); 14] = [

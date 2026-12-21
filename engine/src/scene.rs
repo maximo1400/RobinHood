@@ -1034,6 +1034,7 @@ impl Scene {
             let Some(m) = s.motion.as_deref_mut() else {
                 continue;
             };
+            m.climb.glow.0 = m.climb.glow.0.saturating_sub(1);
             let hero = self.actions.heroes.get(&i);
             let down = hero.is_some_and(|h| h.down());
             let crossing = m.climb.transit.is_some() && (down || self.actions.npcs.get(&i).is_some_and(|n| n.down()));
