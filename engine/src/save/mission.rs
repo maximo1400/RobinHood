@@ -44,7 +44,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 49 `CheckFor` state (the man checked, sync waypoint, meters, route) and the last alarm tick.
 /// 50 shield target between clicks and QuickCommand::Protect.
 /// 51 sword blows whose blade still travels, Little John's turn under a rider.
-pub const SAVE_VERSION: u16 = 51;
+/// 53 the icon over a soldier's head (52 was never used).
+pub const SAVE_VERSION: u16 = 53;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -551,8 +552,9 @@ record!(AiNpc {
     tracking, meter, score, idle_ticks, target, last_seen, lost, heard, goal, next_repath, locked, locks, fails,
     contact, ranged, body, known, body_meter, next_act, loot_before since 45 = 0,
     attentive since 47 = false, weapon_wanted since 47 = false, victims since 48 = Vec::new(),
-    charly since 49 = Default::default(), alarmed_at since 49 = None,
+    charly since 49 = Default::default(), alarmed_at since 49 = None, marker since 53 = Default::default(),
 });
+record!(crate::ai::marker::Marker { kind, until, state });
 record!(crate::ai::charly::Charly { npc, sync, acc, step, meter, score, route });
 tagged!(Cmd, "Cmd" {
     0 => Reverse, 1 => Skip, 2 => Goto(a), 3 => Face(a), 4 => Wait(a), 5 => CheckFor(a, b),

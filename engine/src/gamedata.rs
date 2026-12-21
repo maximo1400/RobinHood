@@ -75,7 +75,8 @@ impl GameData {
             .or_else(|| self.find(&["DATA", "Levels", &file]))
     }
 
-    /// Map animation file `Animations/<modeDir>/<stem>.rhs`, falling back to `Day/` **[inf]**.
+    /// Map animation file `Animations/<modeDir>/<stem>.rhs`, falling back to `Day/` as `Game.exe` does
+    /// (`0x5bf46e..0x5bf8ac`) **[bin]**; so a Day-only object keeps its daylight colours in fog and at night.
     pub fn animation_path(&self, stem: &str, mode: u32) -> Option<PathBuf> {
         let file = format!("{stem}.rhs");
         let mut dirs: Vec<&str> = mode_dir(mode).into_iter().collect();

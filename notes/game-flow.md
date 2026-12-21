@@ -56,7 +56,8 @@ also send the team. The camp has no outcome screen.
   `Speaker: line` per line, plus the objectives), victory / defeat `TEXT` (all strings joined).
   The standalone pre-mission briefing screen on parchment `PIC 0xa2` is an engine screen **[eng]** (in
   Game.exe, `PIC 0xa2` is unused by menus; briefings are shown inside the campaign map via
-  `RHShortBriefings` `0x5a3030`); the end-of-mission sequence (`OutcomePage::Debrief` → `OutcomePage::Stats`, `ui/stats.rs`) follows `Game.exe` `0x529ab0` on `PIC 0x93` (`496×463`): page 1 shows the `.red` debrief text (`0x529e60`), page 2 shows `RHMissionStat::BuildSummary` (`0x54e090`) fed by `ScriptRuntime::counters` (`MissionCounters`) and `GameFlow::finish_mission`. Mission loading displays `DATA/Interface/Loading.pak` (`ui/loading.rs`, `RHloadingscreen.cpp`) progressively across load steps **[bin]**.
+  `RHShortBriefings` `0x5a3030`; its scroll grows with the text and shrinks the body font on a short window
+  **[eng]**, `game::fit_briefing`); the end-of-mission sequence (`OutcomePage::Debrief` → `OutcomePage::Stats`, `ui/stats.rs`) follows `Game.exe` `0x529ab0` on `PIC 0x93` (`496×463`): page 1 shows the `.red` debrief text (`0x529e60`), page 2 shows `RHMissionStat::BuildSummary` (`0x54e090`) fed by `ScriptRuntime::counters` (`MissionCounters`) and `GameFlow::finish_mission`. Mission loading displays `DATA/Interface/Loading.pak` (`ui/loading.rs`, `RHloadingscreen.cpp`) progressively across load steps **[bin]**.
 - **Mission score formula (`AddCampaignValue(2, delta)` `0x450b60` + `FUN_004e3260`)** **[bin]**:
   `+50` per hostile soldier killed (`0x4a5a3d`), `+70` per living KO'd or tied hostile soldier on victory (`0x4e3315`), `+1000` on winning a non-ambush mission (`mission_type != 3`, `0x4e33be`), `+(amount * 10) / 100` per money coffer bonus collected (`0x497a68`), `+1000` per royal treasure / relic collected (`0x497ae6`), `+100` per hero experience level-up (`0x49fcbb`). Duration is recorded in seconds (`0x50e824`) and formatted `HH:MM` (`0x5e2bf0`).
 - Settings: volumes → mixer (`set_sfx_volume`, `set_music_volume`; dialogue volume has no mixer
@@ -81,6 +82,9 @@ There is no separate "battle mode". `game+0x4a50` is the **victory reached** fla
   - `WinBlazon` #178 (`0x5795c0` → `0x579654`, `show = 1`);
   - `FUN_00514730` mission branch (`0x5148c4`, `show = 1`);
   - console `WINNER` (`0x45cda0`, `0x45d563` / `0x45d5b5`).
+- The check's place **[bin]**: layout `0x50a670` makes the bottom bar `+0x1970` at `(0, H − 80)` (`0x50a6fc..0x50a791`) and puts the check in it at
+  `(W − 45, 185 − H)` (`0x50b36e..0x50b40b`), i.e. screen `(W − 45, 105)` (that child coordinates are relative is **[inf]** from the
+  arithmetic). Engine **[eng]**: top row left of the objectives button, because its minimap and zoom buttons occupy that spot.
 - `FUN_004c6ef0` (level tick, `0x4c6fbe`): `+0x4a51` set and **no PC held by an enemy**
   (`FUN_004e3cd0` = some PC of `+0x493c` has `+0x5e8 != 0`; it also drives `FUN_0050ec40` /
   `FUN_0050ebe0` on the HUD) → flag cleared, yes/no popup `Level.res TEXT 0xf443b[0xeb]` "You've won

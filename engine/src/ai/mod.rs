@@ -17,6 +17,7 @@ pub mod filter;
 pub mod flee;
 pub mod house;
 pub mod informer;
+pub mod marker;
 mod money;
 pub mod names;
 pub mod overlay;
@@ -474,6 +475,8 @@ pub struct Npc {
     pub charly: charly::Charly,
     /// Last reaction to an enemy or missing-man report (AI `+0x2a8`, `0x43314a`, `0x43cf72`).
     pub alarmed_at: Option<u64>,
+    /// The icon over his head ([`marker`]).
+    pub marker: marker::Marker,
 }
 
 impl View {
@@ -540,6 +543,8 @@ pub enum LockOwner {
 
 #[derive(Debug, Clone, Default)]
 pub struct Ai {
+    /// Tick of the last [`Self::step`], the clock of the markers' expiry.
+    marker_tick: u64,
     pub enabled: bool,
     /// Sight, hearing and meters; off = patrols only.
     pub perception: bool,
@@ -1487,6 +1492,7 @@ impl Ai {
         if bent {
             self.step_back_from_parapet(scene);
         }
+        self.step_markers(tick);
         for n in &self.npcs {
             n.step_weapon(scene, tick);
         }

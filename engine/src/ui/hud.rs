@@ -28,7 +28,6 @@ pub enum CursorKind {
     HoverUi,
     SelectHero(u8),
     Walk,
-    Run,
     Blocked,
     Attack,
     AttackRed,
@@ -87,8 +86,7 @@ impl CursorKind {
             Self::HoverUi => CUR_HOVER_UI,
             Self::SelectHero(slot) => 0xca + u32::from(slot.min(4)),
             Self::Walk => CUR_WALK,
-            // A boot; Game.exe's own run cursor was not traced [unk].
-            Self::Run | Self::TargetKick => 0x112,
+            Self::TargetKick => 0x112, // a boot
             Self::TargetPush => 0xb6,
             Self::Blocked => 0x3b,
             Self::Attack => 0xc4,
@@ -1155,15 +1153,16 @@ impl Hud {
         // The original has no such button: an unused scroll of its art **[eng]**.
         let (w, h) = sized(0x3d);
         let objectives = on(at(Objectives, 0x3d, walk.x - 4 - w, 31 - h / 2, text(269)), self.show_objectives);
-        // HUD `+0x27d0`, green check, `0x50dc83` [bin]; its place there was not traced **[eng]**.
+        // HUD `+0x27d0`, green check, `0x50dc83` [bin]. Game.exe puts it at `(W - 45, 105)`
+        // (`0x50b36e..0x50b40b`); the engine's minimap and zoom buttons are there, so it sits in the top row **[eng]**.
         if self.leave_mission {
             let (w, h) = sized(BTN_LEAVE);
             let x = objectives.rect.x - 4 - w.max(41);
             out.push(at(LeaveMission, BTN_LEAVE, x, 31 - h.max(41) / 2, "Leave the mission"));
         }
         if let Some((l, r)) = self.portrait_layout().arrows {
-            out.push(at(PortraitsLeft, BTN_SCROLL_UP, l.x, l.y, "Previous characters"));
-            out.push(at(PortraitsRight, BTN_SCROLL_DOWN, r.x, r.y, "Next characters"));
+            out.push(at(PortraitsLeft, BTN_SCROLL_UP, l.x, l.y, text(295)));
+            out.push(at(PortraitsRight, BTN_SCROLL_DOWN, r.x, r.y, text(296)));
         }
         let tip = "Walkable areas & pathing graph";
         out.extend([HudButton { id: WalkOverlay, art: 0, rect: walk, tip, on: self.show_walk_overlay }, objectives]);
@@ -1214,12 +1213,18 @@ impl Hud {
         }
         self.draw_tooltip(ui)?;
         if self.draw_cursor {
-            let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
-            let id = self.cursor.cur_id();
-            ui.cursor(id, mx, my, tick)?;
-            if let Some((badge, scale)) = self.cursor.badge() {
-                ui.cursor_badge(id, badge, scale, mx, my)?;
-            }
+            self.draw_pointer(ui, tick)?;
+        }
+        Ok(())
+    }
+
+    /// The pointer alone, for a caller that draws something over the HUD (a message scroll).
+    pub fn draw_pointer<T: RenderTarget>(&self, ui: &mut Ui<T>, tick: u64) -> Result<()> {
+        let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
+        let id = self.cursor.cur_id();
+        ui.cursor(id, mx, my, tick)?;
+        if let Some((badge, scale)) = self.cursor.badge() {
+            ui.cursor_badge(id, badge, scale, mx, my)?;
         }
         Ok(())
     }
@@ -1737,6 +1742,9 @@ mod tests {
             assert!((1..n).contains(&visible));
             let rect = |id| button(&hud, &sys, id).rect;
             assert_eq!((rect(HudBtnId::PortraitsLeft), rect(HudBtnId::PortraitsRight)), (left, right));
+            // Their tooltips are `TEXT [295]` / `[296]` (`0x50c819` / `0x50c85e`).
+            let tip = |id| hud.buttons(&sys).iter().find(|b| b.id == id).unwrap().tip;
+            assert_eq!([tip(HudBtnId::PortraitsLeft), tip(HudBtnId::PortraitsRight)], ["Previous character", "Next character"]);
             let mut row: Vec<RectI> = lay.cards.iter().map(|c| c.1.with_h(c.1.h + SLOT_STRIP_H)).collect();
             row.extend([left, right]);
             for a in &row {

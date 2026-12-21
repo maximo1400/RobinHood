@@ -94,7 +94,7 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - `Default`: `0x11` (`hot = (0, 0)`)
 - `HoverUi`: `0x5d` (`hot = (1, 1)`)
 - `SelectHero(0..=4)`: `0xca..=0xce` (`hot = (17, 40)`)
-- `Walk` / `Run` / `Blocked`: `0x3a` (`(10, 31)`) / `0x112` / `0x3b` (`(10, 31)`)
+- `Walk` / `Blocked`: `0x3a` / `0x3b` (both `hot = (10, 31)`); no separate run cursor in the engine (`0x112` is the boot of a kick target)
 - `GiveMoney` / `GiveMoneyShort`: `0x67` / `0x68` (`24×22`, hand holding out a purse; pay a beggar / purse under 50,
   `FUN_00470f70`) **[obs]**
 - `Attack` / `AttackRed` / `Knockout` / `Bow`: `0xc4` / `0xc5` / `0x5e` / `0x60`
@@ -173,7 +173,8 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
   buttons `hud+0x1c48` (`BTTN 0xb8`, gold left chevron `31×72`, created at `0x50c644`) and `hud+0x1d14`
   (`BTTN 0xb9`, right chevron, `0x50c744`): left click `0x510c49` / `0x510c61`, event 3 `0x510ead` /
   `0x510ec5`. `FUN_0050a670` places them at `x = 10` and `x = W − 40` on the bar row (`y = H − 80`). No
-  tooltip traced **[unk]**. Ring order wraps (hero 0 follows the last one).
+  tooltips `TEXT [295]` "Previous character" on `0xb8`, `[296]` "Next character" on `0xb9` (`0x50c819` / `0x50c85e`)
+  **[bin]**. Ring order wraps (hero 0 follows the last one).
   - Engine (`Hud::portrait_layout`, `rotate_portraits`, `wheel_portraits`, `follow_selection`): a band that
     fits between Select All (`x ≥ 144`) and the Horn (`W − 72`) keeps the centred layout (gap 8 → 2 px)
     **[eng]**. Otherwise the original's ring with the same rotation rule, but with as many columns as the
@@ -195,6 +196,7 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
   - `DATA/Interface/Loading.pak` (`0x52389a..0x52391a` fallback; per-mission `.pak` checked first at `0x5236a0`, none ship in retail) stores 3 `1024×768` bzip2 `Image565` frames **[bin] / [data]**: frame 0 = unlit progress bar `(193, 611)..(830, 622)`, frame 1 = lit progress bar, frame 2 = grayscale reveal mask (`0x522e40..0x52310a`).
   - Mask conversion (`0x522f4f..0x52310a`): RGB565 `luma = (39*r8 + 50*g8 + 11*b8) / 100`, linearly normalized over `[min..=max]` to `0..=255` (gradient runs high→low left-to-right). At progress `p ∈ [0, 1]`, `threshold = trunc((1 - p)^2 * 256)` (`0x523387..0x5233a2`); pixels with `mask[i] > threshold` take frame 1 else frame 0 **[bin]**.
   - Stage labels live in `DEFAULT.RES TEXT 0x25` (`0x5233e5`): `[7]` `"Loading map"`, `[9]` `"Loading actors"`, `[12]` `"Loading 3D Elements"`, `[20]` `"Loading scripts"`, `[26]` `"Loading sound"`, `[28]` `"Loading bonus items"`; fallback `Level.res TEXT 0xf443b[262]` `"Please wait a moment…"` **[bin] / [data]**. Fonts (`manager.cfg`): `"Loading"` (`dialog.fnt`), `"Version"` (`tooltips.bfn`).
+  - The only draw call of `0x523300` is the version string `"v%d.%d %s"` at the top (`0x523406..0x5234c7`); the stage text is fetched but not drawn there **[bin]**. Mission title and stage label above and below the bar are the engine's, on dark plates **[eng]**.
 - **End-of-mission debrief & statistics (`RHMissionStat.cpp` `0x54cf60..0x54e45b`, `0x528e00..0x52a340`, `ui/stats.rs`)**:
   - Two sequential modal screens (`0x529ab0`) centered on `DEFAULT.RES PIC 0x93` (`496×463`) with `"MissionTitle"` (`Title.bfn`) title `Level.res TEXT 0xf443b[24]` `"Mission won"` / `[25]` `"Mission lost"` (`0x52a300`) and `"Debrief"` (`Debrief.bfn`) body **[bin]**: page 1 shows the `.red` victory/defeat debrief text (`0x529e60`, `"Continue"` `TEXT[9]`), page 2 shows `RHMissionStat::BuildSummary` (`0x54e090`, `TEXT 0xf443b[73..=85]`: money raised, money in coffers/characters, lives spared, new men + `#232` joined PCs, Merry Men lost, allied soldiers lost, mission score, `HH:MM` duration from `0x5e2bf0`, plus campaign running totals `[79]/[81]/[83]` from `0x55d370`) **[bin]**. Engine uses `BTTN 0xbe` labeled buttons (`Next mission` / `Return to Sherwood`, `Retry`, `Main menu`) along `y = panel.y + 389` instead of retail icon buttons `0x91`/`0x116`/`0x115` **[eng]**.
 - **Dialogue menu (`RHMenuDialogue.cpp`, `0x52a6e0..0x52bfd0`, `ui/dialogue.rs`)**:

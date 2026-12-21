@@ -92,14 +92,15 @@ fn draw_strips<T: RenderTarget>(
     Ok(())
 }
 
-/// Draws the cones and states of every active NPC: cones filled (`alpha_fov`), or as outline, mid-range arc and
-/// centre ray.
+/// Draws the cones of every active NPC: filled (`alpha_fov`), or as outline, mid-range arc and centre ray.
+/// `debug` (the F1 overlay) adds goal lines, meter bars and state names.
 pub fn draw_with_alpha<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     scene: &Scene,
     ai: &Ai,
     cam: &Camera,
     alpha_fov: bool,
+    debug: bool,
 ) -> Result<()> {
     let (vw, vh) = canvas.output_size().map_or((4096.0, 4096.0), |(w, h)| (w as f32, h as f32));
     for (i, n) in ai.npcs.iter().enumerate() {
@@ -125,6 +126,9 @@ pub fn draw_with_alpha<T: RenderTarget>(
                     draw_strips(canvas, cam, strips, state_color(n.main, n.role), alpha_fov)
                 })?;
             }
+        }
+        if !debug {
+            continue;
         }
         if let Some(g) = n.goal {
             canvas.set_draw_color(Color::RGB(0, 200, 255));
@@ -179,7 +183,7 @@ mod tests {
             let mut canvas = Canvas::from_surface(Surface::new(640, 480, PixelFormat::RGBA32).unwrap()).unwrap();
             canvas.set_draw_color(Color::RGB(0, 0, 0));
             canvas.clear();
-            draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, alpha_fov).unwrap();
+            draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, alpha_fov, true).unwrap();
             let shot = canvas.read_pixels(None).unwrap().convert_format(PixelFormat::RGBA32).unwrap();
             let (row, pitch) = (shot.width() as usize * 4, shot.pitch() as usize);
             shot.with_lock(|px| {

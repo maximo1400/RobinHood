@@ -444,7 +444,8 @@ Seeing a human, `FUN_00489680` **[C]**:
     reused in between;
   - other observers (friendly civilians; the sheriff's use the soldiers' formula): `s × 16`, recomputed every 16 ticks, reused in between, no V.
     In forest levels with side-0 observers `s` is the 0/1 test `FUN_0048a350` (front half-plane +
-    LOS, no cone) **[C; the engine keeps the cone score for civilians, side mapping not traced]**;
+    LOS, no cone) **[C]**. Engine: `Ai::visibility_from` uses it for everyone not on the sheriff's side
+    (`Ai::sheriff_side`: soldier rank / civilian profile);
   - V = PC profile u16 `+0x92` when `engine+0x4aa8` is set (forest), `+0x90` otherwise.
   - PC action `0xf2` forces the value to 0; actions `0xf6`/`0xf7` (beggar disguise on/off) set the observer's "saw the
     change" byte `+0x7e4` (`0x489126..0x489184`, checked every tick even on cached ticks) **[bin]**. Engine: `Disguises::witnesses`; a disguised hero (posture 0x14) is skipped by
@@ -504,6 +505,25 @@ Seeing a human, `FUN_00489680` **[C]**:
     - `key = (mission_tick + actor_id) & 0xffff` (`0x487dfb..0x487e0d`). Side-1 PC sight recomputes every **2 ticks** (`key & 1 == 0`, `0x4890af..0x4890d5`), forced every tick when tracking (view modes 6/7, `0x489648`) or alert `+0x658 != 0` (`0x488fd9`); side-1 soldiers (`0x489054..0x489082`) and side-0 observers (`0x4895b9..0x489609`) recompute every **16 ticks** (`& 0xf == 0`); bodies (`0x4891e5..0x489238`) and kinds 3/4/5 (`0x489295`, `0x489354`, `0x489411`) every **8 ticks** (`& 7 == 0`); objects (`0x4894d5..0x48952a`) every **4 ticks** (`& 3 == 0`). Non-recompute ticks reuse cached `item+0x10` (`Ai::sight_cache`, saved in `.rhsav` v43).
     - No ×4 carry multiplier (`0x489099..0x489184`, `0x498e54`, `0x498f89`) and no `HIRN/BUSH` visibility factors (`0x489680`, `0x6c0718` xrefs) exist in `Game.exe`; both unverified engine factors have been removed.
   - Within 60 px use ground vector (x, y·1.743), `FUN_00489d00`.
+
+## Head markers (`ai::marker`) **[bin]**
+
+- One marker per NPC (`+0x260`, expiry beside it): `0x419fb0(kind)` until replaced, `0x419fd0(kind, ticks)`
+  timed; the calls sit beside `SetState` (`call [eax+0x10]` with `push sub; push main`). `0x48b510` (reset
+  to (0,1)) clears it. `#228 SetEmoticon(npc, kind, ticks)` (`0x57aed0`) uses the timed form.
+- Kinds (switch `0x5c5156`, table `0x5c71e4`; art = `DEFAULT.RES` `PICC`, lift above the head): 1 suspicion
+  `0x36` (16 sizes x 8 frames, lift 12), 2 `?` `0x37` (12), 3 `!` `0x38` (12), 4 Z `0x39` (naps), 5 rain `0x78`
+  (25), 6 sun `0x7a` (15), 7 storm `0x77` (25), 8 tornado `0x79` (15).
+- Which state sets which: the table in `marker::on_enter`. The rain cloud goes with a script-filter refusal
+  (`0x438cb0`) that changes no state: not modelled.
+- Selection `0x419e40`: nothing if vfunc `+0x48`, byte `+0x1ce` or posture 0x12. Meter = max(`+0x648` (largest
+  sight meter of kinds 0..2, `0x4884ad`), AI `+0x546`), capped 1000; size = `min(meter * 0.016, 15)`
+  (`0x6774e8`, `0x6774e4`). No marker: the meter shows while nonzero. With one, by AI main state (table
+  `0x419f94`): 0/1 the meter wins; 2 only for kind index `+0x64c >= 2`; 3/5/6 for `>= 1`; 4 never
+  (`+0x64c` = lowest sight-list kind still rising).
+- Engine: `+0x648` is max(`Npc::meter`, `body_meter`); kind `>= 1` is "`body_meter` is the larger" **[inf]**,
+  and the object kind 2 has no meter of its own. AI `+0x546` is not modelled. No icon over hidden, disabled
+  or still-blipped men **[inf]**. Saved since v53.
 
 ## Events and states
 
@@ -1135,7 +1155,7 @@ human `+0x90c`, AI `+0x228` = human `+0x910`) [bin].
   `FUN_00449170() > 0` is required and the nearest enemy is the target. Faces it (`FUN_00487aa0`). If
   `FUN_004477c0` gives a slot: bark 0x35, slot → `+0xd0`, heading → `+0x22c`, neighbours via vfuncs `+0x148` /
   `+0x14c`, (4, 0xbc), run (`FUN_00412240(pt, 1, 1.0)`). Else stop (`FUN_0041a3e0`), element 0x6a toward the
-  target (`+0x1a` = target `+0x50 + 0x10`), timer cancel (from 0xb8 or no bow target) or `FUN_00419fd0(3, 0x1e)`
+  target (`+0x1a` = target `+0x50 + 0x10`), timer cancel (from 0xb8 or no bow target) or `FUN_00419fd0(3, 0x1e)` (a `!` for 30 ticks)
   + bark 0x34, (4, 0xb7), timer 10.
 - **`FUN_00449170`** [bin]: same side (`DAT_006c0a88 + 0x4d0c + side·0x20`), < 500 px (`250000.0`), main `+0x4a8`
   2..4: an archer (`+0x6e8…+600 != 0`, no `+0x910`, no `+0xa38`) counts +1; a shield soldier without archer
@@ -1159,7 +1179,8 @@ human `+0x90c`, AI `+0x228` = human `+0x910`) [bin].
   `FUN_00447e50()` true → done; else face the target, timer 20; no target → `FUN_00430300(0)`.
 - **0xbc RUNNING-TO-PHALANX** (case 0xb8) [bin]: REACHPOINT → turn to `+0x22c` (`FUN_00412f70`); DONE → target from
   a neighbour of type 0x14 (its AI `+0x80`, human `+0x51c`) else `FUN_0043d780(0)`; → (4, 0xbb), element 0x6a,
-  face, timer 20; no target → `LAB_0042bec6` **[unk]**.
+  face, timer 20; no target → `0x42bec6`: `FUN_004303e0` (a fresh combat decision) **[bin]**; the engine breaks the
+  line **[eng]**.
 - **Line logic `FUN_00447e50`** [bin]: an enemy (`FUN_0043d780(0)`) < 100 px → `FUN_00449940(1)`. A member with a
   prev neighbour returns 0 (only the head leads). `FUN_00449310` refreshes the enemy list / target; none →
   `FUN_00430300(0)`. Walk next: every member's target = the head's, any not in 0xbb → 0; one member → 0. Turn =
@@ -1180,8 +1201,8 @@ human `+0x90c`, AI `+0x228` = human `+0x910`) [bin].
   RUNNING_TO_ENEMY / SWORDFIGHT; bow stance read from the hero anim (85 / 93 / 86 / 111 / 114 / 117, not crouched);
   rotation sides of `FUN_005fc880`; a member that leaves splits the line; 0xbc without any target breaks the line;
   the lowering wait before 0xb8 walks (10 ticks); archer range = the engine's ranged max (400 / 600) instead of
-  `DAT+0x4cc0`; the barks 0x34 / 0x35 / 0x36 go out through `Ai::radio_barks`; `FUN_00419fd0(3, 0x1e)` **[unk]**
-  is not modelled. Saved in the mission save since **v18** (`Phalanx`).
+  `DAT+0x4cc0`; the barks 0x34 / 0x35 / 0x36 go out through `Ai::radio_barks`; the 30-tick `!` of `0x447351`
+  is not modelled (no phalanx state of its own to hang it on). Saved in the mission save since **v18** (`Phalanx`).
 
 ## Perception and ranged combat
 

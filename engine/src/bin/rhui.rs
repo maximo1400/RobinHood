@@ -252,6 +252,7 @@ fn render_popup_png(
     hud.sync_from_scene(scene, &all, 0);
     hud.sync_action_slots(scene, &all, None);
 
+    hud.draw(&mut ui, &cam, 0)?;
     let popup = Popup {
         text_id: 0,
         speaker: with_buttons.then(|| "Robin Hood".to_string()),
@@ -264,7 +265,6 @@ fn render_popup_png(
         rhviewer::ui::dialogue::draw(&mut ui, b, &rhviewer::ui::dialogue::LABELS, Some(0), false)?;
     }
 
-    hud.draw(&mut ui, &cam, 0)?;
     save_canvas_png(&canvas, out_path).map(drop)
 }
 
@@ -315,6 +315,7 @@ fn render_hud_png(
         hud.sync_action_slots(scene, &all, armed);
     }
 
+    hud.draw(&mut ui, &cam, 0)?;
     if let Some(b) = code.and_then(|code| sys.briefing(code))
         && let Some(d) = b.dialogs.first()
     {
@@ -322,6 +323,5 @@ fn render_hud_png(
         ui.popup(&Popup { text_id: d.text_id, line_index: Some(0), speaker, ..Popup::default() }, 0)?;
     }
 
-    hud.draw(&mut ui, &cam, 0)?;
     save_canvas_png(&canvas, out_path).map(drop)
 }

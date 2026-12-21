@@ -171,7 +171,8 @@ type 0 is **indexed**: the caller picks the child (ground material in `Robin Hoo
 `menu.fxg`), and its `param` is not stored. Type 1 is **random** over `child_count + param` slots, silent
 when the slot has no child (`FUN_005ae380`, loader `0x5ab840`) [bin]; see [audio](audio.md). Field `a` is
 read and discarded [bin]. The loader then registers several hard-coded
-families of names (tables at 0x6b8100 (10 entries) and 0x6b8128 (12 entries)) [obs, not decoded].
+families of names: weapon-pair clashes (`0x6b8100`, 10) and weapon-on-armour hits (`0x6b8128`, 12), see
+[audio](audio.md) [obs].
 
 **SFPK `.sfk`** [data]: Sony Sound Forge peak file left next to some wavs; not referenced by Game.exe
 (no "SFPK" constant) [obs]. `"SFPK"; u32 1; u32 64 (header); u32 unk; u32 bits; u32 channels;

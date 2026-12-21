@@ -227,7 +227,7 @@ fn main() -> Result<()> {
             }
             r.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default())?;
             if cones {
-                rhviewer::ai::overlay::draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, true)?;
+                rhviewer::ai::overlay::draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, true, false)?;
             }
             if walk.is_some() {
                 rhviewer::render::draw_accessible_overlay(&mut canvas, &scene, &cam, &selected)?;
