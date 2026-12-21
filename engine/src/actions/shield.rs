@@ -941,8 +941,8 @@ mod tests {
         let throw = |s: &mut Scene| {
             let w = s.foot3(g);
             // A lobbed apple goes over the shield, this one comes in flat.
-            let (from, to) = ((w.0 + 100.0, w.1, w.2 + 35.0), (w.0, w.1, w.2 + 30.0));
-            let path = (flight::Flight::level(from, to, 20), from, to, 20);
+            let (from, to) = ((w.0 + 100.0, w.1, w.2 + 30.0), (w.0 - 20.0, w.1, w.2 + 30.0));
+            let path = (flight::Flight::level(from, to, 24), from, to, 24);
             s.launch_flight(r, Missile::Apple, g, path);
         };
         s.npc_raise_shield(g, (p.0 + 100.0, p.1)).unwrap();

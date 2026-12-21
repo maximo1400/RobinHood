@@ -2514,21 +2514,6 @@ impl Scene {
         Ok(())
     }
 
-    pub fn order_sword_gesture(
-        &mut self,
-        h: usize,
-        target: usize,
-        gesture: sword::CombatGesture,
-    ) -> Result<usize, &'static str> {
-        let usable = self.hero_strikes(h);
-        let slot = self
-            .sword_of(h)
-            .and_then(|p| p.pick_gesture_slot(gesture, &usable))
-            .ok_or("no usable sword strike")?;
-        self.order_sword_strike(h, target, slot)?;
-        Ok(slot)
-    }
-
     /// Shared with [`crate::game::context_cursor_with_modifier`] so the hover cursor and click dispatch always
     /// agree.
     pub fn npc_context_order(

@@ -1014,8 +1014,9 @@ All projectiles share the trajectory solver `FUN_004b4260`.
     Classes 2..6 approach the first opponent at 0.9 × reach (`0x4e1cbc`, `0x4e1d25`). Classes
     7..10 strike immediately (`0x4e1e0c`). Dispatch bypasses QuickAction storage (`0x4e1e7a`).
   - [eng] The viewer samples the right drag at 3 px intervals up to 64 points and draws a golden trail.
-    It prefers the current lock when reconstructing opponent order. Outside combat it retains a shortcut
-    from a hostile sprite, using the 28 / 110 px length thresholds and the hero's available strikes.
+    It prefers the current lock when reconstructing opponent order.
+  - Without an opponent (`+0x268` == 0, `0x4e1aa9`) no fighter takes the stroke, `0x4e1a40` returns 0 and the button-up runs
+    as usual (`0x4de2dd`): box selection or a click, never a blow. The engine's right drag then pans or forms a line.
 - RecordAction #59: 0 get up, 1 face, 2 crouch, 3 stand, 4 shoot, 5 draw/strike, 6–7 end combat/guard, 8–16 strike slots, 17 draw bow, 18 stow, 19 remark, 20 kneel.
 
 ### "Protect with the shield" (Will item 7, MerryManA item 6)

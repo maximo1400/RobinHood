@@ -1425,7 +1425,7 @@ fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
 }
 
 #[test]
-fn sword_gesture_selects_and_fires_matching_strike_slot() {
+fn ordered_strike_slots_fire_with_their_anims() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
     s.actions.auto_continue_melee = false;
     s.actions.npcs.get_mut(&g).unwrap().health = 800;
@@ -1433,15 +1433,10 @@ fn sword_gesture_selects_and_fires_matching_strike_slot() {
 
     let mut t = 1u64;
     let mut seen = vec![vec![]];
-    for (gesture, expected_slot, expected_anim) in [
-        (sword::CombatGesture::HeavyThrust, 2usize, 75u16),
-        (sword::CombatGesture::SlashLeft, 3usize, 70u16),
-        (sword::CombatGesture::SweepRight, 8usize, 71u16),
-    ] {
+    for (expected_slot, expected_anim) in [(2usize, 75u16), (3, 70), (8, 71)] {
         seen[0].clear();
         s.drain_action_events();
-        let slot = s.order_sword_gesture(h, g, gesture).unwrap();
-        assert_eq!(slot, expected_slot);
+        s.order_sword_strike(h, g, expected_slot).unwrap();
         let mut fired_slot = None;
         for _ in 0..40 {
             run(&mut s, &mut t, 1, &[h], &mut seen);
@@ -1457,10 +1452,10 @@ fn sword_gesture_selects_and_fires_matching_strike_slot() {
                 break;
             }
         }
-        assert_eq!(fired_slot, Some(expected_slot), "gesture {gesture:?}");
+        assert_eq!(fired_slot, Some(expected_slot));
         assert!(
             seen[0].contains(&expected_anim),
-            "expected anim {expected_anim} for {gesture:?}: {:?}",
+            "expected anim {expected_anim}: {:?}",
             seen[0]
         );
     }
