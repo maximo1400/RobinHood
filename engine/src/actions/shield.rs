@@ -340,7 +340,7 @@ impl Scene {
         }
     }
 
-    /// 0x4128cd [bin]
+    /// 0x475a48 → 0x49580c [bin]
     pub(super) fn shield_before_steps(&mut self, h: usize, steps: &mut VecDeque<Step>) {
         if self.actions.shields.raised.remove(&h).is_none() {
             return;
@@ -441,7 +441,7 @@ impl Scene {
             let gone = (npc && !self.actions.npcs.contains_key(&b))
                 || self.is_down(b)
                 || self.hero_netted(b)
-                || self.legup_of(b).is_some();
+                || self.legup_in_hit_posture(b);
             if gone {
                 self.actions.shields.raised.remove(&b);
                 continue;
@@ -469,6 +469,7 @@ impl Scene {
             }
             let moving = self.sprites[b].motion.as_deref().is_some_and(|m| m.is_moving());
             if let Some(p) = st.protege
+                && self.legup_of(b).is_none()
                 && !st.cover
             {
                 self.escort(b, p, st.point, moving, tick);
