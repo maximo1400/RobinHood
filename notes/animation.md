@@ -250,7 +250,7 @@ with 0x32 at `0x4a307d` (push 0x96 at `0x4a3819`). Its eight frames have zero st
 11 slows a run to a walk (`0x46b875`, `0x4a3478`), 12 stops it (`0x46b660`). The ladder builder
 also substitutes 227, 229, 230, 232 for 34, 36, 37, 39 (`0x46994c..0x469e70`). Ladder travel
 keeps 35 and 38 (`0x4699eb`, `0x469a3e`, `0x469d81`, `0x469e0b`). Stair order 0x126 steps
-twice in mode 2, using 151 with order +0x88 mask 0x04 set (`0x4a3acd`), otherwise 7 (`0x4a3b27`).
+twice per tick, using 151 with order +0x88 mask 0x04 set (`0x4a3acd`), otherwise 7 (`0x4a3b27`).
 
 Engine [eng] — `ai/weapon.rs` tracks the request and commits the stance at animation completion.
 A pending path waits through the draw / lower. Combat, script poses and other actions can take

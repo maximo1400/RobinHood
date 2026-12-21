@@ -61,7 +61,8 @@ pub struct Shaft {
 enum Phase {
     /// Move to `to` with stride steps; `twice`: the anim is stepped twice per tick (running); `dir`: fixed facing.
     Walk { anim: u16, to: Vec2, twice: bool, dir: Option<u8> },
-    /// [data + inf: the key-frame move itself is not traced in Game.exe]
+    /// Stands at `from` until the key frame, then at `to`.
+    /// 0x4659a9 0x465b06 [bin]
     Play { anim: u16, dir: u8, from: Vec2, to: Vec2 },
     /// Straight flight over `ticks` (anim held on its last frame), lifted `arc` px over its middle third (rising and
     /// falling over the outer thirds, the hop's trajectory points).
@@ -118,6 +119,8 @@ pub struct ClimbState {
     pub pick: Option<Pick>,
     /// Link whose lock was just picked; the scene clears its lock flags the same tick.
     pub unlocked: Option<usize>,
+    /// Fall of a character struck down on a crossing: a crossing is never broken off, he falls once across.
+    pub fall: Option<u16>,
 }
 
 /// 0x582640 0x583630 [bin]
@@ -281,11 +284,10 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                 (true, false) => {
                     ph.push(Phase::Walk { anim: mv, to: door, twice: false, dir: None });
                     if has(mount_top) {
-                        ph.push(Phase::Play { anim: mount_top, dir: up_dir, from: door, to: below_top });
+                        // The key frame (24) or the end (37) sets him on the inside point.
+                        // 0x465b06 0x466633 [bin]
+                        ph.push(Phase::Play { anim: mount_top, dir: up_dir, from: door, to: p1 });
                         ph.push(switch(None));
-                        if dist(door, p1) > dist(door, below_top) + 0.5 {
-                            ph.push(climb(down, p1));
-                        }
                     } else {
                         ph.push(switch(None));
                         ph.push(climb(down, p1));
@@ -613,6 +615,7 @@ part!(ClimbState {
     legup, from_hands,
     // Lock being picked (save version 27).
     pick,
+    fall since 55 = None,
 });
 record!(Shaft { kind, up_dir });
 record!(Pick { link, elapsed });
@@ -798,8 +801,8 @@ mod tests {
         let mount: Vec<&Tick> = down.iter().filter(|x| x.anim == anims::WALL[3]).collect();
         assert!(dist(mount[0].pos, door) < 0.5);
         let hang = mount.last().unwrap().pos;
-        assert!((dist(hang, door) - WALL_TOP_REACH).abs() < 0.5);
-        // Climbing down never goes back up toward the ledge (no snap to the shaft's inner point).
+        assert!(dist(hang, t.b.pos) < 0.5, "24 ends on the inside point");
+        // Climbing down never goes back up toward the ledge.
         let first_down = down.iter().position(|x| x.anim == anims::WALL[4]).unwrap();
         let mut last = dist(hang, door);
         for x in &down[first_down..] {
@@ -951,6 +954,7 @@ mod tests {
 mod scene_tests {
     use super::anims;
     use crate::gamedata::test_game_data;
+    use super::dist;
     use crate::nav::{Link, LinkKind, NavMesh, Vec2};
     use crate::scene::Scene;
 
@@ -1070,29 +1074,29 @@ mod scene_tests {
         panic!("never climbed");
     }
 
-    /// Knocked out or killed on a ladder: the crossing is dropped on the spot, the hero stays put and
-    /// keeps the KO / death anim instead of climbing on to the far side.
+    /// Knocked out or killed on a ladder: he climbs on to the far side and falls there.
     #[test]
-    fn hero_downed_mid_climb_stops_and_keeps_anim() {
+    fn hero_downed_mid_climb_falls_once_across() {
         for (health, ko) in [(1000u16, 0u16), (0, 1000)] {
             let Some((mut s, h, _)) = on_ladder(false) else { return };
-            let now = 7000;
+            let end = *s.sprites[h].motion.as_deref().unwrap().climb.transit.as_ref().unwrap().end();
             s.on_hero_hit(h, None, crate::actions::Hit { health, ko });
             assert!(s.hero_down(h));
-            let anim = s.sprites[h].anim;
-            assert!([crate::actions::ids::HIT_DEAD, crate::actions::ids::FALL_KO].contains(&anim), "anim {anim}");
-            s.step(now);
-            let m = s.sprites[h].motion.as_deref().unwrap();
-            assert!(m.climb.transit.is_none() && !m.is_moving());
-            assert_eq!(m.climb.lift, 0.0);
-            let feet = s.sprites[h].pos;
-            for t in now + 1..now + 20 {
+            let mut t = 7000;
+            while s.sprites[h].motion.as_deref().unwrap().climb.transit.is_some() {
+                let anim = s.sprites[h].anim;
+                assert!(![crate::actions::ids::HIT_DEAD, crate::actions::ids::FALL_KO].contains(&anim), "fell on the ladder");
                 s.step(t);
-                let m = s.sprites[h].motion.as_deref().unwrap();
-                assert!(m.climb.transit.is_none() && !m.is_moving());
-                assert_eq!(s.sprites[h].pos, feet);
-                assert_eq!(s.sprites[h].anim, anim);
-                assert_eq!(m.anim, anim);
+                t += 1;
+                assert!(t < 15000, "still on the ladder");
+            }
+            let m = s.sprites[h].motion.as_deref().unwrap();
+            assert!(!m.is_moving() && dist(m.pos, end.pos) < 1.0 && m.area == Some(end.area));
+            let fall = if health > 0 { crate::actions::ids::HIT_DEAD } else { crate::actions::ids::FALL_KO };
+            let feet = s.sprites[h].pos;
+            for t in t..t + 20 {
+                s.step(t);
+                assert_eq!((s.sprites[h].pos, s.sprites[h].anim), (feet, fall));
             }
         }
     }
