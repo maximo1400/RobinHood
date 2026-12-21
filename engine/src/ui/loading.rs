@@ -95,8 +95,16 @@ impl LoadingScreen {
         let title = mission_title.unwrap_or("");
         for (text, role, y) in [(title, "MissionTitle", 560.0), (step_label(ui.sys, step), "Version", 642.0)] {
             let font = ui.sys.font(role);
-            let x = dst.x + (dst.w - font.measure_line(text) as f32) * 0.5;
-            ui.text(font, text, x.round() as i32, (dst.y + dst.h * (y / 768.0)).round() as i32)?;
+            let w = font.measure_line(text);
+            if w == 0 {
+                continue;
+            }
+            let x = dst.x + (dst.w - w as f32) * 0.5;
+            let y = dst.y + dst.h * (y / 768.0);
+            // A dark plate, so the text reads over the artwork [eng]. Game.exe writes only its version
+            // string on this screen (`0x523406..0x5234c7`).
+            ui.fill(FRect::new(x - 12.0, y - 4.0, w as f32 + 24.0, font.height as f32 + 8.0), (0, 0, 0, 170))?;
+            ui.text(font, text, x.round() as i32, y.round() as i32)?;
         }
         Ok(())
     }
