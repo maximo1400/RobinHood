@@ -1161,8 +1161,8 @@ impl Hud {
             out.push(at(LeaveMission, BTN_LEAVE, x, 31 - h.max(41) / 2, "Leave the mission"));
         }
         if let Some((l, r)) = self.portrait_layout().arrows {
-            out.push(at(PortraitsLeft, BTN_SCROLL_UP, l.x, l.y, "Previous characters"));
-            out.push(at(PortraitsRight, BTN_SCROLL_DOWN, r.x, r.y, "Next characters"));
+            out.push(at(PortraitsLeft, BTN_SCROLL_UP, l.x, l.y, text(295)));
+            out.push(at(PortraitsRight, BTN_SCROLL_DOWN, r.x, r.y, text(296)));
         }
         let tip = "Walkable areas & pathing graph";
         out.extend([HudButton { id: WalkOverlay, art: 0, rect: walk, tip, on: self.show_walk_overlay }, objectives]);
@@ -1742,6 +1742,9 @@ mod tests {
             assert!((1..n).contains(&visible));
             let rect = |id| button(&hud, &sys, id).rect;
             assert_eq!((rect(HudBtnId::PortraitsLeft), rect(HudBtnId::PortraitsRight)), (left, right));
+            // Their tooltips are `TEXT [295]` / `[296]` (`0x50c819` / `0x50c85e`).
+            let tip = |id| hud.buttons(&sys).iter().find(|b| b.id == id).unwrap().tip;
+            assert_eq!([tip(HudBtnId::PortraitsLeft), tip(HudBtnId::PortraitsRight)], ["Previous character", "Next character"]);
             let mut row: Vec<RectI> = lay.cards.iter().map(|c| c.1.with_h(c.1.h + SLOT_STRIP_H)).collect();
             row.extend([left, right]);
             for a in &row {

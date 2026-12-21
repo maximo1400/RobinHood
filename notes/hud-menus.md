@@ -173,7 +173,8 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
   buttons `hud+0x1c48` (`BTTN 0xb8`, gold left chevron `31×72`, created at `0x50c644`) and `hud+0x1d14`
   (`BTTN 0xb9`, right chevron, `0x50c744`): left click `0x510c49` / `0x510c61`, event 3 `0x510ead` /
   `0x510ec5`. `FUN_0050a670` places them at `x = 10` and `x = W − 40` on the bar row (`y = H − 80`). No
-  tooltip traced **[unk]**. Ring order wraps (hero 0 follows the last one).
+  tooltips `TEXT [295]` "Previous character" on `0xb8`, `[296]` "Next character" on `0xb9` (`0x50c819` / `0x50c85e`)
+  **[bin]**. Ring order wraps (hero 0 follows the last one).
   - Engine (`Hud::portrait_layout`, `rotate_portraits`, `wheel_portraits`, `follow_selection`): a band that
     fits between Select All (`x ≥ 144`) and the Horn (`W − 72`) keeps the centred layout (gap 8 → 2 px)
     **[eng]**. Otherwise the original's ring with the same rotation rule, but with as many columns as the
