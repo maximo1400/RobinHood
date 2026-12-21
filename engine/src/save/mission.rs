@@ -48,7 +48,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 54 whom a daze awaits after the get-up.
 /// 55 falls after a crossing, the input lock; script steps: turning actors, entering walks, camera ramp and serial,
 /// cancelled orders.
-pub const SAVE_VERSION: u16 = 55;
+/// 57 the heroes' last steps, for the lead of arrows. 56 belongs to another branch.
+pub const SAVE_VERSION: u16 = 57;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

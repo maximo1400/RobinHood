@@ -39,7 +39,7 @@ pub(super) fn mission(ai: bool) -> Option<Scene> {
     Some(s)
 }
 
-fn scene() -> Option<(Scene, u64)> {
+pub(super) fn scene() -> Option<(Scene, u64)> {
     Some((mission(false)?, 1))
 }
 
