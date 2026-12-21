@@ -868,6 +868,37 @@ fn check(gd: &Gd, names: &[String], displays: &[Display]) -> Report {
 }
 
 #[test]
+fn shield_selects_a_teammate_then_aims_and_records_both() {
+    let Some((g, mut sys)) = TestGame::new() else { return };
+    let mut s = g.mission(&mut sys, "H02_Not_EC");
+    let mut m = Mouse::new(&sys, (1280, 720));
+    play(&mut s, 1.);
+    s.paused = true;
+    let hero = s.scene.heroes().into_iter().find(|&h| s.scene.sprites[h].label.starts_with("WillScarlet")).unwrap();
+    let slot = (0..3).find(|&k| s.scene.slot_order(hero, k) == Some(Order::Shield)).unwrap();
+    s.sel.heroes = vec![hero];
+    s.quick_actions.plan_slot(0);
+    s.arm_slot(slot);
+    let (target, p) = s.scene.heroes().into_iter().filter(|&t| t != hero)
+        .find_map(|t| Some((t, m.body(&mut s, t, false)?))).unwrap();
+    assert_eq!(m.hover(&mut s, p).cur_id(), 0x62);
+    m.click(&mut s, Left, p, Mod::empty());
+    assert_eq!(s.hud.shield_aim, Some((hero, target)));
+    assert!(!s.quick_actions.has(hero, 0));
+    let aim = (p.0 + 90., p.1);
+    assert_eq!(m.hover(&mut s, aim).cur_id(), 0xf6);
+    let at = s.to_map(aim.0, aim.1);
+    m.click(&mut s, Left, aim, Mod::empty());
+    assert_eq!(s.hud.shield_aim, None);
+    assert_eq!(s.armed, None);
+    let expected = QuickCommand::Protect { hero, target, at };
+    assert!(s.quick_command_valid(&expected));
+    assert!(s.quick_actions.launch(hero, 0, |c| *c == expected));
+    s.step_quick_action(s.tick());
+    assert_eq!(s.scene.shield_protege(hero), Some(target));
+}
+
+#[test]
 fn paused_formation_ground_click_queue_and_shield() {
     let Some((g, mut sys)) = TestGame::new() else { return };
     let view = (1280, 720);

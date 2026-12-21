@@ -522,6 +522,7 @@ impl<'tc, C> Session<'tc, C> {
         let map = (scene.backdrop.width, scene.backdrop.height);
         let (lo, hi) = zoom_range(map, view, settings.wide_zoom);
         let (cam, heroes) = if let Some(st) = saved {
+            hud.shield_aim = st.shield_aim;
             hud.show_minimap = st.show_minimap;
             hud.show_objectives = st.show_objectives;
             hud.show_enemy_fov = st.show_enemy_fov;
@@ -635,6 +636,7 @@ impl<'tc, C> Session<'tc, C> {
             cam_zoom: self.cam.zoom,
             selected_heroes: self.sel.heroes.clone(),
             armed: self.armed,
+            shield_aim: self.hud.shield_aim,
             script_focus: self.script_focus,
             show_minimap: self.hud.show_minimap,
             show_objectives: self.hud.show_objectives,
@@ -1105,6 +1107,13 @@ impl<'tc, C> Session<'tc, C> {
             self.hud.sync_objectives(&rt.host.objectives, sys);
         }
         self.sync_item_stances();
+        if let Some((bearer, target)) = self.hud.shield_aim
+            && (self.armed != Some(Order::Shield)
+                || self.scene.armed_hero(&self.sel.heroes, Order::Shield) != Some(bearer)
+                || !self.scene.hero_in_play(target))
+        {
+            self.hud.shield_aim = None;
+        }
         self.hud.sync_action_slots(&self.scene, &self.sel.heroes, self.armed);
         self.hud.ui_scale = self.ui_scale;
         self.scene.set_pick_zoom(self.cam.zoom);
@@ -1150,6 +1159,9 @@ impl<'tc, C> Session<'tc, C> {
         match *a {
             MoveCamera(x, y) => self.cam = game::camera_on(&self.scene, view, self.cam.zoom, (x, y)),
             ZoomDelta(d) => self.zoom_by(view, None, 1.0 + d),
+            SelectHero(h) if self.armed == Some(Order::Shield) && self.hud.shield_aim.is_none() => {
+                self.pick_shield_target(Some(h));
+            }
             SelectHero(h) if self.armed == Some(Order::Heal) => {
                 self.armed = None;
                 self.fire_armed(Order::Heal, h);
@@ -1295,6 +1307,7 @@ impl<'tc, C> Session<'tc, C> {
             self.sel.heroes.insert(0, h);
         }
         self.sel.cancel_drag();
+        self.hud.shield_aim = None;
         self.armed = Some(order);
     }
 
@@ -1344,6 +1357,7 @@ impl<'tc, C> Session<'tc, C> {
             eprintln!("action {} is not available for the selected heroes", slot + 1);
         }
         self.sel.cancel_drag();
+        self.hud.shield_aim = None;
         self.armed = if order == self.armed { None } else { order };
     }
 
@@ -1372,8 +1386,27 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
+    // 0x4e0fe3..0x4e1021: a miss keeps the picker active. Portraits can
+    // supply the same PC directly (0x4e1861).
+    fn pick_shield_target(&mut self, target: Option<usize>) {
+        let Some(hero) = self.scene.armed_hero(&self.sel.heroes, Order::Shield) else { return };
+        self.armed = Some(Order::Shield);
+        self.hud.shield_aim = target.filter(|&t| self.scene.hero_in_play(t)).map(|t| (hero, t));
+    }
+
     fn fire_armed_at(&mut self, order: Order, p: (f32, f32)) {
         let Some(h) = self.scene.armed_hero(&self.sel.heroes, order) else { return };
+        if order == Order::Shield {
+            let Some((_, target)) = self.hud.shield_aim.take().filter(|&(b, _)| b == h) else {
+                self.pick_shield_target(game::pick_hero(&self.scene, p, self.tick()));
+                return;
+            };
+            // 0x4e1026, 0x4e122e: only the aim click posts or plans the order.
+            if let Some(ok) = self.plan_or_run(QuickCommand::Protect { hero: h, target, at: p }) {
+                self.gameplay_audio.on_hero_order(&self.scene, h, order, ok, self.tick());
+            }
+            return;
+        }
         if self.plan_or_direct(QuickCommand::ActionAt { hero: h, order, at: p }) {
             return;
         }
@@ -2190,6 +2223,10 @@ impl<'tc, C> Session<'tc, C> {
             QuickCommand::Interact { target, .. } => {
                 sc.world.targets.targets.get(target).is_some_and(|t| t.active) && sc.target_interact_kind(hero, target).is_some()
             }
+            QuickCommand::Protect { target, .. } => {
+                visible(target) && sc.actions.heroes.contains_key(&target) && !sc.hero_down(target)
+                    && sc.can_order(hero, Order::Shield, target).is_ok()
+            }
             QuickCommand::Mount { base, .. } => {
                 sc.actions.heroes.contains_key(&base) && !sc.hero_down(base) && !sc.hero_netted(base)
             }
@@ -2375,6 +2412,9 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 None => false,
             },
+            Protect { hero, target, at } => {
+                self.scene.hero_in_play(target) && self.scene.order_shield(hero, Some(at), (target != hero).then_some(target)).is_ok()
+            }
             Mount { hero, base } => self.scene.order_legup_mount(hero, base).is_ok(),
         }
     }
@@ -4407,6 +4447,7 @@ mod tests {
             cam_zoom: s.cam.zoom,
             selected_heroes: s.sel.heroes.clone(),
             armed: s.armed,
+            shield_aim: s.hud.shield_aim,
             script_focus: s.script_focus,
             show_minimap: s.hud.show_minimap,
             show_objectives: s.hud.show_objectives,
@@ -4604,6 +4645,7 @@ mod tests {
             cam_zoom: s.cam.zoom,
             selected_heroes: s.sel.heroes.clone(),
             armed: None,
+            shield_aim: None,
             script_focus: None,
             show_minimap: true,
             show_objectives: true,

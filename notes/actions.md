@@ -357,7 +357,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - **UI [bin]:** horn `BTTN 0x17` (`HUD +0x23a4`, tooltip `[287]`): visible only when some PC has slot 0 filled (`0x5140e3`), left click msg 1 (all, slot 0), right click msg 3 (all, slot 0), hover msg 0xa. Portrait (`RHWidgetPortrait`) has three slot buttons `+0x97c/+0xa80/+0xb84` (stride `0x104`, tooltip `[286]` "Launch a QuickAction"), shown when filled (`0x5d90c0`) with the slot icon: `+0x538[slot]` is a **titbit id** (see below); `0x5c7fb0(id)` returns the titbit's sub-type = icon frame of `DEFAULT.RES PICC 0x10`, `0x5c8780(id)` whether it has a drop-shadow entry (type 0x11) [bin]. `[285]` "Plan a QuickAction" is a HUD widget built at `0x50c46c` (see [HUD](hud-menus.md) for art and placement). A clover save clears the PC's three slots (`0x49facc..0x49fb2a`, msg 3 × 3).
   - [eng] Plan with Z (Original A) or BTTN 0x01 [285] at (W − 60, 13). Shift+Space launches, Space pauses. Backspace clears selected heroes [eng: selection policy]. The three pips under each health bar launch, clear on right-click or select a slot during planning.
   - Validate without distances (0x49c680). Require an upright visible hero, valid target and posture, charges and purse funds. Dry-run context. [bin] Check opponents separately from carrying and require a body for Drop (above). A failed step [eng: playback policy] or direct order aborts only that hero. Wait through disguise 246/247, listen 251–253 and leg-up transitions (deferred walk).
-  - Save slots, planning and running sequences in SessionState::quick_actions (v13+). QuickCommand tags 0–3 move/action/context/scroll, 4 ActionAt (ground/self), 5 ShootTarget, 6 Bonus, 7 Drop, 8 Crouch, 9 MoveInto, 10 Door, 11 Interact, 12 Mount. [eng] The viewer can plan a plain Sword from a drag outside melee. Combat gestures post directly (`0x4de2d0`, `0x4e1e7a`) [bin].
+  - Save slots, planning and running sequences in SessionState::quick_actions (v13+). QuickCommand tags 0–3 move/action/context/scroll, 4 ActionAt (ground/self), 5 ShootTarget, 6 Bonus, 7 Drop, 8 Crouch, 9 MoveInto, 10 Door, 11 Interact, 12 Mount, 13 Protect (v49). [eng] The viewer can plan a plain Sword from a drag outside melee. Combat gestures post directly (`0x4de2d0`, `0x4e1e7a`) [bin].
   - **Markers, hover preview, slot icons, simple actions** (`engine/src/actions/quick.rs`, `ui/hud.rs`):
     - **Markers [bin]:** a planned order posts a **titbit of type 3** (`FUN_005c2ec0(pos, layer, 3, actor, subtype, pc, shadow, -1)`, depth `y + 1000.1`); its id is stored in `+0x538[slot]` and removed by `0x5c3440` when the slot is cleared / launched. Entry layout (0x38 bytes, `+8..`): `+8` type, `+0xc` sub-type, `+0x10/+0x12` frame / tick, `+0x14` actor, `+0x18` owner PC, `+0x1c` layer, `+0x20..+0x28` x/y/z, `+0x2c` depth, `+0x30` shown flag (0 at creation), `+0x34` id. Draw `FUN_005c3fc0` case 3: sprite group 6 (`PICC 0x10`), frame = sub-type; with an actor: centred, bottom 50 px above his feet (`FUN_005fc3c0(w/2, h + 0x32)`; riders / type-9 actors use their mount point); without: centred on the point (y − z). Shown when the owner PC is in the selection (`FUN_004b8f80(owner, 1) != -1`), or when `+0x30` is set — then only while the manager counter `+0xa4 ≥ 5` (blink). `shadow` adds a type-0x11 copy shifted 3 px (`0x5c5a6f`).
     - **Preview (msg 0xa) [bin]:** `0x4dc2c0` case 10 → `0x5c77f0(pc, slot, 1)` for one PC or every PC: sets `+0x30` of the slot's titbit(s). Posted by hovering the horn (slot 0, every PC) and the portrait slot buttons. `0x5c794b` sets the flag. The map update `0x4d15b4` → `0x4debe0` → `0x5c7970` clears it at `0x5c7a9d`. The counter cycles 15 down to 0 (`0x5c3b5d`, `0x5c72a4..0x5c72bb`). A hovered marker blinks even for a selected hero, visible for 11 ticks and hidden for 5 (`0x5c562e`, `0x5c5709`). Implemented in `QuickActions::markers`.
@@ -1105,17 +1105,19 @@ Decoded [bin] unless marked:
   `engine/src/ai/phalanx.rs`.
 
 Engine (`actions/shield.rs`):
-- `Order::Shield` (tag 20) is a ground-aimed slot order:
-  - a click on the map raises the shield facing that point;
-  - a click on a teammate covers him: the bearer faces away from him and follows within 50 px, or stands 50 px
-    toward a supplied aim point in projected coordinates (`0x46c381..0x46c47c`, `0x5fc7c0`) [bin].
-    [eng] The viewer uses one click. Game.exe stores the PC in `+0x4d94` first (`0x4e0fe3..0x4e1014`)
-    and takes an aim point on the next click (`0x4e1026..0x4e1043`) [bin].
-  - a click on the bearer lowers it. A raised shield is re-aimed without replaying 170.
+- [bin] Shield mode starts in PC selection (`0x4dd35d`). A click on a PC records the protected actor
+  in `+0x4d94` (`0x4e0fe3..0x4e101b`). A miss keeps the picker active. A portrait supplies the PC
+  directly (`0x4e1861`). The next click sets the aim point (`0x4e1026..0x4e1043`) and posts the order.
+  The escort spot is 50 px from the protected actor toward that point in projected coordinates
+  (`0x46c381..0x46c47c`, `0x5fc7c0`). Re-aiming a raised shield skips 170.
+- The original saves the protected PC (`0x4c5fe1`). Mission v49 saves the pending pair in
+  `SessionState::shield_aim` and both target and point in `QuickCommand::Protect`. The marker
+  follows the protected actor (`0x4e122e`). [eng] Selecting the bearer aims without following
+  himself. Older saves start at PC selection and retain their existing one-click `ActionAt` orders.
 - `Shields` holds the state (bearer → dir, point, protégé, end of the block reaction) and is saved after the items
   state in `Actions::serialize_state`.
 - `start_steps` lowers the shield before any other action (173 queued first).
-- The idle stance is 171. A move order keeps the shield up and walks with 174–177 at the speed factor above
+- The idle stance is 171. Escort movement keeps the shield up and uses 174–177 at the speed factor above
   (`shield::step_mover`, called from `Scene::step`). Doors, ladders and jumps use the plain walk.
 - WP-5: the block check runs on **every flight step** of every projectile (`Scene::shield_flight_step`, hooked at the
   top of the projectile loop in `step_actions`): `FUN_004b82e0` tests the segment from the last position to the new

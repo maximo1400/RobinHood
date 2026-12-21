@@ -1282,3 +1282,25 @@ fn v42_compat_and_v43_sight_cache_round_trip() {
     let bad_bytes = encode_mission_save(&hdr, &st, &scene, None).unwrap();
     assert!(decode_mission_save(&bad_bytes).unwrap().restore(&mut scene_v42, None).is_err());
 }
+
+#[test]
+fn shield_aim_round_trips_and_v48_starts_at_target_selection() {
+    let gd = game_data!();
+    let scene = Scene::load(&gd, "H02_Not_EC").unwrap();
+    let heroes = scene.heroes();
+    let bearer = *heroes.iter().find(|&&i| scene.sprites[i].label.starts_with("WillScarlet")).unwrap();
+    let target = *heroes.iter().find(|&&i| i != bearer).unwrap();
+    let hdr = header(&scene, 0);
+    let st = SessionState {
+        selected_heroes: vec![bearer],
+        armed: Some(Order::Shield),
+        shield_aim: Some((bearer, target)),
+        ..session(0)
+    };
+    let bytes = encode_mission_save(&hdr, &st, &scene, None).unwrap();
+    assert_eq!(reload(&gd, &bytes).2.shield_aim, st.shield_aim);
+    let old = mission::encode_old_save(48, &hdr, &st, &scene, None).unwrap();
+    let loaded = reload(&gd, &old).2;
+    assert_eq!(loaded.armed, Some(Order::Shield));
+    assert_eq!(loaded.shield_aim, None);
+}

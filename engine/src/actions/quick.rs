@@ -34,6 +34,7 @@ pub enum QuickCommand {
     Door { hero: usize, link: usize, run: bool },
     Interact { hero: usize, target: usize },
     Mount { hero: usize, base: usize },
+    Protect { hero: usize, target: usize, at: (f32, f32) },
 }
 
 impl QuickCommand {
@@ -51,7 +52,8 @@ impl QuickCommand {
             | Self::MoveInto { hero, .. }
             | Self::Door { hero, .. }
             | Self::Interact { hero, .. }
-            | Self::Mount { hero, .. } => hero,
+            | Self::Mount { hero, .. }
+            | Self::Protect { hero, .. } => hero,
         }
     }
 
@@ -80,6 +82,7 @@ impl QuickCommand {
             Self::Collect { .. } => SCROLL,
             Self::Drop { .. } => CARRY,
             Self::Interact { .. } => INTERACT,
+            Self::Protect { .. } => SHIELD,
             Self::Mount { .. } => WALK, // 0x4910f3, unlike entering the stance
         }
     }
@@ -100,7 +103,7 @@ impl QuickCommand {
         let sprite = |i: usize| (i < scene.sprites.len()).then_some(MarkerAnchor::Sprite(i));
         match *self {
             Self::Move { target, .. } | Self::MoveInto { target, .. } => Some(MarkerAnchor::Point(target.0, target.1)),
-            Self::Action { target, .. } | Self::Context { target, .. } => sprite(target),
+            Self::Action { target, .. } | Self::Context { target, .. } | Self::Protect { target, .. } => sprite(target),
             Self::ActionAt { hero, order, at } => {
                 if order.targets_ground() {
                     Some(MarkerAnchor::Point(at.0, at.1))
@@ -579,6 +582,7 @@ tagged!(QuickCommand, "QuickCommand" {
     10 => Door { hero, link, run },
     11 => Interact { hero, target },
     12 => Mount { hero, base },
+    13 => Protect { hero, target, at },
 });
 
 #[cfg(test)]
@@ -717,6 +721,7 @@ mod tests {
             Door { hero: 3, link: 6, run: true },
             Interact { hero: 3, target: 8 },
             Mount { hero: 3, base: 1 },
+            Protect { hero: 3, target: 1, at: (14.0, 21.0) },
         ] {
             q.plan(c);
         }

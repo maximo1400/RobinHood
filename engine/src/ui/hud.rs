@@ -37,6 +37,7 @@ pub enum CursorKind {
     Mount,
     SelfAction,
     Shield { small: bool, over_hero: bool },
+    ShieldAim { small: bool },
     Bow,
     Interact,
     Tie,
@@ -100,6 +101,7 @@ impl CursorKind {
             // Item 6 / 7 before selecting a protégé (0x4ddca9..0x4ddd10) [bin].
             Self::Shield { small, over_hero: true } => if small { 0xf5 } else { 0x62 },
             Self::Shield { small, over_hero: false } => 0x10c + u32::from(small),
+            Self::ShieldAim { small } => 0xf6 + u32::from(small), // 0x4ddd15 [bin]
             Self::Bow | Self::Target | Self::TargetWalk => 0x34,
             Self::TargetRed => 0x35,
             Self::Interact => 0x5b,
@@ -465,6 +467,8 @@ pub struct Hud {
     previous_heroes: Vec<HudHero>,
     /// Slots of every hero, those of the lead hero (the one G/H/J arm first) in front.
     pub action_slots: Vec<HudActionSlot>,
+    /// Bearer and protected PC, between the two clicks (0x4e101b, saved at 0x4c5fe1).
+    pub shield_aim: Option<(usize, usize)>,
     action_owner: Option<usize>,
     pub actor_dots: Vec<((f32, f32), MinimapDotKind)>,
     pub objectives: Vec<HudObjective>,

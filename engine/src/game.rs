@@ -1948,6 +1948,9 @@ pub fn context_cursor_with_modifier(
         if owns && o == Order::Shield {
             let small = scene.actions.heroes[&h].stats.as_ref()
                 .is_some_and(|st| st.has_item(crate::actions::shield::ITEM_SHIELD_A));
+            if hud.shield_aim.is_some_and(|(bearer, _)| bearer == h) {
+                return ShieldAim { small };
+            }
             return Shield { small, over_hero: pick_hero(scene, p, tick).is_some() };
         }
         return match (item_cursor(o).filter(|_| owns), ok) {
