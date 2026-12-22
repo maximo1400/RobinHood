@@ -119,11 +119,17 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
     replaces it, then are lost: S02's crying woman, actor 63).
   - Camera: one pending step (`engine+0x45ac`); a new camera step ends it. MoveCameraTo goes `speed` px per tick
     (`0x4cea2a`). ScrollCameraTo starts at 2 px and follows the table `+0x4818` (`0x4bef7c`: even steps 6 → 32, one
-    entry per tick). No key skips a cutscene: `engine+0xd1` is only cleared (`0x4bf047`). `SetZoom` is not shown **[eng]**.
+    entry per tick). No key skips a cutscene: `engine+0xd1` is only cleared (`0x4bf047`).
+  - `SetZoom` (`0x4ce79e..0x4ce8bf`): 0.5, 1 or 2 (`+0x489c`), one level after the other, 8 ticks each (`0x4c9119`); the step
+    ends when the zoom is reached. Engine: shown only while the script holds the input, then the player's own zoom comes
+    back **[eng]**.
   - `RecordEnterGame` (`0x577650`, `0x4fc8f0`): at record time the actor is put past the map edge, against `dir` from the
     location; the step walks him straight in.
-  - `RecordMove` plans at record time (`0x5740b0`), one level per door leg, so a step recorded after it on the same
-    level starts with the last leg. The engine plans at the start and runs both together **[eng]**.
+  - `RecordMove` plans at record time (`0x5740b0`) and spreads over one level per leg (`0x582640` raises the level at each
+    crossing, `0x57431b` takes the last raise back), so a step recorded with it on the same level starts with the last
+    leg. `RecordEnterBuilding` goes the same way (`0x574a25`). Engine: `Running::held`; the route is planned when the move
+    starts, from where the actor then stands **[eng]**.
+  - Once a second `Hourglass` runs before the queue (`0x4c71af`, `0x4c7619`): a timer it records starts in that tick.
   PlayAnim on a BOOM target completes at once (`0x4bc33f..0x4bc362`: SetAnimation, then vfunc+0xc(0,1)) **[bin]**,
   so EmbTut's chariot crash timers run from the anim start. Sequences recorded by a zone event in
   `update_zones` are launched and ticked in the same tick (pit `EnterZone` → Timer 3 → PlayAnimFreeze 215).

@@ -48,6 +48,8 @@ pub struct Running {
     /// Level being played (`None` before the first one starts).
     pub level: Option<u32>,
     waits: Vec<Wait>,
+    /// The steps of this level from the second index on wait until this entity has only his last leg to walk.
+    held: Option<(usize, usize)>,
 }
 
 impl Running {
@@ -61,6 +63,7 @@ impl Running {
     /// Drops the later levels; whether a `RecordUnLockUser` went with them.
     fn cut(&mut self) -> bool {
         let lost = self.unlock_ahead();
+        self.held = None;
         self.seq.steps.retain(|s| self.level.is_some_and(|l| s.level <= l));
         lost
     }
@@ -89,7 +92,7 @@ pub const LOCK_LIMIT: u32 = 60 * anim::TICKS_PER_SECOND as u32;
 
 impl Player {
     pub fn launch(&mut self, seq: Sequence) {
-        self.running.push(Running { seq, level: None, waits: Vec::new() });
+        self.running.push(Running { seq, level: None, waits: Vec::new(), held: None });
     }
 
     /// Advance every sequence by one tick.
@@ -136,20 +139,26 @@ impl Player {
                 if next.is_none() {
                     r.waits.retain(|w| !matches!(w, Wait::Loop(_)));
                 }
-                if !r.waits.is_empty() {
-                    break;
-                }
-                let Some(level) = next else {
-                    r.level = Some(u32::MAX);
-                    break;
+                let (level, first) = match (r.held, r.level) {
+                    (Some((e, _)), _) if crossing_ahead(host, scene, e) => break,
+                    (Some((_, first)), Some(level)) => (level, first),
+                    _ if !r.waits.is_empty() => break,
+                    _ => match next {
+                        Some(level) => (level, 0),
+                        None => {
+                            r.level = Some(u32::MAX);
+                            break;
+                        }
+                    },
                 };
+                r.held = None;
                 if r.unlock_ahead() {
                     host.lock_idle = 0;
                 }
                 r.level = Some(level);
                 let actions: Vec<RecordedAction> =
                     r.seq.steps.iter().filter(|s| s.level == level).map(|s| s.action.clone()).collect();
-                for a in &actions {
+                for (k, a) in actions.iter().enumerate().skip(first) {
                     if let Some(e) = actor_element(a).and_then(|h| Self::ent(host, h)) {
                         let en = &host.world.entities[e];
                         // Script action 0 (order 0xa1) wakes a knocked out body; every other order is
@@ -168,6 +177,15 @@ impl Player {
                     }
                     if let Some(w) = self.start(a, host, scene) {
                         self.running[i].waits.push(w);
+                        // A move is recorded as one level per leg (`FUN_00582640`), and the steps recorded with it
+                        // share the last one (`0x57431b`) [bin].
+                        if let Wait::Move(e) = w
+                            && k + 1 < actions.len()
+                            && crosses(host, scene, e)
+                        {
+                            self.running[i].held = Some((e, k + 1));
+                            break;
+                        }
                     }
                 }
             }
@@ -536,6 +554,34 @@ pub fn place_entering(host: &mut EngineHost, seq: &Sequence) {
     }
 }
 
+/// The move just given to entity `e` leads through a door or over a lift.
+fn crosses(host: &EngineHost, scene: &Scene, e: usize) -> bool {
+    let en = &host.world.entities[e];
+    let Some(m) = en.moving.filter(|m| !m.direct) else { return false };
+    if m.arrival == Arrival::EnterBuilding {
+        return true;
+    }
+    let route = || {
+        let (nav, si) = (scene.nav.as_ref()?, en.sprite?);
+        let mover = scene.sprites.get(si)?.motion.as_deref()?;
+        let (area, from) = if mover.feet() == en.ipos() { mover.plan_from() } else { (None, en.pos) };
+        let area = area.or_else(|| nav.resolve(from, Some(mover.layer), 32).map(|r| r.0))?;
+        let (to_area, to) = nav.resolve(m.target, None, 32)?;
+        nav.find_path_caps(area, from, to_area, to, scene.caps_of(si))
+    };
+    route().is_some_and(|p| p.iter().any(|p| p.link.is_some()))
+}
+
+/// Entity `e` still has a crossing before the last leg of his scripted move.
+fn crossing_ahead(host: &EngineHost, scene: &Scene, e: usize) -> bool {
+    let Some(m) = host.world.entities.get(e).and_then(|en| Some((en.moving?, en.sprite?))) else { return false };
+    let Some(mover) = scene.sprites.get(m.1).and_then(|s| s.motion.as_deref()) else { return false };
+    m.0.arrival == Arrival::EnterBuilding
+        || !m.0.delegated
+        || mover.climb.transit.is_some()
+        || mover.path[mover.next.min(mover.path.len())..].iter().any(|p| p.link.is_some())
+}
+
 /// The actor an actor element of a sequence is given to.
 fn actor_element(a: &RecordedAction) -> Option<u32> {
     use RecordedAction as A;
@@ -637,5 +683,5 @@ pub fn step_movement(host: &mut EngineHost) {
 }
 
 tagged!(Wait, "Wait" { 0 => Until(t), 1 => Popup(s), 2 => Move(e), 3 => Camera, 4 => Anim(e, t), 5 => Loop(e), 6 => Scroll(n) });
-record!(Running { seq, level, waits });
+record!(Running { seq, level, waits, held since 57 = None });
 part!(Player { finished, running, lost_unlock since 55 = false });

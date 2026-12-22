@@ -505,27 +505,7 @@ impl ScriptRuntime {
         self.scrolls_taken(scene);
         self.bonuses_taken(scene);
         self.targets_activated(scene);
-        self.launch_sequences();
-        self.player.tick(&mut self.host, scene);
-        for e in &mut self.host.world.entities {
-            if let (Some((kind, ticks)), Some(sprite)) = (e.emoticon.take(), e.sprite) {
-                scene.ai.set_marker(sprite, kind.try_into().unwrap_or(0), ticks.max(0) as u64);
-            }
-        }
-        step_movement(&mut self.host);
-        let world = &self.host.world;
-        self.carried = scene.actions.heroes.iter()
-            .filter_map(|(&h, a)| Some((world.entity_of_sprite(h)?, world.entity_of_sprite(a.carrying?)?)))
-            .collect();
-        self.update_zones(true);
-        // EnterZone can record an immediate message which tests the same polygon
-        // again (EmbTut pits). Start these sequences before the next movement
-        // tick, while the triggering character is still inside [inf].
-        if !self.host.new_sequences.is_empty() {
-            let first = self.player.running.len();
-            self.launch_sequences();
-            self.player.tick_from(first, &mut self.host, scene);
-        }
+        // Before the sequences step (`0x4c71af`, `0x4c7619`), so a timer it records starts now [bin].
         if self.tick.is_multiple_of(anim::TICKS_PER_SECOND) {
             let sec = (self.tick / anim::TICKS_PER_SECOND) as i32;
             self.call_startup("Hourglass", &[sec]);
@@ -552,6 +532,27 @@ impl ScriptRuntime {
                     _ => {}
                 }
             }
+        }
+        self.launch_sequences();
+        self.player.tick(&mut self.host, scene);
+        for e in &mut self.host.world.entities {
+            if let (Some((kind, ticks)), Some(sprite)) = (e.emoticon.take(), e.sprite) {
+                scene.ai.set_marker(sprite, kind.try_into().unwrap_or(0), ticks.max(0) as u64);
+            }
+        }
+        step_movement(&mut self.host);
+        let world = &self.host.world;
+        self.carried = scene.actions.heroes.iter()
+            .filter_map(|(&h, a)| Some((world.entity_of_sprite(h)?, world.entity_of_sprite(a.carrying?)?)))
+            .collect();
+        self.update_zones(true);
+        // EnterZone can record an immediate message which tests the same polygon
+        // again (EmbTut pits). Start these sequences before the next movement
+        // tick, while the triggering character is still inside [inf].
+        if !self.host.new_sequences.is_empty() {
+            let first = self.player.running.len();
+            self.launch_sequences();
+            self.player.tick_from(first, &mut self.host, scene);
         }
         if take(&mut self.host.debrief_requested) {
             self.call_startup("Debrief", &[]);

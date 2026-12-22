@@ -2532,6 +2532,41 @@ fn a_zoom_step_ends_when_the_zoom_is_reached() {
     assert_eq!(ticks(1.5), (0, Some(2.0)), "not a level");
 }
 
+/// `RecordMove` spreads over a level per leg (`0x582640`, `0x57431b`): a step recorded with it starts with the last leg.
+#[test]
+fn a_step_beside_a_move_waits_for_its_last_leg() {
+    let Some(mut m) = running("H03_Der_MK", 60) else { return };
+    m.rt.player.running.clear();
+    m.scene.ai.enabled = false;
+    let robin = m.robin();
+    let e = m.rt.host.world.entity_of_sprite(robin).unwrap();
+    let mover = |m: &Run| m.scene.sprites[robin].motion.as_deref().unwrap().clone();
+    let from = mover(&m);
+    let nav = m.scene.nav.as_ref().unwrap();
+    let route = |to| nav.find_path_caps(from.area.unwrap(), from.pos, nav.resolve(to, None, 32)?.0, to, m.scene.caps_of(robin));
+    let ends = nav.links.iter().map(|l| l.a.pos).collect::<Vec<_>>();
+    let pick = |crossing: bool| {
+        let fits = |&&p: &&(f32, f32)| {
+            dist(p, from.pos) > 60.0 && route(p).is_some_and(|r| r.iter().any(|q| q.link.is_some()) == crossing)
+        };
+        *ends.iter().filter(fits).min_by(|&&a, &&b| dist(a, from.pos).total_cmp(&dist(b, from.pos))).unwrap()
+    };
+    for (to, crossing) in [(pick(false), false), (pick(true), true)] {
+        m.rt.host.camera.zoom = None;
+        let location = m.rt.host.world.temp_location(to, 0) as u32;
+        let steps = [RecordedAction::Move { actor: handle(tag::ACTOR, e), location, style: 1 }, RecordedAction::SetZoom { zoom: 0.5 }];
+        let steps = steps.into_iter().map(|action| SequenceStep { level: 0, action }).collect();
+        m.rt.host.new_sequences.push(Sequence { steps });
+        m.run(3);
+        assert_eq!(m.rt.host.camera.zoom.is_none(), crossing);
+        assert!(m.run_until(3000, |m| m.rt.host.camera.zoom.is_some()));
+        let r = mover(&m);
+        assert!(r.climb.transit.is_none() && r.path[r.next..].iter().all(|p| p.link.is_none()));
+        assert!(m.entity(e).moving.is_some(), "on the last leg");
+        assert!(m.run_until(3000, |m| m.rt.player.running.is_empty()));
+    }
+}
+
 /// Every shipped intro unlocks the input it locks by its own `RecordUnLockUser`, and later locks end too.
 #[test]
 fn every_mission_gives_the_input_back() {
