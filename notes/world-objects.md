@@ -1,6 +1,6 @@
 # World objects
 
-Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]** unknown.
+Tags: **[obs]** / **[bin]** observed in Game.exe or game files, **[data]** counted in the game files, **[eng]** engine choice.
 
 ---
 
@@ -30,8 +30,11 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   `TargetSystem::pending` hold one `(hero, …)` entry per hero, save v40): before, one global slot meant a second
   hero's order silently dropped the first, leaving that hero standing on the scroll unread (EmbTut playtest).
   The sprite remains at its original floating height throughout.
+- **Status and look** **[bin]**: 0 hidden, 1 to be read, 2 taken, 3 read; drawn in 1 and 3 only (`0x4ba7e0`). It starts at 1 if
+  `SKRO.flag` is set (`0x4ba104`), else 0. Animation 190 = red ribbon, 191 = blue (`b16f`, `0x4ba42e`), 192 = untied: status 3,
+  set before `IsTaken` runs (`0x4ba4e6`); a non-zero result then makes it 2. A scroll untied once stays untied (`0x4ba7a7`).
 - **Script natives involved** (for `script/host.rs` & `script/runtime.rs` wiring):
-  - `#192 GetSelfObject`, `#193 GetScrollStatus`, `#194 SetScrollStatus` (`0..=3`, anim `190 + status`)
+  - `#192 GetSelfObject`, `#193 GetScrollStatus`, `#194 SetScrollStatus` (`0..=3`)
   - `#202 DisplayPopupText`, `#203 RecordDisplayPopupText`, `#209 PlayDialog`
   - `#233 AttachScrollToNPC` (`FUN_005785f0`: the NPC carries the scroll; dropped where it goes down, see `ScriptRuntime::drop_carried_scrolls`)
   - VM handler `IsTaken(hero)` (called on pickup; return value controls whether the scroll stays or disappears)
@@ -44,8 +47,8 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 - **Format (`TING` v3)**: Each entry holds a nested `FLIM` v2 (`elements`, 1 entry `chariot0N_cart` in `chariot0N.rhs` under `DATA/Animations/<mode>/`), a nested `WOAW` v3 (no leading `areas[]`, `n = 0` in all 10 shipped files), `poly` footprint, `pos`, `pos_a` / `pos_b` (both `None` in all 10 files), `path` (RAIL index), `path_start` (`0` in all 10 files), `u` (`3`), `sight_area` (`-1`) **[obs]**.
 - **Sprite placement & animation**: `element.(x, y)` equals `-anchor` (up to 2 px, e.g. `(-70, -152)` for `anchor=(70, 150)`), so drawing at `cart.pos + element.(x, y) + frame.(x, y)` (element anchoring relative to the moving cart position) places the cart's axle/ground point at `cart.pos` **[obs]**.
   Each `chariot0N_cart` object has 1 group of 15 wheel-rolling frames (the art is pre-oriented to its road) **[obs]**.
-- **`RAIL` movement**: Cart `RAIL` paths use binary opcode `0x81 <f32>` (speed in px/tick: `5.0` in `Emb01`/`Emb04`/`Tac18`, `6.0` in the other 7 missions, and `0.0` at the final off-map exit waypoint) followed by `0x82 <f32>` (`8.0`) and trailing `u16` (`1` or `2`) **[obs+inf]**.
-  `Cart::step` follows the `RAIL` polyline at the `0x81` speed, computes `facing` (`0..15`) via `dir_from_vector`, animates wheels while moving, holds frame 0 when stopped, and translates both `base_poly` and nested `WOAW` `SightObstacle`s by `delta = pos - initial_pos` **[obs+inf]**.
+- **`RAIL` movement**: Cart `RAIL` paths use binary opcode `0x81 <f32>` (speed in px/tick: `5.0` in `Emb01`/`Emb04`/`Tac18`, `6.0` in the other 7 missions; `0.0` at the final exit waypoint takes the cart off the map, `0x4ac421`, `0x4ac468`) and `0x82 <f32 v> <u16 wp>` (`8.0`, `1` or `2`): speed up evenly to `v` by waypoint `wp`, `a = (v² - v0²) / 2d` (`0x4ac485`, applied at `0x4ab720`) **[bin]**. Carts make no sound (`+0x200` is only cleared, `0x4ab28d`).
+  `Cart::step` follows the `RAIL` polyline at the `0x81` speed, computes `facing` (`0..15`) via `dir_from_vector`, animates wheels while moving, holds frame 0 when stopped, and translates both `base_poly` and nested `WOAW` `SightObstacle`s by `delta = pos - initial_pos`. The wheels turn one frame step per moving tick (`0x4abe1e`) **[bin]**.
 - **Script orders** **[bin]**: cart order handler `0x4af210` (vtable `0x6785c4`) switches on order type: 0x9c
   Start (`+0xa8 = 0`), 0x9d Stop (`+0xa8 = 1`), 0x9e Activate / 0x9f Deactivate (`0x4af1d0(1/0)`: `+0x12`, the
   visible flag, on the cart and every element of its `+0xb0` list). The cart tick `0x4ab600` runs only while
@@ -89,6 +92,17 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - Multi-group patches (`.rhs` object has `>= 2` groups, e.g. `Pont_levis`, `Patch05`, `Patch09`, `piege01e`): inactive draws group 148; `ActivatePatch` plays 149 once (`+0xb` set, `0x550150`); when it ends (`FUN_004aa2f0`: `FUN_005b7f60(0xd) == 3`) `FUN_00550070` finishes opening: group 150 if `a2`, else the element is hidden (`+0x12 = 0`). Patches with `flags[1]` (`patch+7`) first paint 149's last frame into the backdrop (`FUN_0054fc40(1)`; wiped by `FUN_0054fc40(0)` → `FUN_004a9df0` on deactivation) **[bin]**. Data: every `[1, 1, 0]` patch has `flags[1] = 1` (drawbridges, gates, holes, hidden archers, hiding places, log/rock shadows) except one Tac19 `hiding Pc`; the `[1, 1, 1]` traps / `mecanisme` / `herse` have `flags[1] = 0` except two `piege0?g`. Engine: `PatchState::{anim_flags, bakes, opening}`, `PatchSystem::step` (from `WorldObjects::step`), `PatchSystem::is_baked` / `baked_sprites`: a baked patch keeps 149's last frame and `render.rs` draws it before every sorted sprite (under characters, like the backdrop); otherwise 150 (looped **[bin]**: `FUN_004aa2f0` ticks the element with mode 0 = loop once `+0xb` is clear, `0x4aa314` → `FUN_005b7f60` → `FUN_005b7820`; mode `0xd` only while 149 opens, `0x4aa310`) or hidden. **WP-7 [bin]:** `0x550150` with `a1` (`patch+9`) only shows 149 and sets `+0xb`, then returns: `patch+0` (`IsPatchActive`), the door lock swap (`FUN_0054fe10`) and the FACE / WOAW / sector lists (`FUN_0054fe50`) change in `FUN_00550070`, i.e. when 149 ends. Without `a1` the element is hidden and `FUN_00550070` runs at once. A call while `+0xb` is set first completes the pending activation (`0x550158..0x55016b`: hide, `FUN_00550070(0)`). Active + repeatable: wipe the bake, then with `a1` 149 plays **backwards** (`FUN_005bd5b0(1)`, element tick mode `0xd`) and `FUN_00550070` switches it off at the end; no shipped patch is both repeatable and `a1` (the two repeatable ones are `[1, 0, 0]` `pixel_vert`s), so the engine just shows 148 meanwhile **[eng]**. `DeactivatePatch` (`0x550220`): if active, wipe the bake and swap doors back unless `+0xb`; then `patch+0 = 0`, `+0xb = 0`, group 148 or hidden, `FUN_0054fe50(0, 1)`. `patch+6` is always 1 (constructor `0x54ec22`, no other writer). Engine: `PatchSystem::{activate_patch, deactivate_patch, finish_patch, step}`; script mirror `World::patch_animates` keeps `IsPatchActive` unchanged until the scene finishes.
   - **`patch+0xc` (`SetPatchFlagC` #254, `FUN_0057ba50`) [bin]:** cleared by the constructor, written only by #254 (H04 patch 0 on at start / off at 1148; S02 patch 5 on), saved by the serializer `FUN_0054f870` (version ≥ 0x13). Its one reader is the cursor over the patch's zone: set, the pointer shows the barred door 0x10f (`0x4cc3d3`, `0x4cc970`). Engine: `Scene::patch_at` and the door cursor.
   - Single-group patches (anim flags `[1, 0, 0]`, e.g. `Lincoln - Patch01/03`, `pixel_vert`): **shown when inactive, hidden when active** (`0x550150`: `+9 == 0` → element `+0x12 = 0`). They are the closed wall of a cutaway, removed by `ActivatePatch` **[bin]**.
+  - **Walking holes** **[bin]**: a patch with `frames != 0` owns bit pair `n = (frames - 1) / 2` of its walk area's state word (starts
+    `0x55555555`, `0x556473`; toggled by `0x5559b0`): the even bit is set while it is off, the odd one while it is on. A `STAT` hole
+    or edge with mask `id` counts while `(state & id) == id` (`0x555a10`). So fallen rocks, logs and traps block the forest road,
+    and Nottingham (patch 9 / 10, H07 / H02) and York (9, H10) open or close passages. At the end of an activation everybody standing
+    in a hole that closes is killed: 1000 health, 1000 KO (`0x4d2a53..0x4d2a9e`); not on `DeactivatePatch` or loading. Engine:
+    `NavMesh::switch_hole`, `Scene::crush_in_closed_holes`.
+  - **Set off by its door** **[bin]**: with the byte at `+4` set, whoever passes one of its doors activates it (`0x54f64c`, `0x46d6fa..0x46d708`):
+    the Nottingham prison doors (patches 1 and 6), Leicester 14, Lincoln 2. Engine: `PatchSystem::patch_of_door`.
+  - **Set off by a step** **[bin]**: a PC stepping into the 0x184 polygon activates it (`0x46cd2b..0x46cda4`, lines built at `0x4e9b0a..0x4e9b71`).
+    Only mission patches have one, 10 px triangles, and all but one place lie on ground nobody can walk on: at (1158, 234) a hero sets off
+    the second trap of Croisement01 (`piege02`: Emb04, Emb08, Tac01, Tac04, Tac18) **[data]**. Engine: `PatchSystem::stepped_on`.
 - **Engine API (`Scene` / `world::PatchSystem` / `NavMesh`)**:
   - `Scene::set_patch_active(patch_idx, active, tick)` / `Scene::is_patch_active(patch_idx)` — updates sprite state, `mask_enabled` (used in `render.rs`), `obstacle_enabled` (`Scene::active_sight_obstacles`), and `NavMesh::set_door_enabled` (changes `NavMesh::find_path` reachability).
   - `Scene::set_patch_anim_active(patch_idx, active)` / `Scene::set_patch_flag_c(patch_idx, value)`
@@ -140,7 +154,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     old frame rectangle + `PICK_TOLERANCE` / polygon stands in **[eng]**. The zoomed-out pick aid
     (`game::near_pick`, zoom < 1 only) still selects a target near the cursor; it changes only *which*
     target the click names, never the range (`Scene::can_shoot_target`) nor the arrow, which flies to the
-    target point and hits it within 15 px (`FUN_004b7b30` only scans characters, `type & 7 == 4`) **[eng]**.
+    target point and hits it within 15 px (`FUN_004b8000`, see [actions](actions.md)).
     for targets the aid measures to the drawn frame's edge and skips blank ≤ 2×2 frames (used
     mechanisms frozen on anim 160); the hover cursors per flag are in `notes/hud-menus.md` ("`BOOM` targets").
   - `TargetSystem` (`Scene::world.targets`) provides `target_at`, `is_shootable`, `interact_kind`, `order_walk_to_interact`, `step`, `on_arrow_hit_sprite`, `toggle_take_target`, and `drain_events` (consumed by `ScriptRuntime::targets_activated`).
@@ -174,8 +188,8 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - `FUN_004a05a0` (`0x4a05c8`: `vfunc+0x104(0x13, 0, 0xff)`) is the **sole** call site in `Game.exe` for PC bark `E19` (`0x13`, `X_PC_{RH,LJ,FT,LM,ST,WS}_E19_V00.wav`, populated exclusively for the 6 named heroes).
 - Mission end: `FUN_004e3260` (`0x4e3333..0x4e3374`) → `FUN_004a05a0`: flag cleared, KO 0, PC bark `E19` (`0x13`), health 50 (`0x32`), stand up (`0x464630`) **[bin]**.
 - Engine: `Scene::clover_saves` (hook in `on_hero_hit`), `BonusSystem::{clovers, lucky}` (mission save v10), `Campaign::clovers` (campaign text save `clovers = N`, carried into the mission by `main.rs`, absorbed by `GameFlow::absorb_script`), `Scene::restore_lucky_heroes` called via `GameFlow::finish_mission` at mission end (clearing script `e.ko` before `absorb_script`), HUD clover counter (`Hud::clovers` + `BTTN 0x0a5` + `TEXT 0xf443b[245]`) and lucky portrait badge (`HudHero::lucky`), plus non-blocking HUD toast (`game::clover_saved_message`) and PC bark `E19` (`PC_BARK_CLOVER_LUCKY`) in `main.rs`.
-- **Clover button [bin]**: `RHWidgetPortrait` event handler `FUN_005d7ea0`: while the portrait is slid open (`+0xca7`, set by `0x5d73d0`), a click on `[portrait+0x5fc]` (`BTTN 0x0a5`) calls `FUN_004a05a0` (flag cleared, KO 0, bark `E19`, health 50, stand up `0x464630`) then `FUN_005d7530` (slide back). No distance check: the button is simply replaced while an enemy holds the hero — soldier `+0x348` ↔ PC `+0x5e8` (`0x447030` → setter `0x49fbb0`, set in the soldier AI `FUN_00424d50` at `0x42adaf`, cleared when it leaves state 5 at `0x434e7b`): then the portrait shows `[portrait+0x6c8]` (art not identified) whose click centres the camera on the captor (`FUN_004c8120(pc+0x5e8)` → `FUN_004c7f60`) (`0x5d8dfa..0x5d8eb2`). If every living PC is held, the mission fails (`0x4c72bd..0x4c72eb` → `FUN_004e3260`). Engine: `Scene::lucky_captor` (guard in `MENACING_PC_IN_COMA` targeting the hero **[bin]**: `+0x5e8` is set on entering `(5, 0xd9)` and cleared by the state setter `0x434e20` whenever main state 5 is left (`0x434e68..0x434e7b`); 0xd9 is the only MENACING substate, so the hold lasts exactly as long as that substate), `Scene::clover_revive`, `UiAction::CloverRevive`, greyed clover + camera jump while held **[eng: look]**.
-- **Mission failure when no PC is free [bin]**: the level tick `FUN_004c6ef0` (skipped while `+0x4790`/`+0x4791`/`+0xd0` are set or with cheat `DAT_006c0695`) scans the PC list `+0x493c` and fails the mission (`FUN_0054b150(0,1)` + `FUN_004e3260`) unless some PC has `+0x4e8 != 0` (alive) and `+0x5e8 == 0` (not held). It is the general "party down" check, so it also covers every PC dead. Two further defeat branches follow (camera on `+0x4a40`, or on a kind-4 element of list `+0x495c` whose vfunc `+0x48` is true and `+0x490 == 0`) **[unk: meaning]**. Engine: `game::party_down` now also counts a downed hero held by a standing guard in `MENACING_PC_IN_COMA` (`game::hero_held`, any downed hero, not only a lucky one, as the soldier AI sets `+0x5e8` on any PC in a coma) as out. The check reads no tied state, so a tied hero would still be free **[bin]** (`0x4c72bd`; the engine no longer counts `e.tied`, which only NPCs ever have). main.rs turns it into `Outcome::Defeat`.
+- **Clover button [bin]**: `RHWidgetPortrait` event handler `FUN_005d7ea0`: while the portrait is slid open (`+0xca7`, set by `0x5d73d0`), a click on `[portrait+0x5fc]` (`BTTN 0x0a5`) calls `FUN_004a05a0` (flag cleared, KO 0, bark `E19`, health 50, stand up `0x464630`) then `FUN_005d7530` (slide back). No distance check: the button is simply replaced while an enemy holds the hero — soldier `+0x348` ↔ PC `+0x5e8` (`0x447030` → setter `0x49fbb0`, set in the soldier AI `FUN_00424d50` at `0x42adaf`, cleared when it leaves state 5 at `0x434e7b`): then the portrait shows `[portrait+0x6c8]` (`BTTN 0xd1`, a soldier's helmet, `0x48fd29`), blinking when the mission is won meanwhile (`0x5d9160`), whose click centres the camera on the captor (`FUN_004c8120(pc+0x5e8)` → `FUN_004c7f60`) (`0x5d8dfa..0x5d8eb2`). If every living PC is held, the mission fails (`0x4c72bd..0x4c72eb` → `FUN_004e3260`). Engine: `Scene::lucky_captor` (guard in `MENACING_PC_IN_COMA` targeting the hero **[bin]**: `+0x5e8` is set on entering `(5, 0xd9)` and cleared by the state setter `0x434e20` whenever main state 5 is left (`0x434e68..0x434e7b`); 0xd9 is the only MENACING substate, so the hold lasts exactly as long as that substate), `Scene::clover_revive`, `UiAction::CloverRevive`. The clover (33×39) and the helmet (27×46) stand in the middle of the portrait (`0x5d9c30`); jingle 7 plays when the clover comes up (`0x5d9e28`).
+- **Mission failure when no PC is free [bin]**: the level tick `FUN_004c6ef0` (skipped while `+0x4790`/`+0x4791`/`+0xd0` are set or with cheat `DAT_006c0695`) scans the PC list `+0x493c` and fails the mission (`FUN_0054b150(0,1)` + `FUN_004e3260`) unless some PC has `+0x4e8 != 0` (alive) and `+0x5e8 == 0` (not held). It is the general "party down" check, so it also covers every PC dead. Two further defeat branches follow (camera on `+0x4a40`: a named hero dead; or a dead kind-4 civilian who was not placed dead, `+0x490 == 0`), see [game-flow](game-flow.md). Engine: `game::party_down` now also counts a downed hero held by a standing guard in `MENACING_PC_IN_COMA` (`game::hero_held`, any downed hero, not only a lucky one, as the soldier AI sets `+0x5e8` on any PC in a coma) as out. The check reads no tied state, so a tied hero would still be free **[bin]** (`0x4c72bd`; the engine no longer counts `e.tied`, which only NPCs ever have). main.rs turns it into `Outcome::Defeat`.
 - **Lucky hero and a teammate's wake [bin]**: the flag (`+0x600` → `+0x16`) is written only by the damage vfunc (`0x49fa9a`, set) and `FUN_004a05a0` (`0x4a05af`, clear), and the wake (anim 189, `0x4779d2`) sets the KO meter through the PC setter vfunc `+0xdc` = `0x49b9c0`, which uses 300 while the hero is lucky (`0x49b9db..0x49b9e7`). So a teammate cannot bring a lucky hero round; only the clover button / mission end can. The order queued after it (`0x464630`, element 0xa1) takes the lying pose while the KO flag is set (`0x472107`, `0x47223e`); he only says bark `E23` (`0x477a25`; engine `ActionEvent::Shaken`). Engine: `wake_character` refuses a lucky hero **[bin]** (`a_teammate_cannot_wake_a_lucky_hero`).
 
 ## 7. Doors, mechanisms, information and beggars
@@ -227,7 +241,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 - **Patch toggle** `FUN_0054fe10` (call `0x54fe3d`) **[obs]**: per owned door only `FUN_0051b660` = swap lock
   flags `+0x8c..8f` ↔ `+0x90..93`; never enables/disables a door.
 
-- **Door / padlock cursor** **[inf; pick obs]**: only doors with a drawn frame poly and an active
+- **Door / padlock cursor** **[bin]** (sector pick `0x4e8fc0`, above): only doors with a drawn frame poly and an active
   trigger sector are hot,
   hit-tested point-in-poly (`Scene::door_at`). The 120 poly-less kind-0 connectors (open doorways, bridges) have no trigger polygon. Locked = `!is_door_open_for_pc` (flag set of the current patch state).
   **[bin]** (`0x4cc970`, `0x4e34f0`): open `0x10e`, locked `0x10f` (grey door, red mark); with exactly one hero selected
@@ -330,8 +344,8 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - **Taking a scroll from an NPC** **[obs]** (`FUN_0048be40`, branch `+0x500 != 0`, checked before anything
     else, no hero test): a talk sequence — element `0x7f` (`FUN_00584d60(1, 0x7f, npc)`, skipped when a
     per-hero flag `npc+0x660+idx` is set), `0x1b` hero→NPC, `0x1b` NPC→hero, `0x80`, then level element `0xaf`
-    with params `0x28` = scroll, `0x29` = hero, `0x2a` = NPC; approach `FUN_004a0340(.., 0x1e, 0x32, npc, 1)`
-    (30..50 px). Level dispatcher `FUN_004ca410` case `0xaf` calls `FUN_004ba4e0(hero)` on the scroll — the
+    with params `0x28` = scroll, `0x29` = hero, `0x2a` = NPC; approach `FUN_004a0340(.., 0x1e, 0x32, npc, 1)`:
+    at once within 30 px, else he walks up to 30 px (`0x4a046b`; 0x32 is the plan icon) [bin]. Level dispatcher `FUN_004ca410` case `0xaf` calls `FUN_004ba4e0(hero)` on the scroll — the
     ground-pickup "taken" routine (`+0x164 = 3`, sound `0xc0`, script `IsTaken`, `+0x164 = 2` when it returns
     non-zero). So it is "talk", not pickpocket; a knocked-out carrier drops it (engine only, **[eng]**: Game.exe never clears `+0x500` when he goes down, see [script runtime](script-runtime.md)).
     Engine: `Scene::{npc_scroll_for, order_take_npc_scroll}`, `BeggarSystem::{held, take_pending, step_take,
@@ -356,7 +370,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     (`0x49a49a`): hero turns to the beggar and plays anim 125; at its end a civilian target gets element `0x76`
     (type-9 target: `0x9b`), then `FUN_0049b520(1, -50)` + `FUN_00450b60(1, -50)`: purse − 50.
   - Beggar accept `FUN_00471240` takes only `0x76` / `0x8f` / `0xa1`; dispatcher `FUN_00470390` plays order
-    `0x109` (anim 265) and at its key frame (ret 3) calls `FUN_00471090` (`0x76` → `0x109` **[bin]**: the beggar's element expander `0x4712e0` turns element `0x76` into the orders `0x108`, `0x109`, `0x10a` = 264, 265, 266 in that order (`0x471357`, `0x471396`, `0x4713d5`); the engine plays only 265, 264 / 266 being seated idles **[eng]**).
+    `0x109` (anim 265) and at its key frame (ret 3) calls `FUN_00471090` (`0x76` → `0x109` **[bin]**: the beggar's element expander `0x4712e0` turns element `0x76` into the orders `0x108`, `0x109`, `0x10a` = 264, 265, 266 in that order (`0x471357`, `0x471396`, `0x4713d5`), and so does the engine; it reveals at once instead of at the key frame of 265 [eng]).
   - `FUN_00471090`: payments `+0x704 == 10` → bark `FUN_00418c40(0x66, 0)` and return. Else list `+0x700[paid]`
     (OILE, `levels.md`): scrolls still on the map and unrevealed (`FUN_004ba4c0`: `+0x12 && +0x164 == 0`;
     `+0x164` is the scroll status, `FUN_004ba7a0` writes it) are counted; if any, every scroll of the list goes
@@ -435,9 +449,8 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 
 ---
 
-## Open questions
+## Without effect
 
-- **Scrolls**: `SKRO.flag` (`0`/`1`) and `b16f` (`0`/`1`) exact semantics (`FUN_004ba7a0(1)` when `flag != 0`); `AttachScrollToNPC` (#233) visual/drop behavior; 7 `SKRO` entries have `script = None` (the 23 `Sherwood.rhm` scrolls are scripted by `sherwood.scb`).
-- **Carts**: RAIL opcode `0x82 <f32>` (`8.0`) and trailing `u16` (`1`/`2`) exact meaning in `RHelementmobile.cpp`; `TING.u` (`3`) meaning; `pos_a` / `pos_b` (always `None` in shipped data).
-- **Patches**: `TUPO.frames` (`1, 3, 5, ...` on `pixel_vert` trap/hole patches in `Croisement01..03`) vs `STAT` `switch_holes` (`hole.id` bitmasks); `b4` (`(1, 0)` vs `(0, 1)` on 4 gate patches in `leicester`/`lincoln`/`nottingham`) exact role; third animation group (`150`) on 3-group traps/mechanisms.
-- **AI / Scripts**: `crate::ai` needs to query `Scene::is_in_bush` and `Scene::active_sight_obstacles` (or patch obstacle flags); `script/runtime.rs` needs to forward `ActivatePatch`/`DeactivatePatch`/`SetDoorActivation`/`Record*MobileElement` and `IsTaken` to `Scene::world`.
+- 7 `SKRO` have no script: the scroll is taken and shows nothing **[data]**.
+- `TING.u` (3 in every file) has no reader found; `pos_a` / `pos_b` are absent from every file **[data]**.
+- The byte at patch `+5` has no reader **[bin]**.

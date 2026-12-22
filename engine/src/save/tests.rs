@@ -360,6 +360,7 @@ fn campaign_round_trip() {
     orig.band[1].health = 50;
     orig.band[1].exp = [30, 70];
     orig.lost.push(crate::campaign::Member::new(8));
+    orig.name_members();
     orig.team = vec![0, 1];
     orig.chosen = Some("SB".into());
     orig.current = Some("HQ".into());

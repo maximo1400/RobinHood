@@ -7,8 +7,8 @@
 //!   BOYZ sub-chunks in file order (OILE, TOTO, BORG, BOOM), ZORG bonuses, SKRO scrolls, TING carts;
 //!   then one entry per SCOT start point (`FUN_004c2720`).
 //! - locations (`GetLocation`, #6): GULP script points, then GULP script sectors (`FUN_004fb8e0`).
-//! - patches (`GetPatch`, #5): level `+0x40a4` (TUPO, then mission POUF **[I]**); gates (#4): level
-//!   `+0x4084` (FARM doors **[I]**); paths (#9): RAIL.
+//! - patches (`GetPatch`, #5): level `+0x40a4` (TUPO, then mission POUF) [bin]; gates (#4): level
+//!   `+0x4084` (FARM doors); paths (#9): RAIL.
 
 use crate::formats::actors::ActorKind;
 use crate::formats::level::{Point, point_in_poly};
@@ -151,7 +151,7 @@ pub struct Entity {
     pub turn_to: Option<u8>,
     /// Index inside its own kind: scrolls and carts (`engine+0x497c`) of `Scene::world`, bonuses, targets.
     pub slot: usize,
-    /// Bonus `kind` (+0xb0) that #215 matches **[I]**.
+    /// Bonus `kind` (+0xb0) that #215 matches: `0x1a + i` (`0x57a950`) [bin].
     pub subtype: u16,
     /// Profile class code of soldiers (`SDRD` rider, `SDSW` swordsman, ...).
     pub class_code: Option<String>,
@@ -212,7 +212,7 @@ impl Entity {
         (self.pos.0.round() as i32, self.pos.1.round() as i32)
     }
 
-    /// `UnlockAI`: the AI owns the actor again, unless a scripted move still runs **[I]**. Characters
+    /// `UnlockAI`: the AI owns the actor again, unless a scripted move still runs (order 0x14 queued, `0x418bfb`) [bin]. Characters
     /// keep `scripted` until `ScriptRuntime::release_idle_npcs`, after `apply` pushed the scripted position
     /// into the sprite: Tac03's reinforcements do `EnterGame` + `UnlockAI` in one tick **[eng]**.
     pub fn release_to_ai(&mut self) {
@@ -288,7 +288,7 @@ impl Location {
 pub struct Gate {
     /// Gate flags +0x8c, +0x8d, +0x8e, +0x8f (#182..#189).
     pub flags: [bool; 4],
-    /// #191 (door+0x34): the door can be used **[I]**.
+    /// #191 (door+0x34): the door can be used [bin].
     pub activation: bool,
 }
 
@@ -434,9 +434,9 @@ impl World {
             }
         }
         let first_hero = entities.len();
-        for h in &m.heroes {
+        for (h, point) in m.heroes.iter().zip(0..) {
             let pos = (h.x as i32, h.y as i32);
-            let sprite = bind(SpriteKind::Hero, pos, None);
+            let sprite = scene.hero_at_start(point);
             entities.push(Entity {
                 dir: (h.dir & 15) as u8,
                 layer: h.layer,
@@ -477,6 +477,17 @@ impl World {
             building_count: lv.buildings.len(),
             pcs,
         }
+    }
+
+    /// A PC who joins the running mission is last of all actors and PCs.
+    pub(crate) fn add_hero(&mut self, scene: &Scene, sprite: usize) -> usize {
+        let s = &scene.sprites[sprite];
+        let e = self.entities.len();
+        let (dir, layer) = s.motion.as_deref().map_or((0, 0), |m| (m.dir, m.layer));
+        let profile = Some(s.label.clone());
+        self.entities.push(Entity { dir, layer, profile, sprite: Some(sprite), ..Entity::new(EntityKind::Hero, s.pos) });
+        self.pcs.push(e);
+        e
     }
 
     pub fn entity(&self, h: u32) -> Option<&Entity> {

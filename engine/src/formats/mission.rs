@@ -56,7 +56,10 @@ pub struct Waypoint {
     pub area: u16,
     pub script: Option<String>,
     /// Speed command (`0x81 <f32>`) extracted from non-script cart RAIL programs, if present.
+    /// Cart code `0x81 <f32>`: the speed from here on, px a tick; 0 takes the cart off the map (`0x4ac421`) [bin].
     pub cart_speed: Option<f32>,
+    /// Cart code `0x82 <f32> <u16>`: the speed to reach by the waypoint of that index (`0x4ac485`) [bin].
+    pub cart_ramp: Option<(f32, u16)>,
 }
 
 #[derive(Debug, Clone)]
@@ -270,7 +273,8 @@ fn read_hirn(
     Ok((bushes, archery, seek_points, exits))
 }
 
-fn extract_cart_speed(prog: &[u8]) -> Option<f32> {
+/// The `0x81` speed and the `0x82` ramp of a cart's waypoint.
+fn cart_codes(prog: &[u8]) -> Option<(f32, Option<(f32, u16)>)> {
     let mut r = Reader::new(prog);
     let nb = r.u16().ok()? as usize;
     if nb == 0 {
@@ -288,11 +292,12 @@ fn extract_cart_speed(prog: &[u8]) -> Option<f32> {
     r.seek(cmd_off);
     let len = r.u16().ok()? as usize;
     let bytes = r.bytes(len).ok()?;
-    if bytes.len() >= 5 && bytes[0] == 0x81 {
-        Some(f32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]))
-    } else {
-        None
-    }
+    let &[0x81, a, b, c, d, ref rest @ ..] = bytes else { return None };
+    let ramp = match *rest {
+        [0x82, a, b, c, d, i, j, ..] => Some((f32::from_le_bytes([a, b, c, d]), u16::from_le_bytes([i, j]))),
+        _ => None,
+    };
+    Some((f32::from_le_bytes([a, b, c, d]), ramp))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -304,7 +309,7 @@ pub struct Mission {
     pub number: u32,
     pub patches: Vec<Patch>,
     pub heroes: Vec<HeroStart>,
-    /// BOYZ sub-chunks not decoded yet (MEOW, OILE, TOTO, BORG, BOOM).
+    /// BOYZ sub-chunks read elsewhere (`formats::actors`, `world::targets`): MEOW, OILE, TOTO, BORG, BOOM.
     pub actor_chunks: Vec<RawChunk>,
     pub bonuses: Vec<Bonus>,
     pub paths: Vec<Vec<Waypoint>>,
@@ -378,8 +383,8 @@ impl Mission {
                                 let n = r.u16()? as usize;
                                 let b = r.bytes(n)?;
                                 let script = is_script.then(|| super::reader::latin1(b));
-                                let cart_speed = if !is_script { extract_cart_speed(b) } else { None };
-                                Ok(Waypoint { x, y, area, script, cart_speed })
+                                let codes = if !is_script { cart_codes(b) } else { None };
+                                Ok(Waypoint { x, y, area, script, cart_speed: codes.map(|c| c.0), cart_ramp: codes.and_then(|c| c.1) })
                             })
                         })?
                     }

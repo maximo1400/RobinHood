@@ -44,9 +44,9 @@ Serialized by `FUN_0051ec40` / `FUN_0051ece0` (`RHkeyconfig.cpp`):
 | 19 | 170 | Action 2 | `0x23` (`H`) | `0x48` (`NUM8`) | **[obs]** | |
 | 20 | 171 | Action 3 | `0x24` (`J`) | `0x49` (`NUM9`) | **[obs]** | |
 | 21 | 172 | Move during action (key + click) | `0x1d` (`LCTRL`) | `0x9d` (`RCTRL`) | **[obs]** | Modifier |
-| 22 | 173 | Save QuickAction | `0x1e` (`A` / AZERTY `Q`) | `0x1c` (`ENTER`) | **[obs]** | Engine captures successful orders and saves the sequence |
-| 23 | 174 | Start QuickActions | `0x39` (`SPACE`) | `0x39` (`SPACE`) | **[obs]** | Plays the saved sequence, waiting for each command to finish |
-| 24 | 175 | Clear QuickActions | `0x0e` (`BACKSPACE`) | `0x0e` (`BACKSPACE`) | **[obs]** | Clears captured / saved / queued commands |
+| 22 | 173 | Save QuickAction | `0x1e` (`A` / AZERTY `Q`) | `0x1c` (`ENTER`) | **[obs]** | Plan a QuickAction / next slot **[bin]** |
+| 23 | 174 | Start QuickActions | `0x39` (`SPACE`) | `0x39` (`SPACE`) | **[obs]** | Everyone's first QuickAction **[bin]** |
+| 24 | 175 | Clear QuickActions | `0x0e` (`BACKSPACE`) | `0x0e` (`BACKSPACE`) | **[obs]** | Every QuickAction of everyone **[bin]** |
 | 25 | 176 | Display field of vision | `0x38` (`LALT`) | `0xb8` (`RALT`) | **[obs]** | Held or toggled to show enemy sight cones |
 | 26 | 177 | Quick Savegame | `0x3b` (`F1`) | `0x3b` (`F1`) | **[obs]** | See §3 on `F5`/`F9` in `rhviewer` |
 | 27 | 178 | Quick Load | `0x3f` (`F5`) | `0x3f` (`F5`) | **[obs]** | See §3 on `F5`/`F9` in `rhviewer` |

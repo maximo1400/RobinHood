@@ -8,7 +8,7 @@ Tool: `tools/rhlevel.py` (`tags`, `dump FILE [--json OUT]`, `actors RHM [--json 
 `.rhm` parsing needs `DATA/Configuration/profile.cpf` (character type tables, see below) because the OILE record
 length depends on the civilian's class.
 
-Legend: **[bin]** / **[obs]** seen in code or bytes, **[eng]** engine choice, **[unk]** unknown.
+Legend: **[bin]** / **[obs]** seen in code or bytes, **[eng]** engine choice.
 
 ## Container / chunk walker [obs]
 Toolbox.cpp: `FUN_005e1d50` (open/expect chunk), `FUN_005e1d00` (peek tag), `FUN_005e2300` (skip), `FUN_005e20c0`
@@ -58,7 +58,7 @@ on the same 2D image (ground, rock tops, wall walks, tower floors…). Polygons 
 |---|---|---|---|---|
 | SPOK | 3 | FUN_004c38d0 "misc info" | `u32 proto_id, u8 flag(+0x4aa8), u32 (+0x42a4)`. flag=1 for Croisement*/sherwood (forest), 0 for cities | obs |
 | STAT | 2 | FUN_004c3630 → FUN_004eb120 + FUN_00558670 "motion info" | walk areas + pathfinder graph | full parse |
-| TEXT | 2 | FUN_004eb830 "material" | `u16 n; n×{u8 material, poly}`: ground material zones (`0..8`, else default `+0x4188`); queried into mover `+0xfc` (`0x46ce13..0x46ce51`) for walk/run noise (`FUN_0047ef70`), arrow ground impact and `.fxg` type-0 footsteps **[bin]** | obs |
+| TEXT | 2 | FUN_004eb830 "material" | `u16 n; n×{u8 material, poly}`: ground material zones (`0..8`, else default `+0x4188`); queried into mover `+0xfc` (`0x46ce13..0x46ce51`) for walk/run noise (`FUN_0047ef70`), the burst of a purse and `.fxg` type-0 footsteps **[bin]** | obs |
 | WOAW | 3 | FUN_004ef340 / FUN_005a3810 (RHsightobstacle.cpp) "sight info" | sight obstacles (3D boxes) | full parse |
 | `007 ` | 2 | FUN_004ed9b0 / FUN_0051faf0 "bond info" | `u16 n; n×{s16 x0,y0,x1,y1; s16 a,b (-1 none); u16 layer}`: connections between WOAW sight obstacles (`level+0x4144`, `0x4eda1a`), not walk areas (review r2) | obs |
 | FACE | 2 | FUN_004fbc30 / FUN_00523df0 (RHmask.cpp) "mask and sector info" | occlusion masks (the largest chunk) | parse, mask bytes opaque |
@@ -79,7 +79,7 @@ u16 nLayers
               u16 nSeg; nSeg × (s16 x0,y0,x1,y1)        // blocking border segments tested by straight-line path check FUN_00557e70 (0x4eb50a, 0x5548c6) [bin]
               u32 flag(+0xec != 0)
               u16 nHoles; nHoles × {u32 id; poly}     // obstacles inside the area (rocks, trunks, houses)
-u16 n; n × (f32, f32)                                // always 1 × (6.0, 4.0) [unk; grid step?]
+u16 n; n × (f32, f32)                                // always 1 × (6.0, 4.0): the one character size the corner masks are made for ([movement](movement.md))
 graph: u16 nL; per L: u16 nA; per A: u16 nB; per B: u16 nNode;
    node: u16 k, u8[k]; s16 pos.x,pos.y; s16 p1.x,p1.y; s16 p2.x,p2.y; u32; u16 m, u16[m] links
 u16 nEdge; nEdge × {u16 from[4] (layer,area,B,node), u16 to[4], u32, u32, u16 m, u16[m]}
@@ -113,10 +113,10 @@ door (`FUN_0051b2a0`, `0x51b2c8..0x51b370`): `u8 type(0..7)`, `u8 active(+0x08)`
 `u16 n` × {`u16 areaIdx`, `u16 skipped`, then area vfunc+0x10: `u8 type(1..3)`, `poly`, `u16 m`, m × door (stops), `u16`}.
 
 ### TUPO / POUF (background patches) [obs layout]
-`u16 n` × {element, `u8`, `u32 frames` [if ≠0: `u16,u16`], three `u8` animation flags (148/149/150),
-`s16 x,y` (patch point), `u16,u16`, `u8 repeatable, u8 bake`,
+`u16 n` × {element, `u8` (1 in every file), `u32 f` [if ≠0: `u16 flat area, u16 layer`: hole switch `(f - 1) / 2`], three `u8` animation flags (148/149/150),
+`s16 x,y` (patch point), `u16 area, u16 layer`, `u8 repeatable, u8 bake`,
 `u16 n×(u16,u16)` FACE (layer, mask index), `u16 n×u16` WOAW sight obstacles, poly(0x44), poly(0x42),
-the same two lists for the active state, 4 polys (0x44,0x42,0x184,0x84), `u8,u8`, `u16 n×u16` FARM door indices, `u16`}.
+the same two lists for the active state, 4 polys (0x44,0x42,0x184 step-on zone,0x84), `u8` set off by its doors, `u8` (no reader), `u16 n×u16` FARM door indices, `u16`}.
 The .rhm POUF chunk uses the same serializer. Patches start inactive. Switching swaps the associated
 door lock sets (`0x54fe10` → `0x51b660`) and changes the active masks and obstacles (`0x54fe50`)
 **[bin]**. See [world objects](world-objects.md) for animation timing and [rendering](rendering.md)
@@ -201,7 +201,7 @@ The engine already selects the matching animation for each of the four poses 48,
 | 0xa2 | (0, 3) | `SLEEPING-NAPPING` (`FUN_0041c130`), then `FUN_00486f60` and `FUN_00419fb0(4)`. 26 soldiers. AI starts off duty, with no KO meter or KO timer. |
 | 0x10e | (1, 0xb) | `+0x170 = 1`. 21 civilians and 89 soldiers. |
 
-**Open** — The effects of `+0x16f` and `+0x170` beyond the initial pose are unknown. Actors with routes
+`+0x16f` / `+0x170` are the pose he takes again whenever he is back on his post (`0x410e60..0x410ea4`, [ai](ai.md)) **[bin]**. Actors with routes
 start on post and take up their routes on duty **[eng]**. For action 0xa2 see
 [sleeping sentries](ai.md#sleeping-sentries). The sentry stays asleep until interrupted, even if assigned a path.
 
@@ -254,14 +254,14 @@ names like `ParchArcherDebut_80000258`, `Info_biere_80000143`: readable info/hin
 `u16 n` × { nested chunk `FLIM` v2 (`u16 n` × element, same as .rhp FLIM, coords relative to the cart), nested chunk
 `WOAW` v3 (`u16 n` × sight obstacle, same record as .rhp WOAW, n=0 in all files), `poly` footprint (area object
 +0xec vfunc+4), `s16 x, y` position, `u8 [s16,s16]`, `u8 [s16,s16]` optional points, `u16 path` (RAIL index the cart
-follows, FUN_00550f60), `u32 path_start` (+0x184, `0x4adab2` → `FUN_005505b0` sets current waypoint byte stepped by `FUN_005505c0` **[bin]**), `u32`, `s16 sight_area` }.
+follows, FUN_00550f60), `u32 path_start` (+0x184, `0x4adab2` → `FUN_005505b0` sets current waypoint byte stepped by `FUN_005505c0` **[bin]**), `u32` (3 in all ten files, no use found), `s16 sight_area` }.
 10 entries (one `chariotNN` cart per Emb*/Tac* convoy mission).
 
 ### HIRN sub-chunks [obs]
 - `HOLE` (FUN_005223f0): `{s16 x, y, u16 area, u16 a, u16 b}`.
 - `BUSH` (FUN_005215f0): `{s16 x, s16 y, s16 area, u16 layer}`, bush hiding spots (up to 609 per mission).
 - `POW ` (FUN_004faaa0): `{s16 x, y, u32 dir, u32, u16, s16 area, u16 layer}`; the area must have flags 1|2 or the
-  engine warns (RHfastfindgrid.cpp); builds a 0xbc object (door-like, FUN_0051aa00) **[unk purpose]**.
+  engine warns (RHfastfindgrid.cpp); builds a 0xbc object (door-like, FUN_0051aa00): where men leave the map and [reinforcements](game-flow.md) come in **[bin]**.
 - `NLIP` (FUN_0057f360, RHsector.cpp class 0x84): archery paths: `s16 area, u16, poly`, `u16 n` × point
   (FUN_005225a0) `{u16 x, y, s16 area, u16, u8 shoot, u16}`; `shoot` marks shooting points ("Archery path with
   shooting point" warning if it is first/last).
@@ -272,7 +272,7 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 | key | meaning |
 |---|---|
 | `kind` | `hero` (SCOT), `pc` (TOTO), `civilian` (OILE), `soldier` (BORG), `target` (BOOM), `scroll` (SKRO), `cart` (TING) |
-| `chunk`, `index` | source sub-chunk tag and index inside it (BORG `squad` refers to BORG indices; CAVE indices go into the vector `+0x48d8` in the order `FUN_004d8460` registered the actors **[bin]**; which chunk order that gives is not traced and the engine does not use tenants) |
+| `chunk`, `index` | source sub-chunk tag and index inside it (BORG `squad` refers to BORG indices; CAVE indices go into the vector `+0x48d8` in the order `FUN_004d8460` registered the actors **[bin]**; the same index as the scripts' `GetActor`, [table](script-runtime.md); see CAVE below) |
 | `team` | `player` (hero/pc), `neutral` (civilian), `enemy`/`ally` (soldier; `RHSoldier::vfunc+0x130` `0x4a5d30`: `profile+0x5c & 1 == 0` → ally: `SDMD`, `*05` green soldiers, `Knight02`; `SDTM` `Trainer` has bit 0 = 1) **[bin]**; null otherwise |
 | `x`, `y` | backdrop pixels (cart: its position field) |
 | `facing` | `dir & 15`, 0 = up, clockwise (null for carts) |
@@ -311,16 +311,20 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 - `sight_area` (`level+0x4144`) indexes WOAW obstacles (`0x4ef5ee`).
 - BORG `path2` is -1 on 2,152 of 2,463 soldiers (311 valid RAIL indices).
 - SCOT `last` is 0 for every entry in 26/39 missions; it selects a fixed hero when non-zero (see `notes/animation.md`).
-- CAVE: entry count = FARM entries with kind != 0 (39/39); `actorIdx` indexes `engine+0x48dc` (`0x4c2018`, `0x4d8460`).
+- CAVE: entry count = FARM entries with kind != 0 (39/39); `actorIdx` indexes `engine+0x48dc` (`0x4c2018`, `0x4d8460`), i.e. `GetActor(i)`.
+  **House tenants [bin]**: `0x57e680` puts the character into the building (first door's inside point, area = building,
+  `+0x12 = 0`) and the AI starts in (1, HOME-SWEET-HOME 0x11) (`0x4145ae`), a state in which no event but an alert does
+  anything (`0x42c0d4`): he does not walk his route. 69 people in 8 missions (26 houses): H01 1, H04 3, H05 35, H07 7, H09 3,
+  S04 1, S05 3, Str03 16. They stay until `UnlockAI` (H05's reinforcements) sends them on duty through the door. Engine:
+  `WorldOp::Tenant`, `Scene::put_in_building`, `Ai::stay_home`. The seek points built for the doors of such houses
+  (`0x414147`) are never stored, and the queue number `human+0x662` has no reader: no effect.
 - TING's nested WOAW has no leading `areas[]` (unlike the `.rhp` WOAW).
 
-## Open questions
+## Settled fields
 
-- STAT graph semantics (what the per-node byte list and the edge `extra` lists are; probably cell bitmaps or visibility).
-- Field names in door (`FUN_0051b2a0`), patch, and WOAW flags.
-- Actor field meanings still open: `action` id → behaviour names, BORG `b_a38`/`u_a20`, BOOM `u2`, TING second u32.
-- Remaining unnamed PC and soldier profile fields.
 - Inventory/equipment is not stored per actor in the mission: soldiers load sword/ranged profile IDs from `profile.cpf` (`0x4a208d` → `0x47ab00`), and PCs load slots/starting ammo from `profile.cpf` (`0x565490`) via campaign `RHHumanStatus` (`0x4a0f2d` / `0x4a1053`) plus script commands **[bin]**.
-- FOOT trailing u32 and SPOK's last u32.
+- FOOT's trailing u32 is read and thrown away (`0x4c1b2b`); SPOK's last u32 is the default light (`game+0x42a4`) **[bin]**.
+- BORG `+0xa20` is the company number (`0x430737`); `+0xa38` keeps a man from being counted as an archer (`0x449240`,
+  `0x44a435`); BOOM's second u32 is never used **[bin]**.
 - (Settled) A RAIL waypoint with `isScript` holds a script class name: 110 of 8,494 waypoints in 14 missions [data].
   The engine runs that class's `ReachPoint` (`ai::rail::Program::Script`, `ScriptRuntime`).

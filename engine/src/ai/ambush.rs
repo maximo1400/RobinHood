@@ -4,8 +4,8 @@
 //! One that comes out from cover (1 → 2) is noticed (`FUN_00438aa0`): he stops and looks at it, or only turns his
 //! head when several are still hidden.
 //!
-//! [inf]: a bush with no area matches on the layer only; a hero hiding in the checked bush (the engine's own
-//! crouch-dive, `Scene::bush_hidden`) within [`AMBUSH_FIND_DIST`] is seen.
+//! [eng]: a bush with no area matches on the layer only; a hero hiding in the checked bush within
+//! [`AMBUSH_FIND_DIST`] is seen, because hiding in bushes (`Scene::bush_hidden`) is the engine's own.
 
 use super::*;
 
@@ -19,7 +19,7 @@ const BUSH_EYE_Z: f32 = 32.0;
 /// Half extents of a bush's check box (`FUN_005215f0`) [bin].
 const AMBUSH_BOX_HALF_X: f32 = 100.0;
 const AMBUSH_BOX_HALF_Y: f32 = 57.358;
-/// Look at a bush without glance anims, which end it otherwise [inf].
+/// Look at a bush without glance anims, which end it otherwise [eng].
 const AMBUSH_CHECK_TICKS: u64 = 25;
 
 /// `FUN_00608400` on the bush box [bin].
@@ -28,7 +28,7 @@ fn in_bush_box(bush: Vec2, feet: Vec2) -> bool {
 }
 /// Head turn in passing [bin].
 const AMBUSH_PASS_TICKS: u64 = 3;
-/// A hidden hero this close to a checking guard is found [inf].
+/// A hidden hero this close to a checking guard is found [eng]: hiding in bushes is the engine's own.
 pub const AMBUSH_FIND_DIST: f32 = 120.0;
 
 impl Ai {

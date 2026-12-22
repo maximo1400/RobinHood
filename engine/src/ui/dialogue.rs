@@ -6,7 +6,7 @@
 //! (FUN_0052b520 → FUN_00544b30), 0x1000 frame (FUN_0052b530). Voice end (+0x278,
 //! FUN_005a9bf0) advances, else update mouth (FUN_0052b760). Next line stops old voice
 //! (FUN_005a9c10), clamps speaker to 0..=15 (0x6b0b6c), starts DLG WAV (FUN_005a99d0).
-//! Level.res TEXT 0xf443b[340] "Stop dialogue" is unused here [unk]. Auto-sized popup [eng], row centring [inf].
+//! Level.res TEXT 0xf443b[340] "Stop dialogue" is never asked for by Game.exe. Auto-sized popup and row centring [eng].
 //!
 //! The portraits are `PICC` strips of five mouths; [`Mouth`] picks the frame from the loudness of the voice.
 //! The two buttons also answer the "leave now?" question ([`super::leave_prompt`]).

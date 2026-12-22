@@ -3,7 +3,7 @@
 //! SBFONT layout (little-endian):
 //! - `0x00`: `"SBFONT"`, `u8 0`, `u8 version (2)`, `u16 0`
 //! - `0x0a`: `char name[36]`
-//! - `0x2e`: `u32 style`, `u32 height`, `u32 unk`, `u32 baseline`, `u32 glyph_count`, `i32 spacing`
+//! - `0x2e`: `u32 style` (used for TrueType only, `0x61e970`), `u32 height`, `u32` never used (`0x6170f3`), `u32 baseline`, `u32 glyph_count`, `i32 spacing`
 //! - `0x46`: `glyph_count * { u16 unicode, u32 x, u32 width, i32 pre, i32 post }` (18 bytes each)
 //! - colour strip: `u16 w, u16 h, u32 codec, u32 size, data` (RGB565)
 //! - alpha strip:  `u16 w, u16 h, u32 codec, u32 size, data` (RGB565 grey; alpha = `(v & 31) / 31`)

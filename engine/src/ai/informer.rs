@@ -154,11 +154,10 @@ impl Ai {
         self.emit_radio_bark(self.npcs[i].sprite, BARK_HELP, BARK_FLAGS_PLAIN);
     }
 
-    /// Soldiers he thinks of (`0x4a5460`): conscious, free, not just being hit. Those inside houses are left out
-    /// [eng].
+    /// Soldiers he thinks of (`0x4a5460`): conscious, free, not just being hit; also those inside houses [bin].
     fn callable(&self, scene: &Scene, j: usize) -> bool {
         let o = &self.npcs[j];
-        self.able(scene, j)
+        self.able_indoors(scene, j)
             && o.sub != UNDER_NET
             && (matches!(o.main, DEFAULT..=SEEKING) || o.main == ATTACKING && !(0xa9..=0xab).contains(&o.sub))
     }
@@ -191,8 +190,10 @@ impl Ai {
     }
 
     fn run_after(&mut self, scene: &mut Scene, i: usize, j: usize) -> bool {
-        let layer = layer_of(&scene.sprites[self.npcs[j].sprite]);
-        self.go_to(scene, i, self.pos(scene, j), layer, true)
+        let sp = &scene.sprites[self.npcs[j].sprite];
+        let layer = layer_of(sp);
+        let house = sp.motion.as_deref().filter(|m| m.climb.inside).and_then(|m| m.area);
+        self.go_into(scene, i, self.pos(scene, j), layer, house, true)
     }
 
     /// CALL-ALERT 0x22 from civilian `i` to soldier `j` (`FUN_0042c9c0`): whether he listens.
@@ -230,7 +231,7 @@ impl Ai {
 
     /// Soldier `j` stands waiting for a civilian's report.
     fn waits_for(&self, scene: &Scene, j: usize) -> bool {
-        self.able(scene, j) && self.npcs[j].main == SEEKING && self.npcs[j].sub == WAIT_FOR_ALERTING_CIVILIAN
+        self.able_indoors(scene, j) && self.npcs[j].main == SEEKING && self.npcs[j].sub == WAIT_FOR_ALERTING_CIVILIAN
     }
 
     /// `(3, 0x8e)`: a soldier he meets or reaches is called.
@@ -256,14 +257,14 @@ impl Ai {
             return;
         }
         self.halt(scene, i);
-        let Some(j) = link.filter(|&j| self.npcs[j].main == DEFAULT && self.able(scene, j)) else {
+        let Some(j) = link.filter(|&j| self.npcs[j].main == DEFAULT && self.able_indoors(scene, j)) else {
             if !self.run_to_soldier(scene, i, tick) {
                 self.drop_radio(scene, i);
             }
             return;
         };
         if dist(me, self.pos(scene, j)) > REPORT_DIST {
-            // A way that leads nowhere nearer ends the errand [eng].
+            // A way that leads nowhere nearer ends the errand [eng], or he would stand there for good.
             if !self.run_after(scene, i, j) || !self.moving(scene, i) {
                 self.drop_radio(scene, i);
             }

@@ -39,7 +39,7 @@ pub enum WorldOp {
     PatchAnim { patch: usize, active: bool },
     PatchFlagC { patch: usize, value: bool },
     Door { gate: usize, open: bool },
-    /// Status 0..3 (anim 190 + status).
+    /// Status 0..3 (3 = read).
     ScrollStatus { scroll: usize, status: u8 },
     Noise { pos: (f32, f32), area: i16, layer: u16, radius: f32 },
     Stare { entity: usize, at: (f32, f32), ticks: u64 },
@@ -50,6 +50,12 @@ pub enum WorldOp {
     /// `SetActorLocation(actor, point)` (#96, `0x5718d0`): the mover jumps to `pos` with the location's walk area
     /// (GULP index, `-1` = none) and layer; its order goes on from there.
     Place { entity: usize, pos: (f32, f32), area: i16, layer: u16 },
+    /// `PutActorInBuilding(actor, building)` (#156, `0x5781f0`).
+    House { entity: usize, building: usize },
+    /// `CAVE` tenant of the mission file, who starts inside his house.
+    Tenant { entity: usize, building: usize },
+    /// `UnlockAI` (#135 / #53) ends with the event that sends an NPC back on duty (`0x418c31`).
+    Unlocked { entity: usize },
 }
 
 /// Sound requests of scripts for `crate::audio`; `usize` = LOUD source index (`FUN_005b4e00`).
@@ -62,7 +68,7 @@ pub enum SoundEvent {
     RestartAmbient,
     /// 0xc0 = scroll taken.
     Effect { id: u32, pos: Option<(f32, f32)> },
-    /// `FUN_005a88e0(n)`: `jingle_{n:02}.wav`.
+    /// `FUN_005a88e0(n)`: `Jingle_0(n+1).wav`.
     Jingle(u8),
 }
 
@@ -272,6 +278,8 @@ pub struct EngineHost {
     /// Running bouts by PC entity **[eng]**.
     pub spars: BTreeMap<usize, Spar>,
     pub map_displayed: Option<i32>,
+    /// Fallen merry men a reinforcement could still replace (`crate::reinforce`), for #253.
+    pub replaceable: Vec<usize>,
     logged_record_actions: BTreeSet<i32>,
     /// #186..#189: (gate, flag, value).
     pub gate_flag_ops: Vec<(usize, usize, bool)>,
@@ -363,9 +371,16 @@ impl EngineHost {
         Some(&self.world.entities[e]).filter(|e| e.kind.is_pc())?.pc_index()
     }
 
-    /// HQ SCOT heroes with their band members (`pc+0x5f8`), paired in band order as
-    /// `Campaign::hq_member_for_hero` does [bin].
+    /// HQ SCOT heroes with their band members (`pc+0x5f8`), paired by start point, or in a save without them in
+    /// band order as `Campaign::hq_member_for_hero` does [bin].
     fn band_pairs(&self) -> Vec<(usize, usize)> {
+        if self.hq.band_spots.iter().any(Option::is_some) {
+            let points = self.world.entities.iter().enumerate().filter(|(_, en)| en.kind == EntityKind::Hero).zip(0u16..);
+            return points
+                .filter(|((_, en), _)| en.sprite.is_some() && !en.removed)
+                .filter_map(|((i, _), p)| Some((i, self.hq.band_spots.iter().position(|&s| s == Some(p))?)))
+                .collect();
+        }
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         for (i, en) in self.world.entities.iter().enumerate() {
             if en.kind == EntityKind::Hero
@@ -523,6 +538,8 @@ impl EngineHost {
                     e.ai_locked = false;
                     e.release_to_ai();
                 });
+                let entity = unhandle(h[0], tag::ACTOR).filter(|&e| e < self.world.entities.len());
+                self.world_ops.extend(entity.map(|entity| WorldOp::Unlocked { entity }));
             }
             137 => {
                 // Noise type 0xb / 0xc (`FUN_00571160` → `FUN_0048ce80`); radius `FUN_0048cc20`.
@@ -539,7 +556,15 @@ impl EngineHost {
             138 => _ = self.edit(h[0], |e| (e.ai_locked, e.ai_lock_queues) = (i[1] != 0, false)),
             139 => self.engine_flag_4d84 = i[0] != 0,
             140 => _ = self.edit(h[0], |e| e.walk_style = i[1]),
-            156 => _ = self.edit(h[0], |e| e.building = Some(unhandle(h[1], tag::BUILDING).unwrap_or(0))),
+            // Coming out of the house makes him visible again (`0x57ece8`), so the engine keeps him active [bin].
+            156 => {
+                let building = unhandle(h[1], tag::BUILDING);
+                if let (Some(entity), Some(building)) = (self.ent(h[0]), building) {
+                    self.world_ops.push(WorldOp::House { entity, building });
+                    let e = &mut self.world.entities[entity];
+                    (e.active, e.building, e.area_building, e.moving) = (true, None, Some(building), None);
+                }
+            }
             162 => self.diag(format!("DebugPrint {}", i[0])),
             // HQ team (RHScript.cpp 0x579210..0x5795b0, `notes/campaign.md`).
             165 | 166 => {
@@ -1049,7 +1074,14 @@ impl EngineHost {
                 self.sound_events.push(event);
                 1
             }
-            152 => i32::from(self.edit(h[0], |e| e.building = None)),
+            // Visible again and off the building's list, but he stays in its area (`0x57ec80`) [bin].
+            152 => {
+                let inside = entity.is_some_and(|e| e.building.or(e.area_building).is_some());
+                if inside {
+                    self.edit(h[0], |e| (e.active, e.building) = (true, None));
+                }
+                i32::from(inside)
+            }
             158 => nth(&self.inside(h[0]), 0),
             160 => match (w.location_pos(h[0]), w.location_pos(h[1])) {
                 (Some(p), Some(q)) => (p.0 - q.0).hypot(p.1 - q.1) as i32,
@@ -1110,12 +1142,14 @@ impl EngineHost {
                 i32::from(pc.is_some_and(|e| self.pc_has_action(e, i[1])))
             }
             // Some PC (`game +0x493c`) with skill/item `action + 1` (`FUN_0049d4f0` / `FUN_0049d560`) [bin]:
-            // #210 (`0x57a4c0`) in any state; #253 (`0x57b800`) not dead, or dead but replaceable by the
-            // reinforcement `FUN_004e2390`, which the engine lacks [eng]; #255 (`0x57a6d0`) alive (`+0x4e8`) [inf].
+            // #210 (`0x57a4c0`) in any state; #253 (`0x57b800`) not dead, or dead but replaceable by a
+            // reinforcement (`FUN_004e2390`); #255 (`0x57a6d0`) alive (`+0x4e8`).
             // None looks at `CharacterAvailable` (#38): H10 relies on it.
             210 | 253 | 255 => i32::from(w.pcs.iter().any(|&e| {
                 let en = &w.entities[e];
-                (index == 210 || en.active && !en.removed && !en.dead) && self.pc_has_action(e, i[0])
+                let there = en.active && !en.removed && !en.dead;
+                let there = there || index == 210 || index == 253 && self.replaceable.contains(&e);
+                there && self.pc_has_action(e, i[0])
             })),
             211 => actor(self.living_pcs().next().or_else(|| w.pcs.first().copied())),
             213 => match (w.location_pos_area_layer(h[0]), w.location_pos(h[1])) {
@@ -1465,7 +1499,7 @@ impl NativeHost for EngineHost {
         Some(NestedCall { class_index, func_name: "FilterAIEvent", args })
     }
 
-    /// No `FilterAIEvent` gives 0 **[inf]** (`FUN_004032a0` reads the return slot it cleared).
+    /// No `FilterAIEvent` gives 0: Game.exe does not call it then (`+0x100`, `0x410892`) [bin].
     fn nested_return(&mut self, _index: u16, result: Result<Option<Value>, VmError>) -> Value {
         if let Some((context, self_object, handler)) = self.nested_saved.pop() {
             (self.context, self.self_object, self.current_handler) = (context, self_object, handler);

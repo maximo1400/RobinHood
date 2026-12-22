@@ -8,9 +8,10 @@ notes; keep this list in sync when an item is closed or found.
 - Marks over heads (stars, icons) are painted over everything, not right after their character (deliberate, for the far zoom). → [rendering](rendering.md)
 - Scripted moves are planned when they start, not when they are recorded (deliberate). → [script-runtime](script-runtime.md)
 - A get-off from a ladder or wall is masked from its lower end, not from the doorway (deliberate: by its code the original hides him for ~10 ticks). → [rendering](rendering.md)
-- An officer who loses heart does not fetch the soldiers inside a house (no mission starts with any). → [ai](ai.md#open-questions)
-- An observer whose way to a fight is blocked stays where he is instead of going as near as he can. → [ai](ai.md#open-questions)
+- A hero ordered against an enemy across a low jump goes round to him or strikes over it only when they are within reach; Game.exe walks him to his own end of the jump (`0x4a4cf0..0x4a4f5e`). → [ai](ai.md)
+- Observers of a fight do not show their occasional look round (deliberate, only a pose). → [ai](ai.md)
+- Heroes the player has not selected do not step aside in a sword fight (deliberate: they fight with the auto-counter). → [actions](actions.md)
 - A standing hero is floored by a knock-down blow only when it did damage (deliberate: Game.exe floors him through his parry too). → [actions](actions.md)
 
 ## Approximate (inferred values)
-- Remaining `[inf]` tags across the notes. In ai and script-runtime they are only original paths that have not been traced. Engine-only choices are tagged `[eng]`.
+- No inferred values are left outside movement and rendering (original paths not traced there). Engine-only choices are tagged `[eng]`, in the AI each with its reason.

@@ -154,7 +154,8 @@ pub fn draw_with_alpha<T: RenderTarget>(
     Ok(())
 }
 
-/// No sight cone for an NPC that cannot see: disabled, or asleep (main state 0, substates 1..=4) [inf].
+/// No sight cone for an NPC that cannot see: disabled, or asleep (main state 0, substates 1..=4): view mode 0
+/// (`0x487bc0..0x487bdc`, `0x410b25`) [bin].
 fn cone_suppressed(scene: &Scene, n: &Npc) -> bool {
     scene.npc_disabled(n.sprite) || (n.main == 0 && (1..=4).contains(&n.sub))
 }

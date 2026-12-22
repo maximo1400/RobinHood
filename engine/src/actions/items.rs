@@ -45,7 +45,7 @@ pub const STING_FLAILS: u64 = 2;
 
 /// FUN_004b9220 FUN_004a7e90 [bin]
 pub const COINS_PER_PURSE: usize = 5;
-/// [inf]
+/// Sprites kept for alms [eng].
 pub const ALMS_COIN_POOL: usize = 32;
 /// [bin]
 pub const COIN_VALUE: i32 = 10;
@@ -423,7 +423,7 @@ impl Scene {
         self.show_prop(p.sprite, PROP_FLY, dir, (x, y), z, false);
     }
 
-    /// FUN_004b9220 FUN_004f9170 [inf] [bin]
+    /// FUN_004b9220 FUN_004f9170 [bin]
     pub(super) fn purse_landed(&mut self, p: &Projectile, at: (f32, f32, f32)) {
         let spot = (at.0, at.1 - at.2);
         let lift_in = |s: &Scene, a: usize, pt: (f32, f32)| -> (f32, f32, f32) {
@@ -1416,7 +1416,7 @@ impl Scene {
         self.world.bonuses.lucky.contains(&h)
     }
 
-    /// 0x447030 0x49fbb0 FUN_004c8120 0x5d8dfa..0x5d8eb2 [bin] [inf: mapping]
+    /// 0x447030 0x49fbb0 FUN_004c8120 0x5d8dfa..0x5d8eb2 [bin]: the guard who set the hero's `+0x5e8`.
     pub fn lucky_captor(&self, h: usize) -> Option<usize> {
         if !self.world.bonuses.lucky.contains(&h) {
             return None;

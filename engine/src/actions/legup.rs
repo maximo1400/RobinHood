@@ -59,8 +59,8 @@ const GET_OFF_SLACK: f32 = -0.1;
 /// 0x67749c [bin]
 const GET_OFF_CLEAR: f32 = 1.0;
 
-/// FUN_004f5e50 [bin] FUN_004ed070 FUN_0060ad50 FUN_004ed370 FUN_0060a990 FUN_004e99e0 [inf: stored normal
-/// orientation] [inf: the original's stored normal always gives a side]
+/// FUN_004f5e50 [bin] FUN_004ed070 FUN_0060ad50 FUN_004ed370 FUN_0060a990 FUN_004e99e0 The engine takes the
+/// wall's normal towards `pos` [eng].
 pub fn get_off_spot(walls: &[(Vec2, Vec2)], mut lo: Vec2, mut hi: Vec2, pos: Vec2) -> Option<Vec2> {
     let walls: Vec<(Vec2, Vec2)> = walls
         .iter()
@@ -112,7 +112,7 @@ pub fn get_off_spot(walls: &[(Vec2, Vec2)], mut lo: Vec2, mut hi: Vec2, pos: Vec
     None
 }
 
-/// FUN_004e99e0 [inf: shared edge = open seam]
+/// FUN_004e99e0. An edge shared by two areas is an open seam [eng].
 fn solid_walls(edges: &[(usize, (Vec2, Vec2))]) -> Vec<(Vec2, Vec2)> {
     const SEAM_EPS: f32 = 0.75;
     let on_other = |ai: usize, (a, b): (Vec2, Vec2)| {

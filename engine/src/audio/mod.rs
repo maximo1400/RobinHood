@@ -11,8 +11,7 @@ pub mod spatial;
 pub mod triggers;
 
 pub use music::{
-    MissionMusic, MusicMood, MusicTransition, classify_mission_mood, level_music_tracks,
-    resolve_mission_music,
+    MissionMusic, MusicMood, level_music_tracks, resolve_mission_music,
 };
 
 use crate::anim::TICK_MS;
@@ -85,7 +84,7 @@ pub struct RenderStats {
 
 /// Melee weapon material class for hard-coded clash/impact WAV lookup (`Game.exe` `0x6b8100`, `0x6b793c`) **[obs]**.
 /// Values come from `profile.cpf` (`ProfileEntry::weapon_class`) [bin]; the material names below only
-/// gloss the WAV suffixes **[inf]** (e.g. Robin is class 0 `wo`, Guard A halberdiers class 3 `sw`).
+/// gloss the WAV suffixes (e.g. Robin is class 0 `wo`, Guard A halberdiers class 3 `sw`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WeaponKind {
     /// Wood (quarterstaff, club, bow) — `"wo"`.
@@ -142,6 +141,28 @@ pub struct Audio {
     /// `RHSoundConfig+0x08` comments frequency (`0..=9`); `9` allows all PC comments.
     comments_frequency: u8,
     rng_state: u64,
+    sound_scene: SoundScene,
+    jingle: Option<VoiceId>,
+}
+
+/// Jingles by their index in Game.exe's table (`0x6b79ac`) [bin].
+pub mod jingle {
+    pub const REINFORCEMENT: u8 = 0;
+    pub const WON: u8 = 1;
+    pub const LOST: u8 = 2;
+    pub const MONEY: u8 = 3;
+    /// A QuickAction was asked for and none could start.
+    pub const NO_QUICK_ACTION: u8 = 4;
+    pub const CLOVER: u8 = 7;
+}
+
+/// What the player is at, for [`Audio::set_scene`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SoundScene {
+    #[default]
+    Mission,
+    Menu,
+    Movie,
 }
 
 impl LevelSourceRuntime {
@@ -211,6 +232,8 @@ impl Audio {
             camera_zoom: 1.0,
             comments_frequency: 9,
             rng_state: 0x9E37_79B9_7F4A_7C15,
+            sound_scene: SoundScene::Mission,
+            jingle: None,
         })
     }
 
@@ -411,12 +434,55 @@ impl Audio {
         Ok(Some(vid))
     }
 
-    pub fn play_jingle(&mut self, id: u8) -> Result<VoiceId> {
-        let filename = format!("jingle_{id:02}.wav");
+    /// Which sounds are heard (`0x5a7b40`) [bin]: a menu pauses the mission's and loops `Menu.wav`, a movie
+    /// pauses everything, and back in the mission its sounds go on where they were.
+    pub fn set_scene(&mut self, to: SoundScene) {
+        if std::mem::replace(&mut self.sound_scene, to) == to {
+            return;
+        }
+        let path = self.resolve_music_path("Menu");
+        let Ok(mut m) = self.mixer.lock() else { return };
+        match to {
+            SoundScene::Mission => {
+                m.stop_menu_track();
+                m.hold_all(false);
+            }
+            SoundScene::Movie => m.hold_all(true),
+            SoundScene::Menu => {
+                m.hold_all(true);
+                if !m.hold_menu_track(false) {
+                    let track = path.and_then(|p| m.play_menu_track(Arc::new(std::fs::read(p)?)));
+                    if let Err(e) = track {
+                        eprintln!("warning: menu music: {e:#}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sounds paused in a mission that is left never come back.
+    pub fn forget_paused(&mut self) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.drop_held();
+        }
+    }
+
+    /// `FUN_005a88e0(index)`: `Jingle_01.wav` is index 0. It cuts the jingle before it; those of a won (1) and a
+    /// lost (2) mission also stop the music [bin].
+    pub fn play_jingle(&mut self, index: u8) -> Result<VoiceId> {
+        let filename = format!("jingle_{:02}.wav", index + 1);
         let path = self
             .resolve_sound_path(&filename)
             .with_context(|| format!("jingle file {filename:?} not found"))?;
-        self.play_file(&path, 1.0, 0.0, false)
+        if let Some(before) = self.jingle.take() {
+            self.stop_voice(before);
+        }
+        if matches!(index, 1 | 2) {
+            self.stop_music(0.0);
+        }
+        let voice = self.play_file(&path, 1.0, 0.0, false)?;
+        self.jingle = Some(voice);
+        Ok(voice)
     }
 
     fn play_named_sfx(
@@ -657,31 +723,26 @@ impl Audio {
         Ok(vid)
     }
 
+    /// The track played out (it was not stopped).
+    pub fn music_ended(&self) -> bool {
+        self.current_music.is_some() && self.mixer.lock().is_ok_and(|m| !m.is_music_playing())
+    }
+
     pub fn current_music(&self) -> Option<(&str, f64)> {
         let name = self.current_music.as_deref()?;
         let pos = self.mixer.lock().ok().and_then(|m| m.music_position_secs())?;
         Some((name, pos))
     }
 
-    /// Resume `name` at `saved_secs` after loading a save, or avoid restarting it if already
-    /// playing when `saved_secs` is `None` or `0.0`.
-    pub fn resume_music(&mut self, name: &str, saved_secs: Option<f64>) -> Result<()> {
-        let same_track = self.current_music.as_deref() == Some(name);
-        if let Some(pos) = saved_secs.filter(|&p| p > 0.0) {
-            if same_track
-                && let Ok(m) = self.mixer.lock()
-                && m.music_position_secs().is_some_and(|cur| (cur - pos).abs() < 0.35)
-            {
-                return Ok(());
-            }
-            self.play_music_at(name, pos, if same_track { 0.15 } else { 0.5 }, true)?;
+    /// The music of a mission that starts, or goes on `at` seconds into a save's track; `MissionMusic` picks what
+    /// follows it. A track that already plays there is left alone.
+    pub fn resume_music(&mut self, name: &str, at: Option<f64>) -> Result<()> {
+        let now = self.current_music().and_then(|(n, pos)| (n == name).then_some(pos));
+        let at = at.filter(|&p| p > 0.0);
+        if now.is_some_and(|now| at.is_none_or(|at| (now - at).abs() < 0.35)) {
             return Ok(());
         }
-        if same_track && self.mixer.lock().is_ok_and(|m| m.is_music_playing()) {
-            return Ok(());
-        }
-        self.play_music(name)?;
-        Ok(())
+        self.play_music_at(name, at.unwrap_or(0.0), 0.0, false).map(drop)
     }
 
     pub fn stop_music(&mut self, fade_secs: f32) {
@@ -1035,7 +1096,7 @@ impl Audio {
     }
 }
 
-/// Default music track name for `(level_stem, mission_mode)` **[inf]**.
+/// Default music track name for `(level_stem, mission_mode)` **[eng]**.
 pub fn level_music_name(level: &str, mode: u32) -> Option<&'static str> {
     let dir = mode_dir(mode).unwrap_or("Day");
     let nf = matches!(dir, "Fog" | "Night");
@@ -1199,9 +1260,32 @@ mod tests {
 
         let voices_before = audio.active_voices();
         audio.handle_script_sound(&SoundEvent::Jingle(6));
-        assert!(audio.active_voices() > voices_before, "jingle_06.wav should start a voice");
+        assert!(audio.active_voices() > voices_before, "jingle_07.wav should start a voice");
         let jingle_frames = audio.render_frames(FRAMES_PER_TICK * 5);
         assert!(jingle_frames.iter().any(|&s| s.abs() > 0.001));
+    }
+
+    /// The menu loops its own track while the mission's music waits where it was; the jingle of a won mission ends
+    /// that music.
+    #[test]
+    fn menus_hold_the_mission_sounds() {
+        let Some(gd) = test_game_data() else { return };
+        let mut audio = Audio::new_offline(&gd).unwrap();
+        audio.play_music("Sherwood").unwrap();
+        let second = |a: &Audio| a.render_frames(OUTPUT_SAMPLE_RATE as usize).iter().any(|s| s.abs() > 0.001);
+        second(&audio);
+        let at = audio.current_music().unwrap().1;
+        audio.set_scene(SoundScene::Menu);
+        assert!(second(&audio), "Menu.wav is heard");
+        assert_eq!(audio.current_music().unwrap().1, at);
+        audio.set_scene(SoundScene::Movie);
+        assert!(!second(&audio));
+        audio.set_scene(SoundScene::Mission);
+        second(&audio);
+        assert!((audio.current_music().unwrap().1 - at - 1.0).abs() < 0.1);
+        assert_eq!(audio.active_voices(), 1);
+        audio.play_jingle(jingle::WON).unwrap();
+        assert!(audio.current_music().is_none() && second(&audio));
     }
 
     #[test]

@@ -50,10 +50,12 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// cancelled orders.
 /// 57 the heroes' last steps, for the lead of arrows, and the door outline. 56 was never used.
 /// 58 NPCs turning on the spot, the sight meter of objects.
-/// 61 places in a fight, the sword stance.
+/// 61 places in a fight, the sword stance. 59, 60 and 62 were never released.
 /// 63 the drop off a ladder, walkers' detours round each other.
-/// 66 whether a walk is to a place only.
-pub const SAVE_VERSION: u16 = 66;
+/// 65 neighbours in the battle line, a patrol chief's last report. 64 and 66 were never released.
+/// 67 reinforcements for fallen merry men, the weights of the music, the names of merry men, the speed of carts.
+/// 69 whether a walk is to a place only. 68 is taken by another branch.
+pub const SAVE_VERSION: u16 = 69;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +101,8 @@ pub struct SessionState {
     pub minimap_reveal: crate::ui::hud::MinimapReveal,
     pub music_track: Option<String>,
     pub music_pos_secs: f64,
+    /// `MissionMusic::weights`.
+    pub music_weights: [u16; 3],
     /// Every hero's three QuickAction slots, plan mode and running sequences (v13).
     pub quick_actions: crate::actions::quick::QuickActions,
 }
@@ -121,6 +125,7 @@ impl Default for SessionState {
             minimap_reveal: crate::ui::hud::MinimapReveal::default(),
             music_track: None,
             music_pos_secs: 0.0,
+            music_weights: [0; 3],
             quick_actions: Default::default(),
         }
     }
@@ -191,6 +196,7 @@ fn encode_with(
 ) -> Result<Vec<u8>> {
     pw.since(37, |w| w.opt(campaign, |w, c| w.str(&encode_mission_campaign(c))));
     pw.vec(team, |w, s| w.str(s));
+    pw.since(67, |w| w.put(&scene.reinforce));
     pw.put(session);
     write_scene(&mut pw, scene);
     pw.opt(script.as_ref(), |w, rt| write_script(w, rt));
@@ -269,6 +275,8 @@ pub struct DecodedSave {
     /// Deployed hero `.rhs` stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
     pub team: Vec<String>,
     pub campaign: Option<MissionCampaign>,
+    /// Men who joined since the mission began: `crate::reinforce::restore` puts them back before [`Self::restore`].
+    pub reinforce: crate::reinforce::Reinforcements,
     state_offset: usize,
     payload: Vec<u8>,
 }
@@ -306,8 +314,9 @@ pub fn decode_mission_save(bytes: &[u8]) -> Result<DecodedSave> {
         bail!("campaign does not match mission header");
     }
     let team = pr.vec(|r| r.str())?;
+    let reinforce = pr.since(67, |r| r.get())?.unwrap_or_default();
     let state_offset = payload.len() - pr.remaining();
-    Ok(DecodedSave { header, team, campaign, state_offset, payload })
+    Ok(DecodedSave { header, team, campaign, reinforce, state_offset, payload })
 }
 
 impl DecodedSave {
@@ -332,6 +341,7 @@ impl DecodedSave {
         let mut r = BinReader::for_version(&self.payload[self.state_offset..], self.header.version);
         let session = r.get()?;
         read_scene(&mut r, scene)?;
+        scene.reinforce = self.reinforce.clone();
         let has_script = r.bool()?;
         match (has_script, script) {
             (true, Some(rt)) => {
@@ -448,6 +458,7 @@ record!(MinimapReveal { entries, timer, popped });
 record!(SessionState {
     time_bits, sim_tick, cam_x, cam_y, cam_zoom, selected_heroes, armed, script_focus, show_minimap, show_objectives,
     show_enemy_fov, minimap_reveal, music_track, music_pos_secs, quick_actions, shield_aim since 50 = None,
+    music_weights since 67 = [0; 3],
 });
 
 // ------ Scene ------
@@ -482,6 +493,8 @@ impl Part for Sprite {
     }
 }
 
+record!(crate::reinforce::Reinforcements { seen, offered, called, joined });
+record!(crate::reinforce::Joined { rhs, sprite, fallen });
 record!(PathPoint { pos, area, layer, link });
 record!(Mover {
     pos, area, layer, dir, path, next, running, anim, group, frame, frame_tick, anim_start, ticks, crouched, climb,
@@ -497,7 +510,7 @@ impl Bin for crate::avoid::Avoid {
     }
     fn read(r: &mut BinReader<'_>) -> Result<Self> {
         let ((on, tries), (seen, heading)) = (r.get()?, r.get()?);
-        let to_place = r.version() >= 66 && r.get()?;
+        let to_place = r.version() >= 69 && r.get()?;
         Ok(Self { on, tries, seen, heading, to_place, ..Default::default() })
     }
 }
@@ -557,6 +570,7 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
         for (d, &on) in s.world.patches.door_enabled.iter().enumerate() {
             nav.set_door_trigger(d, on);
         }
+        s.world.patches.sync_holes(nav);
     }
     Ok(())
 }
@@ -582,6 +596,7 @@ record!(AiNpc {
     charly since 49 = Default::default(), alarmed_at since 49 = None, marker since 53 = Default::default(),
     object_meter since 58 = 0.0, object_input since 58 = 0.0,
     blows since 58 = [0; 3], placing since 61 = 0, bodies since 61 = Vec::new(), loot since 61 = Vec::new(), rushes since 61 = false,
+    beside since 65 = [None; 2],
 });
 record!(crate::ai::marker::Marker { kind, until, state });
 record!(crate::ai::charly::Charly { npc, sync, acc, step, meter, score, route });
@@ -597,7 +612,7 @@ record!(crate::ai::radio::Radio {
 });
 record!(crate::ai::house::Exit { door, at, place, opponent });
 record!(crate::ai::patrol::TrailPoint { pos, area, layer, dir, dist });
-record!(crate::ai::patrol::Group { men, absent, stopped, trail, back });
+record!(crate::ai::patrol::Group { men, absent, stopped, trail, back, reported since 65 = false });
 record!(crate::ai::patrol::Patrols { groups, chief, facing, last_event, formed });
 record!(crate::ai::phalanx::Phalanx { prev, next, slot, bearer_of, retired, advanced });
 record!(crate::ai::archery::Archery { posts, barred, quiver });
@@ -659,7 +674,7 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
 
 part!(Scroll { status, collected, sprite });
 record!(ScrollEvent => Self::Collected { scroll, hero, text_id, consumable });
-part!(Cart { pos, facing, next_wp, speed, active, moving, anim_start, riders });
+part!(Cart { pos, facing, next_wp, speed, accel since 67 = 0.0, target_speed since 67 = 0.0, active, moving, anim_start, riders });
 // `opening`: v13, activation animation still playing (`patch+0xb`).
 part!(crate::world::patches::PatchState { active, anim_active, flag_c, activated_at, opening });
 part!(Bonus { collected, sprite, value });
@@ -824,6 +839,9 @@ tagged!(WorldOp, "WorldOp" {
     8 => Pain { entity, health, ko },
     9 => AbortOrder { entity },
     10 => Place { entity, pos, area, layer },
+    11 => House { entity, building },
+    12 => Unlocked { entity },
+    13 => Tenant { entity, building },
 });
 tagged!(SoundEvent, "SoundEvent" {
     0 => Play(s), 1 => Stop(s), 2 => Destroy(s), 3 => StopAll, 4 => RestartAmbient, 5 => Effect { id, pos },

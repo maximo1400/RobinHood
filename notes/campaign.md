@@ -78,7 +78,7 @@ Per location (positions relative to the map):
 | 9 York | 0x7d (126,48) | 0xef (171,89) | (173,33) |
 
 Banners by level: 1–2 Leicester; 3–4 + Lincoln; 5–6 + Derby; 7–8 + York; 9 + Nottingham. A
-mission's last turn blinks its marker (slot +0x9a). Army-arrow overlays `PIC 0xe3..0xec` (10 slots
+mission's last turn (slot +0x9a) lights the town's button every other second (1000 ms, `0x527c57`; state 1/2, `0x528be0`) [bin]. Army-arrow overlays `PIC 0xe3..0xec` (10 slots
 at `RHMenuCampaignMap + 0x1a74`, stride `0xcc`, `FUN_00525de0` `0x526e93..0x52756c`) are drawn
 beneath banners/buttons/markers (`FUN_00527d20` `0x527e03..0x527e68`) and toggled by
 `FUN_00527a70` via town lookup `FUN_00527cc0` (`0x527cf4`): shown only when `level` is `1..=8` and
@@ -103,7 +103,7 @@ strings `Level.res TEXT 0xf443b` [253] [255] [297]–[303] [323] [324].
 
 Strategic panel (`FUN_00534770`, `ui/campaign_map.rs`): shows the purse (`[244]` `Money: £%i`),
 coat-of-arms boxes (filled `[322]`, open `[320]`, mission-reserve `+0x6a` hatched `[321]`,
-engine-drawn since `BlazonBar` was not found **[eng]**), coat price `[240]`, men per coat `[242]`,
+engine-drawn **[eng]**; Game.exe has no `BlazonBar`), coat price `[240]`, men per coat `[242]`,
 buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327]` Set an ambush
 (`0x147`, switches map markers to `+0x164`; `[324]` returns), `[323]` Play this mission (Attack only),
 `"Return to Sherwood"` (closes the map to the HQ camp), last defence result (`[260]` won /
@@ -128,11 +128,11 @@ buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327
   (`FUN_00455650`: team `+0x1b4..` := gang `+0x118..`). The level loader (`FUN_00453e60`) then, for
   location 8 (`0x454290..`), puts each member with a remembered start point (`member+0x3c != -1`) on
   it, shuffles the SCOT records (100 random swaps), and places the other members; points left over
-  stay empty, and members with `+0x44` set are skipped by the placement list **[unk: when `+0x44` is
-  cleared]**.
+  stay empty, and members with `+0x44` set (already in this mission: cleared for the whole gang at each
+  level load, `0x450c10` from `0x4c2761`) are skipped by the placement list.
 
-  `GameFlow::team_for_load(HQ_FILE)` = every band member's `.rhs` (band order, no remembered point,
-  no shuffle **[eng]**); camp hero ↔ member pairing in band order (`Campaign::hq_member_for_hero`,
+  `GameFlow::team_for_load(HQ_FILE)` = every band member's `.rhs`, on his remembered point
+  (`member+0x3c`, `:pSPOT` in the campaign file) or a shuffled free one **[bin]**; camp hero ↔ member pairing in band order (`Campaign::hq_member_for_hero`,
   used for the carried ammo; the worker snapshot already paired that way).
 
 - **Team rules** (`IsTeamValid`, `FUN_00453cd0`) **[bin]**: any band member can be sent, wounded ones
@@ -214,7 +214,7 @@ Production runs only when the previous mission was **won** (`entry+8 == 1`) with
   `FUN_004d8460(obj, 1, 1)`) **[bin]** — see "Royal treasures".
   On leaving, `FUN_00580430` sets `stock` = the sum of `+0xae` (count) of the live bonus objects
   (`type & 0xf == 3`) of that item still in the world, plus, for arrows, each live arrow lying
-  around (`type 7`, `+0xb0 == 5`, not kept by the engine **[eng]**). So piles the heroes pick up
+  around (`type 7`, `+0xb0 == 5`; one is only alive while it flies, so there is none to count). So piles the heroes pick up
   leave the reserve. Engine: `world::BonusSystem::{spawn_reserve, reserve_left}` (a hidden pile
   sprite pool `reserve_<kind>_<n>` is made when Sherwood loads, since the mission save needs a
   fixed sprite list **[eng]**), `ScriptRuntime::sync_reserve` (lays piles once the `#200` points exist,
@@ -406,7 +406,7 @@ Rescues via #232: S01 (Stuteley), S02–S05, H04, H05, H07 (H07: two + `#241(3, 
 - **Named TOTO PC on an existing member** [bin]: `0x4a1053..0x4a10b3`: for a named profile the factory
   calls `FUN_00455ce0(profile)`; when found it writes `member+0x14 = 100` (health) and builds the PC on that member
   (`FUN_0048f280(member)`); a fresh member (`0x55bad0`) is registered with `0x455d40` otherwise. Both paths set
-  `member+0x44 = 1` **[unk: meaning]**. `+0x108` is a registry: only the campaign reset (`0x450613`) clears it,
+  `member+0x44 = 1` ("in this mission", also set by a SCOT point `0x455320` and a reinforcement `0x4e2523`). `+0x108` is a registry: only the campaign reset (`0x450613`) clears it,
   so lost members (`+0x128`) stay findable. Engine: `GameFlow::toto_shared_members` pairs each named TOTO PC
   (`PcStats::named`) with the band's first member of the *exact* profile (RobinTown ≠ RobinHood);
   `apply_campaign_to_scene` gives the PC that member's experience, `heal_toto_members` (fresh mission loads, not
@@ -456,14 +456,14 @@ Version 2 added `chosen`, `current`, `previous`, `level`, `money`, `prepare` (fl
 `band`/`lost` entries with `exp_progress` and optional carried `ammo` (`p:h:R|W:c:a:pc:pa[:a0:a1:a2]`).
 Mission saves rewind the campaign (`FUN_00511340`). See [save format](save-format.md) for v5–6 and embedded snapshots.
 
-## Open questions
+## After a defeat
 
-- How the original wounds / captures band members after a defeat.
-- `BlazonBar` resource unused (coat-of-arms boxes are engine-drawn).
+Nobody is captured: a man dead in the mission leaves the band (`0x493c8b` → `0x455b20`), and `lost` is filled only when men
+are swapped (`0x51460b` → `0x455b80`) **[bin]**.
 
 The engine highlights offered locations on hover (warm aura, subtle sheen, dark-edged gold frame,
 and lifted shield) and makes the selected location stand out with a pulsing golden silhouette glow,
 brightened city sheen, double gold frame with dark edge, and enlarged pulsing shield marker.
 Every location's hit box covers the union of its button and drawn shield (including forest shields
 hanging below their crossroads arrow), and hovered/selected markers stay visible during the
-last-turn blink [eng].
+last turn.

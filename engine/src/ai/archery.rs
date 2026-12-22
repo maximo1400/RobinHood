@@ -45,9 +45,10 @@ pub const HOLD_BENT_TICKS: u32 = 500;
 const BEND_DEPTH: f32 = 50.0;
 /// Half angle of sight while bent (view mode 4, `0x3fc2a975`) [bin].
 pub const BENT_HALF_ANGLE: f32 = 1.520_8;
-/// Extra cost of a path point in another area (`FUN_0044b4e0`, on the squared distance); here by layer [inf].
+/// Extra cost of a path point in another area (`FUN_0044b4e0`, on the squared distance, `0x44b6c6..0x44b6ca`) [bin].
 const OTHER_AREA_COST: f32 = 10_000.0;
-/// A fighting enemy this near makes him draw the sword [inf].
+/// A fighting enemy this near makes him draw the sword [eng]: Game.exe sends `0x17` from its list of
+/// opponents (`0x47c600`).
 pub(super) const MELEE_MAX: f32 = 70.0;
 /// Arrows at the start and from a reserve (`0x48646a`, `0x42c06f`) [bin].
 pub const QUIVER: u16 = 20;
@@ -57,7 +58,7 @@ pub const FOREST_MERRY_QUIVER: u16 = 3;
 pub const LEAVE_MAP_ARRIVED: f32 = 10.0;
 /// Timer in `(6, 0xe8)` (`0x44d3ae`, `0x42bf1c`) [bin].
 const LEAVE_MAP_RETRY_TICKS: u64 = 30;
-/// An archer this close to a point stands on it [eng].
+/// An archer this close to a point stands on it [eng]: the engine's walks may end a few px off.
 const ARRIVED: f32 = 24.0;
 
 /// Place of an archer on an `NLIP` path.
@@ -76,20 +77,22 @@ pub struct Post {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Archery {
     pub posts: BTreeMap<usize, Post>,
-    /// Could not walk to their path: they shoot from where they are for the rest of this fight [eng].
+    /// Could not walk to their path: they shoot from where they are for the rest of this fight [eng]; else
+    /// they would try again at every decision.
     pub barred: BTreeSet<usize>,
     /// Arrows left, of the soldiers who have shot.
     pub quiver: BTreeMap<usize, u16>,
 }
 
-/// Buildings (index among the enterable `FARM` entries) with an arrow reserve: `CAVE` chunk, per building
+/// `CAVE` chunk: per building (`GetBuilding` index) its tenants (`GetActor` indices) and arrow reserve,
 /// `u16 n, n × u16 tenant, u8 reserve` (`FUN_004c1f90`) [bin].
+pub fn houses(cave: &[u8]) -> Vec<(Vec<u16>, u8)> {
+    Reader::new(cave).list(|r| Ok((r.list(|r| r.u16())?, r.u8()?))).unwrap_or_default()
+}
+
+/// Buildings with an arrow reserve.
 pub fn reserves(cave: &[u8]) -> Vec<usize> {
-    let flags = Reader::new(cave).list(|r| {
-        r.list(|r| r.u16())?;
-        r.u8()
-    });
-    flags.unwrap_or_default().iter().enumerate().filter(|f| *f.1 != 0).map(|f| f.0).collect()
+    houses(cave).iter().enumerate().filter(|f| f.1.1 != 0).map(|f| f.0).collect()
 }
 
 impl crate::save::codec::Bin for Post {
@@ -135,10 +138,10 @@ fn place(p: &ArcheryPoint) -> Vec2 {
 
 /// Where an archer at `from` joins `path` (`FUN_0044b4e0`): start point and direction; `free` = the shooting point
 /// is unoccupied [bin].
-pub fn join_point(path: &ArcheryPath, from: Vec2, layer: u16, free: impl Fn(usize) -> bool) -> Option<(usize, i8)> {
+pub fn join_point(path: &ArcheryPath, from: Vec2, here: impl Fn(&ArcheryPoint) -> bool, free: impl Fn(usize) -> bool) -> Option<(usize, i8)> {
     let cost = |p: &ArcheryPoint| {
         let (dx, dy) = (f32::from(p.x) - from.0, (f32::from(p.y) - from.1) * Y_STRETCH);
-        dx * dx + dy * dy + if p.u == layer { 0.0 } else { OTHER_AREA_COST }
+        dx * dx + dy * dy + if here(p) { 0.0 } else { OTHER_AREA_COST }
     };
     let nearest = |shoot: bool| {
         let points = path.points.iter().enumerate().filter(|&(k, p)| p.shoot == shoot && (!shoot || free(k)));
@@ -158,7 +161,7 @@ pub fn join_point(path: &ArcheryPath, from: Vec2, layer: u16, free: impl Fn(usiz
 
 /// Run target off the map behind `exit` (`FUN_004fc8f0`): against its facing to the map border, then on in 10 px
 /// steps until the box of a standing man (-50, -70, 50, 20) no longer touches the map [bin].
-fn exit_off_map(exit: ExitPoint, width: f32, height: f32) -> Vec2 {
+pub(crate) fn exit_off_map(exit: ExitPoint, width: f32, height: f32) -> Vec2 {
     let (fx, fy) = dir_vector((exit.dir % 16) as u8);
     let (dx, dy) = (-fx, -fy);
     let (x, y) = (f32::from(exit.x), f32::from(exit.y));
@@ -245,15 +248,16 @@ impl Ai {
             return false;
         }
         let free = |k: usize| !self.shooting_point_taken(si, pi, k);
-        // Already standing on a free shooting point: he stays there [eng].
+        // Already standing on a free shooting point: he stays there [eng]; Game.exe sends him to the plain point and back.
         let mut points = path.points.iter().enumerate();
         let there = points.find(|&(k, p)| p.shoot && free(k) && self.arrived_on(scene, i, place(p), p.u));
         if let Some((k, _)) = there {
             self.archery.posts.insert(si, Post { path: pi, point: k, dir: 1, holding: true });
             return false;
         }
-        let layer = layer_of(&scene.sprites[si]).unwrap_or(0);
-        let Some((point, dir)) = join_point(&path, self.pos(scene, i), layer, free) else { return false };
+        let area = scene.sprites[si].motion.as_deref().and_then(|m| m.area);
+        let here = |p: &ArcheryPoint| scene.nav.as_ref().and_then(|n| n.area_of(place(p), i32::from(p.area), p.u)) == area;
+        let Some((point, dir)) = join_point(&path, self.pos(scene, i), here, free) else { return false };
         if path.points.get(point).is_none_or(|p| p.shoot && !free(point)) {
             return false;
         }
@@ -455,7 +459,8 @@ impl Ai {
                 if self.next_archery_point(scene, i) {
                     return true;
                 }
-                // The game turns him to the point's own facing first (`(4, 0xc8)`) [eng].
+                // The game turns him to the point's own facing first (`(4, 0xc8)`), a turn he
+                // takes back when he aims [eng].
                 self.face_point(scene, i, hp);
                 (self.npcs[i].sub, self.npcs[i].next_act) = (BOW_OBSERVING, 0);
                 false
@@ -533,9 +538,9 @@ impl Ai {
         let range = scene.shoot_range_of(si);
         if !danger
             && !aimed
-            && (covered && self.archer_take_cover(scene, i, h, range)
+            && (covered && self.archer_take_cover(scene, i, h)
                 || !self.holds_shooting_point(i) && self.join_archery_path(scene, i, h, hp, h_layer)
-                || !covered && !self.holds_shooting_point(i) && self.archer_take_cover(scene, i, h, range))
+                || !covered && !self.holds_shooting_point(i) && self.archer_take_cover(scene, i, h))
         {
             return true;
         }
@@ -716,13 +721,13 @@ mod tests {
             ArcheryPath { area: 0, u: 0, poly: Vec::new(), points: shoot.iter().enumerate().map(point).collect() }
         };
         let p = path(&[false, false, true, true, false, false]);
-        assert_eq!(join_point(&p, (90.0, 0.0), 0, |_| true), Some((1, 1)));
-        assert_eq!(join_point(&p, (520.0, 0.0), 0, |_| true), Some((5, -1)));
-        assert_eq!(join_point(&p, (90.0, 0.0), 0, |_| false), None);
+        assert_eq!(join_point(&p, (90.0, 0.0), |_| true, |_| true), Some((1, 1)));
+        assert_eq!(join_point(&p, (520.0, 0.0), |_| true, |_| true), Some((5, -1)));
+        assert_eq!(join_point(&p, (90.0, 0.0), |_| true, |_| false), None);
         // Between shooting points: the one before or after the nearest free point.
         let p = path(&[true, false, false, true]);
-        assert_eq!(join_point(&p, (160.0, 0.0), 0, |k| k != 0), Some((2, 1)));
-        assert_eq!(join_point(&p, (140.0, 0.0), 0, |k| k != 3), Some((1, -1)));
+        assert_eq!(join_point(&p, (160.0, 0.0), |_| true, |k| k != 0), Some((2, 1)));
+        assert_eq!(join_point(&p, (140.0, 0.0), |_| true, |k| k != 3), Some((1, -1)));
     }
 
     #[test]

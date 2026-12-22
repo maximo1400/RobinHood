@@ -82,7 +82,7 @@ impl TargetInteractKind {
     /// for search `0x6f` element `0x8a` = 138 fist blow (`0x495c13`), for lever `0x70` the sword draw `0x34`, `0x8b`
     /// = 139 staff blow and `0x35` (`0x495b51`; the engine plays only 139), for take `0x74` element `0x147` whose
     /// case `0x49a3a7` plays 126 (`0x495c60`), for the named handle `0x71` element `0x7d` = 125 (`0x495cad`). Skill 0x17
-    /// (`0x55`) has no case in the accept switch (default `0x495def`); the engine keeps playing 85 **[unk]**.
+    /// (`0x55`) has no case in the accept switch (default `0x495def`); no target in the game has the flag and nothing sets it [data].
     pub fn hero_action(self) -> u16 {
         match self {
             Self::Skill17 => 0x55,

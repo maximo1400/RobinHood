@@ -138,6 +138,8 @@ pub struct ClimbState {
     pub pick: Option<Pick>,
     /// Link whose lock was just picked; the scene clears its lock flags the same tick.
     pub unlocked: Option<usize>,
+    /// Door link passed this tick, for the scene ([`crate::world::PatchSystem::patch_of_door`]).
+    pub passed: Option<usize>,
     /// Fall of a character struck down on a crossing: a crossing is never broken off, he falls once across.
     pub fall: Option<u16>,
     /// He is dropping off a ladder or wall ([`fall_off`]): world y of the two ends.
@@ -680,6 +682,9 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
                     {
                         m.climb.inside = i;
                         m.climb.vis_change = Some(!i);
+                    }
+                    if t.kind == LinkKind::Door {
+                        m.climb.passed = Some(t.link);
                     }
                     t.phases.pop_front();
                     // FUN_00469300, 0x4965cb: 0.03 s per px from the doorway to the point, 20 ticks each [bin].
