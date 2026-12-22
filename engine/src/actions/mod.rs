@@ -942,6 +942,8 @@ pub struct Actions {
     soldier_ranged_skills: BTreeMap<usize, u16>,
     /// Per-soldier base tactical/intel skill (`profile.cpf` section 4 `+0x32`, `0x438600`).
     pub(crate) soldier_intel_skills: BTreeMap<usize, u16>,
+    /// Courage and worth (`profile.cpf` section 4 `+0x34`, `+0x38`).
+    pub(crate) soldier_spirit: BTreeMap<usize, (u16, u16)>,
     /// Guards, who form a battle line (profile `+0x3a`) [bin].
     pub(crate) line_guards: std::collections::BTreeSet<usize>,
     /// FUN_00438cb0 0x438eb6 [bin]
@@ -1027,6 +1029,7 @@ impl Default for Actions {
             soldier_skills: BTreeMap::new(),
             soldier_ranged_skills: BTreeMap::new(),
             soldier_intel_skills: BTreeMap::new(),
+            soldier_spirit: BTreeMap::new(),
             line_guards: Default::default(),
             soldier_quick_skills: BTreeMap::new(),
             soldier_ai_roles: BTreeMap::new(),
@@ -1234,6 +1237,7 @@ impl Actions {
 
     fn attach_soldier(&mut self, i: usize, p: &stats::SoldierStats) {
         self.soldier_intel_skills.insert(i, p.intel);
+        self.soldier_spirit.insert(i, (p.courage, p.worth));
         if p.line_guard {
             self.line_guards.insert(i);
         }
@@ -2007,6 +2011,16 @@ impl Scene {
     /// 0x438600 0x438710 [bin]
     pub fn soldier_intel(&self, i: usize) -> u16 {
         self.scaled_skill(i, &self.actions.soldier_intel_skills).unwrap_or(0)
+    }
+
+    /// `+0x34` as `FUN_00432d30` reads it, not scaled by the difficulty [bin].
+    pub fn soldier_courage(&self, i: usize) -> u16 {
+        self.actions.soldier_spirit.get(&i).map_or(0, |s| s.0)
+    }
+
+    /// `+0x38` [bin].
+    pub fn soldier_worth(&self, i: usize) -> u16 {
+        self.actions.soldier_spirit.get(&i).map_or(0, |s| s.1)
     }
 
     /// Soldier of the enemy side (vfunc `+0x130` == 1).

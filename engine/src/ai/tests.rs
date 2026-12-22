@@ -2310,6 +2310,9 @@ fn merry_man_and_guard_fight_each_other() {
     let (ms, gs) = (s.sp(m), s.sp(g));
     s.hide_heroes();
     s.hold_others(&[]);
+    for sprite in s.ai.npcs.iter().map(|n| n.sprite).collect::<Vec<_>>() {
+        s.sprites[sprite].hidden = true; // else they go for others too
+    }
     for k in [m, g] {
         let sprite = s.sp(k);
         s.sprites[sprite].hidden = false;
@@ -5488,6 +5491,7 @@ fn knight_charges_past_rides_on_and_turns_back() {
         .expect("a knight with room to ride");
     let ks = s.sp(i);
     s.hold_others(&[i]);
+    s.actions.soldier_spirit.insert(ks, (100, 0)); // not too proud to charge
     s.place(h, at, layer);
     let from = s.pos(i);
     s.mover(ks).dir = crate::anim::dir_from_vector(at.0 - from.0, at.1 - from.1);
@@ -5663,4 +5667,108 @@ fn a_soldier_who_cannot_get_drunk_refuses_ale_under_a_rain_cloud() {
     assert_eq!(s.main(g), DEFAULT);
     let t = s.t;
     assert_eq!(s.npc(g).head_icon(t), Some(HeadIcon::Marker(RAIN_CLOUD)));
+}
+
+/// Two guards and an enemy in front of the first, for the decision before a fight.
+fn facing_robin(gap: f32) -> Option<(Play, usize, usize, usize)> {
+    let (mut s, g, gs) = guard_in(H01)?;
+    let h = s.hero();
+    let f = s.forward(g);
+    s.no_walls();
+    s.stand(h);
+    s.beside(h, gs, gap, f);
+    s.heal(h);
+    s.attack(g, h);
+    s.set(g, ATTACKING, ATTACKING_REACTIONTIME);
+    s.npc(g).until = 0;
+    Some((s, g, gs, h))
+}
+
+/// `FUN_00432d30` [bin]: alone against one hero he fights unless he is badly hurt; then he runs for an officer once
+/// (`+0x172`), later he flees. Courage 100 always fights.
+#[test]
+fn wounded_guard_gives_way() {
+    let outcome = |health: i32, courage: u16, ran: bool| {
+        let (mut s, g, gs, _) = facing_robin(150.0)?;
+        s.actions.soldier_spirit.insert(gs, (courage, 0));
+        let n = s.actions.npcs.get_mut(&gs).unwrap();
+        n.health = (i32::from(n.max_health) * health / 100).max(1) as _;
+        // An officer at his post behind him: his presence counts thirtyfold, but not for a man half dead.
+        let o = s.ai.npcs.iter().position(|n| n.role == Role::Guard && n.sprite != gs)?;
+        let os = s.sp(o);
+        s.rank(o, 1);
+        s.rank(g, 0);
+        s.free(o);
+        s.post(o);
+        s.sprites[os].hidden = false;
+        let f = s.forward(g);
+        s.beside(os, gs, 250.0, (-f.0, -f.1));
+        s.npc(g).idle_ticks = if ran { GAVE_ORDERS } else { 0 };
+        s.ai(|ai, s| ai.decide(s, g, &[], 1));
+        Some((s.main(g), s.sub(g)))
+    };
+    let Some(sound) = outcome(100, 40, false) else { return };
+    assert_eq!(sound.0, ATTACKING);
+    assert_eq!(outcome(1, 1, false).unwrap(), (SEEKING, radio::RUNNING_TO_OFFICER));
+    assert_eq!(outcome(1, 1, true).unwrap().0, FLEEING);
+    assert_eq!(outcome(1, 100, false).unwrap().0, ATTACKING);
+}
+
+/// `FUN_0044a090`, code 0xf [bin]: a man of worth lets the lesser ones fight and keeps 100 to 200 px away, but takes
+/// up his sword when nobody else has the enemy and he comes near.
+#[test]
+fn proud_man_lets_lesser_men_fight() {
+    let Some((mut s, g, gs, h)) = facing_robin(150.0) else { return };
+    let o = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !n.ranged && n.sprite != gs).unwrap();
+    let os = s.sp(o);
+    let f = s.forward(g);
+    s.sprites[os].hidden = false;
+    s.beside(os, gs, 60.0, f);
+    s.actions.soldier_spirit.insert(gs, (100, 50));
+    s.actions.soldier_spirit.insert(os, (100, 0));
+    s.ai(|ai, s| ai.decide(s, g, &[], 1));
+    assert_eq!(s.sub(g), PROUD);
+    s.npc(g).sub = PROUD_OVERVIEW;
+    s.beside(h, gs, 60.0, f);
+    s.ai(|ai, s| ai.decide(s, g, &[], 1));
+    assert!(matches!(s.sub(g), RUNNING_TO_ENEMY | SWORDFIGHT), "{:x}", s.sub(g));
+    // Too near while another man has him: back.
+    s.set(g, ATTACKING, PROUD_OVERVIEW);
+    s.fight(o, h, u64::MAX);
+    s.ai.fights.insert((h, os));
+    s.ai(|ai, s| ai.decide(s, g, &[], 1));
+    assert_eq!(s.sub(g), PROUD_RETIRE);
+}
+
+/// `FUN_00442470` [bin]: with a comrade at the enemy the observer keeps his distance (200 px less his courage) with
+/// 50 px of slack, and strikes once the enemy turns his back or nobody has him.
+#[test]
+fn observer_keeps_his_ring_and_waits_for_a_chance() {
+    let run = |gap: f32, back: bool, fought: bool| {
+        let (mut s, g, gs, h) = facing_robin(gap)?;
+        let o = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !n.ranged && n.sprite != gs)?;
+        let os = s.sp(o);
+        let f = s.forward(g);
+        s.sprites[os].hidden = false;
+        s.beside(os, h, 40.0, f);
+        s.actions.soldier_spirit.insert(gs, (50, 0));
+        if fought {
+            s.fight(o, h, u64::MAX);
+            s.ai.fights.insert((h, os));
+        }
+        let (a, b) = (s.pos(g), s.feet_of(h));
+        let to_him = crate::anim::dir_from_vector(b.0 - a.0, b.1 - a.1);
+        s.mover(h).dir = if back { to_him } else { (to_him + 8) & 15 };
+        s.set(g, ATTACKING, OBSERVE);
+        s.ai(|ai, s| ai.observe(s, g, &[], 1));
+        let to = s.npc(g).goal;
+        Some((s.sub(g), to.map(|p| dist(p, b) - dist(a, b))))
+    };
+    let Some(near) = run(60.0, false, true) else { return };
+    assert!(near.0 == OBSERVE_AND_MOVE && near.1.unwrap() > 20.0, "{near:?}");
+    let far = run(260.0, false, true).unwrap();
+    assert!(far.0 == OBSERVE_AND_MOVE && far.1.unwrap() < -20.0, "{far:?}");
+    for (back, fought) in [(true, true), (false, false)] {
+        assert_eq!(run(150.0, back, fought).unwrap().0, RUNNING_TO_ENEMY, "{back} {fought}");
+    }
 }

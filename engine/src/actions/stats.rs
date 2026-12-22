@@ -185,7 +185,11 @@ impl PcStats {
 pub struct SoldierStats {
     pub health: u16,
     pub intel: u16,
+    /// `+0x34`: holds him in a fight that goes badly (`FUN_00432d30`) [bin].
+    pub courage: u16,
     pub quick_skill: u16,
+    /// `+0x38`: what he is worth beside others (`FUN_00432d30`, `FUN_0044a090`) [bin].
+    pub worth: u16,
     pub ranged_skill: u16,
     pub melee_skill: u16,
     pub endurance: u16,
@@ -273,6 +277,8 @@ impl Stats {
             let health = r.u16()?; // +0x30
             let skills = r.bytes(8 + 1)?; // Keep the record boundary for truncated-file diagnostics.
             let intel = u16::from_le_bytes([skills[0], skills[1]]); // +0x32 (0x438600)
+            let courage = u16::from_le_bytes([skills[2], skills[3]]);
+            let worth = u16::from_le_bytes([skills[6], skills[7]]);
             let quick_skill = u16::from_le_bytes([skills[4], skills[5]]); // +0x36 (FUN_00438cb0, 0x438eb6)
             let line_guard = skills[8] == 1; // +0x3a (0x4404b0)
             let ranged_skill = r.u16()?; // +0x3c (vfunc +0x128 = 0x4a5ba0)
@@ -292,7 +298,7 @@ impl Stats {
             let ko_period = r.u16()?; // profile record +0x7c (FUN_0056a7d0)
             r.skip(4 + 4)?; // u32 +0x80, u32 +0x84
             soldiers.push(SoldierStats {
-                health, intel, quick_skill, ranged_skill, melee_skill, endurance, tier,
+                health, intel, courage, quick_skill, worth, ranged_skill, melee_skill, endurance, tier,
                 wasp_stings, flags, greed, ale_drunk, curiosity, sword, ranged, ko_period, line_guard,
             });
         }

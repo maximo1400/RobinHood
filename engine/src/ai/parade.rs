@@ -43,7 +43,7 @@ impl Ai {
             if j != i
                 && n.role != Role::Civilian
                 && n.main == ATTACKING
-                && scene.sheriff_side(n.sprite) == scene.sheriff_side(me)
+                && self.side_of(scene, n.sprite) == self.side_of(scene, me)
                 && (p.0 - at.0).abs() <= TAUGHT.0
                 && (p.1 - at.1).abs() <= TAUGHT.0
                 && scene.soldier_skill(n.sprite) >= TAUGHT.1
@@ -102,7 +102,7 @@ impl Ai {
         scene.break_off_acts(si);
         if skill >= 50
             && let Some(reach) = scene.knock_reach(blow.by, blow.slot)
-            && let Some(to) = self.room_from(scene, i, blow.by, reach)
+            && let Some(to) = self.room_from(scene, i, scene.feet_of(blow.by), reach + ROOM.0, reach + ROOM.1)
         {
             self.set(i, ATTACKING, STEP_BACK, u64::MAX);
             self.go_direct(scene, i, to, true);
@@ -123,15 +123,14 @@ impl Ai {
         }
     }
 
-    /// Where the blow of `by` does not reach him: straight away from it or up to three sectors aside
+    /// A place `most` px away from `from`, at least `least`: straight back or up to three sectors aside
     /// (`FUN_00445210`) [bin]. His own place if he is far enough already.
-    fn room_from(&self, scene: &Scene, i: usize, by: usize, reach: f32) -> Option<Vec2> {
+    pub(super) fn room_from(&self, scene: &Scene, i: usize, from: Vec2, most: f32, least: f32) -> Option<Vec2> {
         let (nav, m) = (scene.nav.as_ref()?, scene.sprites[self.npcs[i].sprite].motion.as_deref()?);
         let area = &nav.areas[m.area?];
-        let from = scene.feet_of(by);
         let v = (m.pos.0 - from.0, m.pos.1 - from.1);
         let d = v.0.hypot(v.1);
-        let (most, least) = (reach + ROOM.0 - d, reach + ROOM.1 - d);
+        let (most, least) = (most - d, least - d);
         if most <= 0.0 {
             return Some(m.pos);
         }

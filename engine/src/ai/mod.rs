@@ -12,6 +12,7 @@ pub mod ambush;
 pub mod archery;
 mod charge;
 pub mod charly;
+mod decision;
 pub mod dispatch;
 pub mod filter;
 pub mod flee;
@@ -131,7 +132,13 @@ pub mod sub {
     pub const ATTACKING_REACTIONTIME_TURNING: u8 = 0x98;
     pub const ATTACKING_REACTIONTIME: u8 = 0x99;
     pub const RUNNING_TO_ENEMY: u8 = 0x9b;
+    /// Looks for another enemy, then decides (`FUN_00430300`; 0x9e and 0x9f in one).
+    pub const OVERVIEW: u8 = 0x9f;
     pub const SWORDFIGHT: u8 = 0xa0;
+    /// Others fight, he waits for his chance, see `ai::decision`.
+    pub const APPROACH_TO_OBSERVE: u8 = 0xa6;
+    pub const OBSERVE: u8 = 0xa7;
+    pub const OBSERVE_AND_MOVE: u8 = 0xa8;
     /// Main 4: out of the reach of a blow.
     pub const STEP_BACK: u8 = 0xec;
     /// The mounted knights' charge, see `ai::charge`.
@@ -154,6 +161,12 @@ pub mod sub {
     pub const RUNNING_TO_PHALANX: u8 = 0xbc;
     pub const OFFICER_GIVING_ORDERS: u8 = 0xbd;
     pub const OFFICER_GIVING_ORDERS_WAITING: u8 = 0xbe;
+    /// Too proud to attack while lesser men are there.
+    pub const PROUD: u8 = 0xbf;
+    pub const PROUD_OVERVIEW: u8 = 0xc0;
+    pub const PROUD_RETIRE: u8 = 0xc1;
+    pub const PROUD_RETIRE_TURN: u8 = 0xc2;
+    pub const PROUD_APPROACH: u8 = 0xc3;
     /// On the way along an `NLIP` path, and the last leg to his shooting point.
     pub const ARCHER_RUN_ON_PATH: u8 = 0xc6;
     pub const ARCHER_FINAL_SPRINT: u8 = 0xc7;
@@ -349,7 +362,7 @@ pub const NOISE_WALK_TICKS: u64 = 200;
 /// [`Npc::idle_ticks`]: bit 0 = the shadow condition held on the last sight tick, bits 8..=23 = regrowing sight
 /// range (0 = normal).
 const SHADOW_FLAG: u32 = 1;
-/// Bit 1: the officer has given his combat order (AI +0x172, 0x431625).
+/// Bit 1: the officer has given his combat order, or a soldier has run for one (AI +0x172, 0x431625, 0x4315a6).
 const GAVE_ORDERS: u32 = 2;
 const SIGHT_REGROW_SHIFT: u32 = 8;
 const SIGHT_REGROW_MASK: u32 = 0xffff << SIGHT_REGROW_SHIFT;
@@ -3399,9 +3412,6 @@ impl Ai {
                 if let Some(h) = target.filter(seen) {
                     let hp = scene.feet_of(h);
                     (self.npcs[i].last_seen, self.npcs[i].lost) = (hp, 0);
-                    if timed_out && self.give_combat_orders(scene, i, hp, tick) {
-                        return;
-                    }
                 } else if cur == OFFICER_GIVING_ORDERS_WAITING {
                     // 0x42c07b: no enemy left. Search around +0xd0 without a preferred direction.
                     let n = &mut self.npcs[i];
@@ -3409,12 +3419,12 @@ impl Ai {
                     self.start_seek_search_with_flags(scene, i, at, BODY_SEARCH_RADIUS, SEEK_FLAG_LOOK_DIRECTED, tick);
                     return;
                 }
-                // `0x432f9d`: a rider charges instead of closing on foot.
-                if timed_out && !self.start_charge(scene, i, heroes, tick) {
-                    self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
-                    self.npcs[i].next_repath = 0;
-                    self.chase(scene, i, tick);
+                if timed_out {
+                    self.decide(scene, i, heroes, tick);
                 }
+            }
+            OVERVIEW | APPROACH_TO_OBSERVE | OBSERVE | OBSERVE_AND_MOVE | PROUD..=PROUD_APPROACH => {
+                self.behave_aside(scene, i, heroes, tick)
             }
             RUNNING_TO_ENEMY
             | SWORDFIGHT
@@ -3635,7 +3645,7 @@ impl Ai {
         let side = self.sheriff_side(scene, i);
         let npcs = self.npcs.iter().filter(|o| o.role != Role::Civilian).map(|o| o.sprite);
         scene.actions.heroes.keys().copied().chain(npcs).any(|o| {
-            o != h && scene.sheriff_side(o) != side && !scene.sprites[o].hidden && !scene.is_down(o)
+            o != h && self.side_of(scene, o) != side && !scene.sprites[o].hidden && !scene.is_down(o)
                 && self.visibility(scene, i, o) > 0.0
         })
     }
@@ -3664,7 +3674,7 @@ impl Ai {
             of.min_by(|&a, &b| gap(a, to).total_cmp(&gap(b, to)).then(a.cmp(&b)))
         };
         let mut pressed = self.npcs.iter().map(|n| n.sprite).filter(|&g| {
-            g != si && scene.sheriff_side(g) == scene.sheriff_side(si) && gap(g, si) < 500.0 && enemies(g).count() > 1
+            g != si && self.side_of(scene, g) == self.side_of(scene, si) && gap(g, si) < 500.0 && enemies(g).count() > 1
         });
         let comrade = nearest(si, &mut pressed)?;
         let enemy = nearest(si, &mut enemies(comrade))?;

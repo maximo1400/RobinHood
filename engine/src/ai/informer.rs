@@ -44,6 +44,11 @@ impl Ai {
         }
     }
 
+    /// The same for any character, by sprite.
+    pub(super) fn side_of(&self, scene: &Scene, sprite: usize) -> bool {
+        self.npc_of(sprite).map_or_else(|| scene.sheriff_side(sprite), |j| self.sheriff_side(scene, j))
+    }
+
     pub(crate) fn is_informer(&self, scene: &Scene, i: usize) -> bool {
         self.npcs[i].role == Role::Civilian && self.sheriff_side(scene, i)
     }

@@ -80,7 +80,7 @@ impl Ai {
     /// Who may move sword in hand, and his enemy.
     pub(crate) fn facing_walks(&self) -> impl Iterator<Item = (usize, usize)> {
         self.npcs.iter()
-            .filter(|n| n.main == ATTACKING && matches!(n.sub, SWORDFIGHT | super::sub::STEP_BACK))
+            .filter(|n| n.main == ATTACKING && matches!(n.sub, SWORDFIGHT | super::sub::STEP_BACK | super::sub::OBSERVE_AND_MOVE))
             .filter_map(|n| n.target.map(|t| (n.sprite, t)))
     }
 
@@ -90,7 +90,7 @@ impl Ai {
         let npcs = self.npcs.iter().filter(|o| o.role != Role::Civilian).map(|o| o.sprite);
         let all = scene.actions.heroes.keys().copied().chain(npcs);
         all.filter(|&o| {
-            scene.sheriff_side(o) != side && !scene.sprites[o].hidden && !scene.is_down(o) && self.sees_around(scene, i, o)
+            self.side_of(scene, o) != side && !scene.sprites[o].hidden && !scene.is_down(o) && self.sees_around(scene, i, o)
         })
         .collect()
     }
@@ -102,7 +102,7 @@ impl Ai {
         let near = |o: &&Npc| {
             o.sprite != self.npcs[i].sprite
                 && o.role != Role::Civilian
-                && scene.sheriff_side(o.sprite) == side
+                && self.side_of(scene, o.sprite) == side
                 && !scene.sprites[o.sprite].hidden
                 && !scene.npc_disabled(o.sprite)
                 && { let d = flat(sub2(scene.feet_of(o.sprite), at)); d.0.hypot(d.1) < COMRADES }

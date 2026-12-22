@@ -522,6 +522,9 @@ impl Ai {
             self.out_of_arrows(scene, i, tick);
             return true;
         }
+        if matches!(cur, BOW_SHOOTING | BOW_OBSERVING) && !drawn && self.archer_loses_heart(scene, i, tick) {
+            return true;
+        }
         let covered = self.phalanx.bearer_of.contains_key(&i);
         let danger = !covered && self.archers_fear(i) && Self::archer_in_danger(scene, self.pos(scene, i), h);
         if danger && self.archer_retire(scene, i, hp) {
