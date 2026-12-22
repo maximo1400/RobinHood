@@ -2539,6 +2539,26 @@ impl<'tc, C> Session<'tc, C> {
             if let Some(rt) = self.script.as_ref().filter(|rt| rt.host.hq.in_hq && on_map) {
                 rhviewer::ui::workplaces::draw_workplace_hover(ui, &self.cam, &self.scene, rt, at, (mx, my))?;
             }
+            // The arc of the throw being aimed (`0x4d12d7`, in range only) [bin].
+            if let rhviewer::ui::CursorKind::Item(order, true) = self.hud.cursor
+                && self.armed == Some(order)
+                && self.quick_actions.planning().is_none()
+                && !self.popup_open()
+                && let Some(h) = self.scene.armed_hero(&self.sel.heroes, order)
+            {
+                let target = match order {
+                    Order::ThrowApple | Order::Catapult => {
+                        let boom = self.scene.aim_target_at(order, at, tick);
+                        boom.and_then(|t| self.scene.world.targets.targets[t].sprite)
+                            .or_else(|| game::pick_character(&self.scene, at, tick))
+                    }
+                    _ => None,
+                };
+                let aimed = target.is_some() || !matches!(order, Order::ThrowApple | Order::Catapult);
+                if let Some(arc) = aimed.then(|| self.scene.throw_preview(h, order, target, at)).flatten() {
+                    draw_throw_arc(ui.canvas, &self.cam, &arc)?;
+                }
+            }
             // Armed bow over a character out of range: show the walk-up before the shot [eng].
             // Not while planning QuickActions (the hero starts from the end of earlier steps).
             if self.hud.cursor == rhviewer::ui::CursorKind::TargetWalk
@@ -5623,6 +5643,28 @@ fn draw_ellipse<T: RenderTarget>(canvas: &mut Canvas<T>, c: sdl3::render::FPoint
         })
         .collect();
     stroke(canvas, pts.as_slice())?;
+    Ok(())
+}
+
+/// The arc of a throw: a 2 px dot every 7 px (`FUN_004b6a80`), green, or pink when the net would catch nobody
+/// (`0x4d7ea6`, `0x4d7ed8`) [bin].
+fn draw_throw_arc<T: RenderTarget>(canvas: &mut Canvas<T>, cam: &Camera, arc: &rhviewer::actions::ThrowPreview) -> Result<()> {
+    const STEP: f32 = 7.0;
+    let (r, g, b) = if arc.warn { (255, 100, 150) } else { (0, 231, 191) };
+    canvas.set_draw_color(sdl3::pixels::Color::RGB(r, g, b));
+    let size = (2.0 * cam.zoom).round().max(2.0);
+    let mut left = STEP;
+    for w in arc.path.windows(2) {
+        let d = (w[1].0 - w[0].0, w[1].1 - w[0].1, w[1].2 - w[0].2);
+        let len = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
+        while left <= len {
+            let t = left / len;
+            let p = cam.to_screen(w[0].0 + d.0 * t, w[0].1 + d.1 * t - (w[0].2 + d.2 * t));
+            canvas.fill_rect(sdl3::render::FRect::new(p.x - size / 2.0, p.y - size / 2.0, size, size))?;
+            left += STEP;
+        }
+        left -= len;
+    }
     Ok(())
 }
 

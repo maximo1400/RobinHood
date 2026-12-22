@@ -170,6 +170,10 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
   or to RAIL waypoints: classes named `<path>__<wp>___<id>` hold `ReachPoint` and match
   `Waypoint.script`. `ScriptRuntime::reach_point(path, wp, actor)` runs on patrol arrival.
 - Scripted movement delegates to scene movers for heroes and NPCs.
+  A hero's walk goes to the pathfinder before its first step: H10's hall door turns heroes back mid-door, and a straight first step left the
+  walk area and set the zone off for ever.
+- `IsActorHS` (`0x579b60`) is dead, tied or knocked out only [bin]. A guard whom a pit takes off the map alive (`ejectage`) never counts, so Tac03
+  cannot be won once one of its seven marked men has fallen in. The original has the same flaw; kept.
 
 ## Input lock
 - `RecordLockUser` (#54, step type 4) / `RecordUnLockUser` (#55, type 5) post UI message 0x1c / 0x1d (`0x4ca45f`,

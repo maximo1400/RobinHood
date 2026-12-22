@@ -774,7 +774,8 @@ fn h01_drawbridge_mechanism_after_tower_zone() {
 fn emb08_ambush_starts_when_an_attacker_leaves_his_hiding_place() {
     let Some(mut m) = running("Emb08_FoA_JMS", 410) else { return };
     let (john, guard) = (m.sprite(65), m.sprite(54));
-    assert!(!m.entity(37).present() && !m.rt.host.user_locked);
+    assert!(m.run_until(60, |m| !m.rt.host.user_locked), "the opening walk ends");
+    assert!(!m.entity(37).present() && m.rt.host.globals[3] == 0);
     m.scene.order_action(john, crate::actions::Order::Punch, guard).unwrap();
     assert!(m.run_until(60, |m| m.rt.host.user_locked), "he left the zone");
     m.run(2);
@@ -2927,4 +2928,21 @@ fn zone_events_need_a_walk_across_the_outline() {
     assert!(put(last, layer, false), "walks in");
     assert!(!put(out, layer, false), "walks out");
     assert!(!put(last, layer + 1, false), "another layer");
+}
+
+/// H10: a hero stopped by `ZoneOnlyRobin02` in the doorway of the great hall is walked out once, and the player gets
+/// him back; the walk used to start with a step off the walk areas, back over the zone's edge, for ever.
+#[test]
+fn h10_hall_door_sends_a_hero_out_once() {
+    let Some(mut m) = running("H10_Yor_VL", 200) else { return };
+    assert!(m.run_until(400, |m| !m.rt.host.user_locked));
+    let picks = |&h: &usize| m.scene.door_user_of(h) == crate::nav::DoorUser::Pc { pick: true };
+    let h = m.scene.heroes().into_iter().find(picks).expect("a hero who opens locks");
+    m.place(h, (2511.0, 593.0), 4);
+    assert_eq!(m.scene.order_through_door(&[h], 15, false), 1);
+    assert!(m.run_until(200, |m| m.rt.host.user_locked), "warned in the door");
+    assert!(m.run_until(400, |m| !m.rt.host.user_locked), "free again");
+    m.run(100);
+    assert!(!m.rt.host.user_locked);
+    assert!(dist(m.scene.feet_of(h), (2511.0, 593.0)) < 5.0, "outside at {:?}", m.scene.feet_of(h));
 }

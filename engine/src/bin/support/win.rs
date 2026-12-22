@@ -136,7 +136,40 @@ fn is_robin(scene: &Scene, h: usize) -> bool {
     scene.sprites[h].label.starts_with("RobinHood")
 }
 
+/// How arrows are spent; a mission lost one way is played again another.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Style {
+    /// Every other try.
+    Mixed,
+    /// Kept for whom two tries with the sword did not reach.
+    Saving,
+    /// Two tries of three.
+    Archer,
+}
+
+impl Style {
+    const ALL: [Style; 3] = [Style::Mixed, Style::Saving, Style::Archer];
+
+    fn shoots(self, tries: u64) -> bool {
+        match self {
+            Style::Mixed => tries % 2 == 1,
+            Style::Saving => tries >= 2,
+            Style::Archer => tries % 3 != 0,
+        }
+    }
+
+    /// Tries after which an enemy is left to the archers.
+    fn unreached(self) -> u64 {
+        match self {
+            Style::Mixed => 3,
+            Style::Saving => 2,
+            Style::Archer => 1,
+        }
+    }
+}
+
 struct Player {
+    style: Style,
     plan: Plan,
     /// Goal of each hero and when he took it.
     now: BTreeMap<usize, (Goal, u64)>,
@@ -286,7 +319,7 @@ impl Player {
             Goal::Fight(v) if self.spared(rt, v) => scene.order_action(h, Order::Punch, v).is_ok(),
             // Whom swords did not reach may be in bow shot.
             Goal::Fight(v)
-                if self.tried.get(&goal).is_some_and(|x| x.0 % 2 == 1) && scene.order_action(h, Order::Shoot, v).is_ok() =>
+                if self.tried.get(&goal).is_some_and(|x| self.style.shoots(x.0)) && scene.order_action(h, Order::Shoot, v).is_ok() =>
             {
                 true
             }
@@ -318,6 +351,10 @@ impl Player {
         }
     }
 
+    fn shoots(scene: &Scene, h: usize, v: usize) -> bool {
+        !scene.hero_down(h) && scene.can_order(h, Order::Shoot, v).is_ok()
+    }
+
     /// The hero may be ordered about and has nothing to do.
     fn idle(scene: &Scene, rt: &ScriptRuntime, h: usize) -> bool {
         let e = rt.host.world.entity_of_sprite(h).map(|e| &rt.host.world.entities[e]);
@@ -331,6 +368,10 @@ impl Player {
     }
 
     fn step(&mut self, scene: &mut Scene, rt: &ScriptRuntime, t: u64, log: &mut Vec<String>) {
+        // A scene has taken over, perhaps to turn a hero back: what he was at counts as tried.
+        if rt.host.user_locked {
+            self.now.clear();
+        }
         for h in scene.heroes() {
             if let Some(&(goal, since)) = self.now.get(&h)
                 && t - since > PATIENCE
@@ -378,6 +419,14 @@ impl Player {
             }
             let mut goals = self.goals(scene, rt);
             goals.retain(|(g, _)| {
+                // Whom nobody reached (a guard on a high post) is left to the archers.
+                if let Goal::Fight(v) = *g
+                    && self.tried.get(g).is_some_and(|x| x.0 >= self.style.unreached())
+                    && !Self::shoots(scene, h, v)
+                    && scene.heroes().into_iter().any(|o| Self::shoots(scene, o, v))
+                {
+                    return false;
+                }
                 self.tried.get(g).is_none_or(|&(_, again)| t >= again) && !self.now.values().any(|n| n.0 == *g)
             });
             // Whoever is after him first, then the nearest; zones last.
@@ -415,17 +464,18 @@ struct Run {
     errors: Vec<String>,
 }
 
-fn play(gd: &GameData, mission: &str, ticks: u64) -> Result<Run> {
+fn play(gd: &GameData, mission: &str, ticks: u64, style: Style) -> Result<Run> {
     let campaign = Campaign::load(gd, 1).ok();
     let mut flow = crate::smoke_flow(campaign.as_ref(), mission);
     let mut scene = Scene::load(gd, mission)?;
+    scene.set_difficulty(crate::difficulty());
     let mut rt = ScriptRuntime::load(gd, &scene)?.ok_or_else(|| anyhow::anyhow!("no script"))?;
     rt.popup_auto_close = Some(5);
     rt.start(&scene);
     rt.apply(&mut scene);
     rt.tick(&mut scene);
     let mut run = Run { outcome: None, party_down: false, log: Vec::new(), objectives: Vec::new(), joined: Vec::new(), errors: Vec::new() };
-    let mut player = Player { plan: plan(mission), now: BTreeMap::new(), tried: BTreeMap::new(), held: BTreeMap::new() };
+    let mut player = Player { style, plan: plan(mission), now: BTreeMap::new(), tried: BTreeMap::new(), held: BTreeMap::new() };
     for h in scene.heroes() {
         run.log.push(format!("hero {h} {} at {:?}", scene.sprites[h].label, scene.feet_of(h)));
     }
@@ -478,6 +528,19 @@ fn play(gd: &GameData, mission: &str, ticks: u64) -> Result<Run> {
             scene.sprites[h].hidden, hero.health, hero.state
         ));
     }
+    for (&v, n) in scene.actions.npcs.iter().filter(|(v, n)| {
+        run.outcome.is_none() && n.state == NpcState::Active && !scene.sprites[**v].hidden && scene.is_hostile_npc(**v)
+    }) {
+        let m = scene.sprites[v].motion.as_deref();
+        run.log.push(format!(
+            "end: enemy {v} {} at {:?} area {:?} health {} ai {:?}",
+            scene.sprites[v].object().name, scene.feet_of(v), m.and_then(|m| m.area), n.health,
+            scene.ai.npc_of(v).map(|k| (scene.ai.npcs[k].main, scene.ai.npcs[k].sub))
+        ));
+    }
+    for (&v, n) in scene.actions.npcs.iter().filter(|(v, n)| n.is_civilian && n.health <= 0 && !scene.placed_dead(**v)) {
+        run.log.push(format!("end: civilian {v} {} killed at {:?} {:?}", scene.sprites[v].object().name, scene.feet_of(v), n.state));
+    }
     for (_, task) in player.plan.tasks {
         if let Task::Tie(a) | Task::Rob(a) | Task::Bring(a, _) = *task {
             let e = &rt.host.world.entities[a];
@@ -496,15 +559,24 @@ fn play(gd: &GameData, mission: &str, ticks: u64) -> Result<Run> {
 pub fn run(gd: &GameData, missions: &[String], ticks: u64, verbose: bool) -> Result<usize> {
     let mut lost = 0;
     for m in missions.iter().filter(|m| !m.eq_ignore_ascii_case(rhviewer::campaign::HQ_FILE)) {
-        let r = play(gd, m, ticks)?;
-        let won = matches!(r.outcome, Some((_, Outcome::Victory)));
+        let won = |r: &Run| matches!(r.outcome, Some((_, Outcome::Victory)));
+        let mut style = Style::Mixed;
+        let mut r = play(gd, m, ticks, style)?;
+        for &s in &Style::ALL[1..] {
+            if won(&r) || !r.errors.is_empty() {
+                break;
+            }
+            style = s;
+            r = play(gd, m, ticks, style)?;
+        }
+        let won = won(&r);
         lost += usize::from(!won || !r.errors.is_empty());
         let end = match r.outcome {
-            Some((t, _)) if r.party_down => format!("party down @{t}"),
+            Some((t, _)) if r.party_down => format!("a hero or a civilian lost, or nobody free @{t}"),
             Some((t, o)) => format!("{o:?} @{t}"),
             None => "no end".into(),
         };
-        println!("[{}] {m}: {end}, objectives {:?}, joined {:?}, errors {}", if won { "WON" } else { "LOST" }, r.objectives, r.joined, r.errors.len());
+        println!("[{}] {m}: {end} ({style:?}), objectives {:?}, joined {:?}, errors {}", if won { "WON" } else { "LOST" }, r.objectives, r.joined, r.errors.len());
         for e in r.errors.iter().take(5) {
             println!("  SCRIPT ERROR: {e}");
         }

@@ -64,6 +64,13 @@ struct End {
     obstacle: Option<usize>,
 }
 
+/// [`Scene::throw_preview`]: corners `(x, ground y, z)`; `warn`: the net would catch nobody.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThrowPreview {
+    pub path: Vec<(f32, f32, f32)>,
+    pub warn: bool,
+}
+
 enum Landing {
     Flying,
     Gone,
@@ -556,6 +563,79 @@ impl Scene {
             }
             _ => false,
         }
+    }
+
+    /// Whether a net coming to rest at `at` falls crumpled and catches nobody (`FUN_004b1730`, flag `+0x1c4`, set at
+    /// the throw `0x49f475`): off the walk areas, on a slope (normal z ≤ 0.87), or with a wall or an edge within
+    /// 40 px, looked for in 8 directions 20 px above the ground and 40 px below it [bin].
+    pub(super) fn net_crumples(&self, at: P3) -> bool {
+        const REACH: f32 = 40.0;
+        const ABOVE: f32 = 20.0;
+        const BELOW: f32 = 40.0;
+        let mut under: Option<(usize, Plane)> = None;
+        if at.2 > 0.0 {
+            self.obstacles(WOAW_PROJECTION, |k, o| {
+                if let Some(k) = k
+                    && (o.top.at(at.0, at.1) - at.2).abs() < 1.0
+                    && point_in_poly((at.0, at.1), &o.ground)
+                {
+                    under = Some((k, o.top));
+                }
+            });
+        }
+        if let Some(n) = self.nav.as_ref() {
+            let areas = n.areas_at((at.0, at.1 - at.2));
+            let on_area = match under {
+                Some((k, _)) => areas.iter().any(|a| self.ai.area_prism.get(a).is_some_and(|ks| ks.contains(&k))),
+                None => areas.iter().any(|&a| n.areas[a].layer == 0),
+            };
+            if !on_area {
+                return true;
+            }
+        }
+        let top = under.map_or(Plane { p: 0.0, q: 0.0, r: 0.0 }, |u| u.1);
+        if 1.0 / len((top.p, top.q, 1.0)) <= 0.87 {
+            return true;
+        }
+        let centre = (at.0, at.1, at.2 + ABOVE);
+        (0..8).any(|k| {
+            let (sin, cos) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            // The point of the plane drawn at that place of the screen.
+            let (x, y) = (at.0 + REACH * cos, at.1 + REACH * sin - at.2);
+            let z = (top.p * x + top.q * y + top.r) / (1.0 - top.q);
+            let up = (x, y + z, z + ABOVE);
+            self.line_blocked(centre, up) || !self.line_blocked(up, (x, y + z, z - BELOW))
+        })
+    }
+
+    /// The arc shown while `h` aims `order` at character or target `target`, or at map point `at`: its corners on
+    /// the map with bounces (`FUN_004d9770`), and whether the net would crumple, which only Easy tells
+    /// (`0x4d9c1d`, `+0x471b`) [bin].
+    pub fn throw_preview(&self, h: usize, order: Order, target: Option<usize>, at: (f32, f32)) -> Option<ThrowPreview> {
+        let kind = match order {
+            Order::ThrowApple => Missile::Apple,
+            Order::Catapult => Missile::Stone,
+            Order::ThrowPurse => Missile::Purse,
+            Order::ThrowNet => Missile::Net,
+            Order::ThrowWasps => Missile::Nest,
+            _ => return None,
+        };
+        let (mut f, mut from, ..) = self.throw_path(h, kind, target.unwrap_or(usize::MAX), at);
+        let mut path = vec![from];
+        let rest = loop {
+            let end = self.flight_end(&f, from);
+            path.extend((1..=end.step).map(|n| f.node(from, n)));
+            path.push(end.at);
+            if self.landing_material(&end) != 0 {
+                break None;
+            }
+            match self.bounce(kind, &f, &end) {
+                Some(next) => (f, from) = next,
+                None => break Some(end.at),
+            }
+        };
+        let warn = kind == Missile::Net && self.difficulty() == 0 && rest.is_none_or(|p| self.net_crumples(p));
+        Some(ThrowPreview { path, warn })
     }
 
     fn floor_under(&self, p: P3) -> (f32, f32) {

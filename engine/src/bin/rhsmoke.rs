@@ -201,7 +201,7 @@ fn parse_args() -> Result<Args> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "usage: rhsmoke [--abilities | --hunt | --soak | --win] [--data DIR] [--mission M]... [--seeds S1,S2,...] [--ticks N] [--no-script] [-v]\n       rhsmoke --campaign [--no-load] [--seeds S1,S2,...] [--ticks N] [-v]"
+                    "usage: rhsmoke [--abilities | --hunt | --soak | --win] [--data DIR] [--mission M]... [--seeds S1,S2,...] [--ticks N] [--difficulty 0|1|2] [--no-script] [-v]\n       rhsmoke --campaign [--no-load] [--seeds S1,S2,...] [--ticks N] [-v]"
                 );
                 std::process::exit(0);
             }
@@ -224,6 +224,7 @@ fn parse_args() -> Result<Args> {
             "--campaign" => a.campaign = true,
             "--soak" => a.soak = true,
             "--trace" => a.trace = true,
+            "--difficulty" => DIFFICULTY.store(val()?.parse::<u8>().context("--difficulty")?.min(2), std::sync::atomic::Ordering::Relaxed),
             "--hunt" => a.hunt = true,
             "--win" => a.win = true,
             "--abilities" => a.abilities = true,
@@ -493,6 +494,13 @@ fn hash(h: &mut u64, bytes: &[u8]) {
     }
 }
 
+/// `--difficulty` (0 easy, 1 medium, 2 hard).
+static DIFFICULTY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+fn difficulty() -> u8 {
+    DIFFICULTY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: bool, soak: bool) -> MissionReport {
     let mut rep = MissionReport::default();
     let campaign = Campaign::load(gd, 1).ok();
@@ -506,6 +514,7 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
             return rep;
         }
     };
+    scene.set_difficulty(difficulty());
     rep.warnings = scene.warnings.clone();
     let mut monitor = soak.then(soak::Monitor::default);
     if soak {
@@ -1087,6 +1096,7 @@ fn run_mission_catching_panics(
 fn campaign_mission(gd: &GameData, flow: &mut GameFlow, stem: &str, ticks: u64) -> std::result::Result<Option<u64>, String> {
     let team = flow.team_for_load(stem);
     let mut scene = Scene::load_with_team(gd, stem, team.as_deref()).map_err(|e| format!("Scene::load: {e:#}"))?;
+    scene.set_difficulty(difficulty());
     if let Some(team) = &team {
         let deployed: Vec<u32> = scene.heroes().iter().filter_map(|&h| pc_index(&scene.sprites[h].label)).collect();
         let on_map = |n: &String| pc_index(n).is_some_and(|p| deployed.iter().any(|&d| d == p || (d <= 1 && p <= 1)));
@@ -1136,6 +1146,7 @@ fn run_campaign(gd: &GameData, args: &Args, seed: u64) -> bool {
     };
     let mut c = template.clone();
     c.reset((seed as u32).max(1));
+    c.difficulty = difficulty();
     let mut flow = GameFlow::new(Some(c));
     let dir = std::env::temp_dir().join(format!("rhsmoke-campaign-{}-{seed}", std::process::id()));
     if let Err(e) = std::fs::create_dir_all(&dir) {

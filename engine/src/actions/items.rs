@@ -530,7 +530,8 @@ impl Scene {
                 && hero.stats.as_ref().is_some_and(|st| st.has_item(ITEM_NET))
                 && under(self, h)
         });
-        let broken = broken_by_npc || broken_by_hero;
+        // 0x4b0e6d [bin]
+        let broken = broken_by_npc || broken_by_hero || self.net_crumples(at);
         if broken {
             victims.clear();
             if sprite != usize::MAX {

@@ -574,6 +574,9 @@ impl ScriptRuntime {
                 scene.ai.set_marker(sprite, kind.try_into().unwrap_or(0), ticks.max(0) as u64);
             }
         }
+        // Heroes' walks start on the pathfinder at once: a first step straight at the goal could leave the walk area or
+        // the door he is in (H10's `ZoneOnlyRobin02` then sent him out for ever).
+        self.delegate_moves(scene);
         step_movement(&mut self.host);
         let world = &self.host.world;
         self.carried = scene.actions.heroes.iter()

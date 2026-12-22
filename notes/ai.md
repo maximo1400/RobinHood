@@ -1014,6 +1014,8 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     - It emits `AiEvent::AdversaryWeak`. `audio::triggers` turns that into the attack bark (`0x09` / `0x70`).
 - **Difficulty (`FUN_00438710(base, easy, hard, cap)`)** **[C]**:
   - Only enemy soldiers are scaled (`vfunc +0x130 == 1`). The campaign difficulty is `FUN_0055dbb0() +0x1c`.
+  - Easy only: an idle hero (health 1..99, no opponents) regains 1 health every 100 ticks (`0x493789`) **[bin]** (`EASY_HEAL_TICKS`), and a net
+    that would crumple is announced (`actions.md`). All 13 places that read the setting were checked against the engine.
     - Easy (0): `base × easy`.
     - Normal (1): `base`.
     - Hard (2): `min(base × hard, cap)`.

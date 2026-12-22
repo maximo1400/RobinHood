@@ -32,6 +32,7 @@ use crate::gamedata::GameData;
 use crate::scene::{Scene, Sprite, SpriteKind};
 use crate::save::codec::{Bin, BinReader, BinWriter, Part, part, record, tagged};
 use anyhow::{Result, bail};
+pub use flight::ThrowPreview;
 use stats::{PcStats, Stats};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -168,6 +169,9 @@ fn add_ko_damage(meter: &mut u16, damage: u16, scale: u16) {
     let added = u32::from(damage) * 100 / scale;
     *meter = (u32::from(*meter) + added).min(u32::from(KO_METER_MAX)) as u16;
 }
+
+/// Ticks per health point an idle hero regains on Easy (`0x4937a2`) [bin].
+pub const EASY_HEAL_TICKS: u64 = 100;
 
 fn tick_ko_meter(meter: &mut u16, countdown: &mut u16, period: u16, held: bool) {
     if held && *meter < KO_UP_THRESHOLD {
@@ -5777,6 +5781,15 @@ impl Scene {
                 false
             }
         };
+        // Easy: out of a fight 1 health comes back every 100 ticks, not for a clover-saved hero (`0x493789`) [bin].
+        if self.actions.difficulty == 0
+            && tick.is_multiple_of(EASY_HEAL_TICKS)
+            && self.actions.heroes.get(&h).is_some_and(|x| x.state != Some(Dead) && (1..100).contains(&x.health))
+            && !self.world.bonuses.lucky.contains(&h)
+            && !self.ai.has_opponents(self, h)
+        {
+            self.actions.heroes.get_mut(&h).unwrap().health += 1;
+        }
         if woke {
             let dir = sprite_dir(&self.sprites[h]);
             let up = self

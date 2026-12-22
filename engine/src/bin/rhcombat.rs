@@ -2,7 +2,7 @@
 //! `notes/actions.md` §6, `notes/ai.md`), rendered offscreen with the AI on.
 //!
 //! `rhcombat OUT_DIR [--data DIR] [--mission M] [--zoom Z]`
-//! `rhcombat --stats [--data DIR] [--mission M] [--seeds N] [--pause T] [--foes K] [--sight]`: Robin against every sword soldier of the map,
+//! `rhcombat --stats [--data DIR] [--mission M] [--seeds N] [--pause T] [--foes K] [--sight] [--difficulty 0|1|2]`: Robin against every sword soldier of the map,
 //! `K` (1) at a time, summed up per type of the first (no screenshots). He strikes `T` ticks (30) after the last blow or first contact.
 
 #[path = "support/stage.rs"]
@@ -22,6 +22,7 @@ fn main() -> Result<()> {
     let (mut data, mut mission, mut zoom) = (PathBuf::from("../game"), "H02_Not_EC".to_string(), 2.0f32);
     let (mut out, mut stats, mut seeds, mut pause) = (None, false, 4u32, 30u64);
     let mut foes = 1usize;
+    let mut difficulty = 1u8;
     let mut sight = false; // the men start at the decision before the fight, not on the run
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
@@ -33,12 +34,13 @@ fn main() -> Result<()> {
             "--pause" => pause = val()?.parse()?,
             "--foes" => foes = val()?.parse()?,
             "--sight" => sight = true,
+            "--difficulty" => difficulty = val()?.parse()?,
             "--zoom" => zoom = val()?.parse()?,
             _ => out = Some(PathBuf::from(a)),
         }
     }
     if stats {
-        return fight_stats(&GameData::new(data)?, &mission, seeds, pause, foes, sight);
+        return fight_stats(&GameData::new(data)?, &mission, seeds, pause, foes, sight, difficulty);
     }
     let out = out.context("usage: rhcombat OUT_DIR [--data DIR] [--mission M] [--zoom Z]")?;
     std::fs::create_dir_all(&out)?;
@@ -204,7 +206,7 @@ struct Tally {
 }
 
 /// Robin, who strikes `pause` ticks after first contact and after each of his blows, against each sword soldier who comes at him from 150 px.
-fn fight_stats(gd: &GameData, mission: &str, seeds: u32, pause: u64, foes: usize, sight: bool) -> Result<()> {
+fn fight_stats(gd: &GameData, mission: &str, seeds: u32, pause: u64, foes: usize, sight: bool, difficulty: u8) -> Result<()> {
     const LIMIT: u64 = 3000;
     let start = if sight { sub::ATTACKING_REACTIONTIME } else { sub::RUNNING_TO_ENEMY };
     let mut table = std::collections::BTreeMap::<(String, u16), Tally>::new();
@@ -223,6 +225,7 @@ fn fight_stats(gd: &GameData, mission: &str, seeds: u32, pause: u64, foes: usize
     for (k, &v) in men.iter().enumerate() {
         for seed in 0..seeds {
             let mut s = Scene::load(gd, mission)?;
+            s.set_difficulty(difficulty);
             s.ai.prisms.clear();
             s.ai.area_prism.clear();
             s.ai.rng = (seed * 7919 + k as u32 * 104_729) | 1;

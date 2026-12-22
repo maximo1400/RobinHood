@@ -1096,7 +1096,15 @@ fn net_catches_non_stuteley_hero_and_teammate_frees_them() {
     let Some(mut s) = scene(false) else { return };
     let robin = hero(&s, "RobinHood");
     let stuteley = hero(&s, "Stuteley");
-    let rp = s.feet_of(robin);
+    // Away from the wall behind his start, where the net would crumple.
+    let start = s.feet_of(robin);
+    let open = (0..64).map(|k| (start.0 + (k % 8) as f32 * 30.0, start.1 + (k / 8) as f32 * 30.0));
+    let open = open.filter(|&p| s.nav.as_ref().unwrap().locate(p, Some(0)).is_some());
+    let rp = open.map(|p| (p.0, p.1, 0.0)).find(|&p| !s.net_crumples(p)).map(|p| (p.0, p.1)).expect("open ground");
+    let area = s.nav.as_ref().unwrap().locate(rp, Some(0));
+    let m = s.sprites[robin].motion.as_deref_mut().unwrap();
+    (m.pos, m.area) = (rp, area);
+    s.sprites[robin].pos = m.feet();
     for dx in [80.0, -80.0, 120.0, -120.0] {
         place_near(&mut s, stuteley, robin, dx);
         if s.order_move(&[stuteley], rp, false) > 0 {
@@ -1635,4 +1643,48 @@ fn two_heroes_pick_up_their_bonuses() {
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_ALE), ales + 1, "Tuck takes his ale back");
     assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), nets + 1, "Stuteley takes his net back");
     assert!(s.world.bonuses.pending.is_empty());
+}
+
+/// FUN_004b1730 0x4b0e6d 0x4d9c1d [bin]
+#[test]
+fn a_net_against_a_wall_crumples_and_easy_shows_it() {
+    let Some(mut s) = scene(false) else { return };
+    let st = hero(&s, "Stuteley");
+    let v = soldier(&s, 0);
+    place_near(&mut s, st, v, 150.0);
+    let at = s.feet_of(v);
+    let ground = (at.0, at.1, 0.0);
+    // Open ground, then a wall 30 px to the east.
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    assert!(!s.net_crumples(ground));
+    let wall = [(30.0, -60.0), (45.0, -60.0), (45.0, 60.0), (30.0, 60.0)].map(|(x, y)| (at.0 + x, at.1 + y));
+    let points = wall.iter().map(|p| [p.0, p.1, 0.0, 80.0]).collect();
+    let o = crate::formats::level::SightObstacle { area: None, points, min: [0.0; 3], max: [0.0; 3], areas: vec![], flags: 3 };
+    s.ai.prisms.push(crate::ai::perception::Prism::new(&o));
+    assert!(s.net_crumples(ground));
+    for (difficulty, warn) in [(0, true), (1, false), (2, false)] {
+        s.set_difficulty(difficulty);
+        let arc = s.throw_preview(st, Order::ThrowNet, None, at).unwrap();
+        assert!(arc.path.len() > 3);
+        assert_eq!(arc.warn, warn, "difficulty {difficulty}");
+    }
+    s.order_at(st, Order::ThrowNet, at).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![]]);
+    run_item(&mut s, &mut t, st, &[st], &mut seen);
+    assert_eq!(s.net_of(v), None);
+    assert_eq!(s.sprites[s.actions.items.nets[0].sprite].anim, items::NET_TORN);
+}
+
+/// 0x493789 [bin]
+#[test]
+fn idle_heroes_heal_slowly_on_easy_only() {
+    for (difficulty, gained) in [(0, 5), (1, 0), (2, 0)] {
+        let Some(mut s) = scene(false) else { return };
+        let r = hero(&s, "RobinHood");
+        s.set_difficulty(difficulty);
+        s.actions.heroes.get_mut(&r).unwrap().health = 50;
+        run(&mut s, &mut 1, 500, &[], &mut []);
+        assert_eq!(s.actions.heroes[&r].health, 50 + gained, "difficulty {difficulty}");
+    }
 }

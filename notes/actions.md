@@ -911,6 +911,12 @@ All projectiles share the trajectory solver `FUN_004b4260`.
 - **Net** landing (0x4b09f0): hearing noise type 1; capture `FUN_004b0e50` checks `vfunc 0xf8` (armoured) / `vfunc 0xf4` (rider) on soldiers in range and plays anim 224 (`NET_TORN`) without trapping anyone if any match [bin].
 - **Wasps** landing (`FUN_004be0e0`): spawns 20 wasps (`FUN_004bc540`).
 - Event names: 0x1a EVENT-WASP, 0x1d EVENT-NET, 0x1c EVENT-APPLE, 0x37 EVENT-STONE (the soldier case goes to `FUN_004457c0`).
+- **A net crumples** (`FUN_004b1730`, called at `0x4b0e6d`, every difficulty) [bin] and catches nobody when it comes to rest off the walk
+  areas, on a slope with normal z ≤ 0.87, or when in one of 8 directions 40 px out there is a wall at 20 px height or no ground within 40 px
+  below. Engine: `Scene::net_crumples`.
+- **Throw arc** (`FUN_004d9770`, drawn at `0x4d12d7` by `FUN_004b6a80`) [bin]: aiming a thrown item shows its path with bounces, a 2 px dot every
+  7 px, green (0,231,191). On Easy only, a net that would crumple turns it pink (255,100,150) (`0x4d9c1d`, `+0x471b`). Engine:
+  `Scene::throw_preview`, `draw_throw_arc`.
 
 ### Item orders
 - Items 2/3 punch. Apple and stone target characters. Approach and release on the key frame, leading moving targets. Purse targets ground. Eating and whistling target self. Either mouse button fires an armed order.
