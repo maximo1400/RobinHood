@@ -2495,7 +2495,12 @@ fn soldier_turns_and_waits_ten_ticks_before_he_attacks() {
         s.mover(gs).dir = (s.m(gs).dir + sectors) % 16;
         let t = s.t;
         s.ai(|ai, s| ai.engage(s, g, h, t));
-        assert!(s.until(40, |s| s.sub(g) == RUNNING_TO_ENEMY || s.sub(g) == SWORDFIGHT));
+        let mut steps = false;
+        assert!(s.until(40, |s| {
+            steps |= matches!(s.sprites[gs].anim, 50 | 150);
+            s.sub(g) == RUNNING_TO_ENEMY || s.sub(g) == SWORDFIGHT
+        }));
+        assert!(steps || wait == 0, "he slides round");
         let took = s.t - t;
         let want = if wait > 0 { u64::from(sectors) + wait } else { 0 };
         assert!((want..=want + 2).contains(&took), "{d} px: {took}, not {want}");

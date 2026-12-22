@@ -207,7 +207,9 @@ impl Ai {
         };
         match cur {
             LOOK_FOR_MAN_1..=LOOK_FOR_MAN_6 => {
-                let d = |j: usize| dist(self.pos(scene, j), me);
+                // A fresh list at each look round (`FUN_0041a140`), sampled every 8 ticks (`0x489354`): whoever comes
+                // first on it, seen before or not.
+                let looks = (tick as u16).wrapping_add(self.actor_id(scene, i)) & 7 == 0;
                 let seen = |&j: &usize| {
                     j != i
                         && self.able(scene, j)
@@ -215,7 +217,7 @@ impl Ai {
                         && self.same_side(scene, i, j)
                         && self.sees_comrade(scene, i, j)
                 };
-                if let Some(j) = (0..self.npcs.len()).filter(seen).min_by(|&a, &b| d(a).total_cmp(&d(b))) {
+                if let Some(j) = (0..self.npcs.len()).filter(|_| looks).find(seen) {
                     scene.npc_cancel_glance(si);
                     self.face_point(scene, i, self.pos(scene, j));
                     self.npcs[i].head = 0.0;

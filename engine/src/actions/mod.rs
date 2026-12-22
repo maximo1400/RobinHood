@@ -3709,8 +3709,10 @@ impl Scene {
         true
     }
 
-    /// The turns on the spot of `Ai::face`, one sector a tick (`0x55f0f0`) [bin]. A walk takes over the facing.
+    /// The turns on the spot of `Ai::face`, one sector a tick (`0x55f0f0`), with the steps 50 or, weapon in hand, 150
+    /// (`0x4a3819`, `0x4657fc`) [bin]. A walk takes over the facing.
     pub(crate) fn step_turns(&mut self) {
+        let now = self.actions.now;
         let mut turning = std::mem::take(&mut self.actions.turning);
         turning.retain(|&i, &mut dir| {
             if self.sprites[i].hidden || self.npc_disabled(i) {
@@ -3723,6 +3725,17 @@ impl Scene {
             let obj = &s.rhs.objects[s.object];
             let Some(m) = s.motion.as_deref_mut().filter(|m| !m.is_moving()) else { return false };
             m.dir = crate::orders::step_turn(m.dir, dir);
+            let table = obj.anim_table();
+            let steps = if m.weapon_ready && table.has(150) { 150 } else { 50 };
+            if m.dir == dir && matches!(m.anim, 50 | 150) {
+                m.go_idle(obj, table);
+            } else if m.dir != dir && table.has(steps) && matches!(m.anim, anim::ids::IDLE_REST | anim::ids::STAND | 140) {
+                m.set_anim(steps, obj, table);
+            }
+            if s.anim != m.anim {
+                m.anim_start = now;
+                (s.anim, s.anim_start, s.anim_hold) = (m.anim, now, false);
+            }
             if let Some(g) = obj.anim_table().group(obj, m.anim, m.dir) {
                 (m.group, s.group) = (g, g);
             }

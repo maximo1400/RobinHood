@@ -1059,7 +1059,7 @@ impl Ai {
     }
 
     /// Actor creation ID (`actor+0xc`, `0x462063`, `0x4bed09`, `0x4c1d86` OILE, `0x4c1e5e` BORG) [bin].
-    fn actor_id(&self, scene: &Scene, i: usize) -> u16 {
+    pub(super) fn actor_id(&self, scene: &Scene, i: usize) -> u16 {
         let a = &scene.actors[self.npcs[i].actor];
         let base = if a.kind == ActorKind::Civilian { self.first_civilian_id } else { self.first_soldier_id };
         base.wrapping_add(a.index as u16)
