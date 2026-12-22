@@ -91,6 +91,11 @@ impl Scene {
         (self.actions.soldier_tier.get(&a) == Some(&0)).then(|| self.melee_skill(a))
     }
 
+    /// `PC +0x5f5` (`0x48f280`) [bin].
+    pub(crate) fn is_robin(&self, i: usize) -> bool {
+        self.actions.heroes.contains_key(&i) && matches!(hero_stem(&self.sprites[i]), "RobinHood" | "RobinTown")
+    }
+
     /// `FUN_00483070` [bin].
     fn sweepable(&self, a: usize, t: usize) -> bool {
         let netted = self.hero_netted(t) || self.actions.npcs.get(&t).is_some_and(|n| n.netted.is_some());
@@ -101,7 +106,7 @@ impl Scene {
             && !netted
             && !(armoured
                 && self.actions.heroes.contains_key(&a)
-                && !matches!(hero_stem(&self.sprites[a]), "RobinHood" | "RobinTown"))
+                && !self.is_robin(a))
             && !self.line_blocked(self.arrow_aim(a), self.arrow_aim(t))
     }
 

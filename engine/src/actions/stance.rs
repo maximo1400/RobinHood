@@ -2,7 +2,7 @@
 //! their distance (`FUN_0047dc00`, `FUN_0047d560`, `FUN_0047e1e0`) [bin]. Nobody counts as busy meanwhile, so an
 //! order or a decision of the AI breaks it off like Game.exe's order priorities do.
 
-use super::shield::ShieldWalk;
+use super::shield::{SHIELD_WALK_FWD, ShieldWalk, walk_anim};
 use super::*;
 use crate::anim::dir_vector;
 use crate::orders::step_turn;
@@ -220,33 +220,83 @@ impl Scene {
             return;
         }
         let near = self.sword_of(i).map_or(0.0, |p| f32::from(p.dist[0]));
+        if let Some(walk) = self.line_step(i, foe) {
+            if let Some(to) = walk {
+                self.step_to(i, to, None, s, tick);
+            }
+            return;
+        }
+        let area = |k: usize| self.sprites[k].motion.as_deref().and_then(|m| m.area);
         let (sign, anim) = match () {
             () if !in_reach => (1.0, STEP_FORWARD),
-            () if d < near => (-1.0, STEP_BACKWARD),
+            () if d < near && area(i) == area(foe) => (-1.0, STEP_BACKWARD),
             () => return,
         };
         let (me, at) = (self.feet_of(i), self.feet_of(foe));
         let v = (at.0 - me.0, at.1 - me.1);
         let far = v.0.hypot(v.1);
-        let dir = self.dir_of(i);
-        let sprite = &self.sprites[i];
-        let (obj, table) = (sprite.object(), sprite.object().anim_table());
-        // One round of the step back is its length in both directions (`0x5bddb0(0x38)`).
+        // He stands on the very same spot: anywhere (`0x47e5dd..0x47e5f8`).
+        let u = if far > 0.0 { (v.0 / far, v.1 / far) } else { dir_vector((self.actions.roll100() % 16) as u8) };
+        let len = self.step_length(i);
+        let to = (me.0 + u.0 * len * sign, me.1 + u.1 * len * sign);
+        if self.way_free(i, to) {
+            self.step_to(i, to, Some(anim), s, tick);
+        } else if sign < 0.0
+            && let Some((nav, m)) = self.nav.as_ref().zip(self.sprites[i].motion.as_deref())
+            && let Some(p) = super::legup::PushOut::new(nav, m.layer, me).spot(to, nav.half)
+        {
+            // No room behind him: the nearest place beside the wall (`0x47e660..0x47e712`) [bin].
+            self.step_to(i, p, Some(anim), s, tick);
+        }
+    }
+
+    /// Across a low jump nobody steps back or forward, each keeps his place on his end of it (`0x47e2ae..0x47e35a`)
+    /// [bin]. `None`: they are not across one; the place, if he is not there yet and the way is free.
+    fn line_step(&self, i: usize, foe: usize) -> Option<Option<(f32, f32)>> {
+        let place = |k: usize| self.sprites[k].motion.as_deref().and_then(|m| Some((m.area?, m.pos)));
+        let (me, his) = (place(i)?, place(foe)?);
+        let reach = f32::from(self.sword_of(i)?.dist[2]);
+        self.ai.strike_line(self, foe, i)?; // it takes both (`0x47d23e..0x47d25d`)
+        let others: Vec<(f32, f32)> = self.ai.sword_pairs(self).iter()
+            .filter(|&(&k, &t)| k != i && t == foe)
+            .filter_map(|(&k, _)| place(k).filter(|p| p.0 == me.0).map(|p| p.1))
+            .collect();
+        self.ai.strike_line(self, i, foe)?;
+        let to = self.nav.as_ref()?.place_on_line(me, his, reach, &others);
+        Some(to.filter(|&p| (p.0 - me.1.0).hypot(p.1 - me.1.1) > 1.0 && self.way_free(i, p)))
+    }
+
+    fn way_free(&self, i: usize, to: (f32, f32)) -> bool {
+        self.nav.as_ref().zip(self.sprites[i].motion.as_deref())
+            .is_some_and(|(nav, m)| m.area.is_some_and(|a| nav.areas[a].segment_free(m.pos, to, nav.half)))
+    }
+
+    /// One round of the step back is the length of every step (`0x5bddb0(0x38)`).
+    fn step_length(&self, i: usize) -> f32 {
+        let obj = self.sprites[i].object();
+        let g = obj.anim_table().group(obj, STEP_BACKWARD, self.dir_of(i));
+        g.map_or(0.0, |g| obj.groups[g].frames.iter().map(|f| f32::from(f.extra).abs()).sum())
+    }
+
+    /// At most one round towards `to`, with the face to the enemy; without `anim` the step that suits the way.
+    fn step_to(&mut self, i: usize, to: (f32, f32), anim: Option<u16>, s: &mut Stance, tick: u64) {
+        let (me, dir, len) = (self.feet_of(i), self.dir_of(i), self.step_length(i));
+        let v = (to.0 - me.0, to.1 - me.1);
+        let far = v.0.hypot(v.1);
+        let obj = self.sprites[i].object();
+        let table = obj.anim_table();
         let Some(g) = table.group(obj, STEP_BACKWARD, dir) else { return };
-        let len: f32 = obj.groups[g].frames.iter().map(|f| f32::from(f.extra).abs()).sum();
-        let ticks = anim::group_ticks(&obj.groups[g]).max(1);
-        if far == 0.0 || len == 0.0 {
+        if len == 0.0 || far < 1.0 || self.ai.npc_of(i).is_some_and(|k| self.ai.npcs[k].script_locked()) {
             return;
         }
-        let way = (v.0 / far * len * sign, v.1 / far * len * sign);
-        let free = self.nav.as_ref().zip(sprite.motion.as_deref()).is_some_and(|(nav, m)| {
-            m.area.is_some_and(|a| nav.areas[a].segment_free(m.pos, (m.pos.0 + way.0, m.pos.1 + way.1), nav.half))
+        let anim = anim.unwrap_or_else(|| {
+            let a = walk_anim(dir_vector(dir), v) - SHIELD_WALK_FWD + STEP_FORWARD;
+            if table.has(a) { a } else { STEP_FORWARD }
         });
-        if !free || self.ai.npc_of(i).is_some_and(|k| self.ai.npcs[k].script_locked()) {
-            return;
-        }
+        let share = (len / far).min(1.0);
+        let ticks = ((anim::group_ticks(&obj.groups[g]).max(1) as f32 * far * share / len).ceil() as u64).max(1);
         self.play(i, anim, dir, false);
         s.until = tick + ticks;
-        s.step = Some((way.0 / ticks as f32, way.1 / ticks as f32));
+        s.step = Some((v.0 * share / ticks as f32, v.1 * share / ticks as f32));
     }
 }
