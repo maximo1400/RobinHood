@@ -80,6 +80,9 @@ fn fmt_member(m: &Member) -> String {
     if let Some([a0, a1, a2]) = m.ammo {
         s.push_str(&format!(":{a0}:{a1}:{a2}"));
     }
+    if let Some(spot) = m.camp_spot {
+        s.push_str(&format!(":p{spot}"));
+    }
     if let Some([first, last]) = m.name {
         s.push_str(&format!(":n{first}.{last}"));
     }
@@ -90,6 +93,10 @@ fn parse_member(s: &str) -> Option<Member> {
     let mut f: Vec<&str> = s.split(':').collect();
     let name = f.last().and_then(|l| l.strip_prefix('n')).and_then(|n| n.split_once('.'));
     if name.is_some() {
+        f.pop();
+    }
+    let camp_spot = f.last().and_then(|l| l.strip_prefix('p')).and_then(|p| p.parse().ok());
+    if camp_spot.is_some() {
         f.pop();
     }
     if f.len() < 5 {
@@ -105,6 +112,7 @@ fn parse_member(s: &str) -> Option<Member> {
     if f.len() >= 10 {
         m.ammo = Some([f[7].parse().ok()?, f[8].parse().ok()?, f[9].parse().ok()?]);
     }
+    m.camp_spot = camp_spot;
     m.name = name.and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?]));
     Some(m)
 }

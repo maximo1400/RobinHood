@@ -144,6 +144,13 @@ pub const EPILOGUE_MAX_TICKS: u64 = 25 * 300;
 /// Camp uses band order, missions give the deployed team priority.
 fn member_pairs(c: &Campaign, scene: &Scene, camp: bool, eligible: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
     let mut used = Vec::new();
+    // In Sherwood by the start point; a save from before the band had places by band order.
+    if camp && c.band.iter().any(|m| m.camp_spot.is_some()) {
+        return scene.campaign_heroes().into_iter().filter(|&h| eligible(h)).filter_map(|h| {
+            let spot = scene.start_point_of(h)?;
+            Some((h, c.band.iter().position(|m| m.camp_spot == Some(spot))?))
+        }).collect();
+    }
     let lookup = if camp { Campaign::hq_member_for_hero } else { Campaign::member_for_hero };
     scene.campaign_heroes().into_iter().filter_map(|h| {
         if !eligible(h) {
@@ -293,16 +300,15 @@ impl GameFlow {
     }
 
     /// Team for loading `stem`: the campaign team on the campaign's current mission, the whole band in the HQ. The
-    /// original puts exactly the gang on the SCOT start points (`FUN_00455650`, `0x454290..`) [bin]; here in band
-    /// order, without remembered points or shuffle **[eng]**.
+    /// original puts exactly the gang on the SCOT start points (`FUN_00455650`, `0x454290..`) [bin].
     pub fn team_for_load(&self, stem: &str) -> Option<Vec<String>> {
         let c = self.campaign.as_ref().filter(|_| self.in_campaign)?;
         if stem.eq_ignore_ascii_case(HQ_FILE) {
-            return Some(c.band.iter().map(|m| m.rhs().to_string()).collect());
+            return Some(c.placed_band());
         }
         let cur = c.current.as_deref().and_then(|id| c.by_id(id))?;
         (cur.file.eq_ignore_ascii_case(stem) && cur.playable() && !c.team.is_empty())
-            .then(|| c.team_rhs())
+            .then(|| c.placed_team(cur))
     }
 
     pub fn advance_campaign(&mut self) -> Command {
@@ -323,6 +329,9 @@ impl GameFlow {
         match c.advance() {
             Destination::Mission(i) => {
                 let file = c.missions[i].file.clone();
+                for b in c.team.clone() {
+                    c.band[b].camp_spot = None;
+                }
                 self.start_mission(&file, true)
             }
             Destination::Hq => {
@@ -333,6 +342,7 @@ impl GameFlow {
                 let produced = if let Some(c) = self.campaign.as_mut() {
                     c.ambush_view = false;
                     c.map_message = None;
+                    c.place_band();
                     if std::mem::take(&mut c.production_report_ready) {
                         self.production_report = Some(c.production_report(
                             self.campaign_total_score,
@@ -613,6 +623,7 @@ impl GameFlow {
             rt.apply(scene);
             if let Some(c) = self.campaign.as_ref() {
                 rt.host.hq.band_profiles = c.band.iter().map(|m| m.profile).collect();
+                rt.host.hq.band_spots = c.band.iter().map(|m| m.camp_spot).collect();
                 rt.host.hq.team = rt
                     .host
                     .hq
@@ -881,6 +892,7 @@ impl GameFlow {
         h.hq.required_skills = l.required_skills;
         h.hq.profile_skills = l.profile_skills;
         h.hq.band_profiles = l.band_profiles;
+        h.hq.band_spots = l.band_spots;
         if self.state == State::TeamSelect || !c.team.is_empty() || h.hq.team.is_empty() || c.chosen.is_none() {
             h.hq.team = l.team;
         }
@@ -1007,6 +1019,7 @@ impl GameFlow {
             hq_method: link.hq_method,
             team: if keep_team { c.team.clone() } else { link.team },
             band_profiles: if link.in_hq { c.band.iter().map(|m| m.profile).collect() } else { Vec::new() },
+            band_spots: if link.in_hq { c.band.iter().map(|m| m.camp_spot).collect() } else { Vec::new() },
             required: link.required,
             required_skills: link.required_skills,
             profile_skills: link.profile_skills,
@@ -2573,6 +2586,7 @@ mod tests {
             pcs: vec![],
             required_skills: vec![],
             deployment_count: 5,
+            starts: vec![],
             music: Default::default(),
             via_hq: false,
             level_change: [0xff; 3],
@@ -4700,6 +4714,7 @@ mod tests {
         c.band[1].ammo = Some([1, 1, 1]);
         c.band[2].ammo = Some([2, 2, 2]);
         c.auto_assigned = vec![(1, crate::campaign::ProductionKind::Arrows), (3, crate::campaign::ProductionKind::Herbs)];
+        c.place_band();
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
         f.mission = Some(HQ_FILE.into());

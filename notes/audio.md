@@ -116,7 +116,7 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
   track's own picks a track at once. Calm after a knock-out clears the other weights and picks at once (`0x5a7fb0`).
   When a track ends, the present mood is asked for and picked (`0x5a7750`). Weights lose 1 a tick; the pick (`0x5a953f`) is
   the heaviest, calm before alarm before fight on a tie. The old track is cut, the new one starts from its beginning, no fade. In
-  the forest calm counts as alarm (`+0x213` = `game+0x4aa8`), so the calm track is heard once. The weights are saved (v60).
+  the forest calm counts as alarm (`+0x213` = `game+0x4aa8`), so the calm track is heard once. The weights are saved (v64).
 
 ## 5. Decoded combat, projectile, and frame-flag SFX (`Game.exe`) [obs]
 

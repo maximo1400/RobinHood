@@ -6129,7 +6129,7 @@ part!(Hero {
     ammo, carrying, health, max_health, ko_meter, ko_countdown, ko_period, state, sword, recover_at, next_strike, steps,
     running, approaching,
     // Knock-down / hit-reaction state (save version 4).
-    flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock, netted, name since 60 = None,
+    flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock, netted, name since 64 = None,
 });
 part!(Npc {
     health, max_health, ko_meter, ko_countdown, ko_period, ko_scale, state, tied, carried_by, dir, money, is_civilian,

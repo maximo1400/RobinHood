@@ -434,9 +434,9 @@ impl World {
             }
         }
         let first_hero = entities.len();
-        for h in &m.heroes {
+        for (h, point) in m.heroes.iter().zip(0..) {
             let pos = (h.x as i32, h.y as i32);
-            let sprite = bind(SpriteKind::Hero, pos, None);
+            let sprite = scene.hero_at_start(point);
             entities.push(Entity {
                 dir: (h.dir & 15) as u8,
                 layer: h.layer,

@@ -51,8 +51,9 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 57 the heroes' last steps, for the lead of arrows, and the door outline. 56 was never used.
 /// 58 NPCs turning on the spot, the sight meter of objects.
 /// 59 belongs to another branch.
-/// 60 reinforcements for fallen merry men, the weights of the music.
-pub const SAVE_VERSION: u16 = 60;
+/// 60 was never released; 62 and 63 belong to other branches.
+/// 64 reinforcements for fallen merry men, the weights of the music, the names of merry men.
+pub const SAVE_VERSION: u16 = 64;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,7 +194,7 @@ fn encode_with(
 ) -> Result<Vec<u8>> {
     pw.since(37, |w| w.opt(campaign, |w, c| w.str(&encode_mission_campaign(c))));
     pw.vec(team, |w, s| w.str(s));
-    pw.since(60, |w| w.put(&scene.reinforce));
+    pw.since(64, |w| w.put(&scene.reinforce));
     pw.put(session);
     write_scene(&mut pw, scene);
     pw.opt(script.as_ref(), |w, rt| write_script(w, rt));
@@ -311,7 +312,7 @@ pub fn decode_mission_save(bytes: &[u8]) -> Result<DecodedSave> {
         bail!("campaign does not match mission header");
     }
     let team = pr.vec(|r| r.str())?;
-    let reinforce = pr.since(60, |r| r.get())?.unwrap_or_default();
+    let reinforce = pr.since(64, |r| r.get())?.unwrap_or_default();
     let state_offset = payload.len() - pr.remaining();
     Ok(DecodedSave { header, team, campaign, reinforce, state_offset, payload })
 }
@@ -455,7 +456,7 @@ record!(MinimapReveal { entries, timer, popped });
 record!(SessionState {
     time_bits, sim_tick, cam_x, cam_y, cam_zoom, selected_heroes, armed, script_focus, show_minimap, show_objectives,
     show_enemy_fov, minimap_reveal, music_track, music_pos_secs, quick_actions, shield_aim since 50 = None,
-    music_weights since 60 = [0; 3],
+    music_weights since 64 = [0; 3],
 });
 
 // ------ Scene ------

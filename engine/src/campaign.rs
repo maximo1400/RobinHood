@@ -71,6 +71,8 @@ pub struct CampaignMission {
     pub required_skills: Vec<u32>,
     /// Number of SCOT deployment starts in the mission level (+0x72; default 5 on invalid data).
     pub deployment_count: u16,
+    /// The start points themselves (empty before the level is read).
+    pub starts: Vec<StartPoint>,
     /// Ambient, alarm and fight music (`DATA/Musics/<name>.wav`).
     pub music: [String; 3],
     /// +0x38: false = loaded directly when it is the only offer, true = through the HQ and map (`0x4539f0`).
@@ -173,6 +175,7 @@ fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
         // +0x88 is not in the table: the SCOT loader `FUN_0056b8d0` fills it ([`scot_skills`]).
         required_skills: Vec::new(),
         deployment_count: 5,
+        starts: Vec::new(),
         music,
         via_hq,
         level_change,
@@ -208,18 +211,26 @@ pub fn parse_missions(d: &[u8]) -> Result<Vec<CampaignMission>> {
 /// Skill ids of the ten SCOT start flags, in file order (`0x56b8d0`) [c].
 pub const SCOT_FLAG_SKILLS: [u32; 10] = [0x15, 0x16, 0x1c, 1, 0x19, 0x1b, 2, 9, 0xd, 0x17];
 
-/// Union of a level's SCOT start flags, in first-seen order.
-pub fn scot_skills(rhm: &[u8]) -> Result<Vec<u32>> {
+/// A SCOT start point as the team is placed on it (`0x453e60`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartPoint {
+    /// Names a fixed hero (`+0x18`), 0 = none.
+    pub fixed: u8,
+    /// Skills its hero must have ([`SCOT_FLAG_SKILLS`]).
+    pub skills: Vec<u32>,
+}
+
+/// The SCOT start points of a level.
+pub fn scot_starts(rhm: &[u8]) -> Result<Vec<StartPoint>> {
     use crate::formats::chunk;
     let (_, chunks) = chunk::read_container(rhm, b"DUTY")?;
-    let mut out = Vec::new();
     for c in chunks.iter().filter(|c| &c.tag == b"BOYZ") {
         for sub in chunk::subchunks(rhm, c.start, c.end)? {
             if &sub.tag != b"SCOT" {
                 continue;
             }
             let mut r = Reader::range(rhm, sub.start, sub.end);
-            let flags: Vec<[u8; 10]> = r.list(|r| {
+            return r.list(|r| {
                 // x, y, dir, action, sight_area, area, layer, light (0x16 bytes, `FUN_005f5370(0x16)`)
                 r.skip(0x16)?;
                 let mut f = [0u8; 10];
@@ -227,20 +238,23 @@ pub fn scot_skills(rhm: &[u8]) -> Result<Vec<u32>> {
                 if r.u8()? != 0 {
                     r.str16()?;
                 }
-                r.u8()?;
-                Ok(f)
-            })?;
-            for f in flags {
-                for (k, &on) in f.iter().enumerate() {
-                    if on != 0 && !out.contains(&SCOT_FLAG_SKILLS[k]) {
-                        out.push(SCOT_FLAG_SKILLS[k]);
-                    }
-                }
-            }
-            return Ok(out);
+                let skills = SCOT_FLAG_SKILLS.iter().zip(f).filter(|&(_, on)| on != 0).map(|(&s, _)| s).collect();
+                Ok(StartPoint { fixed: r.u8()?, skills })
+            });
         }
     }
-    Ok(out)
+    Ok(Vec::new())
+}
+
+/// Union of the skills of a level's start points, in first-seen order.
+fn scot_skills(starts: &[StartPoint]) -> Vec<u32> {
+    let mut out = Vec::new();
+    for &s in starts.iter().flat_map(|p| &p.skills) {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
 }
 
 /// Small LCG standing in for the CRT `rand()` (15-bit output).
@@ -399,6 +413,8 @@ pub struct Member {
     pub exp_progress: [u8; 2],
     /// Carried slot charges across missions (`None` = use difficulty-adjusted profile defaults).
     pub ammo: Option<[u16; 3]>,
+    /// His start point in Sherwood (`+0x3c`), none while he is away.
+    pub camp_spot: Option<u16>,
     /// A merry man's own name (`+0x2c`).
     pub name: Option<ManName>,
 }
@@ -423,7 +439,7 @@ pub fn random_name(seed: u32, taken: &[ManName]) -> ManName {
 
 impl Member {
     pub fn new(profile: u32) -> Member {
-        Member { profile, health: 100, state: MemberState::Ready, exp: [0, 0], exp_progress: [0, 0], ammo: None, name: None }
+        Member { profile, health: 100, state: MemberState::Ready, exp: [0, 0], exp_progress: [0, 0], ammo: None, camp_spot: None, name: None }
     }
     pub fn rhs(&self) -> &'static str {
         pc_profile(self.profile).unwrap_or("MerryManA")
@@ -684,6 +700,8 @@ pub struct HqLink {
     pub team: Vec<usize>,
     /// Profile index of each band member (`0..band.len()`), for #170 and HQ PC↔member pairing.
     pub band_profiles: Vec<u32>,
+    /// Their start points in Sherwood ([`Member::camp_spot`]).
+    pub band_spots: Vec<Option<u16>>,
     /// Required PCs of the chosen mission (+0x78): #167/#168/#169/#170.
     pub required: Vec<u32>,
     /// Mission skills from +0x88 for #170.
@@ -734,8 +752,8 @@ pub fn id_value(id: &str) -> i32 {
     i32::from_le_bytes(b)
 }
 
-/// Fill the SCOT starts: a non-zero `last` fixes that hero (`0x453e60`), free points take the rest in order. Point
-/// skill flags (`0x454c00`) are not checked [inf].
+/// Fill the SCOT starts: a non-zero `last` fixes that hero (`0x453e60`), free points take the rest in the order of
+/// [`Campaign::placed_team`], where an empty name leaves a point empty.
 pub fn assign_team(lasts: &[u8], team: &[String]) -> Vec<Option<String>> {
     let mut left: Vec<&String> = team.iter().collect();
     let mut out: Vec<Option<String>> = lasts
@@ -751,7 +769,7 @@ pub fn assign_team(lasts: &[u8], team: &[String]) -> Vec<Option<String>> {
         .collect();
     for (slot, &l) in out.iter_mut().zip(lasts) {
         if l == 0 || crate::anim::scot_fixed_hero(l).is_none() {
-            *slot = (!left.is_empty()).then(|| left.remove(0).clone());
+            *slot = (!left.is_empty()).then(|| left.remove(0).clone()).filter(|n| !n.is_empty());
         }
     }
     out
@@ -957,15 +975,15 @@ impl Campaign {
             .filter_map(|pc| pc_index(&pc.rhs).map(|i| (i, [i32::from(pc.melee_skill), i32::from(pc.ranged_skill)])))
             .collect();
         campaign.band = vec![campaign.new_member(0)];
-        for mission in campaign.missions.iter_mut().filter(|mission| mission.playable()) {
+        for mission in campaign.missions.iter_mut().filter(|m| m.playable() || m.file == HQ_FILE) {
             let level = gd
                 .read(&["DATA", "Levels", &format!("{}.rhm", mission.file)])
                 .with_context(|| format!("mission {} level data", mission.id))?;
-            let count = crate::anim::scot_last_bytes(&level)
-                .with_context(|| format!("mission {} SCOT deployment starts", mission.id))?
-                .len();
-            mission.deployment_count = u16::try_from(count).context("too many SCOT deployment starts")?;
-            mission.required_skills = scot_skills(&level).with_context(|| format!("mission {} SCOT skills", mission.id))?;
+            mission.starts = scot_starts(&level).with_context(|| format!("mission {} SCOT start points", mission.id))?;
+            if mission.playable() {
+                mission.deployment_count = u16::try_from(mission.starts.len()).context("too many SCOT deployment starts")?;
+                mission.required_skills = scot_skills(&mission.starts);
+            }
         }
         Ok(campaign)
     }
@@ -1476,6 +1494,77 @@ impl Campaign {
         self.team.iter().filter_map(|&b| self.band.get(b)).map(|m| m.rhs().to_string()).collect()
     }
 
+    /// The team as `.rhs` stems in the order of the free start points of mission `m` for [`assign_team`], after its
+    /// fixed heroes. A point takes a man with its skills (`0x454c00`): in each round over the points one that only
+    /// a single man fits; when a round placed nobody, the first of several; then anybody (`0x454612..0x454956`)
+    /// [bin].
+    pub fn placed_team(&self, m: &CampaignMission) -> Vec<String> {
+        let mut left: Vec<&Member> = self.team.iter().filter_map(|&b| self.band.get(b)).collect();
+        let mut out = Vec::new();
+        for hero in m.starts.iter().filter_map(|p| pc_index(crate::anim::scot_fixed_hero(p.fixed)?)) {
+            if let Some(k) = left.iter().position(|x| same_pc(x.profile, hero)) {
+                out.push(left.remove(k).rhs().to_string());
+            }
+        }
+        let free: Vec<&StartPoint> = m.starts.iter().filter(|p| crate::anim::scot_fixed_hero(p.fixed).is_none()).collect();
+        let mut at: Vec<Option<&Member>> = vec![None; free.len()];
+        let fits = |x: &Member, p: &StartPoint| p.skills.iter().all(|&s| has_skill(self.profile_skills(x.profile), s));
+        let mut several = false;
+        while !left.is_empty() && at.contains(&None) {
+            let mut placed = false;
+            for (slot, p) in at.iter_mut().zip(&free).filter(|(slot, _)| slot.is_none()) {
+                let fitting = left.iter().filter(|x| fits(x, p)).count();
+                if fitting == 1 || (fitting > 1 && several) {
+                    *slot = left.iter().position(|x| fits(x, p)).map(|k| left.remove(k));
+                    (several, placed) = (false, true);
+                }
+            }
+            if !placed && std::mem::replace(&mut several, true) {
+                for slot in at.iter_mut().filter(|slot| slot.is_none()) {
+                    *slot = (!left.is_empty()).then(|| left.remove(0));
+                }
+            }
+        }
+        out.extend(at.into_iter().map(|x| x.map_or(String::new(), |x| x.rhs().to_string())));
+        out.extend(left.into_iter().map(|x| x.rhs().to_string()));
+        out
+    }
+
+    /// Arriving in Sherwood: whoever has no place there gets a free one at random and keeps it until he goes on a
+    /// mission (`member+0x3c`, `0x454291..0x45455a`, `0x455332`) [bin]. Leaves the campaign's random numbers alone.
+    pub fn place_band(&mut self) {
+        let mut rng = Rand(self.rng.0 ^ 0x5bd1_e995);
+        let points = self.by_file(HQ_FILE).map_or(0, |m| m.starts.len());
+        let mut free: Vec<u16> = (0..points as u16).collect();
+        for m in &mut self.band {
+            match m.camp_spot.and_then(|s| free.iter().position(|&f| f == s)) {
+                Some(k) => drop(free.remove(k)),
+                None => m.camp_spot = None,
+            }
+        }
+        for m in self.band.iter_mut().filter(|m| m.camp_spot.is_none()) {
+            if !free.is_empty() {
+                m.camp_spot = Some(free.remove(rng.next() as usize % free.len()));
+            }
+        }
+    }
+
+    /// The band in the order of the start points of Sherwood, for [`assign_team`]; in its own order in a save from
+    /// before it had places.
+    pub fn placed_band(&self) -> Vec<String> {
+        if self.band.iter().all(|m| m.camp_spot.is_none()) {
+            return self.band.iter().map(|m| m.rhs().to_string()).collect();
+        }
+        let points = self.band.iter().filter_map(|m| m.camp_spot).max().map_or(0, |s| usize::from(s) + 1);
+        let mut out = vec![String::new(); points];
+        for m in &self.band {
+            if let Some(s) = m.camp_spot {
+                out[usize::from(s)] = m.rhs().to_string();
+            }
+        }
+        out
+    }
+
     /// State for the script host of mission `stem` (see [`HqLink`]).
     pub fn hq_link(&self, stem: &str) -> HqLink {
         let in_hq = stem.eq_ignore_ascii_case(HQ_FILE);
@@ -1491,6 +1580,7 @@ impl Campaign {
                 .map_or(MAX_TEAM as i32, |mission| i32::from(mission.deployment_count)),
             team: if in_hq { self.team.clone() } else { Vec::new() },
             band_profiles: if in_hq { self.band.iter().map(|m| m.profile).collect() } else { Vec::new() },
+            band_spots: if in_hq { self.band.iter().map(|m| m.camp_spot).collect() } else { Vec::new() },
             required: self.required(),
             required_skills: self.required_skills(),
             profile_skills: self.pc_skills.clone(),
@@ -2957,6 +3047,44 @@ mod tests {
         c.absorb_joined_pc(2, &hero, None);
         assert_eq!((c.band[2].health, c.band[2].state), (27, MemberState::Wounded));
         assert_eq!((c.band[2].ammo, c.band[2].name), (Some([1, 2, 3]), Some([4, 5])));
+    }
+
+    /// `0x453e60`: a start point takes a man with its skills, wherever he stands in the team.
+    #[test]
+    fn a_start_point_gets_a_man_with_its_skills() {
+        let gd = game_data!();
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        // H02 wants a carrier on its second point and a climber on its third.
+        c.band = [0, 7, 9, 5, 3].into_iter().map(|p| c.new_member(p)).collect();
+        c.team = vec![0, 1, 2, 3];
+        let m = c.by_file("H02_Not_EC").unwrap().clone();
+        let team = c.placed_team(&m);
+        let placed = assign_team(&m.starts.iter().map(|p| p.fixed).collect::<Vec<_>>(), &team);
+        for (who, p) in placed.iter().zip(&m.starts) {
+            let skills = who.as_deref().and_then(pc_index).map(|p| c.profile_skills(p).to_vec());
+            assert!(p.skills.iter().all(|&s| skills.as_ref().is_some_and(|k| has_skill(k, s))), "{placed:?} {:?}", m.starts);
+        }
+        let mut all: Vec<_> = placed.into_iter().flatten().collect();
+        all.sort_unstable();
+        assert_eq!(all, ["LittleJohn", "MerryManA", "MerryManC", "RobinHood", "WillScarlet"][1..]);
+    }
+
+    /// `0x454291`: everybody keeps his place in Sherwood until he goes on a mission.
+    #[test]
+    fn the_band_keeps_its_places_in_sherwood() {
+        let gd = game_data!();
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.band.extend([4, 7, 7].map(Member::new));
+        c.place_band();
+        let spots: Vec<_> = c.band.iter().map(|m| m.camp_spot.unwrap()).collect();
+        assert_eq!(spots.iter().collect::<HashSet<_>>().len(), 4);
+        for (m, &s) in c.band.iter().zip(&spots) {
+            assert_eq!(c.placed_band()[usize::from(s)], m.rhs());
+        }
+        c.band[1].camp_spot = None;
+        c.place_band();
+        let again: Vec<_> = c.band.iter().map(|m| m.camp_spot.unwrap()).collect();
+        assert_eq!((again[0], again[2], again[3]), (spots[0], spots[2], spots[3]));
     }
 
     /// `0x55bf00`: the merry men get names of their own, the heroes none; old saves are filled in.

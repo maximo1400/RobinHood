@@ -113,7 +113,7 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - (v37) `Option<String>` with the mission campaign snapshot (§3.1).
 
    - `team: Vec<String>` — `.rhs` hero stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
-   - v60 appends the reinforcements: `seen`, `offered` (hero sprites), `called` `(hero, tick)`, `joined` `(rhs, sprite, fallen)`. The men who joined are added to the scene and script before the state is read. Older saves read none.
+   - v64 appends the reinforcements: `seen`, `offered` (hero sprites), `called` `(hero, tick)`, `joined` `(rhs, sprite, fallen)`. The men who joined are added to the scene and script before the state is read. Older saves read none.
 2. **`SessionState`**:
    - `time_bits: u64`, `sim_tick: u64`
    - Camera `(cam_x, cam_y, cam_zoom)`, `script_focus: Option<(f32, f32)>`
@@ -134,9 +134,9 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - v57 appends `hero_track` to the actions (each hero's last feet and step, the lead of an arrow shot at him). Older saves read it empty; the climb state appends `glow` (door outline: ticks left, length), a running sequence `held` (steps waiting for a mover's last leg), a scripted move `protected`.
    - v56 was never used.
    - v58 appends `turning` to the actions: NPCs turning on the spot → the direction to reach. Older saves read it empty (the turn is over). An `AiNpc` gets `object_meter`, `object_input` and `blows` (the last blows he met; 0 in older saves), an action `Npc` `unnoted` (false), `Stimuli` `blows` and `met` (empty); `NpcEffect` tag 10 = `Parry { until }`.
-   - v60: a hero has his `name` (two list indices, none before); a world operation may be House (11), Unlocked (12) or Tenant (13).
+   - v64: a hero has his `name` (two list indices, none before); a world operation may be House (11), Unlocked (12) or Tenant (13).
    - A band member in the campaign file may end in `:nFIRST.LAST`, his name; members without one get one on loading.
-   - v60 appends `music_weights` to the session state (0 in older saves).
+   - v64 appends `music_weights` to the session state (0 in older saves).
    - v47 stores the soldier’s actual weapon stance in `Mover` and the requested stance and AlwaysAttentive flag in `AiNpc`. Older layouts default these to false. The current animation and its clock preserve an unfinished raise or lower.
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
    - `nav`: `links[i].enabled` flags (`NavMesh`).

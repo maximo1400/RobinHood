@@ -355,6 +355,8 @@ pub struct Scene {
     /// [obs]
     blipped: Vec<bool>,
     sprite_actor: Vec<Option<usize>>,
+    /// `(sprite, SCOT start point)` of the heroes placed on one.
+    starts: Vec<(usize, u16)>,
     /// Of the map elements (`FLIM`); `None` for every other sprite.
     ambient: Vec<Option<Ambient>>,
     /// Options row 50, see [`Self::scenery_off`].
@@ -491,7 +493,8 @@ impl Scene {
                 .map(|s| Some(s.to_string()))
                 .collect(),
         };
-        for (h, name) in mission.heroes.iter().zip(team) {
+        let mut starts = Vec::new();
+        for (point, (h, name)) in mission.heroes.iter().zip(team).enumerate() {
             let Some(name) = name else { continue };
             let name = name.as_str();
             let label = format!("{name} ({})", h.name.as_deref().unwrap_or("start"));
@@ -499,6 +502,7 @@ impl Scene {
             let req = CharReq { kind: SpriteKind::Hero, stem: name, label, pos, dir: h.dir as u8, action: h.b };
             let at = (h.area as i16 as i32, h.layer);
             if let Some(s) = hero_sprite(&mut loader, &mut warnings, nav.as_ref(), req, at) {
+                starts.push((sprites.len(), point as u16));
                 sprites.push(s);
                 blipped.push(false);
                 sprite_actor.push(None);
@@ -604,10 +608,16 @@ impl Scene {
         blipped.resize(sprites.len(), false);
         sprite_actor.resize(sprites.len(), None);
         ambient.resize(sprites.len(), None);
+        let mut start_point: Vec<Option<u16>> = vec![None; sprites.len()];
+        for (i, point) in starts {
+            start_point[i] = Some(point);
+        }
+        let ambient = ambient.into_iter().zip(start_point);
         let mut rows: Vec<_> = sprites.into_iter().zip(blipped.into_iter().zip(sprite_actor).zip(ambient)).collect();
         rows.sort_by_key(|(s, _)| s.sort_y);
-        let (sprites, ((blipped, sprite_actor), ambient)): (Vec<Sprite>, ((Vec<_>, Vec<_>), Vec<_>)) =
+        let (sprites, ((blipped, sprite_actor), (ambient, start_point))): (Vec<Sprite>, ((Vec<_>, Vec<_>), (Vec<_>, Vec<_>))) =
             rows.into_iter().unzip();
+        let starts = start_point.into_iter().enumerate().filter_map(|(i, p)| Some((i, p?))).collect();
         world.rebind_sprites(&sprites);
         let ai = crate::ai::Ai::default();
         let backdrop = backdrop.finish()
@@ -633,6 +643,7 @@ impl Scene {
             blip_table,
             blipped,
             sprite_actor,
+            starts,
             ambient,
             background_animations: true,
             effect_animations: true,
@@ -702,6 +713,16 @@ impl Scene {
 
     pub fn campaign_heroes(&self) -> Vec<usize> {
         self.heroes().into_iter().filter(|&h| !self.is_toto_pc(h)).collect()
+    }
+
+    /// The SCOT start point hero `h` was placed on.
+    pub fn start_point_of(&self, h: usize) -> Option<u16> {
+        self.starts.iter().find(|s| s.0 == h).map(|s| s.1)
+    }
+
+    /// The hero placed on SCOT start point `point`.
+    pub fn hero_at_start(&self, point: u16) -> Option<usize> {
+        self.starts.iter().find(|s| s.1 == point).map(|s| s.0)
     }
 
     /// [eng]

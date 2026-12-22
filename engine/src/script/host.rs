@@ -371,9 +371,16 @@ impl EngineHost {
         Some(&self.world.entities[e]).filter(|e| e.kind.is_pc())?.pc_index()
     }
 
-    /// HQ SCOT heroes with their band members (`pc+0x5f8`), paired in band order as
-    /// `Campaign::hq_member_for_hero` does [bin].
+    /// HQ SCOT heroes with their band members (`pc+0x5f8`), paired by start point, or in a save without them in
+    /// band order as `Campaign::hq_member_for_hero` does [bin].
     fn band_pairs(&self) -> Vec<(usize, usize)> {
+        if self.hq.band_spots.iter().any(Option::is_some) {
+            let points = self.world.entities.iter().enumerate().filter(|(_, en)| en.kind == EntityKind::Hero).zip(0u16..);
+            return points
+                .filter(|((_, en), _)| en.sprite.is_some() && !en.removed)
+                .filter_map(|((i, _), p)| Some((i, self.hq.band_spots.iter().position(|&s| s == Some(p))?)))
+                .collect();
+        }
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         for (i, en) in self.world.entities.iter().enumerate() {
             if en.kind == EntityKind::Hero
