@@ -487,7 +487,9 @@ Keyset1 (Level.res TEXT [151..178]):
 | +0x0a / +0x10 / +0x0e / +0x0c | parry % by relative-direction sector 0,1,15 / 2..5 / 6..10 / 11..14 | `FUN_005c1b70` |
 | +0x12 | KO resistance % | `FUN_0047e7d0` |
 | +0x14 | catapult stone dodge % (`rand() % 100 < +0x14` → `EVENT-APPLE`; 100 for `SDKN` foot knights & `SDRD` riders, 10 for halberdiers/lancers/officers/bosses, 0 for swordsmen/archers/crossbowmen) [bin + data] | `0x4baa30` (`0x4baa86`) |
-| +0x16 (u8), +0x17 (u8), +0x18, +0x1a | unknown | |
+| +0x16 (u8) | unknown | |
+| +0x17 (u8) | bears a shield | `FUN_00447070` |
+| +0x18, +0x1a | height and width of the shield | `0x4a5a50` |
 | +0x1c + 0x20·i | strike i (10): see below | |
 
 - Strike i (memory): `+0x1c` i32 (always 2, unknown), `+0x20` i32 type (`FUN_005c1d50`), `+0x24` i32 side
@@ -592,8 +594,11 @@ Keyset1 (Level.res TEXT [151..178]):
   both with the face to the enemy; a walk with AI flag `0x800` moves the same way (`FUN_0047c130`).
 - **Engine**: `actions/stance.rs` (`Scene::step_stances`, `Stance` per fighter: turn, sure, duck, the act under way), for everybody in a
   sword fight, heroes too. The low strike at a standing man does nothing: he ducks (61 / 62, 65 / 66 from 20 px higher) and the
-  blades clash (`ActionEvent::Clash`). A blow, an order, a parry or a hit ends it at once. An unselected hero's side steps in the
-  original are not done.
+  blades clash (`ActionEvent::Clash`). A blow, an order, a parry or a hit ends it at once.
+- **No room** (`0x47e660..0x47e712`): when the way back is blocked he steps to the nearest free spot (the push-out search of `legup::PushOut`);
+  two on the same spot part in a random direction. Across a low jump each keeps to his own end line ([ai](ai.md)).
+- **[eng]** `FUN_0047ec10` gives heroes the player has not selected a step aside. Here they stand: every hero answers blows by the
+  engine's auto-counter within 120 px, selected or not, and a step would take him out of it. Selected heroes never step in Game.exe either (`0x47e1e0`).
 
 ### Crouched victims [bin]
 - The crouch order 13 (`FUN_00464b20` case 0xd) sets posture 10 (`+0x144`, and sprite `+0x8c` through vfunc

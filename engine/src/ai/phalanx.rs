@@ -4,9 +4,8 @@
 //! (`FUN_004477c0`), and covers an archer behind him (`FUN_004303e0` code 0xe). The head of a line leads it
 //! (`FUN_00447e50`).
 //!
-//! [inf]: who bears a shield (the profile byte `+0x17` is not parsed), the period of the decision while running to
-//! an enemy (the game decides on AI events), the sides of the line's rotation, a line splits where a member leaves
-//! it, and a 0xbc member without any target breaks it.
+//! [eng]: a line splits where a member leaves it by death or script; Game.exe keeps his links until his next state
+//! change clears them (`0x4350b2`), which nobody can see.
 
 use super::*;
 use crate::actions::shield::SHIELD_RAISE;
@@ -31,10 +30,8 @@ const ADVANCE_REACH: f32 = 75.0;
 const BARK_SHIELD: u8 = 0x34;
 const BARK_PHALANX: u8 = 0x35;
 const BARK_COVER: u8 = 0x36;
-/// Time of the lowering anim (173) [inf: the game waits for DONE].
+/// Time of the lowering anim (173) [eng]: Game.exe waits for its end.
 const LOWER_TICKS: u64 = 10;
-/// Period of the decision while running to an enemy [inf].
-const TRY_PERIOD: u64 = 4;
 
 /// Phalanx links and pairs, by NPC index.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -84,7 +81,7 @@ impl Phalanx {
         self.prev.contains_key(&i) || self.next.contains_key(&i)
     }
 
-    /// Takes `i` out of its line, which splits there [inf].
+    /// Takes `i` out of its line, which splits there (`0x4a55b0`, `0x4a5610` cut both ends) [bin].
     pub fn unlink(&mut self, i: usize) {
         if let Some(p) = self.prev.remove(&i) {
             self.next.remove(&p);
@@ -116,7 +113,7 @@ fn holds(s: u8) -> bool {
     matches!(s, PROTECTING_WITH_SHIELD | PHALANX | RUNNING_TO_PHALANX)
 }
 
-/// PC in the bow stance (`+0x144` 4..6) [inf: from the current anim].
+/// PC in the bow stance (posture `+0x144` 4..6) [bin]; here read off his animation [eng].
 fn bow_stance(scene: &Scene, h: usize) -> bool {
     !scene.crouched(h) && HitPosture::from_anim(scene.sprites[h].anim, false) == HitPosture::Bow
 }
@@ -129,9 +126,11 @@ struct Foe {
 }
 
 impl Ai {
+    /// `FUN_00447070`: the byte `+0x17` of his sword profile and the animation [bin].
     pub(super) fn can_bear_shield(&self, scene: &Scene, i: usize) -> bool {
         let n = &self.npcs[i];
-        n.role == Role::Guard && !n.ranged && scene.sprites[n.sprite].object().anim_table().has(SHIELD_RAISE)
+        n.role == Role::Guard && scene.sword_of(n.sprite).is_some_and(|p| p.extra[1] != 0)
+            && scene.sprites[n.sprite].object().anim_table().has(SHIELD_RAISE)
     }
 
     /// Soldier `j` is up and in play.
@@ -264,11 +263,15 @@ impl Ai {
         true
     }
 
-    /// Raise decision from the melee chase (`0x4424a9`, `0x42efd9`).
+    /// Raise decision at each look for the way and each decision in the fight (`0x42efd9`, `0x4424a9`) [bin].
     pub(super) fn chase_try_shield(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
-        tick.is_multiple_of(TRY_PERIOD)
-            && matches!(self.npcs[i].sub, RUNNING_TO_ENEMY | SWORDFIGHT)
-            && self.try_shield(scene, i, tick)
+        let n = &self.npcs[i];
+        let decides = match n.sub {
+            RUNNING_TO_ENEMY => tick >= n.next_repath,
+            SWORDFIGHT => tick >= n.next_act,
+            _ => false,
+        };
+        decides && self.try_shield(scene, i, tick)
     }
 
     /// `FUN_00430300`: shield down and back to the melee chase.
@@ -376,8 +379,9 @@ impl Ai {
         true
     }
 
-    /// `FUN_004303e0` code 0xe: an archer runs behind a shield bearer before he shoots. True when he is on his way.
-    pub(super) fn archer_take_cover(&mut self, scene: &mut Scene, i: usize, h: usize, range: f32) -> bool {
+    /// `FUN_004303e0` code 0xe: an archer runs behind a shield bearer before he shoots, within the level's sight range
+    /// (`+0x4cc0`, `0x431407..0x431446`) of the enemy [bin]. True when he is on his way.
+    pub(super) fn archer_take_cover(&mut self, scene: &mut Scene, i: usize, h: usize) -> bool {
         if self.npcs[i].role != Role::Guard {
             return false;
         }
@@ -394,7 +398,7 @@ impl Ai {
         self.npcs[i].target = Some(target);
         let (bp, bd) = self.anchor(scene, b);
         let at = offset(bp, ground(bd), -ARCHER_BEHIND);
-        if !self.walk_ok(scene, b, bp, at) || dist(at, scene.feet_of(target)) >= range {
+        if !self.walk_ok(scene, b, bp, at) || dist(at, scene.feet_of(target)) >= self.range {
             self.phalanx.bearer_of.remove(&i);
             return false;
         }

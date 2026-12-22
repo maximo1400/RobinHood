@@ -285,7 +285,7 @@ impl Ai {
     }
 
     /// `(6, 0xde)` HIDING, turned to the enemy, or anywhere when he is unknown.
-    fn hide(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+    pub(super) fn hide(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         self.halt(scene, i);
         if Panic::of(&self.npcs[i]).known {
             self.face_point(scene, i, self.npcs[i].last_seen);

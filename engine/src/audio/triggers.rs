@@ -773,7 +773,7 @@ impl GameplayAudio {
 
         match cat {
             Soldier => match cur.sub {
-                sub::RUN_TO_ALERT_SOLDIERS | sub::SEEKING_COMBAT_ALERT_REACTIONTIME => {
+                sub::SEEKING_COMBAT_ALERT_REACTIONTIME => {
                     let sit = if code.eq_ignore_ascii_case("SDOF") {
                         npc_sit::SD_OFFICER_ALARM
                     } else {
@@ -1714,7 +1714,7 @@ mod tests {
         assert!(trig.step(&scene, 800, &[], &mut audio) >= 1, "body bark should play");
 
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
-        scene.ai.npcs[guard_idx].sub = sub::RUN_TO_ALERT_SOLDIERS;
+        scene.ai.npcs[guard_idx].sub = sub::SEEKING_COMBAT_ALERT_REACTIONTIME;
         assert!(trig.step(&scene, 1000, &[], &mut audio) >= 1, "alarm bark should play");
     }
 

@@ -471,7 +471,7 @@ pub fn lamps(level: &Level, mode: u32, layer: u16) -> impl Iterator<Item = P2> +
 
 /// Line of sight between two 3D points (`FUN_004eff80(…, 2)`) through the sight prisms `enabled` (the `+8` byte,
 /// `FUN_004ee770`) and all `extra` ones, the moving carts (`FUN_004eea50`) [bin]. The game's cache, which can
-/// answer wrongly on a hash collision (`0x4effed`), is not modelled [eng].
+/// answer wrongly on a hash collision (`0x4effed`), is not modelled [eng]: its error depends on memory addresses.
 pub fn line_of_sight(prisms: &[Prism], enabled: impl Fn(usize) -> bool, extra: &[Prism], a: P3, b: P3) -> bool {
     // Points on opposite sides of z = 0 never see each other.
     if (a[2] > 0.0 && b[2] < 0.0) || (a[2] < 0.0 && b[2] > 0.0) {

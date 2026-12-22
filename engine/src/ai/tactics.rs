@@ -26,7 +26,12 @@ struct Place {
     foe: usize,
     moved: bool,
     bonus: i32,
+    /// Left and right neighbour in the battle line (`+0x34`, `+0x38`).
+    beside: [Option<usize>; 2],
 }
+
+/// A place in the battle line, the way the line looks, and the guards on his left and right.
+type LinePlace = (Vec2, Vec2, [Option<usize>; 2]);
 
 /// `(x, y)` on the map with the foreshortening of y undone.
 fn flat(v: Vec2) -> Vec2 {
@@ -53,6 +58,7 @@ impl Ai {
             return false;
         }
         let Some(best) = self.best_place(scene, i, h, &foes, &mates) else { return false };
+        (0..2).for_each(|side| self.stand_beside(i, side, best.beside[side])); // `0x441bd5..0x441bf9`
         if best.foe == h && !best.moved {
             return false;
         }
@@ -117,22 +123,28 @@ impl Ai {
         let area = &nav.areas[m.area?];
         let sword = scene.sword_of(si)?;
         let free = |p: Vec2| area.segment_free(me, p, nav.half);
-        let own = Place { at: me, foe: h, moved: false, bonus: 0 };
+        let own = Place { at: me, foe: h, moved: false, bonus: 0, beside: [None; 2] };
         let mut places = vec![own];
         let line = self.line_place(scene, i, mates);
-        if let Some((at, ahead)) = line.filter(|l| free(l.0)) {
+        if let Some((at, ahead, beside)) = line.filter(|l| free(l.0)) {
             // `FUN_00440040`
             let moved = dist(at, me) > 3.0;
             places.extend(foes.iter().copied().filter(|&f| {
                 let v = sub2(scene.feet_of(f), at);
                 v.0.hypot(v.1) < f32::from(sword.dist[3]) && dot(ahead, flat(v)) > 0.0
-            }).map(|foe| Place { at, foe, moved, bonus: LINE_BONUS }));
+            }).map(|foe| Place { at, foe, moved, bonus: LINE_BONUS, beside }));
         }
         if line.is_none() {
             // `FUN_0043ec80`: a ring of 16 places, but only his own place against another opponent of his.
+            // Across a low jump there is one place for him (`0x43ed8f..0x43f0c5`).
+            let across = self.strike_line(scene, si, h).is_some();
             for &foe in foes {
                 if foe != h && self.fights.contains(&(foe, si)) {
                     places.push(Place { foe, ..own });
+                    continue;
+                }
+                if across && let Some(at) = self.strike_line(scene, si, foe) {
+                    places.push(Place { at, foe, moved: dist(at, me) > 3.0, ..own });
                     continue;
                 }
                 let c = scene.feet_of(foe);
@@ -141,7 +153,7 @@ impl Ai {
                     let r = f32::from(sword.dist[1]);
                     let at = (c.0 - u.0 * r, c.1 - u.1 * r);
                     if free(at) {
-                        places.push(Place { at, foe, moved: true, bonus: 0 });
+                        places.push(Place { at, foe, moved: true, ..own });
                     }
                 }
             }
@@ -149,7 +161,7 @@ impl Ai {
         // `FUN_004406d0`: he does not leave a man whom nobody else holds.
         let held = self.fights.iter().filter(|p| p.0 == h).count() > 1;
         let fit = |p: &Place| -> Option<i32> {
-            if !held && p.foe != h || dist(p.at, me) > FARTHEST {
+            if !held && p.foe != h || dist(p.at, me) > FARTHEST || p.moved && !self.may_attack(scene, i, p.foe) {
                 return None;
             }
             let mut bonus = p.bonus;
@@ -215,8 +227,8 @@ impl Ai {
     }
 
     /// The guards' battle line (`0x4404a1..0x44051a`): between the nearest guards who look the same way, or 30 px
-    /// beside one. The place, and the way the line looks [bin].
-    pub(super) fn line_place(&self, scene: &Scene, i: usize, mates: &[usize]) -> Option<(Vec2, Vec2)> {
+    /// beside one. The place, the way the line looks and the two guards [bin].
+    pub(super) fn line_place(&self, scene: &Scene, i: usize, mates: &[usize]) -> Option<LinePlace> {
         let si = self.npcs[i].sprite;
         let guard = |s: usize| scene.actions.line_guards.contains(&s);
         if !guard(si) || self.rank(scene, i) != 0 || mates.len() < 2 {
@@ -226,30 +238,58 @@ impl Ai {
         let ahead = |s: usize| flat(dir_vector(facing(&scene.sprites[s])));
         let mine = ahead(si);
         let right_of = |f: Vec2| (-f.1, f.0);
-        // `FUN_0043f340`, `FUN_0043f540`: ordinary soldiers of any kind.
+        // `FUN_0043f340`, `FUN_0043f540`: ordinary soldiers of any kind; the neighbour he has comes first
+        // (`0x43f74e..0x43f773`, `0x43f8df..0x43f8f9`).
+        let fits = |c: usize, on_right: bool| {
+            self.npc_of(c).is_some_and(|j| self.rank(scene, j) == 0) && !scene.is_down(c) && dot(mine, ahead(c)) >= 0.0
+                && (dot(right_of(mine), flat(sub2(scene.feet_of(c), me))) >= 0.0) == on_right
+        };
         let nearest = |on_right: bool| {
+            if let Some(c) = self.npcs[i].beside[usize::from(on_right)].filter(|&c| fits(c, on_right)) {
+                return Some(c);
+            }
             mates.iter().copied()
-                .filter(|&c| self.npc_of(c).is_some_and(|j| self.rank(scene, j) == 0) && dot(mine, ahead(c)) >= 0.0)
-                .filter(|&c| (dot(right_of(mine), flat(sub2(scene.feet_of(c), me))) >= 0.0) == on_right)
+                .filter(|&c| fits(c, on_right))
                 .min_by(|&a, &b| dist(scene.feet_of(a), me).total_cmp(&dist(scene.feet_of(b), me)))
         };
         let layer = |s: usize| layer_of(&scene.sprites[s]);
+        let beside_him = |c, side: f32| if side > 0.0 { [Some(c), None] } else { [None, Some(c)] };
         let beside = |c: usize, side: f32| {
             let r = right_of(ahead(c));
             let p = scene.feet_of(c);
             (layer(c) == layer(si))
-                .then(|| ((p.0 + side * LINE_GAP * r.0, p.1 + side * LINE_GAP * r.1 / Y_STRETCH), ahead(c)))
+                .then(|| ((p.0 + side * LINE_GAP * r.0, p.1 + side * LINE_GAP * r.1 / Y_STRETCH), ahead(c), beside_him(c, side)))
         };
         match (nearest(false), nearest(true)) {
             (Some(l), Some(r)) if layer(l) == layer(si) && layer(r) == layer(si) => {
                 let (a, b) = (scene.feet_of(l), scene.feet_of(r));
                 let along = flat(sub2(b, a));
-                Some((((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), (along.1, -along.0)))
+                Some((((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), (along.1, -along.0), [Some(l), Some(r)]))
             }
             (Some(_), Some(_)) | (None, None) => None,
             (Some(l), None) => beside(l, 1.0),
             (None, Some(r)) => beside(r, -1.0),
         }
+    }
+
+    /// `0x4a55b0`, `0x4a5610` [bin]: `other` becomes his neighbour on the left (0) or right (1), and he that one's.
+    pub(super) fn stand_beside(&mut self, i: usize, side: usize, other: Option<usize>) {
+        let si = self.npcs[i].sprite;
+        if let Some(j) = self.npcs[i].beside[side].and_then(|o| self.npc_of(o)) {
+            self.npcs[j].beside[1 - side] = None;
+        }
+        self.npcs[i].beside[side] = other;
+        if let Some(j) = other.and_then(|o| self.npc_of(o)) {
+            if let Some(k) = self.npcs[j].beside[1 - side].and_then(|o| self.npc_of(o)) {
+                self.npcs[k].beside[side] = None;
+            }
+            self.npcs[j].beside[1 - side] = Some(si);
+        }
+    }
+
+    /// Whoever begins or ends a fight stands in no line (`0x42feed`, `0x42cf5d`) [bin].
+    pub(super) fn leave_line(&mut self, i: usize) {
+        (0..2).for_each(|side| self.stand_beside(i, side, None));
     }
 
     /// On his way to a place in the fight (`(4, 0xac)`, `(4, 0xad)`). At its end he decides at once, unless he

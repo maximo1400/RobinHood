@@ -56,6 +56,18 @@ pub struct Group {
     pub trail: VecDeque<TrailPoint>,
     /// Where he left his patrol for ale or money (soldier AI `+0x294`).
     pub back: Option<Vec2>,
+    /// He has dealt with a report (AI `+0x27c` > 1) since he left them.
+    pub reported: bool,
+}
+
+impl super::Ai {
+    /// The chief who left his patrol for ale or money keeps the kind of his last report until he is back on duty
+    /// (`0x4358ce..0x435924` returns before `0x411a7c`) [bin].
+    pub(super) fn keep_report(&mut self, i: usize) {
+        if let Some(g) = self.patrols.groups.get_mut(&i) {
+            g.reported |= g.back.is_some();
+        }
+    }
 }
 
 /// By NPC index.
@@ -293,6 +305,9 @@ impl Ai {
             self.npcs[i].sub = RETURN_TO_PATROL;
             return true;
         }
+        if let Some(g) = self.patrols.groups.get_mut(&i) {
+            g.reported = false; // `0x411a7c`
+        }
         self.regroup(scene, i);
         let sees = |c| self.chief_able(scene, c) && self.patrol_sees(scene, i, c);
         let joins = self.patrol_chief(i).is_some_and(sees);
@@ -424,7 +439,8 @@ impl Ai {
     }
 
     /// `CALL-PATROL-COORDINATE` (0x2d, `FUN_0041be60`): walk to the place, faster the farther it is. A place behind
-    /// a man near the chief is waited for [bin]. Held men miss the call, the next one comes 8 ticks later [eng].
+    /// a man near the chief is waited for [bin]. Held men miss the call, the next one comes 8 ticks later [eng]:
+    /// nothing to see.
     pub(super) fn patrol_coordinate(&mut self, scene: &mut Scene, c: usize, j: usize, at: Vec2, layer: u16) {
         let (si, cur) = (self.npcs[j].sprite, self.npcs[j].sub);
         if self.npcs[j].locked || self.npcs[j].main != DEFAULT || scene.npc_disabled(si) || scene.sprites[si].hidden {

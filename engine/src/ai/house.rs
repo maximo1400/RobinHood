@@ -10,6 +10,8 @@ use crate::scene::door_user;
 const DOOR_REACH: f32 = 300.0;
 /// Sight score of somebody in the same building (`FUN_00489680`) [bin].
 const INDOOR_SCORE: f32 = 0.5;
+/// Ordinary soldiers in a house that make it worth an officer's run (`0x449bae`) [bin].
+const HOUSE_GUARDS: usize = 3;
 /// Tries for a free place in front of the house (`0x41b5c0`) [bin].
 const PLACE_TRIES: usize = 10;
 
@@ -80,8 +82,49 @@ impl Ai {
         })
     }
 
+    /// `FUN_00449af0` [bin]: officer `i` runs to the house door with the least way per ordinary soldier inside, three at
+    /// least; 1000 px more for one on another layer.
+    pub(super) fn run_for_house_guards(&mut self, scene: &mut Scene, i: usize) -> bool {
+        let Some(nav) = scene.nav.as_ref() else { return false };
+        let si = self.npcs[i].sprite;
+        let (me, layer) = (self.pos(scene, i), scene.sprites[si].motion.as_deref().map(|m| m.layer));
+        let user = door_user(&scene.actions, self, si);
+        let guards = |house: usize| {
+            (0..self.npcs.len())
+                .filter(|&j| j != i && self.npcs[j].role == Role::Guard && self.same_side(scene, i, j))
+                .filter(|&j| self.rank(scene, j) == 0 && self.able_indoors(scene, j) && house_of(scene, self.npcs[j].sprite) == Some(house))
+                .count()
+        };
+        let best = nav.links.iter().enumerate()
+            .filter(|&(k, l)| l.kind == LinkKind::BuildingDoor && nav.is_link_open(k, user))
+            .filter_map(|(_, l)| {
+                let (n, outside) = (guards(l.b.area), nav.areas[l.a.area].layer);
+                let way = gap(me, l.a.pos) + if Some(outside) == layer { 0.0 } else { 1000.0 };
+                (n >= HOUSE_GUARDS).then(|| (way / n as f32, l.b.pos, l.b.area, outside))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, at, house, outside)) = best else { return false };
+        if !self.go_into(scene, i, at, Some(outside), Some(house), true) {
+            return false;
+        }
+        self.set(i, FLEEING, RUN_TO_ALERT_SOLDIERS, u64::MAX);
+        true
+    }
+
+    /// `(6, 0xe5)` at its end (`0x42bde6..0x42be46`) [bin]: he calls the men and leads them out; if none is free he hides
+    /// there.
+    pub(super) fn alert_the_house(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let (at, si) = (self.npcs[i].last_seen, self.npcs[i].sprite);
+        if house_of(scene, si).is_none() {
+            self.flee_from(scene, i, Some(at), flee::RUNS, tick); // pushed off his way
+        } else if !self.officer_call_group(scene, i, at, 0, None, tick) {
+            self.hide(scene, i, tick);
+        }
+    }
+
     /// 0x43ba21..0x43bc3c: try all 16 headings at the door, then at 30 px intervals
-    /// outwards. Infer the stored door (+0x1d0) from the nearest open soldier exit [inf].
+    /// outwards. The engine does not keep the door he came by (+0x1d0): the nearest open soldier
+    /// exit [eng].
     pub(super) fn house_formation(&self, scene: &Scene, i: usize, count: usize) -> Option<Formation> {
         let house = house_of(scene, self.npcs[i].sprite)?;
         let nav = scene.nav.as_ref()?;
