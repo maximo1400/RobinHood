@@ -1,8 +1,8 @@
 //! RHMenuCampaignMap.cpp (FUN_00525de0 constructor, FUN_00527d20 open). Positions relative
-//! to PIC 0x7b. Locations 1..9 except Sherwood 8 (FUN_00527c00), last-turn blink +0x9a.
+//! to PIC 0x7b. Locations 1..9 except Sherwood 8 (FUN_00527c00), last turn FUN_00527c00.
 //! Won towns FUN_00527ae0. Army arrows +0x1a74 (FUN_00527a70 / FUN_00527cc0)
 //! require an offered Attack or Defence at the corresponding town.
-//! Select team 0x5358d0 sets +0x57, return to camp 0x535910 clears it. Team panel [inf]
+//! Select team 0x5358d0 sets +0x57, return to camp 0x535910 clears it. Team panel [eng]
 //! replaces the HQ deployment zone (Level.res TEXT 0xf443b [298]–[303]).
 //! Strategic missions FUN_00534770 distinguish mission-only coats (+0x6a) from those
 //! available via purchase 0x146, exchange 0x145 or ambush 0x147. The purse is the mission
@@ -263,8 +263,8 @@ pub fn draw_campaign_map<T: RenderTarget>(
     let sys = ui.sys;
     let view = ui.view();
     let (ox, oy) = map_origin(view);
-    // Half a second on, half off **[inf: rate]**.
-    let blink = (tick / 12).is_multiple_of(2);
+    // One second each way (`0x527c57`, `0x528ad4`) [bin].
+    let blink = (tick / 25) % 2 == 1;
     let mut hits = Vec::new();
     ui.dim(170)?;
     ui.pic(MAP_PIC, ox, oy)?;
@@ -297,7 +297,8 @@ pub fn draw_campaign_map<T: RenderTarget>(
         let m_scale = if picked { pick_scale } else if hover { HOVER_MARKER_SCALE } else { 1.0 };
         let drawn_mr = marker_pic_rect(sys, view, mk.location, m_scale);
         let bounds = drawn_mr.map_or(br, |mr| br.union(mr));
-        let bttn_state = WidgetState::of(picked || hover, picked);
+        // On the last turn of an offer the town lights up every other second (`0x527c68`, `0x528bfc`) [bin].
+        let bttn_state = WidgetState::of(picked || hover || (mk.last_turn && blink), picked);
         if picked {
             ui.bttn_glow(s.bttn, WidgetState::Pressed, br.x, br.y, 12, glow_alpha)?;
         } else if hover {
@@ -312,10 +313,7 @@ pub fn draw_campaign_map<T: RenderTarget>(
         if picked || hover {
             draw_location_frame(ui, bounds, picked)?;
         }
-        // Last turn on offer: the marker blinks (kept visible while hovered or selected).
-        if (!mk.last_turn || blink || picked || hover)
-            && let Some(mr) = drawn_mr
-        {
+        if let Some(mr) = drawn_mr {
             if picked {
                 ui.pic_glow(s.marker.0, mr, 8, glow_alpha)?;
             } else if hover {

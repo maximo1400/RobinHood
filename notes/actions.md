@@ -448,8 +448,12 @@ Keyset1 (Level.res TEXT [151..178]):
   while tugging (elements 0x55 before 0x54, `0x427ac6`) has the net off as well [bin] (`break_off_acts`). By the same chain a PC called off on the walk
   to a net would have it from afar; the engine does not copy that [eng].
 - Script and combat locks are independent. Recovery releases only the combat lock.
-- An arrow turned aside (`FUN_004a6b80`, `0x4a6cb0`) **[bin]**: bounces back 30 x 10 px, turns by -2/16 each tick, pitch
-  frames 3-5. Engine: `flight::tumble`, 10 ticks of fall **[eng]**; it counts as landed (noise, event) at once.
+- A spent arrow (`FUN_004a6b80`, flag `+0x161`) **[bin]** flies on along a new trajectory with arc gravity (`+0x160 = 0`,
+  -7.21) and hits nothing more: turned aside by a man, back at 30 x 10 px a half step; from a shield (`FUN_004a6a70`),
+  aside (heading + 4) at 30 x 30, 20 down. It turns by -2/16 a frame with random pitch frames 3-5 (`0x4a6d0a`).
+- An arrow at rest is drawn once more, then taken off the map (`0x4a6cc0..0x4a6cf7`): none stay stuck. Only an arrow that comes
+  down makes the landing noise (vfunc `+0x80` = `0x4b8230`), not one that hits a man, target or shield [bin].
+- Arrows have no impact sound: `0x4a6ff0` gives 0x1fe only with `+0x166` set and `+0x161` clear, and every writer sets both [bin].
 - No leg-up timing is a constant any more: each phase lasts as long as its `.rhs` group. Still a choice: what a rider does when the path has a door (`legup.rs`).
 
 ## 6. Sword fighting
@@ -1118,7 +1122,7 @@ Decoded [bin] unless marked:
     - Engine (`Scene::shield_wall`, `shield_block`): the 3D segment flown in the tick vs. that box, height band included.
       Lobbed apples and high bow shots pass over it.
   - On a block:
-    - the projectile's vfunc +0x84 runs. Arrows (`FUN_004a6a70`) stick through `FUN_004a6b80(bearer, 1)`. For apple,
+    - the projectile's vfunc +0x84 runs. Arrows (`FUN_004a6a70`) glance off aside (`FUN_004a6b80(bearer, 1)`, see §5). For apple,
       stone, purse, net and nest it is a no-op: they fly on, but cannot hit the bearer that step.
     - the impact sound plays (`FUN_004b8860`).
     - the bearer gets element 0x6c (order 172), unless order 172 is already current.
@@ -1154,7 +1158,7 @@ Engine (`actions/shield.rs`):
 - WP-5: the block check runs on **every flight step** of every projectile (`Scene::shield_flight_step`, hooked at the
   top of the projectile loop in `step_actions`): `FUN_004b82e0` tests the segment from the last position to the new
   one (`+0x2c` → `+0x10`) through `FUN_004b8890` before the hit test, for every human (`type & 7 == 4`) in posture
-  0xc / 0xd / 0xe [bin]. An arrow sticks at the bearer; apples, stones, purses, nets and nests fly on (vfunc `+0x84`
+  0xc / 0xd / 0xe [bin]. An arrow glances off; apples, stones, purses, nets and nests fly on (vfunc `+0x84`
   no-op) but the bearer still plays 172 [bin]. The collision uses the oriented box above. A thrown
   missile that strikes a shield hits nobody in that step (`FlightBlock::Deflected`): `FUN_004b82e0` returns before the
   hit tests; the next step may hit the bearer [bin].
@@ -1487,7 +1491,7 @@ save v26).
 - Hit order per tick (`FUN_004b82e0`): shields, characters (`FUN_004b7b30`), `BOOM` targets (`FUN_004b8000`: arrow flag 1,
   stone 0x20, apple 0x40). In H07 the man in the pillory stands on his own apple target, so he is hit, not the target.
 - A PC's missile passes a PC behind a raised shield (`+0x144` 0xc..0xe). A spent apple bursts with anim 197 (`FUN_004a6510`).
-- Impact sounds are the vfunc `+0x74`: arrow 0x1fe (510, `0x4a6ff0`), apple 509 (`0x4a6370`), stone 508 (`0x4ba970`). 470,
+- Impact sounds are the vfunc `+0x74`: arrow none (0x1fe is never reached), coin none (`0x4b8da0`), purse 506 (`0x4b9200`) plus a burst by ground material (`0x4b9706`), apple 509 (`0x4a6370`), stone 508 (`0x4ba970`). 470,
   used before for hits on people, is the splash.
 - Net capture `FUN_004b0e50`: 3D distance < 40 to the end of the trajectory. Coins `FUN_004b9220`: up to 7 tries for a spot
   with a free straight line, else on the spot. Wasps `FUN_004bc660`: 10 headings with a 7-tick probe

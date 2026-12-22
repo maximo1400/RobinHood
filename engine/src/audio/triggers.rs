@@ -184,9 +184,6 @@ pub mod sfx_id {
     pub const SET_ALE: u32 = 468;
     /// A missile lost in water (`0x1d6`, `fx_0470.wav`, `FUN_004b8860(…, 1)`) [bin].
     pub const SPLASH: u32 = 470;
-    /// Arrow hitting a character (`0x1fe`, the arrow's `vfunc +0x74` = `0x4a6ff0`) [bin]; apples and
-    /// stones play their landing sound (`0x4a6370`, `0x4ba970`).
-    pub const ARROW_HIT: u32 = 510;
     /// Purse landing (`0x1fa`, `fx_0506.wav`, `Game.exe` `0x4b9200`) **[obs]**.
     pub const PURSE_LAND: u32 = 506;
     /// Wasps' nest landing / swarm (`0x1fb`, `fx_0507.wav`, `Game.exe` `0x4be1c5`) **[obs]**.
@@ -196,9 +193,8 @@ pub mod sfx_id {
     /// Apple landing (`0x1fd`, `fx_0509.wav`, `Game.exe` `0x4a6370`) **[obs]**.
     pub const APPLE_LAND: u32 = 509;
 
-    /// Arrow/projectile ground-impact `.fxg` group by ground material (`0..=7`) from `Game.exe`
-    /// `0x4b9990` jump table `0x4b9a20` **[obs]**.
-    pub fn arrow_ground_sfx(material: usize) -> u32 {
+    /// A purse bursting on the ground, by material (`0x4b9706`, `0x4b9990` jump table `0x4b9a20`) [bin].
+    pub fn purse_burst_sfx(material: usize) -> u32 {
         match material {
             0 => 481, // 0x1e1
             1 => 500, // 0x1f4
@@ -889,15 +885,8 @@ impl GameplayAudio {
                     self.action_sfx(Some(by), sfx_id::BOW_RELEASE, pos, 1.0, tick);
                 }
             }
-            ActionEvent::ArrowLanded { pos, hit, .. } => {
-                let sfx = if hit.is_some() {
-                    sfx_id::ARROW_HIT
-                } else {
-                    let mat = scene.ai.materials.at(pos) as usize;
-                    sfx_id::arrow_ground_sfx(mat)
-                };
-                self.action_sfx(None, sfx, pos, 1.0, tick);
-            }
+            // Arrows are silent: `0x4a6ff0` wants `+0x166` without `+0x161`, which are always set together [bin].
+            ActionEvent::ArrowLanded { .. } => {}
             ActionEvent::Splash { pos, .. } => self.pending.push(PendingTrigger::ActionSfx {
                 sprite: None,
                 sfx_id: sfx_id::SPLASH,
@@ -905,24 +894,21 @@ impl GameplayAudio {
                 volume: 1.0,
                 tick,
             }),
-            ActionEvent::MissileLanded { kind, pos, hit, .. } => {
-                let (sfx, vol) = if hit.is_some() && kind == Missile::Arrow {
-                    (sfx_id::ARROW_HIT, 1.0)
-                } else {
-                    match kind {
-                        Missile::Stone => (sfx_id::STONE_LAND, 1.0),
-                        Missile::Apple => (sfx_id::APPLE_LAND, 1.0),
-                        Missile::Purse => (sfx_id::PURSE_LAND, 1.0),
-                        Missile::Coin => (sfx_id::PURSE_LAND, 0.55),
-                        Missile::Nest => (sfx_id::WASPS_NEST, 1.0),
-                        Missile::Net => (sfx_id::THROW_NET, 1.0),
-                        Missile::Arrow => {
-                            let mat = scene.ai.materials.at(pos) as usize;
-                            (sfx_id::arrow_ground_sfx(mat), 1.0)
-                        }
+            ActionEvent::MissileLanded { kind, pos, .. } => {
+                let sfx = match kind {
+                    Missile::Stone => sfx_id::STONE_LAND,
+                    Missile::Apple => sfx_id::APPLE_LAND,
+                    Missile::Purse => {
+                        let mat = scene.ai.materials.at(pos) as usize;
+                        self.action_sfx(None, sfx_id::purse_burst_sfx(mat), pos, 1.0, tick);
+                        sfx_id::PURSE_LAND
                     }
+                    Missile::Nest => sfx_id::WASPS_NEST,
+                    Missile::Net => sfx_id::THROW_NET,
+                    // Coins and arrows have none (`0x4b8da0`) [bin].
+                    Missile::Coin | Missile::Arrow => return,
                 };
-                self.action_sfx(None, sfx, pos, vol, tick);
+                self.action_sfx(None, sfx, pos, 1.0, tick);
             }
             ActionEvent::Strike { by, target, parried, health, .. } => {
                 let pos = sprite_pos(scene, target)
@@ -1760,7 +1746,7 @@ mod tests {
             ActionEvent::Hit { tick: 52, target: robin, source: Some(target), hit: Hit { health: 10, ko: 0 } },
         ];
         let played = trig.step(&scene, 52, &combat_events, &mut audio);
-        assert!(played >= 10, "expected combat & item SFX to play, got {played}");
+        assert!(played >= 9, "expected combat & item SFX to play, got {played}");
         let mix = audio.render_frames(FRAMES_PER_TICK * 5);
         assert!(mix.iter().any(|&s| s.abs() > 0.01));
     }

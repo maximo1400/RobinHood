@@ -155,8 +155,8 @@ pub const DEFAULT_HEALTH: u16 = 100;
 /// Health of player characters (band member `+0x14`, initialized to 100 by `0x55bc30` / `0x55bc90`) [bin].
 pub const HERO_HEALTH: u16 = 100;
 const ARROW_POOL: usize = 8;
-/// [inf]
-const ARROW_STUCK_TICKS: u64 = 50;
+/// An arrow at rest is drawn once more, then removed (`0x4a6cc0..0x4a6cf7`) [bin].
+const ARROW_REST_TICKS: u64 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Hit {
@@ -5631,9 +5631,7 @@ impl Scene {
             Some(_) => p.to,
             None => Self::arrow_at(p, now),
         };
-        let tumble = flight::tumble(p, now);
-        let (dir, pitch) = tumble.map_or_else(|| flight::arrow_pose(p, now), |t| (t.1, t.2));
-        let (x, y, z) = tumble.map_or((x, y, z), |t| t.0);
+        let (dir, pitch) = flight::tumble(p, now).unwrap_or_else(|| flight::arrow_pose(p, now));
         let obj = &s.rhs.objects[s.object];
         let t = AnimTable::new(obj);
         let Some(g) = t.group(obj, ids::ARROW, dir) else {
@@ -6007,7 +6005,7 @@ impl Scene {
         while i < self.actions.projectiles.len() {
             let p = self.actions.projectiles[i];
             if let Some(at) = p.landed {
-                let stays = if p.kind == Missile::Arrow { ARROW_STUCK_TICKS } else { p.ticks };
+                let stays = if p.kind == Missile::Arrow { ARROW_REST_TICKS } else { p.ticks };
                 if tick >= at + stays {
                     if let Some(s) = self.sprites.get_mut(p.sprite) {
                         s.hidden = true;
@@ -6025,7 +6023,7 @@ impl Scene {
             }
             // FUN_004b82e0 FUN_004b8890 [bin]
             let blocked = match self.shield_flight_step(i, tick) {
-                shield::FlightBlock::Stuck => {
+                shield::FlightBlock::Spent => {
                     i += 1;
                     continue;
                 }

@@ -109,27 +109,29 @@ fn knights_turn_arrows_aside_and_armour_lets_them_pass() {
     let Some((mut s, h, v)) = range() else { return };
     let hp = s.health_of(v);
     s.actions.npcs.get_mut(&v).unwrap().sword = Some(16);
-    for _ in 0..5 {
-        let (evs, _) = shoot(&mut s, h, v);
-        assert_eq!(landed(&evs), (s.feet_of(v), None));
+    s.actions.projectiles.clear();
+    s.launch_arrow(h, v);
+    let from = s.actions.projectiles[0].from;
+    let mut spent = None;
+    for t in s.actions.now + 1..s.actions.now + 80 {
+        s.step(t);
+        spent = s.actions.projectiles.iter().find(|p| tumble(p, t).is_some()).copied().or(spent);
     }
+    let p = spent.expect("turned aside");
     assert_eq!(s.health_of(v), hp);
-    let p = *s.actions.projectiles.last().unwrap();
-    let at = p.landed.unwrap();
-    let poses: Vec<_> = (at..at + 30).map(|t| tumble(&p, t).unwrap()).collect();
-    assert_eq!(poses[0].0, p.from);
-    assert_eq!((poses[0].1 + 14) % 16, poses[1].1);
-    assert!(poses[0].0.2 > poses[29].0.2 + 10.0, "{poses:?}");
-    assert!(poses[10..].iter().all(|q| *q == poses[29]) && poses[29].0 == p.to);
+    assert!(s.actions.projectiles.is_empty(), "gone once it has come down");
+    let (a, b) = (tumble(&p, p.start).unwrap(), tumble(&p, p.start + 1).unwrap());
+    assert_eq!((a.0 + 14) % 16, b.0);
     let feet = s.feet_of(v);
-    assert!((p.to.0 - feet.0).hypot(p.to.1 - feet.1) < 31.0);
+    let back = (p.to.0 - feet.0) * (from.0 - feet.0) + (p.to.1 - feet.1) * (from.1 - feet.1);
+    assert!(back > 0.0 && p.to.2 < p.from.2, "back towards the archer and down: {p:?}");
 
     let behind = soldier(&s, 1);
     place_near(&mut s, behind, v, -40.0);
     s.actions.npcs.get_mut(&behind).unwrap().sword = Some(14);
     let n = s.actions.npcs.get_mut(&v).unwrap();
     (n.armoured, n.sword) = (true, Some(14));
-    s.actions.projectiles.clear();
+    s.drain_action_events();
     s.launch_arrow(h, v);
     let (mut t, mut evs) = (s.actions.now, Vec::new());
     for _ in 0..60 {
@@ -615,8 +617,10 @@ fn teammate_beside_the_shooter_lets_the_arrow_pass() {
         place_near(&mut s, h, v, 220.0);
         let mate = s.heroes().into_iter().find(|&o| o != h).expect("second hero");
         place_near(&mut s, mate, v, 220.0 - d);
-        let (pos, _) = landed(&shoot(&mut s, h, v).0);
-        assert_eq!(pos, s.feet_of(if passes { v } else { mate }), "{d} px ahead");
+        let (pos, hit) = landed(&shoot(&mut s, h, v).0);
+        assert_eq!(hit, passes.then_some(v), "{d} px ahead");
+        let to = |i| ground_dist(pos, s.feet_of(i));
+        assert!(passes || to(h) < to(v), "back from the comrade: {pos:?}");
     }
 }
 

@@ -132,7 +132,7 @@ impl QuickCommand {
 /// FUN_005c2570 FUN_005c3fc0 [bin + data]
 pub const PICC_QUICK_ICONS: u32 = 0x10;
 
-/// [bin] FUN_005c2ec0 [inf]
+/// Sub-types of the marker titbit (`FUN_005c2ec0`) [bin].
 pub mod icon {
     /// 0x4d7880 [bin]
     pub const WALK: u16 = 0;
@@ -516,7 +516,7 @@ impl QuickActions {
         out
     }
 
-    /// FUN_004904c0 0x58a3d0 [inf]
+    /// Another order for `h` ends the launched plan [eng: Game.exe's stays in the sequence queue].
     pub fn abort(&mut self, h: usize) {
         self.playback.remove(&h);
         self.issued.remove(&h);

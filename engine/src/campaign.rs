@@ -77,8 +77,8 @@ pub struct CampaignMission {
     pub music: [String; 3],
     /// +0x38: false = loaded directly when it is the only offer, true = through the HQ and map (`0x4539f0`).
     pub via_hq: bool,
-    /// +0x60..+0x62: strategic level set on victory / defeat / expiry, 0xff = unchanged (`0x456e40`, `0x4560d0`;
-    /// [inf] but expiry).
+    /// +0x60..+0x62: strategic level set on victory / defeat / expiry, 0xff = unchanged (`0x456e40`; `0x45655c`,
+    /// `0x456574`, `0x456128`).
     pub level_change: [u8; 3],
     /// +0x64/+0x66: recruits after a victory, `lo + (hi − lo) × survivors share` (`0x4e3260`) [c].
     pub recruits: (u16, u16),
@@ -97,7 +97,7 @@ pub struct Strategy {
     pub goal: u16,
     /// +0x6a: coats only the mission itself can win (`0x456190`, `0x456230`, `0x4561d0`).
     pub reserve: u16,
-    /// +0x6c: price of the first coat of arms bought (offer entry +6) **[inf: start value]**.
+    /// +0x6c: price of the first coat of arms bought (offer entry +6, `0x54c6de`) [bin].
     pub price: u16,
     /// +0x6e: the price rises by this much with each coat bought (`FUN_00525040`).
     pub price_step: u16,
@@ -391,7 +391,7 @@ pub(crate) fn same_pc(a: u32, b: u32) -> bool {
     a == b || (a <= 1 && b <= 1)
 }
 
-/// State of a band member between missions **[inf]**.
+/// State of a band member between missions **[eng: Game.exe has only his health]**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberState {
     Ready,
@@ -1527,6 +1527,9 @@ impl Campaign {
         }
         out.extend(at.into_iter().map(|x| x.map_or(String::new(), |x| x.rhs().to_string())));
         out.extend(left.into_iter().map(|x| x.rhs().to_string()));
+        while out.last().is_some_and(String::is_empty) {
+            out.pop();
+        }
         out
     }
 

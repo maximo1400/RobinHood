@@ -58,7 +58,7 @@ on the same 2D image (ground, rock tops, wall walks, tower floors…). Polygons 
 |---|---|---|---|---|
 | SPOK | 3 | FUN_004c38d0 "misc info" | `u32 proto_id, u8 flag(+0x4aa8), u32 (+0x42a4)`. flag=1 for Croisement*/sherwood (forest), 0 for cities | obs |
 | STAT | 2 | FUN_004c3630 → FUN_004eb120 + FUN_00558670 "motion info" | walk areas + pathfinder graph | full parse |
-| TEXT | 2 | FUN_004eb830 "material" | `u16 n; n×{u8 material, poly}`: ground material zones (`0..8`, else default `+0x4188`); queried into mover `+0xfc` (`0x46ce13..0x46ce51`) for walk/run noise (`FUN_0047ef70`), arrow ground impact and `.fxg` type-0 footsteps **[bin]** | obs |
+| TEXT | 2 | FUN_004eb830 "material" | `u16 n; n×{u8 material, poly}`: ground material zones (`0..8`, else default `+0x4188`); queried into mover `+0xfc` (`0x46ce13..0x46ce51`) for walk/run noise (`FUN_0047ef70`), the burst of a purse and `.fxg` type-0 footsteps **[bin]** | obs |
 | WOAW | 3 | FUN_004ef340 / FUN_005a3810 (RHsightobstacle.cpp) "sight info" | sight obstacles (3D boxes) | full parse |
 | `007 ` | 2 | FUN_004ed9b0 / FUN_0051faf0 "bond info" | `u16 n; n×{s16 x0,y0,x1,y1; s16 a,b (-1 none); u16 layer}`: connections between WOAW sight obstacles (`level+0x4144`, `0x4eda1a`), not walk areas (review r2) | obs |
 | FACE | 2 | FUN_004fbc30 / FUN_00523df0 (RHmask.cpp) "mask and sector info" | occlusion masks (the largest chunk) | parse, mask bytes opaque |

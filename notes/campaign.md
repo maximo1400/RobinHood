@@ -78,7 +78,7 @@ Per location (positions relative to the map):
 | 9 York | 0x7d (126,48) | 0xef (171,89) | (173,33) |
 
 Banners by level: 1–2 Leicester; 3–4 + Lincoln; 5–6 + Derby; 7–8 + York; 9 + Nottingham. A
-mission's last turn blinks its marker (slot +0x9a). Army-arrow overlays `PIC 0xe3..0xec` (10 slots
+mission's last turn (slot +0x9a) lights the town's button every other second (1000 ms, `0x527c57`; state 1/2, `0x528be0`) [bin]. Army-arrow overlays `PIC 0xe3..0xec` (10 slots
 at `RHMenuCampaignMap + 0x1a74`, stride `0xcc`, `FUN_00525de0` `0x526e93..0x52756c`) are drawn
 beneath banners/buttons/markers (`FUN_00527d20` `0x527e03..0x527e68`) and toggled by
 `FUN_00527a70` via town lookup `FUN_00527cc0` (`0x527cf4`): shown only when `level` is `1..=8` and

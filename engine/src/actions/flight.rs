@@ -15,6 +15,7 @@ const MAX_STEPS: u64 = 50;
 const GRAVITY: f32 = -16.02;
 const G_DIRECT: f32 = 0.1;
 const G_ARC: f32 = 0.9;
+const ISO: f32 = 0.573_576_45;
 /// Ground px around the shooter within which teammates let his arrow pass [eng, user choice].
 const DODGE_RADIUS: f32 = 150.0;
 
@@ -162,19 +163,16 @@ pub(super) fn arrow_pose(p: &Projectile, now: u64) -> (u8, usize) {
     (dir, frame)
 }
 
+/// `Projectile::peak` of a spent arrow (`+0x161`).
 const TUMBLING: f32 = -1.0;
-/// [eng]
-const TUMBLE_TICKS: u64 = 10;
 
-/// 0x4a6cb0 [bin]
-pub(super) fn tumble(p: &Projectile, now: u64) -> Option<(P3, u8, usize)> {
-    let landed = p.landed.filter(|_| p.peak == TUMBLING)?;
-    let n = now.saturating_sub(landed).min(TUMBLE_TICKS);
-    let f = n as f32 / TUMBLE_TICKS as f32;
-    let lerp = |a: f32, b: f32| a + (b - a) * f;
-    let at = (lerp(p.from.0, p.to.0), lerp(p.from.1, p.to.1), p.from.2 + (p.to.2 - p.from.2) * f * f);
-    let dir = (i64::from(dir_from_vector(p.to.0 - p.from.0, p.to.1 - p.from.1)) - 2 * n as i64).rem_euclid(16) as u8;
-    Some((at, dir, 3 + (n * 7 % 3) as usize))
+/// Heading and pitch frame of a spent arrow: it turns by -2/16 a tick with a random frame 3..5 (`0x4a6d0a..0x4a6d6c`) [bin].
+pub(super) fn tumble(p: &Projectile, now: u64) -> Option<(u8, usize)> {
+    let v = p.flight.filter(|_| p.peak == TUMBLING)?.vel;
+    let n = now.saturating_sub(p.start);
+    let flat = if v.2 < 0.0 { 1.0 } else { 3.0 };
+    let dir = (i64::from(dir_from_vector(v.0, v.1 * flat)) - 2 * n as i64).rem_euclid(16) as u8;
+    Some((dir, 3 + (n * 7 % 3) as usize))
 }
 
 /// FUN_004f0fd0 FUN_004f3510
@@ -500,7 +498,6 @@ impl Scene {
             Missile::Nest => (0.3, 0.33),
             _ => return None,
         };
-        const ISO: f32 = 0.573_576_45;
         let v = (f.vel.0, f.vel.1, f.vel.2 + end.step as f32 * f.g);
         let reflect = |n: P3| {
             let l = len(n).max(1e-6);
@@ -659,7 +656,7 @@ impl Scene {
     pub(super) fn step_flight(&mut self, i: usize, tick: u64, blocked: bool) -> bool {
         let p = self.actions.projectiles[i];
         let (a, cur) = (Self::arrow_at(&p, tick.saturating_sub(1).max(p.start)), Self::arrow_at(&p, tick));
-        let tests = tick > p.start && !blocked;
+        let tests = tick > p.start && !blocked && p.peak != TUMBLING;
         let met = if tests { self.missile_victims(&p, a, cur) } else { Vec::new() };
         if p.kind == Missile::Arrow {
             return self.step_arrow(i, tick, a, cur, met);
@@ -728,8 +725,8 @@ impl Scene {
         let p = self.actions.projectiles[i];
         if let Some((v, hit)) = met.into_iter().find_map(|v| Some((v, self.arrow_strikes(&p, v)?))) {
             let at = self.feet_of(v);
-            self.actions.push(ActionEvent::ArrowLanded { tick, pos: at, hit: hit.then_some(v) });
             if hit {
+                self.actions.push(ActionEvent::ArrowLanded { tick, pos: at, hit: Some(v) });
                 self.actions.stimuli.arrow_hits.push(super::ArrowHit { victim: v, shooter: p.shooter, from: p.origin.0, layer: p.origin.1 });
                 let health = self.arrow_damage(p.shooter, p.flight.is_some_and(|f| f.arc));
                 self.on_hit(v, Some(p.shooter), Hit { health, ko: 0 });
@@ -745,25 +742,17 @@ impl Scene {
                 self.actions.projectiles.remove(i);
                 return true;
             }
-            // FUN_004a6b80 [bin]
-            let z = self.foot3(v);
-            let (dx, dy) = (p.from.0 - cur.0, p.from.1 - cur.1);
-            let len = dx.hypot(dy).max(1.0);
-            let to = (z.0 + dx / len * 30.0, z.1 + dy / len * 10.0, z.2);
-            let q = &mut self.actions.projectiles[i];
-            (q.from, q.flight, q.peak) = (cur, None, TUMBLING);
-            self.land_arrow(i, tick, to, at, z.2);
+            self.arrow_spent(i, tick, cur, false);
             return false;
         }
         if tick > p.start
+            && p.peak != TUMBLING
             && let Some(t) = self.target_met(Missile::Arrow, a, cur)
         {
-            let at = self.target_aim(t);
-            let pos = self.feet_of(t);
-            let tz = self.foot3(t).2;
-            self.actions.push(ActionEvent::ArrowLanded { tick, pos, hit: Some(t) });
+            // No landing noise: `0x4b859f` skips the vfunc `+0x80` [bin].
+            self.actions.push(ActionEvent::ArrowLanded { tick, pos: self.feet_of(t), hit: Some(t) });
             self.actions.target_arrow_hits.push((t, p.shooter));
-            self.land_arrow(i, tick, at, pos, tz);
+            self.stop_arrow(i, tick, cur);
             return false;
         }
         if tick >= p.start + p.ticks {
@@ -777,18 +766,34 @@ impl Scene {
             let pos = self.floor_under(p.to);
             let z = (p.to.1 - pos.1).max(0.0);
             self.actions.push(ActionEvent::ArrowLanded { tick, pos, hit: None });
-            self.land_arrow(i, tick, p.to, pos, z);
+            self.actions.noise(pos, z, NoiseKind::ArrowImpact, p.shooter);
+            self.stop_arrow(i, tick, p.to);
             return false;
         }
         self.place_arrow(&p, tick);
         false
     }
 
-    fn land_arrow(&mut self, i: usize, tick: u64, to: P3, noise: (f32, f32), noise_z: f32) {
+    fn stop_arrow(&mut self, i: usize, tick: u64, to: P3) {
         let q = &mut self.actions.projectiles[i];
         (q.to, q.landed) = (to, Some(tick));
         let q = *q;
-        self.actions.noise(noise, noise_z, NoiseKind::ArrowImpact, q.shooter);
+        self.place_arrow(&q, tick);
+    }
+
+    /// `FUN_004a6b80`: a deflected arrow flies on harmlessly, back from a man (30 x 10 px a half step) or aside
+    /// and down from a shield (30 x 30, -20) [bin].
+    pub(super) fn arrow_spent(&mut self, i: usize, tick: u64, cur: P3, shield: bool) {
+        let p = self.actions.projectiles[i];
+        let turn = if shield { 4 } else { 8 };
+        let a = f32::from((arrow_pose(&p, tick).0 + turn) & 15) * std::f32::consts::FRAC_PI_8;
+        let (x, y) = (a.sin() * 30.0, -a.cos() * ISO);
+        let vel = if shield { (x, y * 30.0, -20.0) } else { (x, y * 10.0, 0.0) };
+        let f = Flight { arc: true, ..Flight::new(vel, G_ARC) };
+        let end = self.flight_end(&f, cur);
+        let q = &mut self.actions.projectiles[i];
+        (q.flight, q.from, q.to, q.start, q.ticks, q.peak) = (Some(f), cur, end.at, tick, end.ticks, TUMBLING);
+        let q = *q;
         self.place_arrow(&q, tick);
     }
 
