@@ -595,6 +595,9 @@ Seeing a human, `FUN_00489680` **[C]**:
 - **SetInvisible** [C]: `FUN_00488f60` kind 0 skips a target with human `+0x23e` set (`SetInvisible` #180,
   `FUN_00579760`) or dead. H07 `InitializePCs` sets it on Robin. `Ai::set_invisible` is synced from
   `Entity::invisible` in `ScriptRuntime::sync_ai`.
+- **H07 NPC 11** (sprite 161, a rich woman on the sheriff's side) never notices a hero placed 60 px before her **[obs]**:
+  she stands at the edge of a grandstand (area 45, z 250) and that spot is the arena 150 px below, under her cone. A hero on
+  her own stand (30 px before her) fills her meter and sends her for a soldier. No fault. Robin himself is `SetInvisible` in that mission.
 - **`SetPosture(Robin, 100)` = sprite posture 0x17** [bin]: `0x5765ec` runs `FUN_0046bcf0(0x17, 0)` (jump table
   `0x576660` / index bytes `0x576688`; 0..17 set other postures). `FUN_00489680` returns 0 for target postures
   0x15..0x17, so **nobody sees him** at any distance, from any sight path (not only `FUN_00488f60` kind 0, which
