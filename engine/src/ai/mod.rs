@@ -21,6 +21,7 @@ pub mod marker;
 mod money;
 pub mod names;
 pub mod overlay;
+mod parade;
 pub mod patrol;
 pub mod perception;
 pub mod phalanx;
@@ -130,6 +131,8 @@ pub mod sub {
     pub const ATTACKING_REACTIONTIME: u8 = 0x99;
     pub const RUNNING_TO_ENEMY: u8 = 0x9b;
     pub const SWORDFIGHT: u8 = 0xa0;
+    /// Main 4: out of the reach of a blow.
+    pub const STEP_BACK: u8 = 0xec;
     /// The mounted knights' charge, see `ai::charge`.
     pub const RIDER_APPROACHING: u8 = 0xd0;
     pub const RIDER_PASSING: u8 = 0xd1;
@@ -479,6 +482,8 @@ pub struct Npc {
     /// Sight meter of objects, and what those in view add to it a tick (sampled every fourth).
     pub object_meter: f32,
     pub object_input: f32,
+    /// The last blows he met, newest first: strike slot + 1, 0 = none (AI `+0x288..+0x290`) [bin].
+    pub blows: [u8; 3],
     /// Next tick a strike / shot may start.
     pub next_act: u64,
     /// Purse before a search of a brawl victim (0x42611c).
@@ -2501,6 +2506,14 @@ impl Ai {
                 }
             }
         }
+        for (victim, slot) in st.met {
+            if let Some(i) = self.npc_of(victim) {
+                self.meet_blow(scene, i, slot);
+            }
+        }
+        for blow in &st.blows {
+            self.see_blow(scene, blow, tick);
+        }
         let hears = |ai: &Ai, scene: &Scene, i: usize, pos: Vec2, z: f32, radius: f32| {
             let me = ai.point3(scene, ai.npcs[i].sprite);
             perception::hear(me, perception::noise_point3(pos, z), radius) > 0.0
@@ -3356,6 +3369,7 @@ impl Ai {
             | ARCHER_RETIRE_TURN
             | ARCHER_RUN_ON_PATH
             | ARCHER_FINAL_SPRINT => self.chase(scene, i, tick),
+            STEP_BACK => self.behave_step_back(scene, i, tick),
             RIDER_APPROACHING | RIDER_PASSING | RIDER_GETTING_DISTANCE | RIDER_RETURNING => {
                 self.behave_charge(scene, i, heroes, tick)
             }

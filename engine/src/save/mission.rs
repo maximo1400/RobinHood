@@ -563,6 +563,7 @@ record!(AiNpc {
     attentive since 47 = false, weapon_wanted since 47 = false, victims since 48 = Vec::new(),
     charly since 49 = Default::default(), alarmed_at since 49 = None, marker since 53 = Default::default(),
     object_meter since 58 = 0.0, object_input since 58 = 0.0,
+    blows since 58 = [0; 3],
 });
 record!(crate::ai::marker::Marker { kind, until, state });
 record!(crate::ai::charly::Charly { npc, sync, acc, step, meter, score, route });

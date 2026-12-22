@@ -1944,6 +1944,65 @@ fn auto_melee_duel_turn_taking_hero_wins() {
     assert!(won && !s.hero_down(h) && by_hero > by_guard, "won {won}, hero {by_hero}, guard {by_guard}");
 }
 
+/// A soldier keeps the last blows he met, more of them with more skill (`FUN_0044d400`).
+#[test]
+fn soldier_remembers_the_last_blows_by_skill() {
+    let Some((mut s, gs, _)) = sword_duel() else { return };
+    let g = s.ai.npc_of(gs).unwrap();
+    for (skill, kept) in [(30, [1, 0, 0]), (60, [1, 3, 0]), (90, [1, 3, 2])] {
+        s.actions.soldier_skills.insert(gs, skill);
+        s.npc(g).blows = [0; 3];
+        s.actions.difficulty = 1;
+        for slot in [0, 1, 2, 0] {
+            s.ai(|ai, scene| ai.meet_blow(scene, g, slot));
+        }
+        assert_eq!(s.ai.npcs[g].blows, kept, "skill {skill}");
+    }
+}
+
+/// A blow he knows is answered: with his own, with the guard, on which it does nothing, or by a step out of its
+/// reach (`FUN_00442190`). An unknown one is not.
+#[test]
+fn soldier_answers_only_a_blow_he_knows() {
+    let Some((s, gs, h)) = sword_duel() else { return };
+    let slots = s.hero_strikes(h);
+    drop(s);
+    let mut seen = [0; 3];
+    for (k, &slot) in slots.iter().enumerate() {
+        for seed in 0..5 {
+            let known = seed > 0;
+            let mut s = load(H01).unwrap();
+            let g = s.ai.npc_of(gs).unwrap();
+            s.hold_others(&[g]);
+            s.beside(h, gs, 30.0, (1.0, 0.0));
+            s.actions.soldier_skills.insert(gs, 60);
+            s.fight(g, h, u64::MAX - 1);
+            s.npc(g).blows = if known { [slot as u8 + 1, 0, 0] } else { [0; 3] };
+            s.ai.rng = (k * 10 + seed) as u32 * 7919;
+            s.order_sword_strike(h, gs, slot).unwrap();
+            let mut answer = None;
+            s.until(30, |s| {
+                let anim = s.sprites[gs].anim;
+                if anim == ids::PARRY_HOLD {
+                    answer = Some(0);
+                } else if s.ai.npcs[g].sub == STEP_BACK {
+                    answer = Some(1);
+                } else if crate::actions::sword::strike_of_anim(anim).is_some() {
+                    answer = Some(2);
+                }
+                let hurt = s.drain_action_events().iter().any(|e| {
+                    matches!(e, ActionEvent::Strike { target, health, ko, .. } if *target == gs && *health + *ko > 0)
+                });
+                assert!(!hurt || anim != ids::PARRY_HOLD, "hurt behind his guard");
+                false
+            });
+            assert!(known || answer.is_none(), "answer {answer:?} to the unknown blow {slot}");
+            answer.into_iter().for_each(|k: usize| seen[k] += 1);
+        }
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+}
+
 /// A sword order has continuous noise. A landed blow posts only the victim's cry.
 #[test]
 fn sword_strikes_post_no_noise_only_victim_cries() {
