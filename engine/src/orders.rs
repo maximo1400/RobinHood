@@ -285,7 +285,9 @@ impl Mover {
             }
             return;
         }
-        let target = self.path[self.next].pos;
+        // A point he stands on already gives no direction.
+        let ahead = &self.path[self.next..];
+        let target = ahead.iter().find(|p| dist(p.pos, self.pos) > 0.01).unwrap_or(&ahead[0]).pos;
         let mut twice = false;
         let mut fixed = None;
         // A charge keeps its own gallop until the AI ends it (`0x48162b`).

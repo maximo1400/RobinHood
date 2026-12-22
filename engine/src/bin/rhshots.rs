@@ -13,7 +13,7 @@
 //! `--select WHO[+WHO...]@T` selects heroes (as in the game, they flash), `--carry HERO:BODY@T` puts a body on a hero's
 //! shoulder, `--drop HERO@T` lays it down, `--hover WHO` outlines a character as if under the cursor,
 //! `--pointer X,Y` puts the mouse there (`--bow`: with the bow armed; `--behind`: with "Go behind house" held),
-//! `--no-background` turns "Background animations" off.
+//! `--kill HERO@T` strikes a hero dead, `--no-background` turns "Background animations" off.
 //! `--walk-from X,Y` runs the mission to --time, places Robin (or the starting hero) and draws the Tab
 //! overlay. Add `--cursor X,Y` to show the context cursor or `--unlock` to clear door locks.
 //! `--cones` draws the enemy view cones on every still.
@@ -54,6 +54,7 @@ enum Event {
     Select { who: String },
     Carry { hero: String, body: String },
     Drop { hero: String },
+    Kill { hero: String },
 }
 
 /// How `--script` draws its stills.
@@ -74,6 +75,7 @@ fn parse_event(kind: &str, v: &str) -> Result<(f64, Event)> {
     let time = || t.parse::<f64>().context("event time");
     match kind {
         "--select" => return Ok((time()?, Event::Select { who: what.into() })),
+        "--kill" => return Ok((time()?, Event::Kill { hero: what.into() })),
         "--drop" => return Ok((time()?, Event::Drop { hero: what.into() })),
         _ => {}
     }
@@ -139,7 +141,7 @@ fn main() -> Result<()> {
             "--bow" => armed = Some(Order::Shoot),
             "--behind" => behind = true,
             "--no-background" => background = false,
-            "--use" | "--put" | "--walk" | "--order" | "--order-run" | "--select" | "--carry" | "--drop" => {
+            "--use" | "--put" | "--walk" | "--order" | "--order-run" | "--select" | "--carry" | "--drop" | "--kill" => {
                 let v = val()?;
                 events.push(parse_event(&a, &v)?);
             }
@@ -441,6 +443,10 @@ fn apply_event(scene: &mut Scene, rt: &mut ScriptRuntime, ev: &Event) -> Result<
             n.ko_meter = 300;
             n.carried_by = Some(h);
             scene.actions.heroes.get_mut(&h).context("no such hero")?.carrying = Some(b);
+        }
+        Event::Kill { hero } => {
+            let h = resolve(scene, rt, hero)?.1;
+            scene.on_hero_hit(h, None, rhviewer::actions::Hit { health: 1000, ko: 0 });
         }
         Event::Drop { hero } => {
             let h = resolve(scene, rt, hero)?.1;

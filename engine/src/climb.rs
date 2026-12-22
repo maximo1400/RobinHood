@@ -907,6 +907,7 @@ mod tests {
         let up = run(&nav, &robin, ground, upper, Caps::ALL).unwrap();
         let seq = anim_seq(&up);
         assert!(subseq(&seq, &anims::LADDER[..3]), "ladder up: {seq:?}");
+        assert!(!seq.contains(&anims::LADDER[4]), "a frame of the climb down: {seq:?}");
         assert_eq!(up.last().unwrap().layer, nav.areas[t.a.area].layer);
         let climb: Vec<&Tick> = up.iter().filter(|x| x.anim == anims::LADDER[1]).collect();
         assert!(climb.len() > 5 && climb.last().unwrap().pos.1 < climb[0].pos.1 - 10.0);
