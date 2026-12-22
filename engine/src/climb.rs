@@ -35,6 +35,8 @@ const SPEED_HOP: f32 = 8.0;
 const HOP_RISE: f32 = 2.0 * 0.7 * 16.02;
 /// `[0x677484]` [bin]
 const HANG_DROP: f32 = 50.0;
+/// `[0x677438]`, `0x4773a6` [bin]
+const SPEED_FALL: f32 = 10.0;
 /// Height difference that makes a kind-0 jump a climb/drop instead of a hop (`FUN_0049dbc0`).
 const BIG_STEP: i32 = 60;
 /// FUN_0046a000 0x46a4fa FUN_00469770 0x469a49 [bin]
@@ -130,6 +132,8 @@ pub struct ClimbState {
     pub unlocked: Option<usize>,
     /// Fall of a character struck down on a crossing: a crossing is never broken off, he falls once across.
     pub fall: Option<u16>,
+    /// He is dropping off a ladder or wall ([`fall_off`]): world y of the two ends.
+    pub falls: Option<Vec2>,
     /// Ticks left and length of the outline around a hero passing a building door (action 0x132).
     pub glow: (u16, u16),
 }
@@ -166,7 +170,7 @@ impl ClimbState {
         let front = t.phases.front()?;
         use crate::actions::legup::anims::{RIDER_HOP, RIDER_LAUNCH};
         // The switch waits after the last tick of the flight.
-        if !matches!(t.kind, LinkKind::Jump { .. })
+        if !(matches!(t.kind, LinkKind::Jump { .. }) || self.falls.is_some())
             || !matches!(front, Phase::Fly { .. } | Phase::Switch { .. } | Phase::Play { anim: RIDER_HOP | RIDER_LAUNCH, .. })
         {
             return None;
@@ -174,7 +178,7 @@ impl ClimbState {
         let l = nav.links.get(t.link)?;
         // World y of the two ends: each lies on its floor.
         let (a, b) = (l.a.pos.1 + f32::from(l.heights.0), l.b.pos.1 + f32::from(l.heights.1));
-        let (y0, y1) = if t.end.area == l.b.area { (a, b) } else { (b, a) };
+        let (y0, y1) = if let Some(y) = self.falls { y } else if t.end.area == l.b.area { (a, b) } else { (b, a) };
         let y = match *front {
             Phase::Fly { ticks, .. } if t.started => y0 + (y1 - y0) * (t.elapsed as f32 / ticks as f32).min(1.0),
             Phase::Switch { .. } => y1,
@@ -197,6 +201,55 @@ impl ClimbState {
         c.load(r)?;
         Ok(c)
     }
+}
+
+/// On the rungs or the wall (`sprite+0x8c` = 4 or 5): from the end of the mount (the key frame of 24) to the end of the
+/// step off (`0x46661f`, `0x465ae2`, `0x465c1a`, `0x46658a`) [bin].
+fn on_rungs(m: &Mover, nav: &NavMesh, obj: &RhsObject) -> bool {
+    let shaft = |a: usize| nav.areas.get(a).is_some_and(|a| matches!(a.lift, 2 | 3));
+    let Some(t) = &m.climb.transit else { return m.area.is_some_and(shaft) };
+    if !matches!(t.kind, LinkKind::Lift { kind: 2 | 3 }) {
+        return false;
+    }
+    match t.phases.front() {
+        Some(Phase::Walk { dir, .. }) => dir.is_some(),
+        Some(&Phase::Play { anim, .. }) if t.started => {
+            let off = [anims::LADDER[2], anims::LADDER[5], anims::WALL[2], anims::WALL[5]];
+            let key = obj.groups.get(m.group).map_or(0, |g| g.unk as usize);
+            off.iter().any(|&a| m.anim == a || m.anim == a + 193) || (anim == anims::WALL[3] && m.frame >= key)
+        }
+        Some(&Phase::Switch { area, .. }) => shaft(area),
+        _ => false,
+    }
+}
+
+/// Killed or knocked out on a ladder or wall he drops in a straight line to its foot, turning over in the air (action
+/// 0x12c: `FUN_004752d0`, `0x477334..0x47759c`) [bin]. `point`: the world point of a map point of an area.
+pub fn fall_off(m: &mut Mover, nav: &NavMesh, obj: &RhsObject, table: &AnimTable, point: impl Fn(usize, Vec2) -> [f32; 3]) -> bool {
+    const FALL: u16 = crate::actions::ids::FALL_KO;
+    if m.climb.falls.is_some() || m.climb.fall.is_some() || !table.has(FALL) || !on_rungs(m, nav, obj) {
+        return false;
+    }
+    let shaft = m.climb.transit.as_ref().and_then(|t| nav.links.get(t.link)).map(|l| l.b.area).or(m.area);
+    let Some((li, l)) = nav.links.iter().enumerate().find(|(_, l)| {
+        matches!(l.kind, LinkKind::Lift { .. }) && l.stop == 5 && Some(l.b.area) == shaft
+    }) else {
+        return false;
+    };
+    let (a, b) = (point(l.b.area, m.pos), point(l.a.area, l.a.pos));
+    let way = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+    let layer = nav.areas[l.a.area].layer;
+    let phases = [
+        Phase::Fly { anim: FALL, dir: m.dir, from: m.pos, to: l.a.pos, ticks: ((way / SPEED_FALL) as u32).max(1), arc: 0.0 },
+        Phase::Switch { area: l.a.area, layer, inside: None },
+    ];
+    let end = crate::nav::PathPoint { pos: l.a.pos, area: l.a.area, layer, link: None };
+    m.path = vec![end];
+    m.next = 0;
+    m.climb.at_link = None;
+    m.climb.falls = Some((a[1], b[1]));
+    m.climb.transit = Some(Transit { link: li, kind: l.kind, end_idx: 0, end, phases: phases.into(), started: false, elapsed: 0, hang: None });
+    true
 }
 
 fn dist(a: Vec2, b: Vec2) -> f32 {
@@ -541,6 +594,7 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
                 m.path.iter().position(|p| dist(p.pos, end.pos) > 0.5 || p.link.is_some()).unwrap_or(m.path.len())
             };
             m.climb.lift = 0.0;
+            m.climb.falls = None;
             // Still on the ladder or wall: the climb goes on without a frame of the walk between.
             if !anims::LADDER.contains(&m.anim) && !anims::WALL.contains(&m.anim) {
                 let mv = m.move_anim(table);
@@ -712,6 +766,7 @@ part!(ClimbState {
     pick,
     fall since 55 = None,
     glow since 57 = (0, 0),
+    falls since 59 = None,
 });
 record!(Shaft { kind, up_dir });
 record!(Pick { link, elapsed });
@@ -1105,7 +1160,6 @@ mod tests {
 mod scene_tests {
     use super::anims;
     use crate::gamedata::test_game_data;
-    use super::dist;
     use crate::nav::{Link, LinkKind, NavMesh, Vec2};
     use crate::scene::Scene;
 
@@ -1276,31 +1330,64 @@ mod scene_tests {
         panic!("never climbed");
     }
 
-    /// Knocked out or killed on a ladder: he climbs on to the far side and falls there.
+    /// Knocked out or killed on the rungs: he drops straight to the foot at 10 px a tick and lies there.
     #[test]
-    fn hero_downed_mid_climb_falls_once_across() {
+    fn hero_downed_on_a_ladder_drops_to_its_foot() {
+        use crate::actions::ids::FALL_KO;
         for (health, ko) in [(1000u16, 0u16), (0, 1000)] {
             let Some((mut s, h, _)) = on_ladder(false) else { return };
-            let end = *s.sprites[h].motion.as_deref().unwrap().climb.transit.as_ref().unwrap().end();
-            s.on_hero_hit(h, None, crate::actions::Hit { health, ko });
-            assert!(s.hero_down(h));
-            let mut t = 7000;
-            while s.sprites[h].motion.as_deref().unwrap().climb.transit.is_some() {
-                let anim = s.sprites[h].anim;
-                assert!(![crate::actions::ids::HIT_DEAD, crate::actions::ids::FALL_KO].contains(&anim), "fell on the ladder");
+            // Some way up.
+            for t in 6000..6020 {
                 s.step(t);
-                t += 1;
-                assert!(t < 15000, "still on the ladder");
             }
             let m = s.sprites[h].motion.as_deref().unwrap();
-            assert!(!m.is_moving() && dist(m.pos, end.pos) < 1.0 && m.area == Some(end.area));
-            let fall = if health > 0 { crate::actions::ids::HIT_DEAD } else { crate::actions::ids::FALL_KO };
-            let feet = s.sprites[h].pos;
-            for t in t..t + 20 {
+            let nav = s.nav.clone().unwrap();
+            let (from, shaft) = (m.pos, m.area.unwrap());
+            assert_eq!(nav.areas[shaft].lift, 2);
+            let foot = nav.links.iter().find(|l| l.stop == 5 && l.b.area == shaft).unwrap().a;
+            let a = s.ai.lift_in(Some(shaft), from);
+            let b = s.ai.lift_in(Some(foot.area), foot.pos);
+            let way = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt();
+            s.on_hero_hit(h, None, crate::actions::Hit { health, ko });
+            assert!(s.hero_down(h) && way > 30.0);
+            let mut ticks = 0;
+            while s.sprites[h].motion.as_deref().unwrap().climb.transit.is_some() {
+                ticks += 1;
+                s.step(7000 + ticks);
+                assert_eq!(s.sprites[h].anim, FALL_KO);
+                assert_eq!(s.airborne(h, 7000 + ticks).is_some(), s.sprites[h].motion.as_deref().unwrap().climb.transit.is_some());
+                assert!(ticks < 100);
+            }
+            assert_eq!(ticks, (way / 10.0) as u64 + 1);
+            let last = s.sprites[h].group().frames.len() - 1;
+            for t in 7001 + ticks..7020 + ticks {
                 s.step(t);
-                assert_eq!((s.sprites[h].pos, s.sprites[h].anim), (feet, fall));
+                let m = s.sprites[h].motion.as_deref().unwrap();
+                assert_eq!((m.pos, m.area, m.layer), (foot.pos, Some(foot.area), nav.areas[foot.area].layer));
+                assert_eq!((s.sprites[h].anim, s.sprites[h].placement_at(t).unwrap().bank_frame), (FALL_KO, s.sprites[h].group().frames[last].bank_frame));
             }
         }
+    }
+
+    /// Knocked out or killed as he steps up to a ladder: he finishes the mount, then drops off it once.
+    #[test]
+    fn hero_downed_mounting_a_ladder_drops_off_it() {
+        use crate::actions::ids::{FALL_KO, HIT_DEAD};
+        let Some((mut s, h, _)) = on_ladder(true) else { return };
+        let nav = s.nav.clone().unwrap();
+        let link = s.sprites[h].motion.as_deref().unwrap().climb.transit.as_ref().unwrap().link;
+        s.on_hero_hit(h, None, crate::actions::Hit { health: 1000, ko: 0 });
+        assert!(s.hero_down(h));
+        let mut anims = Vec::new();
+        for t in 7000..7200 {
+            s.step(t);
+            anims.push(s.sprites[h].anim);
+        }
+        anims.dedup();
+        assert!(!anims.contains(&HIT_DEAD) && anims.len() > 1 && anims.last() == Some(&FALL_KO), "{anims:?}");
+        assert_eq!(anims.iter().filter(|&&a| a == FALL_KO).count(), 1);
+        let m = s.sprites[h].motion.as_deref().unwrap();
+        assert!(!m.is_moving() && m.pos == nav.links[link].a.pos && m.area == Some(nav.links[link].a.area));
     }
 
     /// A new order given on the ladder is planned from where the crossing lands, so the hero never

@@ -163,6 +163,7 @@ impl Mover {
         self.next = 0;
         self.climb.at_link = None;
         self.climb.lift = 0.0;
+        self.climb.falls = None;
         let inside = |a: usize| nav.and_then(|n| n.areas.get(a)).is_some_and(|x| x.layer == self.layer && x.contains(self.pos));
         if self.area.is_some_and(inside) {
             return true;

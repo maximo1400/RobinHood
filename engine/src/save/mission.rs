@@ -50,7 +50,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// cancelled orders.
 /// 57 the heroes' last steps, for the lead of arrows, and the door outline. 56 was never used.
 /// 58 NPCs turning on the spot, the sight meter of objects.
-pub const SAVE_VERSION: u16 = 58;
+/// 59 the drop off a ladder.
+pub const SAVE_VERSION: u16 = 59;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

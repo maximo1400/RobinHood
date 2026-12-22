@@ -4298,11 +4298,14 @@ impl Scene {
             return 0;
         };
         let len = anim::group_ticks(&obj.groups[g]);
-        if down
-            && let Some(m) = s.motion.as_deref_mut().filter(|m| m.climb.transit.is_some())
-        {
-            m.climb.fall = Some(anim);
-            return len;
+        if down && let Some(m) = s.motion.as_deref_mut() {
+            if let Some(nav) = &self.nav {
+                crate::climb::fall_off(m, nav, obj, t, |a, p| self.ai.lift_in(Some(a), p));
+            }
+            if m.climb.transit.is_some() {
+                m.climb.fall = Some(anim);
+                return len;
+            }
         }
         s.anim = anim;
         s.group = g;
@@ -4320,6 +4323,16 @@ impl Scene {
             n.dir = dir & 15;
         }
         len
+    }
+
+    /// He lies at the foot of the ladder he dropped from, as the drop left him ([`crate::climb::fall_off`]).
+    pub(crate) fn lie_after_drop(&mut self, i: usize, dir: u8) {
+        let len = self.play(i, ids::FALL_KO, dir, true);
+        let s = &mut self.sprites[i];
+        s.anim_start = s.anim_start.saturating_sub(len);
+        if let Some(m) = s.motion.as_deref_mut() {
+            m.anim_start = s.anim_start;
+        }
     }
 
     fn hero_idle(&mut self, h: usize) {

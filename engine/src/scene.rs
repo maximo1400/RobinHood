@@ -1130,9 +1130,10 @@ impl Scene {
                 // FUN_00467a50 case 0x13 [bin]
                 if crossing {
                     m.climb.vis_change = None;
+                    let dropped = m.climb.falls.is_some();
                     crate::climb::step(m, obj, table);
                     if m.climb.transit.is_none() {
-                        landed.extend(m.climb.fall.take().map(|anim| (i, anim, m.dir)));
+                        landed.extend(m.climb.fall.take().map(|anim| (i, anim, m.dir, dropped)));
                     }
                     sync_motion(s);
                 }
@@ -1165,8 +1166,12 @@ impl Scene {
             }
             sync_motion(s);
         }
-        for (i, anim, dir) in landed {
-            self.play(i, anim, dir, true);
+        for (i, anim, dir, dropped) in landed {
+            if dropped {
+                self.lie_after_drop(i, dir);
+            } else {
+                self.play(i, anim, dir, true);
+            }
         }
         // FUN_00496510 [bin]
         for li in unlocked {
