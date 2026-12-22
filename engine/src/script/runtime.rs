@@ -246,6 +246,17 @@ impl ScriptRuntime {
         }
         let mut host = EngineHost::new(world);
         host.map_size = (scene.backdrop.width as f32, scene.backdrop.height as f32);
+        // The tenants move in at load, before the scripts start (`0x4c2018` → `0x57e680`) [bin].
+        let cave = scene.mission.raw.iter().find(|c| c.tag == "CAVE");
+        let houses = cave.map(|c| crate::ai::archery::houses(&c.data)).unwrap_or_default();
+        for (building, (tenants, _)) in houses.into_iter().enumerate() {
+            for entity in tenants.into_iter().map(usize::from) {
+                if let Some(e) = host.world.entities.get_mut(entity).filter(|e| e.kind.is_npc()) {
+                    e.area_building = Some(building);
+                    host.world_ops.push(WorldOp::Tenant { entity, building });
+                }
+            }
+        }
         for (ei, e) in host.world.entities.iter_mut().enumerate() {
             if let Some(h) = e.sprite.and_then(|s| scene.actions.heroes.get(&s)) {
                 if let Some(st) = &h.stats {
@@ -283,6 +294,18 @@ impl ScriptRuntime {
             actions: Vec::new(),
             filter_entities,
             finalized: false,
+        }
+    }
+
+    pub(crate) fn add_hero(&mut self, scene: &Scene, sprite: usize) {
+        let e = self.host.world.add_hero(scene, sprite);
+        self.entity_class.push(None);
+        self.host.entity_class.push(None);
+        if let Some(h) = scene.actions.heroes.get(&sprite) {
+            if let Some(st) = &h.stats {
+                self.host.pc_tables.insert(e, (st.slots, st.skills));
+            }
+            self.host.world.entities[e].properties.insert(0, h.arrows() as i32);
         }
     }
 
@@ -548,7 +571,7 @@ impl ScriptRuntime {
         self.update_zones(true);
         // EnterZone can record an immediate message which tests the same polygon
         // again (EmbTut pits). Start these sequences before the next movement
-        // tick, while the triggering character is still inside [inf].
+        // tick, while the triggering character is still inside [eng].
         if !self.host.new_sequences.is_empty() {
             let first = self.player.running.len();
             self.launch_sequences();
@@ -711,9 +734,15 @@ impl ScriptRuntime {
             let Some(se) = self.host.world.slot_entity(EntityKind::Scroll, scroll) else { continue };
             let pos = self.host.world.entities[se].pos;
             self.host.sound_events.push(SoundEvent::Effect { id: 0xc0, pos: Some(pos) });
+            self.host.world.entities[se].scroll_status = 3;
             let Some(ci) = self.entity_class[se] else { continue };
             let he = self.host.world.entity_of_sprite(hero);
             let taken = self.call(ci, "IsTaken", &[actor_arg(he)], he).is_some_and(|v| v.as_bool());
+            if taken {
+                // After whatever status the handler set (`0x4ba534`) [bin].
+                self.host.world_ops.retain(|op| !matches!(op, WorldOp::ScrollStatus { scroll: s, .. } if *s == scroll));
+                self.host.world.entities[se].scroll_status = 2;
+            }
             scene.world.scrolls.set_taken(scroll, taken, &mut scene.sprites);
         }
     }
@@ -725,7 +754,7 @@ impl ScriptRuntime {
             match bonus_effect(kind, value) {
                 Some(BonusEffect::AddMoney(amount)) => {
                     self.host.purse += amount;
-                    // Dropped coins (thrown purses, alms) are gold already counted **[inf]**.
+                    // A dropped coin pays its gold and no score (`0x497a07`) [bin].
                     if !scene.world.bonuses.is_dynamic(bonus) {
                         self.counters.coffer_score += score::coffer_score(amount);
                     }
@@ -819,6 +848,21 @@ impl ScriptRuntime {
                 WorldOp::AbortOrder { entity } => {
                     if let Some(s) = sprite(entity) {
                         scene.order_stop(&[s]);
+                    }
+                }
+                WorldOp::House { entity, building } => {
+                    if let Some(s) = sprite(entity) {
+                        scene.put_in_building(s, building);
+                    }
+                }
+                WorldOp::Tenant { entity, building } => {
+                    if let Some(s) = sprite(entity).filter(|&s| scene.put_in_building(s, building)) {
+                        scene.ai.stay_home(s);
+                    }
+                }
+                WorldOp::Unlocked { entity } => {
+                    if let Some(s) = sprite(entity).filter(|_| !self.host.world.entities[entity].ai_locked) {
+                        with_ai(scene, |ai, scene| ai.unlocked_indoors(scene, s));
                     }
                 }
                 // Carts keep their mover at `+0x50` too (`0x4ab6aa`, `0x4ab6e7`): one rolls on from the new spot to its
@@ -1083,8 +1127,8 @@ impl ScriptRuntime {
     }
 
     /// `ActionChange(new, previous)` (`FUN_00403190` ← `FUN_00464230` `0x4644f4`) [bin], when the action id (the
-    /// anim id, element `+0x24`) differs from the last one reported (`+0x10c`). Sampled once per tick; Game.exe
-    /// reports at every element switch [inf].
+    /// anim id, element `+0x24`) differs from the last one reported (`+0x10c`). Compared once
+    /// per tick, as in Game.exe (`0x4644a2`).
     fn action_changes(&mut self) {
         self.actions.resize(self.actions.len().max(self.host.world.entities.len()), None);
         for e in 0..self.host.world.entities.len() {
@@ -1099,7 +1143,7 @@ impl ScriptRuntime {
                 continue;
             }
             // A standing character reports 0 like #101: `sherwood.scb` tests `GetAction(pc) != 0`; 283 (`0x11b`)
-            // is only for a character without any element (`0x578060`) **[inf]**.
+            // is only for a character without any element (`0x578060`) [bin].
             let now = u16::try_from(self.host.current_action(e)).unwrap_or(0);
             if let Some(prev) = self.actions[e].replace(now)
                 && prev != now
@@ -1382,7 +1426,7 @@ impl ScriptRuntime {
     }
 
     /// Characters the script only placed, turned or played a one-shot animation on, without `LockAI`, go back to
-    /// their AI (or the player) once [`Self::apply`] has pushed that state into the sprite **[I]**: Game.exe has
+    /// their AI (or the player) once [`Self::apply`] has pushed that state into the sprite **[eng]**: Game.exe has
     /// no separate "scripted" hold. Loop / freeze animations and running moves keep it.
     fn release_idle_npcs(&mut self, scene: &Scene) {
         for e in &mut self.host.world.entities {
@@ -1456,8 +1500,9 @@ impl ScriptRuntime {
                 EntityKind::Cart => {
                     scene.set_cart_active(e.slot, e.active && !e.removed);
                     if let Some(cart) = scene.world.carts.carts.get(e.slot) {
+                        let hidden = e.removed || cart.off_map();
                         for part in &cart.parts {
-                            scene.sprites[part.sprite].hidden = e.removed;
+                            scene.sprites[part.sprite].hidden = hidden;
                         }
                     }
                 }

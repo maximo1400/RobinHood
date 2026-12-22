@@ -366,6 +366,8 @@ enum VoiceBus {
     Music,
     Dialogue,
     Comments,
+    /// The menu's track, at the music volume.
+    Menu,
 }
 
 struct Voice {
@@ -373,6 +375,8 @@ struct Voice {
     source: VoiceSource,
     mix: VoiceMixState,
     bus: VoiceBus,
+    /// Paused where it is ([`Mixer::hold_all`]).
+    held: bool,
 }
 
 pub struct Mixer {
@@ -471,6 +475,7 @@ impl Mixer {
                 fade_rate: 0.0,
             },
             bus,
+            held: false,
         });
         id
     }
@@ -488,7 +493,7 @@ impl Mixer {
         let id = self.next_id;
         self.next_id += 1;
         let mix = VoiceMixState::music(0.0, step, looping, had_music, crossfade_secs);
-        self.voices.push(Voice { id, source: VoiceSource::OggStream(Box::new(stream)), mix, bus: VoiceBus::Music });
+        self.voices.push(Voice { id, source: VoiceSource::OggStream(Box::new(stream)), mix, bus: VoiceBus::Music, held: false });
         Ok(id)
     }
 
@@ -511,8 +516,41 @@ impl Mixer {
             0.0
         };
         let mix = VoiceMixState::music(pos, step, looping, had_music, crossfade_secs);
-        self.voices.push(Voice { id, source: VoiceSource::Buffer(buffer), mix, bus: VoiceBus::Music });
+        self.voices.push(Voice { id, source: VoiceSource::Buffer(buffer), mix, bus: VoiceBus::Music, held: false });
         id
+    }
+
+    /// Start the looping track of the menu beside the mission's music.
+    pub fn play_menu_track(&mut self, buffer: Arc<Vec<u8>>) -> anyhow::Result<()> {
+        let stream = StreamingOgg::new_at(buffer, 0.0, true)?;
+        let step = stream.sample_rate as f64 / OUTPUT_SAMPLE_RATE as f64;
+        let id = self.next_id;
+        self.next_id += 1;
+        let mix = VoiceMixState::music(0.0, step, true, false, 0.0);
+        self.voices.push(Voice { id, source: VoiceSource::OggStream(Box::new(stream)), mix, bus: VoiceBus::Menu, held: false });
+        Ok(())
+    }
+
+    /// Whether the menu track is there; `held` pauses it or lets it go on.
+    pub fn hold_menu_track(&mut self, held: bool) -> bool {
+        let track = self.voices.iter_mut().find(|v| v.bus == VoiceBus::Menu);
+        track.map(|v| v.held = held).is_some()
+    }
+
+    pub fn stop_menu_track(&mut self) {
+        self.voices.retain(|v| v.bus != VoiceBus::Menu);
+    }
+
+    /// Pause every voice playing now (`FSOUND_SetPaused`), or let them all go on.
+    pub fn hold_all(&mut self, held: bool) {
+        for v in &mut self.voices {
+            v.held = held;
+        }
+    }
+
+    /// Forget the paused voices of a mission that was left.
+    pub fn drop_held(&mut self) {
+        self.voices.retain(|v| !v.held || v.bus == VoiceBus::Menu);
     }
 
     pub fn is_music_playing(&self) -> bool {
@@ -561,12 +599,14 @@ impl Mixer {
                 fade_rate: 0.0,
             },
             bus: VoiceBus::Sfx,
+            held: false,
         });
         Ok((id, handle))
     }
 
     pub fn fade_out_music(&mut self, fade_secs: f32) -> bool {
         let mut any = false;
+        self.voices.retain(|v| v.bus != VoiceBus::Music || !v.held);
         if fade_secs <= 0.0 {
             let before = self.voices.len();
             self.voices.retain(|v| v.bus != VoiceBus::Music);
@@ -648,9 +688,12 @@ impl Mixer {
         let comments_bus = self.comments_volume * master * duck;
 
         self.voices.retain_mut(|v| {
+            if v.held {
+                return true;
+            }
             let bus = match v.bus {
                 VoiceBus::Sfx => sfx_bus,
-                VoiceBus::Music => music_bus,
+                VoiceBus::Music | VoiceBus::Menu => music_bus,
                 VoiceBus::Dialogue => dialogue_bus,
                 VoiceBus::Comments => comments_bus,
             };

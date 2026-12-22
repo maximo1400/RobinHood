@@ -4,7 +4,7 @@
 //!   FUN_00472070 0x496510 0x499ac5 FUN_0049b3f0 0x499c8d 0x499cc3 FUN_0049f6c0 FUN_0046dae0 0x46de1d
 //! Interception — FUN_004b82e0 FUN_004b8890 FUN_004f0230 FUN_004a6a70 FUN_004a6b80 FUN_004b8860 FUN_004b7b30
 //! Lowering — 0x4de976 0x4128cd
-//! Cover — 0x4959d2 0x499e57 [inf: `+0x3c` read as the posture] FUN_004f9260
+//! Cover — 0x4959d2 0x499e57 (`+0x3c` the posture asked for) FUN_004f9260
 //! Soldier shields — FUN_00424d50 0x42b5ea 0x42e750 0x431469
 
 use super::*;
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlightBlock {
     None,
-    Stuck,
+    Spent,
     Deflected,
 }
 
@@ -347,7 +347,7 @@ impl Scene {
     }
 
     /// Put hero `h`'s shield away without the lowering anim: another pose (a walk, an item anim, a
-    /// crouch) takes the stance over **[inf]**.
+    /// crouch) takes the stance over **[eng]**.
     pub fn drop_shield(&mut self, h: usize) {
         self.actions.shields.raised.remove(&h);
     }
@@ -521,14 +521,14 @@ impl Scene {
     }
 
     /// Flight step of projectile `i` at `tick` (`FUN_004b82e0`): the segment flown since the last tick meets a
-    /// raised shield's front (`FUN_004b8890`) [bin]. Either way the impact sound plays (`FUN_004b8860`) and the
+    /// raised shield's front (`FUN_004b8890`) [bin]. An arrow glances off aside. The
     /// bearer gets element 0x6c (172) unless 172 is current. A spent arrow (vfunc `+0x8c`, `+0x161`) is never
     /// tested.
     /// FUN_004a6a70 FUN_004a6b80
     pub(super) fn shield_flight_step(&mut self, i: usize, tick: u64) -> FlightBlock {
         let p = self.actions.projectiles[i];
         // An alms coin, the only missile without a trajectory, is never aimed past a shield.
-        if p.landed.is_some() || p.flight.is_none() || self.actions.shields.raised.is_empty() {
+        if p.landed.is_some() || p.flight.is_none() || flight::tumble(&p, tick).is_some() || self.actions.shields.raised.is_empty() {
             return FlightBlock::None;
         }
         let prev = Self::arrow_at(&p, tick.saturating_sub(1).max(p.start));
@@ -536,23 +536,12 @@ impl Scene {
         let Some(b) = self.shield_block(prev, cur, p.shooter) else {
             return FlightBlock::None;
         };
-        let at = self.feet_of(b);
+        self.shield_struck(b);
         if p.kind != Missile::Arrow {
-            self.shield_struck(b);
             return FlightBlock::Deflected;
         }
-        self.actions.push(ActionEvent::ArrowLanded { tick, pos: at, hit: None });
-        let q = &mut self.actions.projectiles[i];
-        (q.to.0, q.to.1) = at;
-        q.landed = Some(tick);
-        if q.flight.take().is_some() {
-            q.to.2 = 30.0;
-            q.ticks = 1;
-        }
-        let q = *q;
-        self.place_arrow(&q, tick);
-        self.shield_struck(b);
-        FlightBlock::Stuck
+        self.arrow_spent(i, tick, cur, true);
+        FlightBlock::Spent
     }
 
     /// FUN_00472070 [bin]
@@ -867,7 +856,7 @@ mod tests {
 
     /// FUN_004b82e0
     #[test]
-    fn arrow_sticks_in_the_shield_mid_flight() {
+    fn arrow_glances_off_the_shield_mid_flight() {
         let Some(mut s) = mission(false) else { return };
         let w = hero(&s, "WillScarlet");
         let r = hero(&s, "RobinHood");
@@ -878,18 +867,17 @@ mod tests {
         s.drain_action_events();
         fly(&mut s, Missile::Arrow, r, (p.0 + 300.0, p.1), (p.0 - 300.0, p.1), 40);
         let start = s.actions.now;
-        let mut stuck = None;
+        let mut spent = None;
         for _ in 0..40 {
             run(&mut s, &mut t, 1, &[w], &mut seen);
-            if let Some(q) = s.actions.projectiles.iter().find(|q| q.kind == Missile::Arrow && q.start == start) {
-                if q.landed.is_some() && stuck.is_none() {
-                    stuck = Some((s.actions.now - start, (q.to.0, q.to.1)));
-                }
+            if let Some(q) = s.actions.projectiles.iter().find(|q| q.kind == Missile::Arrow && q.start != start) {
+                spent.get_or_insert((s.actions.now - start, q.flight.unwrap().vel));
             }
         }
-        let (dt, at) = stuck.expect("the arrow stuck");
-        assert!((18..=22).contains(&dt), "stuck after {dt} of 40 ticks (half way)");
-        assert_eq!(at, s.feet_of(w));
+        let (dt, vel) = spent.expect("the arrow glanced off");
+        assert!((18..=22).contains(&dt), "deflected after {dt} of 40 ticks (half way)");
+        assert!(vel.0.abs() < 0.01 && vel.1.abs() > 17.0 && vel.2 == -20.0, "aside and down: {vel:?}");
+        assert!(s.actions.projectiles.is_empty(), "gone once it has come down");
         assert!(seen[0].contains(&SHIELD_BLOCK), "{:?}", seen[0]);
         let ev = s.drain_action_events();
         assert!(ev.iter().any(|e| matches!(e, ActionEvent::ArrowLanded { hit: None, .. })));
@@ -927,9 +915,13 @@ mod tests {
         assert!(seen[0].contains(&SHIELD_RAISE), "{:?}", seen[0]);
         assert_eq!(s.sprites[g].anim, SHIELD_HOLD, "{:?}", seen[0]);
         fly(&mut s, Missile::Arrow, r, (p.0 + 200.0, p.1), (p.0 - 50.0, p.1), 20);
-        run(&mut s, &mut t, 25, &[g], &mut seen);
-        let q = s.actions.projectiles.iter().find(|q| q.kind == Missile::Arrow && q.target == usize::MAX).unwrap();
-        assert_eq!((q.to.0, q.to.1), s.feet_of(g));
+        let hp = s.health_of(g);
+        let mut aside = false;
+        for _ in 0..25 {
+            run(&mut s, &mut t, 1, &[g], &mut seen);
+            aside |= s.actions.projectiles.iter().any(|q| q.flight.is_some_and(|f| f.vel.2 == -20.0));
+        }
+        assert!(aside && s.health_of(g) == hp, "the arrow glances off");
         s.npc_lower_shield(g);
         assert!(!s.shield_raised(g));
         assert_eq!(s.sprites[g].anim, SHIELD_LOWER);

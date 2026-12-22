@@ -40,7 +40,7 @@ pub struct Element {
     pub y: i16,
     pub z: u16,
     pub flags: [u8; 3],
-    /// Usually a 2-point horizontal line: the depth-sort baseline **[inf]**.
+    /// Usually a 2-point horizontal line: the depth-sort baseline.
     pub poly: Vec<Point>,
 }
 
@@ -61,6 +61,8 @@ pub fn read_element(r: &mut Reader) -> Result<Element> {
 pub struct Patch {
     pub element: Element,
     pub frames: u32,
+    /// `(flat walk area, layer, bit pair)` of the `STAT` holes it opens and closes (`0x54ef1c..0x54ef54`) [bin].
+    pub hole: Option<(u16, u16, u32)>,
     pub anim: [u8; 3],
     pub pos: Point,
     /// Flat walk area (0xffff: none) and layer the pointer means over the patch's zone (`+0x13e`, `+0x13c`; `0x4decec`)
@@ -76,8 +78,11 @@ pub struct Patch {
     /// Second WOAW list: sight-obstacle indices enabled while this patch is **active** [bin].
     pub obs_off: Vec<u16>,
     /// Zones: `[0]` / `[2]` stand for the patch under the pointer while it is inactive / active, `[4]` always (`0x44`,
-    /// `0x184`); `[1]` / `[3]` are switch holes (`0x42`), `[5]` (`0x84`) is not pointable (`0x4efd70..0x4efe26`) [bin].
+    /// `0x184`); `[1]` / `[3]` are switch holes (`0x42`), `[5]` (`0x84`) is not pointable (`0x4efd70..0x4efe26`). A PC
+    /// stepping into `[4]` sets the patch off (`0x46cd2b..0x46cda4`) [bin].
     pub polys: Vec<Vec<Point>>,
+    /// Passing one of [`Self::doors`] activates it (`+4`, `0x54f64c`, `0x46d6fa..0x46d708`) [bin].
+    pub by_door: bool,
     pub doors: Vec<u16>,
 }
 
@@ -85,9 +90,7 @@ pub fn read_patch(r: &mut Reader) -> Result<Patch> {
     let element = read_element(r)?;
     r.u8()?;
     let frames = r.u32()?;
-    if frames != 0 {
-        r.skip(4)?;
-    }
+    let hole = if frames != 0 { Some((r.u16()?, r.u16()?, (frames - 1) / 2)) } else { None };
     let anim = [r.u8()?, r.u8()?, r.u8()?];
     let pos = (r.s16()?, r.s16()?);
     let zone_to = (r.u16()?, r.u16()?);
@@ -106,11 +109,11 @@ pub fn read_patch(r: &mut Reader) -> Result<Patch> {
     for _ in 0..2 {
         polys.push(read_poly(r)?);
     }
-    r.u8()?;
+    let by_door = r.u8()? != 0;
     r.u8()?;
     let doors = r.list(|r| r.u16())?;
     r.u16()?;
-    Ok(Patch { element, frames, anim, pos, zone_to, flags, cells_on, obs_on, cells_off, obs_off, polys, doors })
+    Ok(Patch { element, frames, hole, anim, pos, zone_to, flags, cells_on, obs_on, cells_off, obs_off, polys, by_door, doors })
 }
 
 #[derive(Debug, Clone)]
@@ -417,7 +420,7 @@ fn read_face(r: &mut Reader) -> Result<FaceMask> {
     Ok(FaceMask { layer, flags, front, back, x, y, w, h, data, obstacles })
 }
 
-/// DARK zone (`0x4ebab0`): characters inside are not night/fog tinted (`0x4e9570`), so lit areas [inf].
+/// DARK zone (`0x4ebab0`): characters inside are not night/fog tinted (`0x4e9570`), so lit areas.
 #[derive(Debug, Clone)]
 pub struct DarkZone {
     pub layer: u16,
@@ -459,7 +462,7 @@ pub struct Level {
     pub masks: Vec<FaceMask>,
     /// DARK (lit) zones, all lighting modes; filter with `modes & mission mode`.
     pub dark_zones: Vec<DarkZone>,
-    /// Chunks not decoded by this module (TEXT, ` AZ `, LOUD, PPPP, ...).
+    /// Chunks this module leaves to others (TEXT, ` AZ `, LOUD, PPPP, ...).
     pub raw: Vec<RawChunk>,
 }
 

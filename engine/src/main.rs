@@ -8,7 +8,7 @@ use rhviewer::actions::quick::{QuickActions, QuickCommand};
 use rhviewer::actions::Order;
 use rhviewer::audio::mixer::VoiceId;
 use rhviewer::audio::triggers::{GameplayAudio, play_script_ui_event, resolve_dialog_wav};
-use rhviewer::audio::{Audio, MissionMusic, resolve_mission_music};
+use rhviewer::audio::{Audio, SoundScene, jingle, MissionMusic, resolve_mission_music};
 use rhviewer::campaign::Campaign;
 use rhviewer::formats::bank::SpriteBank;
 use rhviewer::game::{self, Command, GameFlow, OutcomeChoice, OutcomePage, State};
@@ -98,8 +98,8 @@ scroll, target or door for its context action; right-drag on a hostile enemy per
 (thrust, slash, or circular sweep). G/H/J arm action 1..3, then left click a character or target. 1-5 select,
 Q all, X none, C crouch, E stand, WASD scroll (Shift faster, works while paused), right/middle drag pans, wheel or +/- zoom,
 0 resets zoom (0.6; again: 1:1), Space pauses/unpauses, Tab toggles accessible-areas overlay, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
-Z plans a QuickAction (orders go into a hero slot; Z again = next of 3 slots), Shift+Space launches the lead's first
-(double tap or the Horn: everyone's first), portrait slot buttons launch / right click clears, Backspace clears, Shift+left-click near a
+Z plans a QuickAction (orders go into a hero slot; Z again = next of 3 slots), Shift+Space or the Horn launches
+everyone's first, portrait slot buttons launch / right click clears, Backspace clears everyone's, Shift+left-click near a
 door moves selected heroes through the house, F5 quicksave, F9 quickload. HUD: portraits select,
 minimap moves the camera, buttons crouch / stand /
 select all / objectives / minimap / accessible overlay / zoom / horn / menu.
@@ -358,9 +358,13 @@ struct Session<'tc, C> {
     /// Campaign purse at mission start when `in_campaign`, or `None` for standalone missions.
     campaign_money: Option<i32>,
     known_lucky: std::collections::BTreeSet<usize>,
-    pending_lucky_notices: VecDeque<String>,
+    pending_lucky_notices: VecDeque<usize>,
     /// `(hero_sprite, pos)` queued for PC bark `E19` (`0x13`, `FUN_004a05a0` `0x4a05c8`).
     pending_clover_barks: Vec<(usize, (f32, f32))>,
+    /// To play this frame (`jingle`).
+    jingles: Vec<u8>,
+    /// The band's money at the last look, for its jingle.
+    jingle_money: Option<i32>,
     /// Smooth zoom in progress **[eng]**: the zoom eases toward this goal ([`Session::step_zoom`]).
     zoom_goal: Option<ZoomGoal>,
     /// Zoom of the running cutscene (`SetZoom`) and the player's own, which he gets back **[eng]**.
@@ -422,6 +426,7 @@ impl<'tc, C> Session<'tc, C> {
         scene.set_difficulty(diff);
         if let Some(f) = flow {
             f.apply_campaign_to_scene(&mut scene);
+            f.name_heroes(&mut scene);
         }
         on_step(sys, 0.50, loading::STEP_SCRIPTS);
         let script = load_script(args, gd, &scene, flow)?;
@@ -456,6 +461,7 @@ impl<'tc, C> Session<'tc, C> {
         let mut scene = load_scene(gd, &decoded.header.mission_name, decoded.team_for_load())?;
         on_step(sys, 0.50, loading::STEP_SCRIPTS);
         let mut script = if args.no_script { None } else { ScriptRuntime::load(gd, &scene)? };
+        rhviewer::reinforce::restore(&decoded.reinforce, &mut scene, script.as_mut(), gd)?;
         let st = decoded.restore(&mut scene, script.as_mut())?;
         // The AI serializer restores the `PAM` global with the save (`0x4148b0`).
         rhviewer::ui::cheats::set_pam(scene.ai.stupid_melee);
@@ -570,13 +576,15 @@ impl<'tc, C> Session<'tc, C> {
             alpha_fov: settings.alpha_fov,
             paused: false,
             music: match saved {
-                Some(st) => MissionMusic::from_restored(music_tracks, st.music_track.as_deref(), st.sim_tick),
+                Some(st) => MissionMusic::from_restored(music_tracks, st.music_track.as_deref(), st.music_weights, st.sim_tick),
                 None => MissionMusic::new(music_tracks),
             },
             campaign_money,
             known_lucky,
             pending_lucky_notices: VecDeque::new(),
             pending_clover_barks: Vec::new(),
+            jingles: Vec::new(),
+            jingle_money: None,
             zoom_goal: None,
             scene_zoom: None,
             wide_zoom: settings.wide_zoom,
@@ -625,6 +633,7 @@ impl<'tc, C> Session<'tc, C> {
             minimap_reveal: self.hud.reveal.clone(),
             music_track: music.map(|(t, _)| t.to_string()),
             music_pos_secs: music.map_or(0.0, |(_, p)| p),
+            music_weights: self.music.weights(),
             quick_actions: self.quick_actions.clone(),
         };
         let path = slot_path(slot).context("cannot determine save directory")?;
@@ -770,14 +779,10 @@ impl<'tc, C> Session<'tc, C> {
             .collect();
         self.known_lucky = self.scene.world.bonuses.lucky.clone();
         for h in newly_saved {
-            let name = self
-                .scene
-                .sprites
-                .get(h)
-                .map(|sp| rhviewer::ui::hero_portrait(&sp.label).name)
-                .unwrap_or("");
-            self.pending_lucky_notices.push_back(game::clover_saved_message(name));
+            self.pending_lucky_notices.push_back(h);
             self.queue_clover_bark(h);
+            // The clover button comes up (`0x5d9e28`).
+            self.jingles.push(jingle::CLOVER);
             // A clover save empties the hero's three QuickAction slots (`0x49facc..0x49fb2a`).
             self.quick_actions.forget_hero(h);
         }
@@ -796,13 +801,23 @@ impl<'tc, C> Session<'tc, C> {
         self.hud.tick_reveal();
     }
 
+    /// Reinforcements for fallen merry men (`rhviewer::reinforce`).
+    fn step_reinforcements(&mut self, flow: &mut GameFlow, gd: &Gd) {
+        if flow.step_reinforcements(&mut self.scene, self.script.as_mut(), gd, self.sim_tick) {
+            self.renderer.sprite_added(&self.scene);
+            self.gameplay_audio.sprite_added(gd, &self.scene);
+        }
+    }
+
     fn queue_clover_bark(&mut self, hero: usize) {
         let pos = self.scene.feet_of(hero);
         self.pending_clover_barks.push((hero, pos));
     }
 
-    fn take_lucky_notice(&mut self) -> Option<String> {
-        self.pending_lucky_notices.pop_front()
+    fn take_lucky_notice(&mut self, sys: &TextSystem) -> Option<String> {
+        let h = self.pending_lucky_notices.pop_front()?;
+        let man = self.scene.actions.heroes.get(&h).and_then(|x| x.name);
+        Some(game::clover_saved_message(&rhviewer::ui::pc_name(sys, &self.scene.sprites[h].label, man)))
     }
 
     fn sync_script_selection(&mut self) {
@@ -940,6 +955,9 @@ impl<'tc, C> Session<'tc, C> {
                 let _ = audio.play_bark(code, game::PC_BARK_CLOVER_LUCKY, Some(pos));
             }
         }
+        for n in std::mem::take(&mut self.jingles) {
+            warn("jingle", audio.play_jingle(n));
+        }
         self.gameplay_audio.flush(audio);
         // Radio report bark end (`FUN_00418c40` flag 0x100 -> event 0x3b, `ai/radio.rs`), as the
         // sim tick the bark's WAV ends (deterministic, carried in the reporter's saved timer).
@@ -952,6 +970,7 @@ impl<'tc, C> Session<'tc, C> {
     fn discard_audio(&mut self) {
         self.pending_ui_events.clear();
         self.pending_clover_barks.clear();
+        self.jingles.clear();
         self.gameplay_audio.discard_pending();
         self.scene.ai.bark_end_feedback = false;
     }
@@ -1076,7 +1095,7 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     fn update_music(&mut self, audio: &mut Audio) {
-        self.music.update(&self.scene, self.sim_tick, audio);
+        self.music.update(&self.scene, self.script.as_ref(), self.sim_tick, audio);
     }
 
     fn sync_hud(&mut self, sys: &TextSystem) {
@@ -1088,6 +1107,12 @@ impl<'tc, C> Session<'tc, C> {
         // The band's money (`"Money: £%i"`, `FUN_004c8140`): campaign counter 1 plus this mission's
         // takings and thrown purses.
         self.hud.money = self.campaign_money.unwrap_or(0).saturating_add(self.session_purse_delta()).max(0);
+        // Money gained (campaign value 1 raised, `0x450bc7` / `0x452111`).
+        let gained = self.jingle_money.replace(self.hud.money).is_some_and(|before| self.hud.money > before);
+        if gained && self.sim_tick > 0 {
+            self.jingles.push(jingle::MONEY);
+        }
+        self.hud.victory_reached = self.script.as_ref().is_some_and(|rt| rt.host.victory.reached);
         self.hud.leave_mission = self.script.as_ref().is_some_and(|rt| rt.host.victory.leave_button);
         if self.armed == Some(Order::ThrowPurse) && !purse_ok {
             self.armed = None;
@@ -1193,7 +1218,7 @@ impl<'tc, C> Session<'tc, C> {
             SoundHorn => {
                 if self.quick_actions.planning().is_some() {
                     self.quick_actions.end_plan();
-                } else if self.quick_actions.any_first() {
+                } else {
                     self.launch_quick_actions(None, 0);
                 }
             }
@@ -1208,6 +1233,11 @@ impl<'tc, C> Session<'tc, C> {
                 if self.scene.clover_revive(h) {
                     self.known_lucky.remove(&h);
                     self.queue_clover_bark(h);
+                }
+            }
+            CallReinforcement(h) => {
+                if self.scene.reinforce.call(h, self.sim_tick) {
+                    self.jingles.push(jingle::REINFORCEMENT);
                 }
             }
             ArmActionSlot(slot) => self.arm_slot(slot),
@@ -1746,7 +1776,7 @@ impl<'tc, C> Session<'tc, C> {
                     .is_none_or(|a| a == BindAction::StartQuickActions) =>
             {
                 if add {
-                    self.start_quick_tap(now_ms);
+                    self.launch_quick_actions(None, 0);
                 } else {
                     // Only the clock stops: selecting and giving orders still work [eng].
                     self.paused = !self.paused;
@@ -1776,14 +1806,10 @@ impl<'tc, C> Session<'tc, C> {
                     BindAction::SaveQuickAction => {
                         self.quick_actions.plan_key(&self.sel.heroes);
                     }
-                    BindAction::StartQuickActions => self.start_quick_tap(now_ms),
-                    // Msg 4 (clear all three slots) for the selected heroes **[inf: which heroes]**.
-                    BindAction::ClearQuickActions => {
-                        for h in self.sel.heroes.clone() {
-                            self.quick_actions.clear_all(Some(h));
-                        }
-                        self.quick_actions.end_plan();
-                    }
+                    // Msg 1 without a hero, slot 0 (`0x518056`) [bin].
+                    BindAction::StartQuickActions => self.launch_quick_actions(None, 0),
+                    // Msg 4 without a hero: all three slots of everyone (`0x51809b`) [bin].
+                    BindAction::ClearQuickActions => self.quick_actions.clear_all(None),
                     BindAction::GoBehindHouse => self.go_behind_house_held = true,
                     BindAction::SelectAll => {
                         self.select_all(tick);
@@ -2258,7 +2284,7 @@ impl<'tc, C> Session<'tc, C> {
         sc.npc_context_order(h, v, modifier).is_ok_and(|o| sc.can_order(h, o, v).is_ok())
     }
 
-    /// Msg 1: launch slot `slot` of hero `h`, or of every hero (horn, double tap).
+    /// Msg 1: launch slot `slot` of hero `h`, or of every hero (horn, key).
     fn launch_quick_actions(&mut self, h: Option<usize>, slot: usize) {
         let mut quick = std::mem::take(&mut self.quick_actions);
         let ok = match h {
@@ -2269,23 +2295,11 @@ impl<'tc, C> Session<'tc, C> {
         if ok == 0 {
             // Msg 2: the QuickAction cannot be carried out (or there is none); the slot is kept.
             eprintln!("QuickAction {} cannot be launched", slot + 1);
+            self.jingles.push(jingle::NO_QUICK_ACTION);
         }
     }
 
-    /// "Start QuickActions" key (`FUN_00519c70`): a double tap launches every hero's first
-    /// QuickAction at once; a single tap launches the lead hero's after the 250 ms window.
-    fn start_quick_tap(&mut self, now_ms: u64) {
-        if self.quick_actions.start_tap(now_ms) {
-            self.launch_quick_actions(None, 0);
-        }
-    }
-
-    fn step_quick_action(&mut self, now_ms: u64) {
-        if self.quick_actions.take_single_tap(now_ms)
-            && let Some(&h) = self.sel.heroes.first()
-        {
-            self.launch_quick_actions(Some(h), 0);
-        }
+    fn step_quick_action(&mut self) {
         let script = self.script.as_ref();
         for command in self.quick_actions.next(&self.scene, |h| script.is_some_and(|rt| rt.walk_protected(h))) {
             let hero = command.hero();
@@ -2684,6 +2698,7 @@ fn resume_level_audio(
     saved_track: Option<&str>,
     saved_secs: f64,
 ) {
+    a.forget_paused();
     let run = |a: &mut Audio| -> Result<()> {
         if let Some(raw) = scene.level.raw_chunk("LOUD") {
             let loud = rhviewer::formats::loud::parse_loud_chunk(raw)?;
@@ -2701,6 +2716,7 @@ fn resume_level_audio(
 }
 
 fn stop_level_audio(a: &mut Audio) {
+    a.forget_paused();
     a.set_level_sources(&[]);
     a.stop_music(0.5);
 }
@@ -3057,6 +3073,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         Ok((hdr, snapshot, mut s, st)) => {
                             flow.save_loaded(hdr.mission_name.clone(), hdr.in_campaign, snapshot);
                             s.set_campaign_money(&flow);
+                            flow.name_heroes(&mut s.scene);
                             s.sync_hud(&sys);
                             if let Some(a) = audio.as_mut() {
                                 resume_level_audio(a, &s.scene, s.music.initial_track(), st.music_track.as_deref(), st.music_pos_secs);
@@ -3089,6 +3106,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 Command::PlayCinematic(name) => {
                     if let Some(a) = audio.as_mut() {
                         stop_level_audio(a);
+                        // Before the movie's own sound starts.
+                        a.set_scene(SoundScene::Movie);
                     }
                     // Without ffmpeg (or the movie) the cinematic is skipped and the flow carries on.
                     match rhviewer::video::Cinematic::open_with_audio(gd, &name, audio.as_ref()) {
@@ -3209,7 +3228,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 s.cam.y += step * (down - up) as f32;
                 if !dbg.frozen && !s.paused {
                     s.advance(dt, view);
-                    s.step_quick_action(start.elapsed().as_millis() as u64);
+                    s.step_reinforcements(&mut flow, gd);
+                    s.step_quick_action();
                 }
             }
             if args.bench {
@@ -3243,7 +3263,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 flow.check_blazon_victory(rt, &s.scene);
             }
             s.sync_hud(&sys);
-            if let Some(msg) = s.take_lucky_notice() {
+            if let Some(msg) = s.take_lucky_notice(&sys) {
                 toast = Some((msg, Instant::now()));
             }
             // Arrival in Sherwood: where the mission map and the production report are [eng].
@@ -3277,6 +3297,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         s.queue_clover_bark(h);
                     }
                     s.sync_hud(&sys);
+                    s.jingles = vec![if o == Outcome::Victory { jingle::WON } else { jingle::LOST }];
                     if flow.in_campaign
                         && let Some(c) = flow.campaign.as_ref()
                     {
@@ -3298,6 +3319,17 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             } else {
                 s.discard_audio();
             }
+        }
+        if let Some(a) = audio.as_mut() {
+            // The debriefing text still has the mission's sounds and its jingle, the statistics the menu's
+            // (`0x50fdf8`) [bin].
+            let debrief = flow.outcome_page == OutcomePage::Debrief;
+            a.set_scene(match flow.state {
+                State::Cinematic => SoundScene::Movie,
+                State::Menu | State::Paused | State::Quit => SoundScene::Menu,
+                State::Outcome(_) if !debrief => SoundScene::Menu,
+                _ => SoundScene::Mission,
+            });
         }
         // Dialogue ducking follows the `RHMenuDialogue` lifetime (`FUN_005a99b0` / `FUN_005a99c0`).
         if let Some(a) = audio.as_ref() {
@@ -4611,6 +4643,78 @@ mod tests {
         assert!(audio.is_voice_playing(second_voice));
     }
 
+    /// A merry man falls while another is at home: his portrait calls him, he walks in from the map edge 100 ticks
+    /// later as a playable hero, and a save keeps him.
+    #[test]
+    fn a_fallen_merry_man_is_replaced_through_his_portrait() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut c = Campaign::load(&game.gd, 1).unwrap();
+        let mission = "H05_Lin_EC";
+        c.band = [0, 7, 8, 7].map(rhviewer::campaign::Member::new).to_vec();
+        c.band[3].health = 60;
+        c.team = vec![0, 1];
+        c.current = Some(c.by_file(mission).unwrap().id.clone());
+        let mut flow = GameFlow::new(Some(c));
+        flow.in_campaign = true;
+        flow.mission = Some(mission.to_string());
+        let settings = MenuSettings::default();
+        let mut sys2 = sys.clone();
+        let mut s = game.load(&mut sys, mission, &settings, Some(&flow));
+        play(&mut s, 0.5);
+        assert!(!s.scene.mission.exits.is_empty());
+        let dead = s.scene.heroes().into_iter().find(|&h| !s.scene.named_hero(h)).expect("a merry man");
+        let step = |s: &mut Session<_>, flow: &mut GameFlow| {
+            play(s, TICK_SECONDS);
+            s.step_reinforcements(flow, &game.gd);
+            s.sync_hud(&sys);
+        };
+        s.scene.actions.heroes.get_mut(&dead).unwrap().health = 0;
+        step(&mut s, &mut flow);
+        assert_eq!(s.scene.reinforce.offered, [dead]);
+        let before = s.scene.heroes().len();
+        s.apply_hud(&UiAction::CallReinforcement(dead), (1280, 720), false);
+        assert_eq!(s.jingles, [jingle::REINFORCEMENT]);
+        for _ in 0..98 {
+            step(&mut s, &mut flow);
+        }
+        assert_eq!(s.scene.heroes().len(), before, "not before his time");
+        for _ in 0..5 {
+            step(&mut s, &mut flow);
+        }
+        let new = s.scene.reinforce.joined[0].sprite;
+        assert_eq!(flow.campaign.as_ref().unwrap().team, [0, 1, 3], "the one of his profile");
+        assert_eq!(s.scene.actions.heroes[&new].health, 60);
+        assert!(!s.hud.heroes.iter().any(|h| h.sprite_idx == dead), "the dead man's portrait is gone");
+        assert!(s.hud.heroes.iter().any(|h| h.sprite_idx == new));
+
+        let hdr = SaveHeader {
+            version: rhviewer::save::SAVE_VERSION,
+            mission_name: s.scene.mission_name.clone(),
+            mission_title: mission.to_string(),
+            timestamp_secs: 0,
+            sim_tick: s.sim_tick,
+            in_campaign: false,
+            difficulty: settings.difficulty,
+        };
+        let st = SessionState { time_bits: s.time.to_bits(), sim_tick: s.sim_tick, ..Default::default() };
+        let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
+        let decoded = rhviewer::save::decode_mission_save(&bytes).unwrap();
+        let (back, _) = Session::load_saved_with_progress(
+            &test_args(), &game.gd, &game.bank, &game.creator, &mut sys2, &decoded, (1280, 720), &settings, None, |_, _, _| {},
+        ).unwrap();
+        assert_eq!(back.scene.reinforce, s.scene.reinforce);
+        let feet = s.scene.feet_of(new);
+        assert_eq!(back.scene.feet_of(new), feet);
+        assert!(back.scene.sprites[new].motion.as_deref().unwrap().is_moving());
+
+        for _ in 0..400 {
+            step(&mut s, &mut flow);
+        }
+        let on_map = |p: (f32, f32)| p.0 > 0. && p.1 > 0. && p.0 < s.scene.backdrop.width as f32 && p.1 < s.scene.backdrop.height as f32;
+        let at = s.scene.feet_of(new);
+        assert!(!on_map(feet) && on_map(at) && s.scene.hero_in_play(new), "{feet:?} -> {at:?}");
+    }
+
     #[test]
     fn session_load_saved_restores_custom_campaign_team() {
         let Some((game, mut sys)) = TestGame::new() else { return };
@@ -4662,6 +4766,7 @@ mod tests {
             minimap_reveal: s.hud.reveal.clone(),
             music_track: None,
             music_pos_secs: 0.0,
+            music_weights: [0; 3],
             quick_actions: s.quick_actions.clone(),
         };
         let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
@@ -4860,6 +4965,7 @@ mod tests {
             minimap_reveal: Default::default(),
             music_track: Some("Cast_Fight".to_string()),
             music_pos_secs: 3.5,
+            music_weights: [0; 3],
             quick_actions: Default::default(),
         };
         let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
@@ -4884,8 +4990,6 @@ mod tests {
         assert_eq!(audio.current_music().map(|(n, _)| n), Some("Lincoln_D"));
         s.scene.ai.npcs[guard].main = rhviewer::ai::main_state::SEEKING;
         s.sim_tick = 1;
-        s.update_music(&mut audio);
-        s.sim_tick = 1 + rhviewer::audio::music::ESCALATE_HOLD_TICKS;
         s.update_music(&mut audio);
         assert_eq!(audio.current_music().map(|(n, _)| n), Some("Cast_Alarm"));
     }
@@ -4916,8 +5020,8 @@ mod tests {
         s.quick_actions.end_plan();
         s.launch_quick_actions(Some(robin), 0);
         assert!(!s.quick_actions.has(robin, 0));
-        for t in 0..40u64 {
-            s.step_quick_action(t);
+        for _ in 0..40u64 {
+            s.step_quick_action();
             play(&mut s, 0.04);
         }
         assert!(s.scene.crouched(robin), "the planned crouch was carried out");
@@ -4937,7 +5041,7 @@ mod tests {
         }
         s.quick_actions.end_plan();
         s.launch_quick_actions(Some(robin), 0);
-        s.step_quick_action(0);
+        s.step_quick_action();
         assert!(s.quick_actions.is_playing());
         let back = s.cam.to_screen(rf.0 - 40.0, rf.1);
         s.send(&sys, &click(MouseButton::Right, (back.x, back.y)));
@@ -5025,7 +5129,7 @@ mod tests {
         assert_eq!(s.quick_actions.planning(), None);
         assert!(s.quick_actions.is_playing());
         assert!(!s.quick_actions.has(robin, 0), "QuickActions are one-shot");
-        s.step_quick_action(0);
+        s.step_quick_action();
         s.sync_hud(&sys);
         assert!(s.hud.quick_action_playing);
         assert!(s.scene.sprites[robin].motion.as_deref().is_some_and(|m| m.is_moving()) || s.scene.actions.heroes[&robin].busy());
@@ -5240,7 +5344,7 @@ mod tests {
         let near = |s: &Session<'_, _>, p: (f32, f32)| (s.scene.feet_of(robin).0 - p.0).hypot(s.scene.feet_of(robin).1 - p.1) < 24.0;
         let mut arrived = [None; 2];
         for k in 0..500 {
-            s.step_quick_action(0);
+            s.step_quick_action();
             play(&mut s, 0.04);
             for (a, p) in arrived.iter_mut().zip([back, wanted]) {
                 if near(&s, p) {

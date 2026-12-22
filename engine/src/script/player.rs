@@ -383,6 +383,7 @@ impl Player {
                 let en = host.world.entity_mut(actor)?;
                 (en.ai_locked, en.ai_lock_queues) = (false, false);
                 en.release_to_ai();
+                host.world_ops.extend(unhandle(actor, tag::ACTOR).map(|entity| WorldOp::Unlocked { entity }));
             }
             A::LockUser {} => (host.user_locked, host.lock_idle) = (true, 0),
             A::UnlockUser {} => host.user_locked = false,
@@ -421,7 +422,7 @@ impl Player {
                 (body.pos, body.removed, body.active) = (pos, false, true);
             }
             // `id` indexes the cart list `engine+0x497c` (`FUN_005783b0`: order types 0x9c start, 0x9e activate, ...)
-            // **[I: start/stop vs activate/deactivate; the shipped scripts only use the latter]**.
+            // [bin]; the shipped scripts only activate and deactivate [data], so start / stop do the same here.
             A::StartMobileElement { id } | A::StopMobileElement { id }
             | A::ActiveMobileElement { id } | A::DeactivateMobileElement { id } => {
                 let Some(e) = usize::try_from(id).ok().and_then(|k| host.world.slot_entity(EntityKind::Cart, k)) else {

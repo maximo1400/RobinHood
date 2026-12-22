@@ -1,7 +1,7 @@
 //! Plan three orders per hero and launch them together. See QuickActions in notes/actions.md.
 //! Slots — FUN_004d2300 0x493da0
 //! Planning and launch — [bin] FUN_00513ff0 0x6c12b6 FUN_00514470 0x490cd0 FUN_004904c0 0x4dc4cd..0x4dc6c0
-//!   0xf443b FUN_00519c70 0x49facc
+//!   0xf443b 0x49facc
 //! Order handlers — 0x4d7880 0x4df070..0x4e1630 0x48be40 0x4d21b0 0x4ccad0 0x677f6c FUN_00549250 0x513150
 //! Marker preview — FUN_005c2ec0 0x5c7fb0 0x5c8780 0x5c77f0 FUN_005c3fc0
 //! Simple actions — FUN_0046b9e0 FUN_0046bab0 0x490d50 0x4cd600 0x490da0 0x4904c0
@@ -17,7 +17,6 @@ pub const QUICK_SLOTS: usize = 3;
 /// [eng]
 const MAX_SLOT_COMMANDS: usize = 32;
 /// 0x519d58 [bin]
-pub const DOUBLE_TAP_MS: u64 = 250;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum QuickCommand {
@@ -133,7 +132,7 @@ impl QuickCommand {
 /// FUN_005c2570 FUN_005c3fc0 [bin + data]
 pub const PICC_QUICK_ICONS: u32 = 0x10;
 
-/// [bin] FUN_005c2ec0 [inf]
+/// Sub-types of the marker titbit (`FUN_005c2ec0`) [bin].
 pub mod icon {
     /// 0x4d7880 [bin]
     pub const WALK: u16 = 0;
@@ -285,8 +284,6 @@ pub struct QuickActions {
     fresh: BTreeSet<usize>,
     playback: BTreeMap<usize, VecDeque<QuickCommand>>,
     issued: BTreeSet<usize>,
-    /// Time (ms) of a "Start QuickActions" tap waiting for a possible second tap.
-    pending_tap: Option<u64>,
     /// An order was planned since the last [`QuickActions::settle`] (UI state, not saved, ignored
     /// by `==`): a save taken in plan mode reloads still planning.
     clicked: Transient,
@@ -424,7 +421,7 @@ impl QuickActions {
         true
     }
 
-    /// Launch slot `slot` of every hero that has one (msg 1 without a hero: horn, double tap).
+    /// Launch slot `slot` of every hero that has one (msg 1 without a hero: horn, key).
     /// Returns how many heroes started.
     pub fn launch_all(&mut self, slot: usize, mut valid: impl FnMut(&QuickCommand) -> bool) -> usize {
         let heroes: Vec<usize> = self.slots.keys().copied().filter(|&h| self.has(h, slot)).collect();
@@ -456,24 +453,6 @@ impl QuickActions {
         self.slots.remove(&h);
         self.playback.remove(&h);
         self.issued.remove(&h);
-    }
-
-    pub fn start_tap(&mut self, now_ms: u64) -> bool {
-        match self.pending_tap.take() {
-            Some(t) if now_ms <= t + DOUBLE_TAP_MS => true,
-            _ => {
-                self.pending_tap = Some(now_ms);
-                false
-            }
-        }
-    }
-
-    pub fn take_single_tap(&mut self, now_ms: u64) -> bool {
-        if self.pending_tap.is_some_and(|t| now_ms > t + DOUBLE_TAP_MS) {
-            self.pending_tap = None;
-            return true;
-        }
-        false
     }
 
     pub fn next(&mut self, scene: &Scene, held: impl Fn(usize) -> bool) -> Vec<QuickCommand> {
@@ -537,7 +516,7 @@ impl QuickActions {
         out
     }
 
-    /// FUN_004904c0 0x58a3d0 [inf]
+    /// Another order for `h` ends the launched plan [eng: Game.exe's stays in the sequence queue].
     pub fn abort(&mut self, h: usize) {
         self.playback.remove(&h);
         self.issued.remove(&h);
@@ -734,13 +713,10 @@ mod tests {
         assert_eq!(q.next_when(|_| false).len(), 1, "hero 2 carries out his first order");
         q.plan_slot(1);
         q.plan(mv(3, 2.0));
-        q.start_tap(1000);
         let mut w = BinWriter::new();
         q.serialize_state(&mut w);
         let bytes = w.into_bytes();
         let back = QuickActions::deserialize_state(&mut BinReader::new(&bytes)).unwrap();
-        assert_eq!(back.pending_tap, None);
-        q.pending_tap = None;
         assert_eq!(back, q);
         assert_eq!(back.planning(), Some(1));
         assert_eq!(back.filled(1), [true, false, true]);
@@ -795,17 +771,5 @@ mod tests {
         q.settle();
         assert_eq!(q.icons(1, &scene), [None, Some(icon::CROUCH), None]);
         assert_eq!(q.icons(2, &scene), [None; 3]);
-    }
-
-    #[test]
-    fn start_key_single_and_double_tap() {
-        let mut q = QuickActions::default();
-        assert!(!q.start_tap(1000));
-        assert!(!q.take_single_tap(1200));
-        assert!(q.start_tap(1200), "second tap within 250 ms");
-        assert!(!q.take_single_tap(2000));
-        assert!(!q.start_tap(3000));
-        assert!(q.take_single_tap(3251));
-        assert!(!q.take_single_tap(3300));
     }
 }

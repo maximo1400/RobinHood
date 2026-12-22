@@ -101,7 +101,7 @@ of the 34 `.dat` tables:
   - `E23` (`0x477a25`, sole site): shaken awake by a teammate, also a clover-saved hero who stays down; not when he comes round by himself or is freed from a net [bin]
   - `E24` (`0x49f5a9` in `use_item` `0x49f520`): item charges / ammo exhausted
   - `E25` (`0x4744e7`): hit / stunned event reaction
-  - (`E09`, `E17`, `E18`, `E26..E31` have no native `vtable+0x104` caller in `Game.exe` — triggered via script `RecordSpeakPC` or unused **[obs]**.)
+  - `E26..E30`: only the Sherwood script (`RecordSpeakPC`: 26 + 0..2 the main PC, 29 + 0..1 another). `E09`, `E17`, `E18`, `E31` are never spoken by code or script **[bin + data]**
 - **PC cooldowns (`0x49c141..0x49c1ae`, `0x49c4b0`) [obs]**:
   - Global PC bark cooldown `DAT_006c08f2 = 25` ticks (`0x19`, 1.0 s) between any two PC barks.
   - Per-hero per-situation cooldown: `150` ticks (`0x96`, 6.0 s) for `E11` (selected), `75` ticks (`0x4b`, 3.0 s) for all other PC situations.
@@ -141,6 +141,6 @@ of the 34 `.dat` tables:
     - What a payment buys: the beggar's OILE list for that payment (`+0x704`, up to ten) is revealed on the minimap if the scroll is still unseen (`FUN_004ba4c0`) and enabled at the difficulty (SKRO `+0x16c[difficulty]`, `FUN_004ba400`); on Easy a disabled scroll becomes a clover bonus instead (`0x4ba550` / `0x4ba5d0`) [bin]. Game.exe keeps taking the 50 gold after everything is sold; the engine stops offering payment once nothing remaining can be revealed, and captions each reply ("I marked a scroll on your map. I know more.") so the result is visible with voices off [eng]. A list whose scroll the mission script already marked yields nothing (H02 `_1_Show_Mend2`, slot 7) [data].
   - **`#264 ForbidNPCRemark` suppression (`GameplayAudio::sync_forbidden_remarks`) [obs]**: blocks non-hero barks whose global situation ID is present in the entity's active `forbidden_remarks` mask.
 
-## 6. Open questions
+## 6. Script-only lines
 
-- Script-only PC situations (`E09`, `E17`, `E18`, `E26..E31`, where `E27..E31` are `PCRH`-only): confirm which mission `.s` scripts call `RecordSpeakPC` with them.
+`RecordSpeakPC` is called with E01, E05, E20 (Emb08), E06, E14 (H10), E02, E07 (SherwoodOutro), E14 and E26..E30 (sherwood) **[data]**.

@@ -113,13 +113,14 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - (v37) `Option<String>` with the mission campaign snapshot (§3.1).
 
    - `team: Vec<String>` — `.rhs` hero stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
+   - v64 appends the reinforcements: `seen`, `offered` (hero sprites), `called` `(hero, tick)`, `joined` `(rhs, sprite, fallen)`. The men who joined are added to the scene and script before the state is read. Older saves read none.
 2. **`SessionState`**:
    - `time_bits: u64`, `sim_tick: u64`
    - Camera `(cam_x, cam_y, cam_zoom)`, `script_focus: Option<(f32, f32)>`
    - `selected_heroes: Vec<usize>`, `armed: Option<Order>`
    - HUD toggles (`show_minimap`, `show_objectives`, `show_enemy_fov`) and beggar minimap reveal queue (`minimap_reveal`: `entries: Vec<(scroll, pos, shown)>`, `timer: u32`, `popped: bool`, v12)
    - Music resume state (`music_track: Option<String>`, `music_pos_secs: f64`)
-   - (v13) `quick_actions` (`actions::quick::QuickActions::serialize_state`; the original saves the slots with the PC, `0x493da0`): per hero `usize` + 3 slots of `QuickCommand` lists (tag `0` Move `hero, target, run` / `1` Action `hero, Order tag, target` / `2` Context `hero, target, modifier` / `3` Collect `hero, scroll`), `planning: Option<usize>`, `fresh` heroes, `playback` queues per hero, `issued` heroes. The "Start QuickActions" double-tap window (wall clock) is not saved.
+   - (v13) `quick_actions` (`actions::quick::QuickActions::serialize_state`; the original saves the slots with the PC, `0x493da0`): per hero `usize` + 3 slots of `QuickCommand` lists (tag `0` Move `hero, target, run` / `1` Action `hero, Order tag, target` / `2` Context `hero, target, modifier` / `3` Collect `hero, scroll`), `planning: Option<usize>`, `fresh` heroes, `playback` queues per hero, `issued` heroes.
 3. **`Scene` runtime state**:
    - v48 appends `victims` (indices of the men a charging knight still has to run down) to `AiNpc`; older saves read it empty.
    - v49 appends the `CheckFor` state (`charly`) to `AiNpc` and the last alarm tick (`alarmed_at`).
@@ -136,6 +137,10 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - v61 appends `stances` to the actions (fighters in the sword stance: enemy, turn, duck, the act under way), to an `AiNpc` `placing`, `rushes`, `bodies` and `loot`, to an action `Npc` `bow_up`, to `Stimuli` `recovered`; action event tag 21 = `Clash`. Older saves read them empty: a fighter takes the stance anew on the first tick, an archer raises his bow again. The substates 0x9f, 0xa6..0xa8 and 0xbf..0xc3 are new, without fields of their own.
    - v63: a mover appends `avoid` (the detour of the current leg round others); the climb state gets the drop off a ladder or wall and the vault over a parapet. Older saves read none of them.
    - v65: an `AiNpc` appends `beside` (left and right neighbour in the battle line), a patrol group `reported`. Older saves read none.
+   - v67: a hero has his `name` (two list indices, none before); a world operation may be House (11), Unlocked (12) or Tenant (13).
+   - A band member in the campaign file may end in `:pSPOT` (his start point in Sherwood) and `:nFIRST.LAST` (his name); members without a name get one on loading, a band without places stands in its own order.
+   - v67 appends `music_weights` to the session state (0 in older saves).
+   - v67 appends `accel` and `target_speed` to a cart (0: even speed). Walking holes switched by patches follow the patches' states and are not saved.
    - v47 stores the soldier’s actual weapon stance in `Mover` and the requested stance and AlwaysAttentive flag in `AiNpc`. Older layouts default these to false. The current animation and its clock preserve an unfinished raise or lower.
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
    - `nav`: `links[i].enabled` flags (`NavMesh`).

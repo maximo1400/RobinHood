@@ -202,22 +202,23 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
     - At the key frame (0x497e78..0x497f12), when the target's `type & 0xf == 0xc`: `FUN_00484360(0x4b)` **on the
       target** (`ecx = ebp`): `+0xcc()` + 75, set through `+0xd4` when < 101, else `+0xd4(100)` (**health + 75,
       capped at 100**); then target `+0xdc(0, 0, 0)` (KO meter 0, so a knocked-out target gets up) and target
-      `+0x104(0x16, 0, 0xff)`. A target with `type & 0xf == 9` gets element 0x9a instead **[unknown]**.
+      `+0x104(0x16, 0, 0xff)`. A `BOOM` target (`type & 0xf == 9`) gets element 0x9a instead (`0x497ed8`): `ActivatedByHeal`, engine `TargetEvent::Heal` **[bin]**.
     - Then, whatever the target, the healer's `+0xe0(0x10, 1, 1)` = `FUN_0049f520(item 16, 1, 1)`: **one charge of
       item 16 is used** (the slot's ammunition, mirrored at `+0x4ec+0xe50`); when `WORD [edi] == 0` (`0x49f57a`), `FUN_0049d890(slot)` clears the active item and,
       with the flag (`arg3 != 0`), `vfunc+0x104` posts order `0x18` (`0x49f59c..0x49f5a9`) — only when the item is spent **[bin]**.
     - The order is built from element 0x57 in PC accept case 87 (0x495592). That element is posted by UI code
       `FUN_004df550`: approach 0x2d = **45** px; the target is the character under the cursor (`FUN_004e04c0` →
-      `FUN_004c7d80`, pick mode 10) or one passed by `FUN_004e17c0(target, 0x10)` (called from 0x5da16b
-      **[unknown: probably a portrait click]**). Clicking the healer herself heals herself (238).
+      `FUN_004c7d80`, pick mode 10) or one passed by `FUN_004e17c0(target, 0x10)` (called from 0x5da16b:
+      a left click on a hero's portrait while item 0x10, or the shield 6 / 7 → `0x4e0fb0`, is armed **[bin]**; engine:
+      `SelectHero` in `main.rs`). Clicking the healer herself heals herself (238).
     - **Arming = item 16 in an action slot** [bin]: HUD event 0x15 (`FUN_005460c0`) reads the slot's item from
       profile `+0x48 + slot × 4` and posts event 0x16, which stores the item number in the HUD mode `+0xa2`
       (also refused when the per-slot flags `+0x508` / `+0x50b` of `FUN_0049d590(item)` are set). The map click
       handler `FUN_004ddfb0` switches on `+0xa2`: modes 2/3, 5, 8, 9, 10, 11 and **0x10** (→ `FUN_004df550`).
       So the "mode" is the item number, and the heal item is **16**.
     - Item 16 holders: **LadyMarian** (slot 2, 12 charges) and **MerryManB** (slot 2, 10 charges) [data]: exactly
-      the two characters with anim 217. No skill is checked. Anim 238 also exists for Tuck and MerryManC
-      **[unknown: which of their items, if any, plays it]**.
+      the two characters with anim 217. No skill is checked. Anim 238 is "eat": Tuck (item 14) and MerryManC
+      (item 13) play it for their food [data].
     - Engine: `Order::Heal` (see section 6, Engine).
 - Posture pair (`FUN_0046bcf0(sprite_posture, sub_posture)`, `ret 0x8` [bin]): `sprite+0x8c` = outer posture (`1` standing, `10` crouched, `3` lying, `12`/`13` dead, `20` beggar), `human+0x144` = sub-posture (`0..3, 12..14, 16, 17` unarmed, `4..6` bow stance, `7..11, 15` sword stance). Earlier rounds swapped `human+0x144 == 7..11` (sword stance) with `sprite+0x8c == 10` (crouched).
 - Hit reactions, by posture (`FUN_004748f0`, `FUN_00474ad0`, `FUN_00474d60`, `FUN_00475bd0` cases 0–7 & 29–44) [bin + data]:
@@ -338,7 +339,7 @@ Keyset1 (Level.res TEXT [151..178]):
 | S | Get up |
 | G / H / J | Action 1 / 2 / 3 |
 | LCTRL | move during action |
-| A / SPACE / BACKSPACE | QuickAction plan (next slot) / launch first (double tap: everyone's) / clear — decoded **[bin]**, see QuickActions below |
+| A / SPACE / BACKSPACE | QuickAction plan (next slot) / launch everyone's first / clear everyone's **[bin]**, see QuickActions below |
 | LSHIFT + left-click near house door | move selected heroes through closest door within 96 px **[eng]**. Game.exe uses the picked sector (`0x4debf0`, `0x4cc6a0`, `0x519b67` tests bit 12 and reads `+0x58`) [bin] |
 | LALT | field of vision |
 
@@ -349,13 +350,13 @@ Keyset1 (Level.res TEXT [151..178]):
 - New moves and right clicks cancel actions.
 
 ### QuickActions [bin]
-  - **Storage [bin]:** every PC has **3 slots**: `+0x514[3]` order sequence (`RHSequence`, element count `+0x10`), `+0x520[3]` optional prefix sequence, `+0x52c[3]` simple-action type (1 → `FUN_0046b9e0`, 2 → `FUN_0046bab0`, 3 → item/action on target `+0x544[3]` with param `+0x550[3]`), `+0x538[3]` portrait icon, `+0x50e[3]` (u16, unknown). Setters: `0x490cd0` (store a sequence, freeing the old one), `0x490d50` (type 1/2), `0x490da0` (type 3, called from the armed-action code `0x4cce00..0x4cd83a`), `0x490c80` (clear). `FUN_004d2300(pc, slot)` = slot filled. Saved with the PC (`0x493da0`, error ids `0x910..0x942`).
+  - **Storage [bin]:** every PC has **3 slots**: `+0x514[3]` order sequence (`RHSequence`, element count `+0x10`), `+0x520[3]` optional prefix sequence, `+0x52c[3]` simple-action type (1 → `FUN_0046b9e0`, 2 → `FUN_0046bab0`, 3 → item/action on target `+0x544[3]` with param `+0x550[3]`), `+0x538[3]` portrait icon, `+0x50e[3]` (u16, only ever set to 0 and saved). Setters: `0x490cd0` (store a sequence, freeing the old one), `0x490d50` (type 1/2), `0x490da0` (type 3, called from the armed-action code `0x4cce00..0x4cd83a`), `0x490c80` (clear). `FUN_004d2300(pc, slot)` = slot filled. Saved with the PC (`0x493da0`, error ids `0x910..0x942`).
   - **Plan mode [bin]:** "Save QuickAction" key → `FUN_00513ff0`: not planning → slot = `FUN_00514470` (first slot no *selected* PC uses; 0 if all three are used) and msg 5 (`0x5130c0`: `HUD +0x59 = 1`, global `0x6c12b6 = 1` changes the cursor, the slot button is highlighted `0x5d8f20`); already planning → msg 9 with `(slot + 1) % 3`. Msg 6 (`0x513150`) leaves plan mode. Orders given while planning go into the planned slot (setter replaces the slot's sequence). **One order per plan** — every plan-mode order handler (`0x4d7880` moves, item handlers `0x4df070..0x4e1630`, context `0x48be40`, crouch/get up `0x4d21b0`, character click `0x4ccad0`) stores through PC vfunc `+0x170` (= `0x490cd0`, vtable slot `0x677f6c`) and then posts HUD msg 6 (`FUN_00549250(6, pc)` → `0x513150`: `HUD +0x59 = 0`), so plan mode ends after the planning click. Engine: `QuickActions::settle` (once per frame, from the frame loop after input) ends plan mode after a click stored orders (a group move / crouch fills every selected hero's slot first).
   - **Launch `FUN_004904c0(slot)` [bin]:** each stored order is checked first; any failure → msg 2 and the slot is **kept**. The check calls the order owner's (the PC, type `& 0xf == 0xc`) vfunc `+0x108` = **`0x49c680`** (PC vtable `0x677dfc`) with the distance flag 0, i.e. the PC's element-accept predicate on the *current* state, per element: moves 0x14/0x16/0x17/0x4d/0x4e only need `FUN_00493ae0` (able to act); 0x15 also its target alive (`+0x12`); target orders check the target alive / posture (0x6d: target posture 0xc/0xd/0xe, i.e. down, and not held by another PC `+0x5e0`), item counts (vfunc `+0xe4(item)`), throw reach `FUN_004a16c0`, etc. **Every** order of the sequence is checked against the state at launch (so `[Punch g, Tie g]` with `g` standing is refused). Element 0x15 with a second target (`+0x1a`) also checks `FUN_00490450`. **`+0x268` counts melee opponents** (`0x47c600`, `0x4852d7`). With opponents, the prefix permits only 0x51 (`0x49057b`), the main sequence only moves 0x14/0x15 (`0x490664..0x490688`). Element 0x66 requires a body (`+0x5cc != 0`, `0x49c81a`). Simple crouch/get-up bypass the sequence loop (`0x4d228b` → `0x4908b9/c2` → `0x46bab0/0x46b9e0`). Otherwise the whole sequence is posted to the PC (`0x58a3d0`) and the slot is **emptied** (one-shot). Each hero runs his own sequence, so heroes act in parallel.
   - **Message handler `0x4dc2c0` (jump table `0x4dcd2c` / index `0x4dcd84`) [bin]:** msg 1 = launch slot (`[+8]`) of one PC (`[+0x10]`) or, without one, of every PC in `engine+0x48dc`; msg 3 = clear one slot (one PC / all); msg 4 = clear all three slots (one PC / all); msg 0xa = show the slot's planned path (`0x5c77f0`, hover). Msgs 1/3/4 first post msg 6 (end plan mode).
-  - **Start QuickActions key `FUN_00519c70` [bin]:** double tap within 250 ms (`GetTickCount`, `+0xfa`) = msg 1 without PC, slot 0 (everyone's first QuickAction, `[287]`); a single tap, once the window has passed, = msg 1 for the selection's current hero (`engine+0x4a04`), slot 0. The branch that calls `FUN_00513ff0` from the same routine depends on key-state flags `+0x35/+0x37` **[unknown which keyset slot]**.
+  - **Keys [bin]** (`0x517b10`, on key release): Save (slot 22) is the hot key of the plan button (`0x510771` → HUD `+0x2056`). Start (slot 23) = msg 1 without PC, slot 0: everyone's first (`0x518041`). Clear (slot 24) = msg 4 without PC: every slot of everyone (`0x518086`). `FUN_00519c70` (double tap 250 ms) reads a **gamepad** (`0x5fb770` = `GetDeviceState` of a `DIJOYSTATE`): button 7 released plans; with button 5 held one tap launches the current hero's first, two taps everyone's. The engine has no gamepad.
   - **UI [bin]:** horn `BTTN 0x17` (`HUD +0x23a4`, tooltip `[287]`): visible only when some PC has slot 0 filled (`0x5140e3`), left click msg 1 (all, slot 0), right click msg 3 (all, slot 0), hover msg 0xa. Portrait (`RHWidgetPortrait`) has three slot buttons `+0x97c/+0xa80/+0xb84` (stride `0x104`, tooltip `[286]` "Launch a QuickAction"), shown when filled (`0x5d90c0`) with the slot icon: `+0x538[slot]` is a **titbit id** (see below); `0x5c7fb0(id)` returns the titbit's sub-type = icon frame of `DEFAULT.RES PICC 0x10`, `0x5c8780(id)` whether it has a drop-shadow entry (type 0x11) [bin]. `[285]` "Plan a QuickAction" is a HUD widget built at `0x50c46c` (see [HUD](hud-menus.md) for art and placement). A clover save clears the PC's three slots (`0x49facc..0x49fb2a`, msg 3 × 3).
-  - [eng] Plan with Z (Original A) or BTTN 0x01 [285] at (W − 60, 13). Shift+Space launches, Space pauses. Backspace clears selected heroes [eng: selection policy]. The three pips under each health bar launch, clear on right-click or select a slot during planning.
+  - [eng] Plan with Z (Original A) or BTTN 0x01 [285] at (W − 60, 13). Shift+Space launches, Space pauses. The three pips under each health bar launch, clear on right-click or select a slot during planning.
   - Validate without distances (0x49c680). Require an upright visible hero, valid target and posture, charges and purse funds. Dry-run context. [bin] Check opponents separately from carrying and require a body for Drop (above). A failed step [eng: playback policy] or direct order aborts only that hero. Wait through disguise 246/247, listen 251–253 and leg-up transitions (deferred walk).
   - Save slots, planning and running sequences in SessionState::quick_actions (v13+). QuickCommand tags 0–3 move/action/context/scroll, 4 ActionAt (ground/self), 5 ShootTarget, 6 Bonus, 7 Drop, 8 Crouch, 9 MoveInto, 10 Door, 11 Interact, 12 Mount, 13 Protect (v50). [eng] The viewer can plan a plain Sword from a drag outside melee. Combat gestures post directly (`0x4de2d0`, `0x4e1e7a`) [bin].
   - **Markers, hover preview, slot icons, simple actions** (`engine/src/actions/quick.rs`, `ui/hud.rs`):
@@ -438,7 +439,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - The pathfinder-graph toggle moved to Shift+G.
   - [bin] HUD `+0xa2` indexes the cursor table `0x4ddf50` (`0x4dd453..0x4dd52a`), mode 0 calls `0x4cc100`. See Armed item cursor below.
 
-## 5. Open questions
+## 5. Details
 
 - The plain cursor (`0x48af40` case 3) offers the tie-up neither on riders nor on bosses in full armour, nor when
   `FUN_0048efa0` holds (a man of the player's side in a forest level: side `+0x130` = 0, `[level+0x4aa8]`, no rider) [bin], although the click function `0x48be40` would accept them; the engine refuses them too.
@@ -447,8 +448,12 @@ Keyset1 (Level.res TEXT [151..178]):
   while tugging (elements 0x55 before 0x54, `0x427ac6`) has the net off as well [bin] (`break_off_acts`). By the same chain a PC called off on the walk
   to a net would have it from afar; the engine does not copy that [eng].
 - Script and combat locks are independent. Recovery releases only the combat lock.
-- An arrow turned aside (`FUN_004a6b80`, `0x4a6cb0`) **[bin]**: bounces back 30 x 10 px, turns by -2/16 each tick, pitch
-  frames 3-5. Engine: `flight::tumble`, 10 ticks of fall **[eng]**; it counts as landed (noise, event) at once.
+- A spent arrow (`FUN_004a6b80`, flag `+0x161`) **[bin]** flies on along a new trajectory with arc gravity (`+0x160 = 0`,
+  -7.21) and hits nothing more: turned aside by a man, back at 30 x 10 px a half step; from a shield (`FUN_004a6a70`),
+  aside (heading + 4) at 30 x 30, 20 down. It turns by -2/16 a frame with random pitch frames 3-5 (`0x4a6d0a`).
+- An arrow at rest is drawn once more, then taken off the map (`0x4a6cc0..0x4a6cf7`): none stay stuck. Only an arrow that comes
+  down makes the landing noise (vfunc `+0x80` = `0x4b8230`), not one that hits a man, target or shield [bin].
+- Arrows have no impact sound: `0x4a6ff0` gives 0x1fe only with `+0x166` set and `+0x161` clear, and every writer sets both [bin].
 - No leg-up timing is a constant any more: each phase lasts as long as its `.rhs` group. Still a choice: what a rider does when the path has a door (`legup.rs`).
 
 ## 6. Sword fighting
@@ -488,13 +493,14 @@ Keyset1 (Level.res TEXT [151..178]):
 | +0x12 | KO resistance % | `FUN_0047e7d0` |
 | +0x14 | catapult stone dodge % (`rand() % 100 < +0x14` → `EVENT-APPLE`; 100 for `SDKN` foot knights & `SDRD` riders, 10 for halberdiers/lancers/officers/bosses, 0 for swordsmen/archers/crossbowmen) [bin + data] | `0x4baa30` (`0x4baa86`) |
 | +0x16 (u8) | unknown | |
-| +0x17 (u8) | bears a shield | `FUN_00447070` |
-| +0x18, +0x1a | height and width of the shield | `0x4a5a50` |
+| +0x17 (u8) | bears a shield (1 on the four records that have one) [bin + data] | `FUN_00447070` |
+| +0x18, +0x1a | height and width of a raised shield | `0x4a5a50` |
 | +0x1c + 0x20·i | strike i (10): see below | |
 
-- Strike i (memory): `+0x1c` i32 (always 2, unknown), `+0x20` i32 type (`FUN_005c1d50`), `+0x24` i32 side
+- Strike i (memory): `+0x1c` i32 (2 in every record, so without effect), `+0x20` i32 type (`FUN_005c1d50`), `+0x24` i32 side
   (`FUN_005c1d70`), `+0x28` u16 KO (`FUN_005c1db0`), `+0x2a` u16 damage (`FUN_005c1dd0`), `+0x2c`/`+0x2e` u16 reach
-  min/max, `+0x30` u16 arc in degrees (`FUN_005c1ed0`), `+0x32..+0x3a` 5 × u16 unknown.
+  min/max, `+0x30` u16 arc in degrees (`FUN_005c1ed0`), `+0x32` degrees past the facing (type 1, `FUN_005c1f10`),
+  `+0x34` degrees a tick (`FUN_005c1f50`), `+0x36` width of a thrust (`FUN_005c1f90`), `+0x38` never read, `+0x3a` fatigue (`FUN_005c1fb0`) [bin].
   - The file order per strike is: i32 ?, ko, damage, min, max, type, side, arc, then the 5 × u16.
 - Examples (record index = profile number − 1):
   - Robin (1 → record 0): KO 20/30/100/50/50/60/60/60/60, damage only on slot 2 (100) and slots 5–8 (20–30).
@@ -700,7 +706,7 @@ Keyset1 (Level.res TEXT [151..178]):
     100, KO meter 0 (a knocked-out target is woken through `wake_character`), one charge used, event
     `Healed { target, by, amount }` [bin]. Only heroes are healed **[bin]** (`0x4df588 → 0x4e04c0 → 0x4c7d80` at `0x4c7d9a` iterates only the PC vector `[engine+0x48fc]`). In the viewer the armed click on a hero (the healer included) fires it (`main.rs`), and
     [bin] `context_cursor` uses `Item(Heal, ok)`, CUR 0x69 / 0x6a (`0x4ddb50..0x4ddb86`, picker mode 10). The engine keeps the item at 0 charges and refuses ("no charges").
-  - Crouching stays allowed during a fight (no check found in the order code) [bin; input layer unknown].
+  - Crouching stays allowed during a fight (no check found in the order code) [bin].
 - Heroes:
   - `Order::Sword` walks to 0.8 × the strike's reach and plays the strike.
 
@@ -773,8 +779,8 @@ Keyset1 (Level.res TEXT [151..178]):
 - **Save**: the melee fatigue, panting deadlines, knock grace and difficulty are now saved; they were cleared on
   load before [impl].
 - **Beggar thanks** [bin + obs]:
-  - `Scene::beggar_paid` (the scroll reveal, `FUN_00471090`) queues the beggar's order `0x109` (anim 265)
-    facing the hero, through `Scene::npc_beggar_thanks`.
+  - `Scene::beggar_paid` (the scroll reveal, `FUN_00471090`) queues the beggar's orders `0x108..0x10a` (anims 264, 265,
+    266, `0x471357..0x4713d5`) through `Scene::npc_beggar_thanks`; he does not turn [bin].
   - `FUN_00471090` reveals all hints first (`0x4710fe..0x471117`, calling `0x471060` + `0x549f50`) and then posts AI message `0x63`/`0x65` (playing `265`) (`0x47111e..0x471174`) **[bin]** — matching the engine's reveal-then-play-265 ordering.
 - **NPC idle after a queued action** [eng]: `advance_npc` returns to anim 3 (standing), or to anim 0 when the
   sprite has no anim 3. The H12 beggars sit and have only anim 0.
@@ -1001,7 +1007,7 @@ All projectiles share the trajectory solver `FUN_004b4260`.
   the 25 (0x19) beside it is a marker icon.
 - The soldier gets EVENT-STOP 0x46: accept → speech 6, order 0x60 (96). AI `FUN_0042e450` case 0x46 stops the soldier unless main is 0 or certain main-4 substates.
 - PC case 0x34: at the end of the anim, `FUN_005861c0(1, 0x26, victim, victim+0xcc(), 0)`: health damage equal to the victim's whole health (lethal). Also `FUN_0049b490(0xa4)` and speech 0x1f / 0x55.
-- Engine: `Scene::action_reach`. At the start of 244 the victim is frozen in anim 96 for the length of 244. At the end, if the victim is within 40 px (`0x47aeb6`) and conscious, `Hit{health: its health}`. No charge is used. `EVENT-STOP` (`0x42ed93..0x42edc5` **[bin]**) ignores `main == 0` and the 7 melee substates of `main == 4` (table `0x42ef24`); engine skips `NONE` and `ATTACKING` **[eng]**.
+- Engine: `Scene::action_reach`. At the start of 244 the victim is frozen in anim 96 for the length of 244. At the end, if the victim is within 40 px (`0x47aeb6`) and conscious, `Hit{health: its health}`. No charge is used. `EVENT-STOP` (`0x42ed93..0x42edc5` **[bin]**) ignores `main == 0` and the 7 melee substates of `main == 4` (table `0x42ef24`); the engine does the same (`Ai`, `event_stop_stops_an_attacker_until_he_fights`).
 
 **Purse** (item 4, order 124, `FUN_0049f080`) [bin]:
 - `FUN_00450b60(1, -50)` takes 50 from the campaign purse. Purse value `+0x168` = 5.
@@ -1099,7 +1105,7 @@ Decoded [bin] unless marked:
 - **Anims** [data]: 170 raise (4 frames, sfx 114), 171 hold (1 frame), 172 struck (sfx 203), 173 lower (sfx 123),
   174–177 shield walk (Will / MerryManA). 170–173 also exist for Soldier A00–A05, Blip00, Trainer and the
   MerryManBow / MerryManStaff figures. **Anims 128–132 are not the shield.** Robin has them too, and element 0x5f maps
-  to order 0x80 = 128 (a targeted Robin/Will action, still unnamed).
+  to order 0x80 = 128 (mounting Little John's hands, see the leg-up).
 - **Shield-walk speed** (`0x46de1d`, posture 0xe): 1.0 below 25, 1.5 below 100, 2.0 otherwise. The value is written to
   mover `+0x98`. The distance is to the followed protégé (`+0x150`) **[bin]** (`ShieldWalk::speed`); with no protégé
   the mover retains its initial 1.0 (`0x58843e`, `0x5885b6`) [bin].
@@ -1122,7 +1128,7 @@ Decoded [bin] unless marked:
     - Engine (`Scene::shield_wall`, `shield_block`): the 3D segment flown in the tick vs. that box, height band included.
       Lobbed apples and high bow shots pass over it.
   - On a block:
-    - the projectile's vfunc +0x84 runs. Arrows (`FUN_004a6a70`) stick through `FUN_004a6b80(bearer, 1)`. For apple,
+    - the projectile's vfunc +0x84 runs. Arrows (`FUN_004a6a70`) glance off aside (`FUN_004a6b80(bearer, 1)`, see §5). For apple,
       stone, purse, net and nest it is a no-op: they fly on, but cannot hit the bearer that step.
     - the impact sound plays (`FUN_004b8860`).
     - the bearer gets element 0x6c (order 172), unless order 172 is already current.
@@ -1158,7 +1164,7 @@ Engine (`actions/shield.rs`):
 - WP-5: the block check runs on **every flight step** of every projectile (`Scene::shield_flight_step`, hooked at the
   top of the projectile loop in `step_actions`): `FUN_004b82e0` tests the segment from the last position to the new
   one (`+0x2c` → `+0x10`) through `FUN_004b8890` before the hit test, for every human (`type & 7 == 4`) in posture
-  0xc / 0xd / 0xe [bin]. An arrow sticks at the bearer; apples, stones, purses, nets and nests fly on (vfunc `+0x84`
+  0xc / 0xd / 0xe [bin]. An arrow glances off; apples, stones, purses, nets and nests fly on (vfunc `+0x84`
   no-op) but the bearer still plays 172 [bin]. The collision uses the oriented box above. A thrown
   missile that strikes a shield hits nobody in that step (`FlightBlock::Deflected`): `FUN_004b82e0` returns before the
   hit tests; the next step may hit the bearer [bin].
@@ -1491,7 +1497,7 @@ save v26).
 - Hit order per tick (`FUN_004b82e0`): shields, characters (`FUN_004b7b30`), `BOOM` targets (`FUN_004b8000`: arrow flag 1,
   stone 0x20, apple 0x40). In H07 the man in the pillory stands on his own apple target, so he is hit, not the target.
 - A PC's missile passes a PC behind a raised shield (`+0x144` 0xc..0xe). A spent apple bursts with anim 197 (`FUN_004a6510`).
-- Impact sounds are the vfunc `+0x74`: arrow 0x1fe (510, `0x4a6ff0`), apple 509 (`0x4a6370`), stone 508 (`0x4ba970`). 470,
+- Impact sounds are the vfunc `+0x74`: arrow none (0x1fe is never reached), coin none (`0x4b8da0`), purse 506 (`0x4b9200`) plus a burst by ground material (`0x4b9706`), apple 509 (`0x4a6370`), stone 508 (`0x4ba970`). 470,
   used before for hits on people, is the splash.
 - Net capture `FUN_004b0e50`: 3D distance < 40 to the end of the trajectory. Coins `FUN_004b9220`: up to 7 tries for a spot
   with a free straight line, else on the spot. Wasps `FUN_004bc660`: 10 headings with a 7-tick probe

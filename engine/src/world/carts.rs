@@ -22,6 +22,14 @@ pub struct CartPart {
     pub offset: (i16, i16),
 }
 
+/// A `RAIL` waypoint of a cart: its spot, the speed set there and the speed to reach by another waypoint.
+#[derive(Debug, Clone, Copy)]
+pub struct CartWaypoint {
+    pub pos: (f32, f32),
+    pub speed: Option<f32>,
+    pub ramp: Option<(f32, u16)>,
+}
+
 /// One mobile cart from `.rhm` `TING`.
 #[derive(Debug, Clone)]
 pub struct Cart {
@@ -30,10 +38,13 @@ pub struct Cart {
     pub pos: (f32, f32),
     pub facing: u8,
     pub path: u16,
-    pub waypoints: Vec<((f32, f32), Option<f32>)>,
+    pub waypoints: Vec<CartWaypoint>,
     /// Next waypoint index to move toward along `waypoints`.
     pub next_wp: usize,
     pub speed: f32,
+    /// Change of speed a tick (`+0x1a4`, 0 = steady) and the speed it ends at (`+0x1a0`).
+    pub accel: f32,
+    pub target_speed: f32,
     pub active: bool,
     pub moving: bool,
     pub anim_start: u64,
@@ -82,6 +93,27 @@ impl Cart {
             .collect()
     }
 
+    /// The codes of waypoint `i`, run where the cart stands (`0x4ac350`) [bin]: a ramp changes the speed evenly so that
+    /// it is reached at the waypoint named, `(v1² - v0²) / 2d` a tick.
+    fn run_waypoint(&mut self, i: usize) {
+        let Some(&w) = self.waypoints.get(i) else { return };
+        if let Some(s) = w.speed {
+            self.speed = s;
+        }
+        if let Some((v1, by)) = w.ramp
+            && let Some(at) = self.waypoints.get(by as usize)
+        {
+            self.target_speed = if v1 == 0.0 { 0.1 } else { v1 };
+            let d = (at.pos.0 - self.pos.0).hypot(at.pos.1 - self.pos.1).max(1.0);
+            self.accel = (self.target_speed + self.speed) * (self.target_speed - self.speed) / (2.0 * d);
+        }
+    }
+
+    /// A waypoint of speed 0, the end of every shipped path, takes the cart off the map (`0x4ac468` → `0x4af1d0`) [bin].
+    pub fn off_map(&self) -> bool {
+        self.speed <= 0.0
+    }
+
     /// Advance the cart along its `RAIL` path by one 40 ms tick.
     pub fn step(&mut self, tick: u64, sprites: &mut [Sprite]) {
         if !self.active || self.speed <= 0.0 || self.next_wp >= self.waypoints.len() {
@@ -89,10 +121,17 @@ impl Cart {
             self.sync_sprites(tick, sprites);
             return;
         }
+        // `0x4ab720` [bin].
+        if self.accel != 0.0 {
+            self.speed += self.accel;
+            if (self.speed - self.target_speed) * self.accel >= 0.0 {
+                (self.speed, self.accel) = (self.target_speed, 0.0);
+            }
+        }
         let mut budget = self.speed;
         let mut moved = false;
         while budget > 1e-4 && self.next_wp < self.waypoints.len() && self.speed > 0.0 {
-            let (target, wp_speed) = self.waypoints[self.next_wp];
+            let target = self.waypoints[self.next_wp].pos;
             let dx = target.0 - self.pos.0;
             let dy = target.1 - self.pos.1;
             let d = dx.hypot(dy);
@@ -103,9 +142,7 @@ impl Cart {
                 self.pos = target;
                 budget -= d;
                 moved = true;
-                if let Some(s) = wp_speed {
-                    self.speed = s;
-                }
+                self.run_waypoint(self.next_wp);
                 self.next_wp += 1;
                 if self.speed <= 0.0 {
                     break;
@@ -375,20 +412,16 @@ impl CartSystem {
 
 fn build_cart(index: usize, rec: &CartRecord, mission: &Mission, parts: Vec<CartPart>) -> Cart {
     let initial_pos = (rec.pos.0 as f32, rec.pos.1 as f32);
-    let waypoints: Vec<((f32, f32), Option<f32>)> = mission
+    let waypoints: Vec<CartWaypoint> = mission
         .paths
         .get(rec.path as usize)
         .map(|p| {
             p.iter()
-                .map(|w| ((w.x as f32, w.y as f32), w.cart_speed))
+                .map(|w| CartWaypoint { pos: (w.x as f32, w.y as f32), speed: w.cart_speed, ramp: w.cart_ramp })
                 .collect()
         })
         .unwrap_or_default();
     let start_idx = (rec.path_start as usize).min(waypoints.len().saturating_sub(1));
-    let speed = waypoints
-        .get(start_idx)
-        .and_then(|w| w.1)
-        .unwrap_or(DEFAULT_CART_SPEED);
     let next_wp = if waypoints.len() > start_idx + 1 {
         start_idx + 1
     } else {
@@ -396,10 +429,10 @@ fn build_cart(index: usize, rec: &CartRecord, mission: &Mission, parts: Vec<Cart
     };
     let facing = waypoints
         .get(next_wp)
-        .map(|&(p, _)| dir_from_vector(p.0 - initial_pos.0, p.1 - initial_pos.1))
+        .map(|w| dir_from_vector(w.pos.0 - initial_pos.0, w.pos.1 - initial_pos.1))
         .unwrap_or(0);
     let _ = point_in_poly; // keep imported helper available if needed
-    Cart {
+    let mut cart = Cart {
         index,
         initial_pos,
         pos: initial_pos,
@@ -407,13 +440,18 @@ fn build_cart(index: usize, rec: &CartRecord, mission: &Mission, parts: Vec<Cart
         path: rec.path,
         waypoints,
         next_wp,
-        speed,
+        speed: DEFAULT_CART_SPEED,
+        accel: 0.0,
+        target_speed: 0.0,
         active: true,
-        moving: speed > 0.0 && next_wp < mission.paths.get(rec.path as usize).map_or(0, Vec::len),
+        moving: false,
         anim_start: 0,
         parts,
         base_poly: rec.poly.clone(),
         base_obstacles: rec.sight_obstacles.clone(),
         riders: Vec::new(),
-    }
+    };
+    cart.run_waypoint(start_idx);
+    cart.moving = cart.speed > 0.0 && next_wp < cart.waypoints.len();
+    cart
 }

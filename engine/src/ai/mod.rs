@@ -58,6 +58,8 @@ pub mod sub {
     pub const ONPOST_LOOKING_SIDEWARDS: u8 = 0x0c;
     pub const ENROUTE: u8 = 0x0d;
     pub const SCRIPT_DRIVEN: u8 = 0x0e;
+    /// Started the mission inside a house (`0x4145ae`): no event of `0x424da1` moves him, not even his route [bin].
+    pub const HOME_SWEET_HOME: u8 = 0x11;
     pub const LOOKING_FOR_CHARLY: u8 = 0x13;
     pub const LOOKING_SIDEWARDS_FOR_CHARLY: u8 = 0x14;
     pub const DETECTED_CHARLY: u8 = 0x15;
@@ -203,6 +205,7 @@ pub mod sub {
             ONPOST_LOOKING_SIDEWARDS => "ONPOST-LOOKING",
             ENROUTE => "ENROUTE",
             SCRIPT_DRIVEN => "SCRIPT-DRIVEN",
+            HOME_SWEET_HOME => "HOME-SWEET-HOME",
             LOOKING_SHADOW => "LOOKING-SHADOW",
             WONDERING_LOOKING_1 | WONDERING_LOOKING_2 | WONDERING_LOOKING_3 => "WONDERING-LOOKING",
             WONDERING_LOOKING_1_SIDEWARDS | WONDERING_LOOKING_2_SIDEWARDS | WONDERING_LOOKING_3_SIDEWARDS => {

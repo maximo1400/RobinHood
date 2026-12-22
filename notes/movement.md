@@ -14,6 +14,8 @@ Confidence tags: **[obs]** / **[bin]** observed in `Game.exe` disassembly / stri
   - Saddle corners (masks `5` and `10`) are never expanded (`FUN_00556490`).
   - Note on shipped `STAT` edge data **[data]**: the two endpoint quadrant masks encoded in `STAT` edge extra records require swapped `(from, to)` pairing on free-space checks (`engine/src/nav.rs:957`); verified across all 9 `.rhp` levels, **`0 / 31,094`** directed adjacency entries fail swept-box clearance with `half = (5.0, 3.0)` when switchable holes are treated as passable.
 
+- Patches open and close the switch holes at run time **[bin]**: see [world objects](world-objects.md). Engine: `NavMesh::switch_hole` drops the corner edges a closed hole cuts.
+
 ### Swept-Box Visibility & Search **[obs]**
 - **`FUN_00556990` (segment clearance / box sweep)**: a straight segment `a -> b` is clear if a box of half-extents `(size.0 - 1.0, size.1 - 1.0)` = `(5.0, 3.0)` swept from `a` to `b` does not cross the walk-area outer boundary or any active hole polygon. Spatial queries bucket polygon boundary segments into `64 × 64` px grid cells (`0x42800000 = 64.0f` at `0x556b85`, `EdgeGrid` in [engine/src/nav.rs:101](../engine/src/nav.rs#L101)).
 - **`FUN_005547c0` & `FUN_00556490` (in-area A* & string pulling)**:

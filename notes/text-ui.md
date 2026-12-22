@@ -46,7 +46,9 @@ Bind the mission first. H01_Lin_VL uses RHLevelHA.red for hints below 1000. Popu
 - `TextRenderer::draw_line(canvas, font, text, x, y)` and `TextRenderer::draw_wrapped(canvas, font, text, (x, y, w, h), line_gap)` draw arbitrary strings with any `.bfn` font.
 - `TextSystem::export_cursors_and_hud(&out_dir)` exports all 79 cursors (101 frames) and 13 HUD frame slot images as RGBA PNGs.
 
-## Open Questions
+## Mission texts
 
-- Exact `.rhm` → `.red` lookup table inside `Game.exe` (currently mapped by mission prefix in `mission_to_red_code`).
-- Bitmap rendering uses of `SBFONT` header fields `0x2e` (`style`) / `0x36` (`unk`).
+- The `.red` file is "RHLevel" + the mission's two-letter id from `profile.cpf` + ".red" (`0x63c7c0`, strings `0x6beeb0`,
+  `0x6beea8`) **[bin]**; `mission_to_red_code` gives the same id for every mission but SherwoodOutro, whose own `EY` holds the
+  text of an unrelated ambush. It only speaks and shows no text, so nothing is seen of it **[data]**; the engine uses `vo` **[eng]**.
+- `SBFONT` `0x2e` and `0x36` have no effect on bitmap fonts: [ui-text-audio](ui-text-audio.md).

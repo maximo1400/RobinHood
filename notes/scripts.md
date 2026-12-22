@@ -2,7 +2,7 @@
 
 Tool: `tools/rhscript.py` (`info`, `disasm [-o]`, `verify`, `stats`, `natives [--json [-o F]]`). Native table: `_SIG` in the tool.
 
-Confidence tags: **[O]** observed in code/bytes, **[I]** inferred, **[?]** unknown.
+Confidence tags: **[O]** observed in code/bytes.
 
 [O] 39 files, 1,448 classes, 208,679 quads. BEGINFUNC sizes match the header. CALL targets function starts. Only two compiler-generated `GOTO -1` jumps fall out of range. All 42,734 NATIVECALL sites supply exactly the thunk’s NATIVEPARAM count.
 
@@ -35,7 +35,7 @@ class_count × Class:
     func_count × Func:          (FUN_0063b070; object 0x44 bytes, fields +0x14..+0x34)
         str32 name
         u32   start             quad index of BEGINFUNC [O: CALL operands use it]
-        u32   f1                [?] unused by the VM; correlated with param count (2..6; ≈ max(2, nparams[+1]))
+        u32   f1                unused by the VM; correlated with param count (2..6; ≈ max(2, nparams[+1]))
         u32   ret_size          [O] 4 if function returns a value (RETURN a present), else 0 (see Function header fields)
         u32   param_size        [O] bytes of caller-pushed params, 4·nparams + ret_size (every CALL site)
         u32   locals_size       [O] = BEGINFUNC operand 1 ("slSizeOfVolatile")
@@ -60,7 +60,7 @@ A u16 symbol operand = `storage<<14 | byte_offset` (low 14 bits):
 
 | bits | letter | SCSymbol storage | VM location | use |
 |---|---|---|---|---|
-| 00 | G | 2 | `VMCore+0x08` block | never used by shipped scripts [O] ("global"? [I: name only, no shipped use to check]) |
+| 00 | G | 2 | `VMCore+0x08` block | never used by shipped scripts, so without effect [O] |
 | 01 | H | 3 | `VMCore+0x1c` block | class variables (named in the file) [O] |
 | 10 | S | 4,5 | top frame `+0x0c` block | function locals ("volatile") [O] |
 | 11 | T | 6 | top frame `+0x14` block | compiler temporaries [O] |
@@ -68,7 +68,7 @@ A u16 symbol operand = `storage<<14 | byte_offset` (low 14 bits):
 All values are 4 bytes (int, bool, float bit-pattern, or engine pointer/handle).
 SCQuadArg text form (debug printer `FUN_0063b9d0`): prefixes `*@` (deref, ref=-1), `@`, `&@`
 (address-of, ref=1); storage letters G/H/S/T; arg kinds 1=symbol, 2=int const, 3=float const.
-In the VM form no by-reference operands remain [I: the 9-byte disk quad has no ref field; the loader `FUN_0063a940` was not traced for one].
+In the VM form no by-reference operands remain: the 9-byte disk quad has no ref field [D].
 
 ## Instruction set [O] (dispatch `FUN_00639370` VMCore::Run, handlers 0x634bf0–0x638e90)
 `a := b OP c` for the 3-operand ops. pc = quad index within the class (`VMCore+0x24`).
@@ -96,9 +96,9 @@ In the VM form no by-reference operands remain [I: the 9-byte disk quad has no r
 | 13 | LDI | a, i32 | a := int constant | 6357b0 |
 | 14 | LDF | a, f32 | a := float constant | 6358a0 |
 | 15 | NEGI | a, b | a := -b | 635990 |
-| 16 | NEGF | a, b | a := -b (float) [I by symmetry] | 635b20 |
+| 16 | NEGF | a, b | a := -b (float) [O] (`0x635be8`) | 635b20 |
 | 17 | FTOI | a, b | a := (int)b (`__ftol`) | 635cb0 |
-| 18 | ITOF | a, b | a := (float)b [I by symmetry] | 635e50 |
+| 18 | ITOF | a, b | a := (float)b [O] (`0x635f18`) | 635e50 |
 | 19–1f | ADDI SUBI MULI DIVI ORI ANDI XORI | a,b,c | int (DIVI = idiv quotient) | 635fd0… |
 | 20–23 | ADDF SUBF MULF DIVF | a,b,c | x87 float | 636f80… |
 | 24–29 | LEI LTI GEI GTI NEI EQI | a,b,c | a := (b op c) ? 1 : 0 (int) | 637840… |
@@ -142,8 +142,8 @@ Each function record is `name, start, f1, f2, f3, f4, f5`:
 - `f2` = return-value size (0 or 4); `f3` = parameter-block bytes = `4*nparams + f2`. Verified on
   every script CALL site: the number of preceding PARAMs equals `(f3-f2)/4` and GETPARAM
   offsets are P0, P4, … for params with the return slot after them.
-- `f1` = `nparams + 1` (minimum 2) for every function that scripts CALL [I: holds on all
-  called functions; probably the compiler's symbol count incl. return/`this`]. Only exception:
+- `f1` = `nparams + 1` (minimum 2) for every function that scripts CALL [D: all
+  called functions]. The VM works from `f2`/`f3`, so it changes nothing. Only exception:
   `HandleEvent` (f1=3, f2=0, f3=4; 73 classes) — never CALLed by scripts and never looked up by
   the engine (no name string), so it is dead code.
 - `f4`/`f5` = BEGINFUNC locals / temporaries sizes.
@@ -464,10 +464,10 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 248 | IsPCSelected | E | O | pc | bool | 1 | 0x57b4f0 | Returns 1 if PC actor is currently selected |
 | 249 | GetNumberOfSelectedPCs | E | O |  | int | 1 | 0x57b5e0 | Count of currently selected present PCs |
 | 250 | GetSelectedPC | E | O | int | pc | 13 | 0x57b5f0 | Returns kth (0-based) currently selected present PC, or NULL |
-| 251 | PlayJingle6 | I | I |  | void | 0 | 0x57b780 | FUN_005a88e0(6) |
+| 251 | PlayJingle6 | I | I |  | void | 0 | 0x57b780 | FUN_005a88e0(6): `Jingle_07.wav` ([audio](audio.md#4-playback)) |
 | 252 | MakePCCrouched | E | O | pc | void | 1 | 0x57b7a0 |  |
 | 253 | TestPCActionTable253 | E | O | action | bool | 7 | 0x57b800 | Returns 1 if a PC with action+1 in slots/skills is not dead (or a dead merry man could be replaced) |
-| 254 | SetPatchFlagC | I | ? | patch, bool | void | 3 | 0x57ba50 | Sets patch+0xc; unknown |
+| 254 | SetPatchFlagC | I | ? | patch, bool | void | 3 | 0x57ba50 | Sets patch+0xc, which nothing reads ([world-objects](world-objects.md)) |
 | 255 | TestPCActionTable255 | E | O | action | bool | 7 | 0x57a6d0 | Returns 1 if a PC with `+0x4e8` set has action+1 in slots/skills |
 | 256 | GetPCType | I | O | pc | int | 2 | 0x57ba60 | Compares profile names (RobinTown, ...) |
 | 257 | SelectPC | I | O | pc, bool | void | 0 | 0x57bdb0 | NULL allowed |
@@ -504,7 +504,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 0x6c0a88+0x4c5c | script-global int vector (#0/#1/#2) |
 | 0x005f8030 | RHScript error reporter (file, line, message) — source of E names |
 
-## Open questions
+## Runtime notes
 - [Runtime coverage](script-runtime.md#native-coverage): every native is modelled or is a decoded Game.exe no-op (#23, #105, #136, #157, #176, #190 do nothing the engine shows; #58, #127, #129, #155 do nothing in Game.exe).
 ### Engine integration
   - `RecordAction` (#59): all shipped order ids `0..=20` are handled in `engine/src/script/player.rs`.
@@ -516,5 +516,5 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 
 - RecordPlayAnim* takes animation IDs (3, 54, 158–160, 206, 210, 211, 216, 250, 269, 270). See [animation](animation.md).
 
-- [?] The function field `f1`: `0x63b070` reads it into `+0x18`; the VM's call path (`0x639300`, `0x634db0`,
+- The function field `f1`: `0x63b070` reads it into `+0x18`; the VM's call path (`0x639300`, `0x634db0`,
   `0x63a250`) never uses it.

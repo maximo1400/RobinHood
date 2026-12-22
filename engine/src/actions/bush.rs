@@ -1,5 +1,5 @@
 //! Bush hiding, orders 134–137. See notes/actions.md §8b and notes/ai.md.
-//! The player trigger is inferred [inf].
+//! No player order starts it in Game.exe; diving in crouched is the engine's [eng].
 //! Orders — [bin] 0x496510 0x49ae18 0x49af28 0x497289 FUN_005b8050 0x49729f 0x4972b1 FUN_0046bcf0
 //!   FUN_005c8120
 //! Starting posture and sight — [data] FUN_004a1450 0x492251 0x4a1424 0x4a14d9 0x4a152e FUN_00489680
@@ -23,7 +23,6 @@ pub fn is_hidden_anim(anim: u16) -> bool {
 }
 
 /// True when a new path must start with the way out (137): the hero dove in himself (crouched).
-/// [inf]
 pub fn holds_pose(m: &Mover) -> bool {
     m.crouched && is_hidden_anim(m.anim)
 }
