@@ -2408,13 +2408,16 @@ impl Scene {
                     })
                     .or_else(|| (0..usable.len()).find(in_reach))
                     .unwrap_or(0);
+                let own_end = self.own_end(h, target);
                 let hero = self.actions.heroes.get_mut(&h).unwrap();
                 let slot = usable[(start + pick_off) % usable.len()];
                 hero.next_strike = start + pick_off + 1;
                 let max_reach = prof.as_ref().map_or(PUNCH_REACH, |p| p.reach(slot).1);
                 stand(&mut steps);
                 let moving_target = self.target_gait(target).is_some();
-                if dist > max_reach || moving_target || self.inside_building(h) {
+                if let Some(at) = own_end {
+                    steps.push_back(Step::ApproachPoint { at, reach: 4.0 });
+                } else if dist > max_reach || moving_target || self.inside_building(h) {
                     steps.push_back(Step::Approach {
                         target,
                         reach: max_reach * 0.8,
@@ -4937,6 +4940,13 @@ impl Scene {
         let mut ai = std::mem::take(&mut self.ai);
         ai.on_enter_swordfight(self, t, h);
         self.ai = ai;
+    }
+
+    /// `0x4a4d70..0x4a4f5e` [bin]: ordered at an enemy across a low jump, he first walks to his own end of it.
+    fn own_end(&self, h: usize, target: usize) -> Option<(i32, i32)> {
+        let (at, nav) = (self.ai.strike_line(self, h, target)?, self.nav.as_ref()?);
+        let at = nav.areas[self.sprites[h].motion.as_deref()?.area?].nearest_free(at, nav.half, 16)?;
+        Some((at.0.round() as i32, at.1.round() as i32))
     }
 
     fn approach_move(
