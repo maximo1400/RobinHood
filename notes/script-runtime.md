@@ -109,8 +109,9 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
     (camera, popups, messages, other actors); its own level goes on.
   - An actor takes a step by class (`+0x5c`, `0x46ad00`): moves, turns, anims, player and AI orders are 8 and replace
     each other (state 6); hits 5 suspend a move, which resumes; KO and death cancel; a crossing (0x13) is class 0 and
-    is never interrupted, everything queues behind it; `RecordMove` style 2 / 3 is 6 (`0x57430e`) and a player order
-    queues behind it. The engine does not model that last case (6 moves) **[eng]**.
+    is never interrupted, everything queues behind it; `RecordMove` style 2 / 3 (walk / run) is 6 (`0x57430e`) and a player order
+    queues behind it: six shipped moves, walking a hero (or H07's actor 282) back from a guarded spot.
+    Engine: `Movement::protected`; the order waits in the QuickAction playback (`plan_each`).
   - A dead, knocked out or tied actor ignores steps without ending them (`0x475810`): the sequence stops there.
     `StopActor` (`0x571b30`) and `SetActorLocation(NULL)` cancel (`0x46bcb0`).
   - Ends: Timer n ticks (`0x4c7964`), popup when closed, Speak / SpeakPC at once (`0x48da80`, `0x49d400`), moves on

@@ -1307,6 +1307,12 @@ impl ScriptRuntime {
         self.interrupt(e);
     }
 
+    /// The script walks hero `sprite` and lets no order in before he is there.
+    pub fn walk_protected(&self, sprite: usize) -> bool {
+        let e = self.host.world.entity_of_sprite(sprite);
+        e.is_some_and(|e| self.host.world.entities[e].moving.is_some_and(|m| m.protected))
+    }
+
     /// Entity `e` stops what the sequences had it doing ([`Player::cancel`]).
     fn interrupt(&mut self, e: usize) {
         self.player.cancel(e);

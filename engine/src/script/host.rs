@@ -1417,8 +1417,8 @@ const RUN_SPEED: f32 = 7.0;
 impl Movement {
     pub fn new(target: (f32, f32), style: i32, arrival: Arrival) -> Movement {
         let (speed, anim) =
-            if style == 1 { (RUN_SPEED, crate::anim::ids::RUN) } else { (WALK_SPEED, crate::anim::ids::WALK) };
-        Movement { target, near: 0.0, speed, anim, arrival, delegated: false, direct: false }
+            if style & 1 != 0 { (RUN_SPEED, crate::anim::ids::RUN) } else { (WALK_SPEED, crate::anim::ids::WALK) };
+        Movement { target, near: 0.0, speed, anim, arrival, delegated: false, direct: false, protected: style & 2 != 0 }
     }
 }
 

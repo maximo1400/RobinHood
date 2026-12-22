@@ -775,7 +775,7 @@ tagged!(Outcome, "Outcome" { 0 => Victory, 1 => Defeat });
 tagged!(AnimMode, "AnimMode" { 0 => Loop, 1 => Once, 2 => Freeze });
 record!(AnimState { id, start, mode });
 tagged!(Arrival, "Arrival" { 0 => Stand, 1 => Face(d), 2 => EnterBuilding, 3 => Message(t, msg, a1, a2) });
-record!(Movement { target, near, speed, anim, arrival, delegated, direct since 55 = false });
+record!(Movement { target, near, speed, anim, arrival, delegated, direct since 55 = false, protected since 57 = false });
 part!(Entity {
     pos, dir, layer, sprite, active, removed, invisible, blipped, dead, ko, tied, ai_locked, ai_lock_queues, scripted,
     anim, path, walk_style, post, properties, custom, alert, ai_state, posture, action_state, attentive, emoticon,

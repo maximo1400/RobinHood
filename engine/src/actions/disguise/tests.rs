@@ -161,7 +161,7 @@ fn quick_action_waits_for_the_walk_a_disguise_defers() {
     q.plan(QuickCommand::Move { hero: h, target: goal, run: false });
     q.plan(QuickCommand::Crouch { hero: h, crouch: true });
     assert!(q.launch(h, 0, |_| true));
-    let first = q.next(&s);
+    let first = q.next(&s, |_| false);
     assert_eq!(first, vec![QuickCommand::Move { hero: h, target: goal, run: false }]);
     assert_eq!(s.order_move(&[h], goal, false), 1);
     assert!(s.hero_transitioning(h), "247 holds the walk");
@@ -169,7 +169,7 @@ fn quick_action_waits_for_the_walk_a_disguise_defers() {
     for _ in 0..300 {
         t += 1;
         s.step(t);
-        if let Some(c) = q.next(&s).pop() {
+        if let Some(c) = q.next(&s, |_| false).pop() {
             second = Some(c);
             break;
         }

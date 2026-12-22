@@ -428,18 +428,20 @@ const FORMATION_REACH: f32 = 70.0;
 const FORMATION_CROWD: f32 = 10.0;
 /// Radius of the circle a scattered group ends on (`0xc1b80000` at `0x4cb37e`).
 const GROUP_RADIUS: f32 = 23.0;
-/// [eng] How far a spot may be moved to free ground (the game pushes the feet box out of walls).
-const SPOT_SEARCH: i32 = 48;
+/// [eng] Slack between the walls a spot is pushed out of and the free ground of the paths.
+const SPOT_SEARCH: i32 = 4;
 
 /// Goals of a group sent to `target`, one per hero standing at `from`; `None`: no room, he stays.
-/// A group in formation keeps its offsets from its middle. Others go on a circle around the target.
+/// A group in formation keeps its offsets from its middle. Others go on a circle around the target. A spot in or
+/// behind a wall is pushed back to the target's side (`FUN_004f5e50`, `0x4cb26b`).
 /// FUN_004cac00 [bin]
 pub fn group_targets(nav: &NavMesh, area: usize, target: Vec2, from: &[Vec2]) -> Vec<Option<Vec2>> {
     let n = from.len();
-    let free = |p: Vec2| nav.areas[area].nearest_free(p, nav.half, SPOT_SEARCH);
     if n < 2 {
-        return from.iter().map(|_| free(target)).collect();
+        return from.iter().map(|_| nav.areas[area].nearest_free(target, nav.half, SPOT_SEARCH)).collect();
     }
+    let push = crate::actions::legup::PushOut::new(nav, nav.areas[area].layer, target);
+    let free = |p: Vec2| nav.areas[area].nearest_free(push.spot(p, nav.half)?, nav.half, SPOT_SEARCH);
     if in_formation(from) {
         let sum = from.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
         let mid = (sum.0 / n as f32, sum.1 / n as f32);
@@ -637,5 +639,26 @@ mod tests {
         // Crowded men spread out.
         let got = group_targets(nav, area, at, &[at, (at.0 + 5.0, at.1), (at.0, at.1 + 5.0)]);
         assert!(got.iter().all(|g| (dist(g.unwrap(), at) - 23.0).abs() < 0.01), "{got:?}");
+    }
+
+    /// `FUN_004f5e50` [bin]
+    #[test]
+    fn group_spots_stay_on_the_clicked_side_of_a_wall() {
+        let Some(scene) = Scene::test_load("H01_Lin_VL") else { return };
+        let nav = scene.nav.as_ref().unwrap();
+        let mut pushed = 0;
+        for (area, a) in nav.areas.iter().enumerate().filter(|(_, a)| !a.interior) {
+            for at in a.outline.iter().filter_map(|&p| a.nearest_free(p, nav.half, 8)) {
+                let push = crate::actions::legup::PushOut::new(nav, a.layer, at);
+                for (i, g) in group_targets(nav, area, at, &[(at.0, at.1 + 300.0), (at.0, at.1 - 300.0)]).into_iter().enumerate() {
+                    let Some(g) = g else { continue };
+                    let own = (at.0, at.1 + if i == 0 { GROUP_RADIUS } else { -GROUP_RADIUS });
+                    pushed += usize::from(dist(g, own) > 0.5 && dist(g, (own.0, 2.0 * at.1 - own.1)) > 0.5);
+                    let back = push.spot(g, (0.0, 0.0));
+                    assert!(back.is_some_and(|b| dist(b, g) <= 6.0), "area {area}: {at:?} -> {g:?}, pushed {back:?}");
+                }
+            }
+        }
+        assert!(pushed > 20, "{pushed}");
     }
 }
