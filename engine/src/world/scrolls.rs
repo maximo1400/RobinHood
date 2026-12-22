@@ -23,8 +23,11 @@ pub fn status_shown(status: u8) -> bool {
 }
 /// Legacy proximity radius; scroll picking uses the rendered sprite bounds.
 pub const SCROLL_HIT_RADIUS: f32 = 22.0;
-/// Base animation id on `Characters/BONUS_parchment.rhs` (`190..=193` for status `0..=3`).
-pub const SCROLL_BASE_ANIM: u16 = 190;
+/// Looks on `Characters/BONUS_parchment.rhs` [bin]: a red ribbon, a blue one when the record's `+0x16f` is set
+/// (`0x4ba42e`), untied once read (status 3, `0x4ba7a7..0x4ba7c2`).
+const RED: u16 = 0xbe;
+const BLUE: u16 = 0xbf;
+const READ: u16 = 0xc0;
 
 /// Metadata extracted from a scroll's `.scb` class (`IsTaken` handler).
 #[derive(Debug, Clone, Default)]
@@ -49,7 +52,7 @@ pub struct Scroll {
     pub script: Option<String>,
     pub text_ids: Vec<i32>,
     pub consumable: bool,
-    /// `+0x164` 0..=3 (anim `190 + status`, [`status_shown`]); 1 when the SKRO flag byte is set, else 0
+    /// `+0x164` 0..=3 ([`status_shown`]; 3 = read); 1 when the SKRO flag byte is set, else 0
     /// (`0x4ba030`) [bin].
     pub status: u8,
     pub collected: bool,
@@ -207,9 +210,11 @@ impl ScrollSystem {
             return false;
         };
         (s.collected, s.consumable) = (taken, taken);
+        if taken {
+            s.status = 2;
+        }
         if let Some(sp) = s.sprite.and_then(|si| sprites.get_mut(si)) {
-            sp.hidden = taken || !status_shown(s.status);
-            apply_scroll_status(sp, s.status, s.facing);
+            sp.hidden = !status_shown(s.status);
         }
         true
     }
@@ -248,17 +253,13 @@ impl ScrollSystem {
             return None;
         }
         s.collected = true;
-        if s.status == 0 {
-            s.status = 1;
-        }
+        // Read from now on, whatever `IsTaken` says (`0x4ba4e6..0x4ba4fd`) [bin].
+        s.status = 3;
         if let Some(si) = s.sprite
             && let Some(sp) = sprites.get_mut(si)
         {
-            if s.consumable {
-                sp.hidden = true;
-            } else {
-                apply_scroll_status(sp, s.status, s.facing);
-            }
+            apply_scroll_status(sp, READ, s.facing);
+            sp.hidden = s.consumable;
         }
         let ev = ScrollEvent::Collected {
             scroll: scroll_idx,
@@ -276,13 +277,17 @@ impl ScrollSystem {
         let Some(s) = self.scrolls.get_mut(scroll_idx) else {
             return false;
         };
+        // A scroll taken before comes back with it: the status is all Game.exe looks at (`0x4ba7e0`) [bin].
         s.status = status.min(3);
-        let gone = s.collected && s.consumable;
+        s.collected &= s.status >= 2;
         if let Some(si) = s.sprite
             && let Some(sp) = sprites.get_mut(si)
         {
-            sp.hidden = gone || !status_shown(s.status);
-            apply_scroll_status(sp, s.status, s.facing);
+            sp.hidden = !status_shown(s.status);
+            // Only status 3 changes the look: a scroll once read stays untied.
+            if s.status == 3 {
+                apply_scroll_status(sp, READ, s.facing);
+            }
         }
         true
     }
@@ -375,8 +380,7 @@ fn scroll_label(script: Option<&str>, index: usize) -> String {
     script.map_or_else(|| format!("scroll_{index}"), str::to_string)
 }
 
-fn apply_scroll_status(sp: &mut Sprite, status: u8, facing: u8) {
-    let anim_id = SCROLL_BASE_ANIM + status as u16;
+fn apply_scroll_status(sp: &mut Sprite, anim_id: u16, facing: u8) {
     let obj = &sp.rhs.objects[sp.object];
     if let Some(g) = AnimTable::new(obj).group(obj, anim_id, facing) {
         sp.anim = anim_id;
@@ -391,11 +395,8 @@ fn spawn_scroll_sprite(
     sprites: &mut Vec<Sprite>,
 ) -> Option<usize> {
     let obj = rhs.objects.first()?;
-    let anim = u16::try_from(rec.action).unwrap_or(SCROLL_BASE_ANIM);
-    let table = AnimTable::new(obj);
-    let gi = table
-        .group(obj, anim, rec.facing)
-        .or_else(|| table.group(obj, SCROLL_BASE_ANIM, rec.facing))
+    let gi = AnimTable::new(obj)
+        .group(obj, if rec.b16f == 0 { RED } else { BLUE }, rec.facing)
         .or((!obj.groups.is_empty()).then_some(0))?;
     let pos = (rec.x as i32, rec.y as i32);
     let origin = (pos.0 - obj.anchor.0 as i32, pos.1 - obj.anchor.1 as i32);

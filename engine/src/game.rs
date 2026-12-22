@@ -144,6 +144,13 @@ pub const EPILOGUE_MAX_TICKS: u64 = 25 * 300;
 /// Camp uses band order, missions give the deployed team priority.
 fn member_pairs(c: &Campaign, scene: &Scene, camp: bool, eligible: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
     let mut used = Vec::new();
+    // In Sherwood by the start point; a save from before the band had places by band order.
+    if camp && c.band.iter().any(|m| m.camp_spot.is_some()) {
+        return scene.campaign_heroes().into_iter().filter(|&h| eligible(h)).filter_map(|h| {
+            let spot = scene.start_point_of(h)?;
+            Some((h, c.band.iter().position(|m| m.camp_spot == Some(spot))?))
+        }).collect();
+    }
     let lookup = if camp { Campaign::hq_member_for_hero } else { Campaign::member_for_hero };
     scene.campaign_heroes().into_iter().filter_map(|h| {
         if !eligible(h) {
@@ -293,16 +300,15 @@ impl GameFlow {
     }
 
     /// Team for loading `stem`: the campaign team on the campaign's current mission, the whole band in the HQ. The
-    /// original puts exactly the gang on the SCOT start points (`FUN_00455650`, `0x454290..`) [bin]; here in band
-    /// order, without remembered points or shuffle **[eng]**.
+    /// original puts exactly the gang on the SCOT start points (`FUN_00455650`, `0x454290..`) [bin].
     pub fn team_for_load(&self, stem: &str) -> Option<Vec<String>> {
         let c = self.campaign.as_ref().filter(|_| self.in_campaign)?;
         if stem.eq_ignore_ascii_case(HQ_FILE) {
-            return Some(c.band.iter().map(|m| m.rhs().to_string()).collect());
+            return Some(c.placed_band());
         }
         let cur = c.current.as_deref().and_then(|id| c.by_id(id))?;
         (cur.file.eq_ignore_ascii_case(stem) && cur.playable() && !c.team.is_empty())
-            .then(|| c.team_rhs())
+            .then(|| c.placed_team(cur))
     }
 
     pub fn advance_campaign(&mut self) -> Command {
@@ -323,6 +329,9 @@ impl GameFlow {
         match c.advance() {
             Destination::Mission(i) => {
                 let file = c.missions[i].file.clone();
+                for b in c.team.clone() {
+                    c.band[b].camp_spot = None;
+                }
                 self.start_mission(&file, true)
             }
             Destination::Hq => {
@@ -333,6 +342,7 @@ impl GameFlow {
                 let produced = if let Some(c) = self.campaign.as_mut() {
                     c.ambush_view = false;
                     c.map_message = None;
+                    c.place_band();
                     if std::mem::take(&mut c.production_report_ready) {
                         self.production_report = Some(c.production_report(
                             self.campaign_total_score,
@@ -613,6 +623,7 @@ impl GameFlow {
             rt.apply(scene);
             if let Some(c) = self.campaign.as_ref() {
                 rt.host.hq.band_profiles = c.band.iter().map(|m| m.profile).collect();
+                rt.host.hq.band_spots = c.band.iter().map(|m| m.camp_spot).collect();
                 rt.host.hq.team = rt
                     .host
                     .hq
@@ -745,6 +756,33 @@ impl GameFlow {
         }
     }
 
+    /// Every merry man of the mission bears the name of his band member (`member+0x2c`), one from outside the band
+    /// a free one (`0x4a0f10` → `0x55bf00`) [bin].
+    pub fn name_heroes(&self, scene: &mut Scene) {
+        let campaign = self.campaign.as_ref().filter(|_| self.in_campaign);
+        let mut taken = campaign.map_or_else(Vec::new, Campaign::names);
+        if let Some(c) = campaign {
+            for (h, b) in member_pairs(c, scene, self.in_hq(), |_| true) {
+                if let Some(hero) = scene.actions.heroes.get_mut(&h) {
+                    hero.name = c.band[b].name;
+                }
+            }
+        }
+        taken.extend(scene.actions.heroes.values().filter_map(|h| h.name));
+        let seed = campaign.map_or_else(|| std::process::id(), Campaign::rng_state);
+        let mut heroes: Vec<usize> = scene.actions.heroes.keys().copied().collect();
+        heroes.sort_unstable();
+        for h in heroes {
+            if !scene.named_hero(h)
+                && let Some(hero) = scene.actions.heroes.get_mut(&h).filter(|x| x.name.is_none())
+            {
+                let name = crate::campaign::random_name(seed.wrapping_add(h as u32 * 7919), &taken);
+                taken.push(name);
+                hero.name = Some(name);
+            }
+        }
+    }
+
     /// Named TOTO PCs (profile flag `+0x35`) whose profile already has a band member are built on that member and
     /// heal it to 100 (`FUN_004a0f10`, `0x4a1053` / `0x4a1079`) [bin]. `(sprite, band index)`. Members paired with
     /// a deployed SCOT hero are skipped [eng], lost members (`+0x128`) are not looked up.
@@ -766,6 +804,39 @@ impl GameFlow {
             }
         }
         out
+    }
+
+    /// Fallen merry men and their replacements (`crate::reinforce`), after the mission's ticks up to `tick`.
+    /// Returns whether somebody came.
+    pub fn step_reinforcements(&mut self, scene: &mut Scene, mut rt: Option<&mut ScriptRuntime>, gd: &crate::gamedata::GameData, tick: u64) -> bool {
+        if self.in_hq() || !self.in_campaign {
+            return false;
+        }
+        let shared = self.toto_shared_members(scene);
+        let Some(c) = self.campaign.as_mut() else { return false };
+        let paired: Vec<usize> = member_pairs(c, scene, false, |_| true).into_iter().map(|(_, b)| b).collect();
+        let mut deployed = c.team.clone();
+        deployed.extend(paired.iter().copied().chain(shared.into_iter().map(|(_, b)| b)));
+        crate::reinforce::note_deaths(c, &deployed, scene, rt.as_deref_mut());
+        let came = crate::reinforce::arrivals(c, &deployed, scene, rt, gd, tick);
+        for &(h, b) in &came {
+            // Members pair with sprites in team order (`member_for_hero`): he comes after those already here.
+            for b in paired.iter().copied().chain([b]) {
+                if !c.team.contains(&b) {
+                    c.team.push(b);
+                }
+            }
+            let m = &c.band[b];
+            scene.actions.experience.insert(h, m.experience());
+            if let Some(hero) = scene.actions.heroes.get_mut(&h) {
+                hero.name = m.name;
+                hero.health = i32::from(m.health).clamp(1, i32::from(hero.max_health));
+                if let Some(ammo) = m.ammo.or_else(|| hero.stats.as_ref().map(|st| st.ammo.map(|a| crate::campaign::max_slot_ammo(a, c.difficulty)))) {
+                    hero.ammo = ammo;
+                }
+            }
+        }
+        !came.is_empty()
     }
 
     /// Heal the shared members (`0x4a1079`) once the mission is loaded [bin].
@@ -821,6 +892,7 @@ impl GameFlow {
         h.hq.required_skills = l.required_skills;
         h.hq.profile_skills = l.profile_skills;
         h.hq.band_profiles = l.band_profiles;
+        h.hq.band_spots = l.band_spots;
         if self.state == State::TeamSelect || !c.team.is_empty() || h.hq.team.is_empty() || c.chosen.is_none() {
             h.hq.team = l.team;
         }
@@ -835,7 +907,7 @@ impl GameFlow {
         // A shared TOTO PC leaves its end state on the member; before `absorb`, which may add members.
         for (h, b) in shared {
             if let Some(hero) = scene.actions.heroes.get(&h) {
-                c.absorb_joined_pc(b, hero.health.clamp(0, 100) as u8, hero.ammo, scene.actions.experience.get(&h).copied());
+                c.absorb_joined_pc(b, hero, scene.actions.experience.get(&h).copied());
             }
         }
         // Only deployed SCOT heroes pair with band members; TOTO PCs join through `AddPCToGang` below.
@@ -896,7 +968,7 @@ impl GameFlow {
                 let Some(&(_, b)) = created.iter().find(|&&(cp, b)| cp == p && !used.contains(&b)) else { continue };
                 let Some(hero) = scene.actions.heroes.get(&h) else { continue };
                 used.push(b);
-                c.absorb_joined_pc(b, hero.health.clamp(0, 100) as u8, hero.ammo, scene.actions.experience.get(&h).copied());
+                c.absorb_joined_pc(b, hero, scene.actions.experience.get(&h).copied());
             }
         }
         if link.in_hq {
@@ -947,6 +1019,7 @@ impl GameFlow {
             hq_method: link.hq_method,
             team: if keep_team { c.team.clone() } else { link.team },
             band_profiles: if link.in_hq { c.band.iter().map(|m| m.profile).collect() } else { Vec::new() },
+            band_spots: if link.in_hq { c.band.iter().map(|m| m.camp_spot).collect() } else { Vec::new() },
             required: link.required,
             required_skills: link.required_skills,
             profile_skills: link.profile_skills,
@@ -1885,7 +1958,7 @@ pub fn finish_target(scene: &Scene, selected: &[usize], p: (f32, f32), tick: u64
     Some((h, v))
 }
 
-/// Cursor at map point `p`: what a click would do for the selected heroes. HUD hits are the caller's **[inf]**.
+/// Cursor at map point `p`: what a click would do for the selected heroes. HUD hits are the caller's.
 pub fn context_cursor(
     scene: &Scene,
     hud: &Hud,
@@ -2568,6 +2641,7 @@ mod tests {
             pcs: vec![],
             required_skills: vec![],
             deployment_count: 5,
+            starts: vec![],
             music: Default::default(),
             via_hq: false,
             level_change: [0xff; 3],
@@ -4695,6 +4769,7 @@ mod tests {
         c.band[1].ammo = Some([1, 1, 1]);
         c.band[2].ammo = Some([2, 2, 2]);
         c.auto_assigned = vec![(1, crate::campaign::ProductionKind::Arrows), (3, crate::campaign::ProductionKind::Herbs)];
+        c.place_band();
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
         f.mission = Some(HQ_FILE.into());

@@ -552,6 +552,12 @@ renderer change on the GPU path itself. Profiling knobs: `RH_PROFILE_SCENE_REPEA
 scene N times per frame (its cost then stands out of the fixed per-frame overhead),
 `RH_BENCH_ZOOM=Z` holds the zoom.
 
+Outlines, zone fills, marks and walkers stepping round each other against `00eb275` (H12, Str03; offscreen software GL,
+`--bench-overlays`, all heroes selected): scene 0.15 → 0.17 ms and 0.22 → 0.28 ms of a ~5 ms frame. The step round
+others costs ~0.1 ms of a 40 ms tick (about 0.05 to gather, 0.02 to bend). A whole `rhsmoke` tick in a fight on a busy
+machine: H12 0.8 → 1.1 ms, Str03 1.2 to 1.5 → 1.8 to 2.1 ms, mostly `Ai::perceive_foes`, which looks every tick at every
+enemy while a soldier is alert.
+
 Findings (i5-1235U / Iris Xe, Hyprland, 1280x720, Dec 2026):
 
 - With OpenGL (SDL's default here) or GLES2 a frame costs ~0.35-0.5 ms (p50), 0.5-1 ms (p95).

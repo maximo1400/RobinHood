@@ -14,6 +14,8 @@ Confidence tags: **[obs]** / **[bin]** observed in `Game.exe` disassembly / stri
   - Saddle corners (masks `5` and `10`) are never expanded (`FUN_00556490`).
   - Note on shipped `STAT` edge data **[data]**: the two endpoint quadrant masks encoded in `STAT` edge extra records require swapped `(from, to)` pairing on free-space checks (`engine/src/nav.rs:957`); verified across all 9 `.rhp` levels, **`0 / 31,094`** directed adjacency entries fail swept-box clearance with `half = (5.0, 3.0)` when switchable holes are treated as passable.
 
+- Patches open and close the switch holes at run time **[bin]**: see [world objects](world-objects.md). Engine: `NavMesh::switch_hole` drops the corner edges a closed hole cuts.
+
 ### Swept-Box Visibility & Search **[obs]**
 - **`FUN_00556990` (segment clearance / box sweep)**: a straight segment `a -> b` is clear if a box of half-extents `(size.0 - 1.0, size.1 - 1.0)` = `(5.0, 3.0)` swept from `a` to `b` does not cross the walk-area outer boundary or any active hole polygon. Spatial queries bucket polygon boundary segments into `64 × 64` px grid cells (`0x42800000 = 64.0f` at `0x556b85`, `EdgeGrid` in [engine/src/nav.rs:101](../engine/src/nav.rs#L101)).
 - **`FUN_005547c0` & `FUN_00556490` (in-area A* & string pulling)**:
@@ -122,11 +124,21 @@ Notes from geometry checks:
     `0x520e10`). It needs free ground (`0x4f9170`), a clear line to the target (`0x4f6c20`) and must not lead back where the
     leg has been (`0x563ed0`). Else he goes straight on through the others (`0x5631bd..0x563592`) and his radius shrinks
     by 0.2, down to 1; after 50 such tries he gives the walk up (`0x563e90`).
-  - On a detour a corner is done once the next leg is clear, the end within 10 px (`0x560460`).
+  - Walls bend a stride as well, but only while somebody is in the way (`0x561513`, `0x5618c7`): their sides and outer
+    corners within 5 px of the walker (`0x4ed070`, `0x4ec560`, `0x561bac`, `0x561ccd`), core 0 and band 5 (`0x4e9a97`,
+    `0x4ea0c2`; side `0x51fea0`, `0x51ff60`; a corner counts between the normals of its sides, `0x520ce0`). So he slides
+    along at 4 px. A cart's footprint always counts, core 0 and band 15 (`0x4ecc60`, `0x4ad84c..0x4ad957`).
+  - The one nearest to the line of the stride bends it first, and the line is drawn anew after each (`0x560840`,
+    `0x562083..0x56259f`).
+  - On a detour a corner is done once the next leg is clear, the end within 10 px (`0x560460`). So whoever is sent to a
+    spot where somebody stands stops beside him.
+  - The person the walk is *to* (order `+0x30` → `+0x124`, `0x5b8958`) is no obstacle (`0x5612e5..0x5612ed`), and the walk
+    ends at the two radii + 10 from him (`0x5605b2..0x560620`).
   - Off for actions 7 and 8 (stairs) and for walks in from outside the map (order flag `+0x88 & 2`, `0x467d5c`).
-  - Engine: walls are tested by the free line alone, without the original's arcs around their corners (`0x4ed070`,
-    `0x4ec560`) and carts' circles (`0x4ecc60`) **[eng]**; a circle that contains the end of the walk is left out, so men
-    ordered to one spot arrive **[eng]**.
+  - Engine **[eng]**: a mover does not know that person. Whoever is on the end of the walk is left out, except on a hero's
+    walk to a place (`Avoid::to_place`, set by `order_move`) and for NPCs, who leave out only their target and the
+    lying. A cart's layer is not compared (10 carts, one per mission, all on open ground). A
+    walker who already touches a wall follows his path without detours, as none of his strides would be free.
 - **Group orders [bin]** (`FUN_004cac00`, the selected list at `+0x49f8`): a single hero goes to the point. Several are *in formation* when each in turn has a partner nearer than 70 px and farther than 10 (a pair counts once, except towards the last hero; so two heroes never are, `0x4cae34..0x4caf7b`): each keeps his offset from the group's mean. Otherwise the spots lie on a circle of 23 px around the point, spot i at angle 2π·i/n clockwise from the top (`0x4cb36a`), and each hero asks for the nearest spot, the farthest asker getting it, until all are dealt (`0x4cb805..0x4cbda8`). Every spot is first pushed out of the walls towards the clicked point (`0x4f5e50`, `0x4cb26b`), so nobody ends behind a wall; if that fails the hero says remark 0xe (`0x4cb276`) and stays. Skipped for a building (`+0x30` bit 12). Engine: `orders::group_targets`, `legup::PushOut`, `Scene::no_room`.
 
 ---

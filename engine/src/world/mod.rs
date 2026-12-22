@@ -11,7 +11,7 @@ pub mod targets;
 
 pub use beggars::{
     BEGGAR_BARK_PRIORITY, BEGGAR_PAID_OUT_PRIORITY, BEGGAR_PRICE, BEGGAR_REACH,
-    BEGGAR_THANKS_ANIM, Beggar, BeggarEvent, BeggarSystem, GIVE_MONEY_ANIM, NPC_SCROLL_REACH,
+    BEGGAR_PAID_ANIMS, BEGGAR_THANKS_ANIM, Beggar, BeggarEvent, BeggarSystem, GIVE_MONEY_ANIM, NPC_SCROLL_REACH, NPC_SCROLL_SLACK,
 };
 pub use bonuses::{
     BONUS_BASE_ANIM, BONUS_PICKUP_REACH, BonusEffect, BonusEvent, BonusItem, BonusSystem,
@@ -21,7 +21,7 @@ pub use bushes::{BUSH_RADIUS, BushSystem};
 pub use carts::{CART_HIT_RADIUS, Cart, CartPart, CartSystem, DEFAULT_CART_SPEED};
 pub use patches::{PatchState, PatchSystem};
 pub use scrolls::{
-    SCROLL_BASE_ANIM, SCROLL_HIT_RADIUS, SCROLL_PICKUP_REACH, Scroll, ScrollEvent,
+    SCROLL_HIT_RADIUS, SCROLL_PICKUP_REACH, Scroll, ScrollEvent,
     ScrollScriptInfo, ScrollSystem,
 };
 pub use targets::{
@@ -166,6 +166,22 @@ mod tests {
         );
     }
 
+    /// The drawn pixel nearest the middle of a sprite's first frame (a rolled parchment is transparent there).
+    fn drawn_pixel(s: &Scene, sprite: usize) -> (f32, f32) {
+        let f = s.sprites[sprite].placement_at(0).unwrap();
+        let (w, h) = s.frame_sizes[f.bank_frame as usize];
+        let (w, h) = (w as i32, h as i32);
+        (0..w * h)
+            .map(|i| (i % w, i / w))
+            .filter(|&(x, y)| {
+                let c = s.bank.as_ref().unwrap().pixel(f.bank_frame, x, y);
+                !matches!(c, None | Some(crate::formats::KEY_TRANSPARENT | crate::formats::KEY_TRANSPARENT_ALT))
+            })
+            .min_by_key(|&(x, y)| (2 * x - w).pow(2) + (2 * y - h).pow(2))
+            .map(|(x, y)| ((f.x + x) as f32 + 0.5, (f.y + y) as f32 + 0.5))
+            .unwrap()
+    }
+
     #[test]
     fn hero_walks_to_scroll_collects_and_shows_text() {
         let gd = game_data!();
@@ -179,15 +195,8 @@ mod tests {
             s.world.scrolls.scrolls[0].x as f32,
             s.world.scrolls.scrolls[0].y as f32,
         );
-        let frame = s.sprites[s.world.scrolls.scrolls[0].sprite.unwrap()]
-            .placement_at(0)
-            .unwrap();
-        let (w, h) = s.frame_sizes[frame.bank_frame as usize];
-        let centre = (
-            frame.x as f32 + w as f32 / 2.0,
-            frame.y as f32 + h as f32 / 2.0,
-        );
-        assert_eq!(s.scroll_at_tick(centre, 0), Some(0));
+        let on = drawn_pixel(&s, s.world.scrolls.scrolls[0].sprite.unwrap());
+        assert_eq!(s.scroll_at_tick(on, 0), Some(0));
         assert_eq!(s.scroll_at(sc_pos), Some(0));
 
         // Walk hero 0 to scroll 0 (or pick up directly if in reach).
@@ -218,15 +227,10 @@ mod tests {
         let s = Scene::load(&gd, "EmbTut_FoC_EC").unwrap();
         for scroll in &s.world.scrolls.scrolls {
             let sprite = scroll.sprite.expect("scroll sprite");
-            let frame = s.sprites[sprite].placement_at(0).unwrap();
-            let (w, h) = s.frame_sizes[frame.bank_frame as usize];
-            let centre = (
-                frame.x as f32 + w as f32 / 2.0,
-                frame.y as f32 + h as f32 / 2.0,
-            );
+            let on = drawn_pixel(&s, sprite);
             // Only revealed scrolls (status 1 / 3, `FUN_004ba7e0`) are drawn and pickable [bin].
             let want = crate::world::scrolls::status_shown(scroll.status).then_some(scroll.index);
-            assert_eq!(s.scroll_at_tick(centre, 0), want, "scroll {}", scroll.index);
+            assert_eq!(s.scroll_at_tick(on, 0), want, "scroll {}", scroll.index);
         }
 
         let s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
@@ -405,6 +409,19 @@ mod tests {
             let sp = s.world.carts.carts[0].parts[0].sprite;
             assert_eq!(s.sprites[sp].kind, SpriteKind::Cart);
             assert!(s.sprites[sp].placement_at(25).is_some());
+
+            // Code 0x82: from 5 or 6 to 8 px a tick by the waypoint named; the last one (speed 0) takes it off the map.
+            let c = &mut s.world.carts.carts[0];
+            let by = c.waypoints[0].ramp.unwrap().1 as usize;
+            assert!(c.speed > c.waypoints[0].speed.unwrap() && c.speed < 8.0);
+            let mut t = 25;
+            while !s.world.carts.carts[0].off_map() {
+                t += 1;
+                s.world.carts.step(t, &mut s.sprites);
+                let c = &s.world.carts.carts[0];
+                assert!(c.off_map() || c.next_wp <= by || c.speed > 7.9, "{mission}: {} past waypoint {by}", c.speed);
+                assert!(t < 1000);
+            }
         }
 
         // Verify nested WOAW obstacle translation follows cart delta.
@@ -417,6 +434,8 @@ mod tests {
             waypoints: Vec::new(),
             next_wp: 0,
             speed: 5.0,
+            accel: 0.0,
+            target_speed: 0.0,
             active: true,
             moving: false,
             anim_start: 0,
@@ -504,6 +523,14 @@ mod tests {
         assert!(!s.order_collect_scroll(h, i), "an unrevealed scroll cannot be taken");
         s.world.scrolls.set_status(i, 1, &mut s.sprites);
         assert!(!s.sprites[sp].hidden);
+        // The ribbon is red, blue with the record's `+0x16f`; a read scroll is untied and stays so.
+        let ribbon = |s: &Scene, i: usize| s.sprites[s.world.scrolls.scrolls[i].sprite.unwrap()].anim;
+        let blue = s.mission.scrolls.iter().position(|r| r.b16f != 0).unwrap();
+        assert_eq!((ribbon(&s, i), ribbon(&s, blue)), (190, 191));
+        s.world.scrolls.collect_now(h, blue, &mut s.sprites).unwrap();
+        s.world.scrolls.set_taken(blue, false, &mut s.sprites);
+        s.world.scrolls.set_status(blue, 1, &mut s.sprites);
+        assert_eq!((ribbon(&s, blue), s.sprites[s.world.scrolls.scrolls[blue].sprite.unwrap()].hidden), (192, false));
         s.world.scrolls.set_status(i, 2, &mut s.sprites);
         assert!(s.sprites[sp].hidden);
         s.world.scrolls.set_status(i, 3, &mut s.sprites);

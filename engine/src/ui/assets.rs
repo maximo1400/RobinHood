@@ -17,6 +17,10 @@ pub const BTN_SCROLL_UP: u32 = 0xb8;
 pub const BTN_SCROLL_DOWN: u32 = 0xb9;
 /// Four-leaved clover (`33x39`, 4 states; `[portrait+0x5fc]`, its click calls `FUN_004a05a0`).
 pub const BTN_CLOVER: u32 = 0xa5;
+/// A soldier's helmet (`27x46`, `[portrait+0x6c8]`, `0x48fd29`): shows the enemy holding a lucky hero.
+pub const BTN_CAPTOR: u32 = 0xd1;
+/// A letter on an arrow (`94x31`, `[portrait+0x7bc]`): calls a reinforcement for a fallen merry man.
+pub const BTN_REINFORCEMENT: u32 = 0xe0;
 /// Icons of the skills a mission requires (`FUN_005db920`, frame by `FUN_005dcb10`).
 pub const PICC_ACTION_ICONS: u32 = 0xf3;
 

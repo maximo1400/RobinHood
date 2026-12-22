@@ -16,7 +16,7 @@ pub mod stats;
 pub mod workplaces;
 
 pub use assets::{RectI, WidgetState};
-pub use hud::{CursorKind, Hud, hero_portrait};
+pub use hud::{CursorKind, Hud, hero_portrait, pc_name};
 pub use loading::LoadingScreen;
 pub use menu::{Difficulty, KeySet, Menu, MenuScreen, MenuSettings, SaveLoadMode, UiScale};
 pub use paint::{Ui, UiTextures};
@@ -50,6 +50,8 @@ pub enum UiAction {
     PlanQuickAction(Option<usize>),
     /// Clover button on a lucky hero's portrait (`0x5d8353` → `FUN_004a05a0`).
     CloverRevive(usize),
+    /// "Send a merry man" on the portrait of a fallen one (`0x5d8392`, message 0x27).
+    CallReinforcement(usize),
     /// The HUD leave button after a victory (`0x510a8b`): ask "leave now?" again.
     LeaveMission,
     OpenPauseMenu,

@@ -58,6 +58,8 @@ pub mod sub {
     pub const ONPOST_LOOKING_SIDEWARDS: u8 = 0x0c;
     pub const ENROUTE: u8 = 0x0d;
     pub const SCRIPT_DRIVEN: u8 = 0x0e;
+    /// Started the mission inside a house (`0x4145ae`): no event of `0x424da1` moves him, not even his route [bin].
+    pub const HOME_SWEET_HOME: u8 = 0x11;
     pub const LOOKING_FOR_CHARLY: u8 = 0x13;
     pub const LOOKING_SIDEWARDS_FOR_CHARLY: u8 = 0x14;
     pub const DETECTED_CHARLY: u8 = 0x15;
@@ -203,6 +205,7 @@ pub mod sub {
             ONPOST_LOOKING_SIDEWARDS => "ONPOST-LOOKING",
             ENROUTE => "ENROUTE",
             SCRIPT_DRIVEN => "SCRIPT-DRIVEN",
+            HOME_SWEET_HOME => "HOME-SWEET-HOME",
             LOOKING_SHADOW => "LOOKING-SHADOW",
             WONDERING_LOOKING_1 | WONDERING_LOOKING_2 | WONDERING_LOOKING_3 => "WONDERING-LOOKING",
             WONDERING_LOOKING_1_SIDEWARDS | WONDERING_LOOKING_2_SIDEWARDS | WONDERING_LOOKING_3_SIDEWARDS => {
@@ -2713,12 +2716,21 @@ impl Ai {
         let me = self.pos(scene, i);
         let observer = n.sprite;
         let mult = if scene.npc_bent(observer) { PERCEPTION_LOOKOUT_MULT } else { PERCEPTION_MULT };
+        let look = force || key & 0xf == 0;
         let (mut input, mut best) = (0.0, None);
+        let mut view = None;
         for j in 0..self.npcs.len() {
             let o = &self.npcs[j];
             let t = o.sprite;
-            if o.role != foe
-                || o.locked
+            if o.role != foe {
+                continue;
+            }
+            // Neither seen now nor at the last look: nothing to do, whatever his state (most pairs of a crowd).
+            let seen = if look { self.visibility_from(scene, i, t, &mut view, None) } else { 0.0 };
+            if seen <= 0.0 && !self.sight_cache.contains_key(&(observer, t)) {
+                continue;
+            }
+            if o.locked
                 || scene.sprites[t].hidden
                 || scene.is_down(t)
                 || scene.npc_disabled(t)
@@ -2726,14 +2738,14 @@ impl Ai {
                 continue;
             }
             // The score is kept between two looks, so it counts every tick (`0x489057..0x489094`) [bin].
-            let raw = if force || key & 0xf == 0 {
+            let raw = if look {
                 let m = scene.sprites[t].motion.as_deref();
                 let moving = m.is_some_and(|m| m.is_moving());
                 let running = moving && m.is_some_and(|m| m.running);
                 let gait = perception::movement_vis_mult(
                     false, moving, running, scene.sprites[t].anim, self.has_opponents(scene, t),
                 );
-                let raw = FOE_VALUE * self.visibility(scene, i, t) * gait;
+                let raw = FOE_VALUE * seen * gait;
                 if raw > 0.0 {
                     self.sight_cache.insert((observer, t), (raw, raw));
                 } else {

@@ -99,8 +99,24 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
 
 `Audio` supports SDL and offline WAV rendering. Update with camera centre and tick. Comment frequency: 0..=9. See [barks](barks.md) for situation IDs.
 
+- **Jingles** `FUN_005a88e0(n)` **[bin]**: file `Jingle_0(n+1).wav` (table `0x6b79ac`), FX volume, cuts the jingle before it.
+  0 reinforcement called (`0x4dc942`), 1 mission won (`0x50fdc9`) and 2 lost (`0x50fe46`), which stop the music, 3 the
+  band's money went up in a mission (`0x450bc7`, `0x452111`), 4 a QuickAction was asked for and none could start
+  (`0x51333c`), 6 native #251, 7 a hero's clover button came up (`0x5d9e28`); 5 is never played. Engine: `audio::jingle`.
+- **Sound scene** `FUN_005a7b40(mode)` **[bin]**: 2 = main menu, pause menu and mission statistics: every channel pauses and
+  `Musics/Menu.wav` loops; 3 = back in the mission: that track stops and the others go on; 0 / 1 = all channels pause / go
+  on, around a movie and while the window is in the background. The debriefing text (`0x529ab0`) comes before the switch,
+  so the jingle is heard there. Engine: `Audio::set_scene`; in the background it plays on **[eng]**, as the game does.
 - `triggers::GameplayAudio`: observes animation frame `flags`, AI state transitions, hero orders, and `ActionEvent`s to drive footsteps, combat/item SFX, and rate-limited voice barks.
-- `music::MissionMusic` (`engine/src/audio/music.rs`): resolves `CampaignMission::music` `[ambient, alarm, fight]` from `profile.cpf` (falling back per-slot via `level_music_tracks(level, mode)`) and drives dynamic mission crossfades between `Ambient` (`music[0]`), `Alarm` (`music[1]`, when active guards are `SEEKING` or an NPC is in `RUN_TO_ALERT_SOLDIERS`), and `Fight` (`music[2]`, when a hero is in swordfight or an active guard is `ATTACKING` / `MENACING`). Uses asymmetric hysteresis (`5` ticks / 0.2 s escalate, `125` ticks / 5.0 s de-escalate) and switch cooldowns (`25` ticks escalate, `75` ticks de-escalate) with `0.8 s` / `2.0 s` crossfades, avoids restarting identical tracks (e.g. `Sherwood`), and respects saved/restored tracks on mission load **[eng]**.
+- **Mission music** **[bin]** (`music::MissionMusic`): the mission's three tracks (`CampaignMission::music`: calm, alarm,
+  fight; without a profile record `level_music_tracks`). Every soldier has an alert level (AI `+0x18`, set by the state
+  setter `0x4352fd`, #123 and the knock-out `0x41088a` / `0x48b510`): 0 none / default / under a net, 2 attacking, else 1.
+  `0x413640` counts them (`0x6c07e4`, `0x6c07e6`); the mood is 2 or 1 if anybody is there, else 0. When it changes the new
+  mood is asked for (`0x5a7ef0`): its weight (`+0x288..+0x290`) grows by 0x80 up to 0x100, and a worse mood than the
+  track's own picks a track at once. Calm after a knock-out clears the other weights and picks at once (`0x5a7fb0`).
+  When a track ends, the present mood is asked for and picked (`0x5a7750`). Weights lose 1 a tick; the pick (`0x5a953f`) is
+  the heaviest, calm before alarm before fight on a tie. The old track is cut, the new one starts from its beginning, no fade. In
+  the forest calm counts as alarm (`+0x213` = `game+0x4aa8`), so the calm track is heard once. The weights are saved (v64).
 
 ## 5. Decoded combat, projectile, and frame-flag SFX (`Game.exe`) [obs]
 
@@ -112,9 +128,9 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
   - **Weapon-vs-armor impact (`0x5a8330`, called from `0x47340c`)**: 12 pairs at `0x6b8128` (`{wo,st,ci,sw} × {lt,cm,pl}` indexed by `weapon * 3 + armor` via `0x6b797c`), prefixed by `ila_` (light) or `iha_` (heavy) (24 WAVs).
   - Actor-to-`WeaponKind`/`ArmorKind` mapping (WP-8, **[bin + data]**): `0x47340c` passes the attacker's vfunc `+0x110` (weapon) and the victim's `+0x114` (armor); `0x47347c` both sides' `+0x110`. PC `0x48f9f0` / `0x48fa00` read the section-3 profile record (`+0x5fc`) u32 `+0x94` / `+0x98`; soldier `0x4a1d90` / `0x4a1da0` read the section-4 record (`+0xa1c`) u32 `+0x80` / `+0x84`; civilian `0x486790` returns 0 for both. The values index the string tables directly (`0x5ab960` builds `0x6b8128[i % 12]`): weapon `0 wo, 1 st, 2 ci, 3 sw`, armor `0 lt, 1 cm, 2 pl`. Data: Robin / Little John / Tuck / MerryManC 0, RobinTown / Marian / MerryManA 1, Stuteley / Will 2, MerryManB 3, all PCs armor 0; Guard A (SDHL) 3/2, Soldier A (SDSW) 1/1, archers 0/0, officers 1/1, Soldier B (SDKN) 2/2, Guard B (SDLN) 3/0, crossbowmen 0/1, merry-men soldiers and trainer 0/0, knights 2/2, Guisbourne 1/2, Longchamp 1/0, Scatlock 2/1, sheriff 1/0. The material glosses (`wo` = wood, …) are only guesses at the WAV suffixes. Engine: `ProfileEntry::{weapon_class, armor_class}`, `triggers.rs` (the code/stem guess is now only a fallback without `profile.cpf`).
 - **Projectile impact SFX (`0x4b8860` → `0x5a8070` `RHSoundManager::PlaySFX`) [obs]**:
-  - Water (`0x4b8868`): `0x1d6 = 470` (`fx_0470.wav`); hits use the missile's own sound: arrow 510, apple 509, stone 508.
+  - Water (`0x4b8868`): `0x1d6 = 470` (`fx_0470.wav`); hits use the missile's own sound: apple 509, stone 508; arrows and coins are silent (`0x4a6ff0` never reaches its 510, `0x4b8da0`) [bin].
   - Ground landing via projectile `vtable+0x74`: purse `0x1fa = 506` (`0x4b9200`), stone `0x1fc = 508` (`0x4ba970`), apple `0x1fd = 509` (`0x4a6370`), wasps' nest `0x1fb = 507` (`0x4be1c5`).
-  - Material-dependent arrow ground landing (`0x4b9990`, jump table `0x4b9a20`): mat `0` → `481` (`0x1e1`), mat `1` → `500` (`0x1f4`), mat `2` → `493` (`0x1ed`), mat `7` → `487` (`0x1e7`), mat `3..=6`/other → `474` (`0x1da`).
+  - Purse bursting, by ground material (`0x4b9706`, `0x4b9990`, jump table `0x4b9a20`): mat `0` → `481` (`0x1e1`), mat `1` → `500` (`0x1f4`), mat `2` → `493` (`0x1ed`), mat `7` → `487` (`0x1e7`), mat `3..=6`/other → `474` (`0x1da`).
 - **Spoken mission dialogues (`2047/data/Text/Dialogues/*.wav`) [data]**:
   - `BriefingRecord::dialogs[idx].wave_id` resolves in `Level.res` `WAVE` (`166/166` paths present on disk) and plays on the dialogue bus during `ShowDialogBox` (#17), `UiEvent::Dialog`, and fallback `UiEvent::Speech`.
 

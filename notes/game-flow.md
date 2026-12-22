@@ -83,8 +83,8 @@ There is no separate "battle mode". `game+0x4a50` is the **victory reached** fla
   - `FUN_00514730` mission branch (`0x5148c4`, `show = 1`);
   - console `WINNER` (`0x45cda0`, `0x45d563` / `0x45d5b5`).
 - The check's place **[bin]**: layout `0x50a670` makes the bottom bar `+0x1970` at `(0, H − 80)` (`0x50a6fc..0x50a791`) and puts the check in it at
-  `(W − 45, 185 − H)` (`0x50b36e..0x50b40b`), i.e. screen `(W − 45, 105)` (that child coordinates are relative is **[inf]** from the
-  arithmetic). Engine **[eng]**: top row left of the objectives button, because its minimap and zoom buttons occupy that spot.
+  `(W − 45, 185 − H)` (`0x50b36e..0x50b40b`), i.e. screen `(W − 45, 105)` (child
+  coordinates are relative to the bar: as absolute ones the y would be off the screen). Engine **[eng]**: top row left of the objectives button, because its minimap and zoom buttons occupy that spot.
 - `FUN_004c6ef0` (level tick, `0x4c6fbe`): `+0x4a51` set and **no PC held by an enemy**
   (`FUN_004e3cd0` = some PC of `+0x493c` has `+0x5e8 != 0`; it also drives `FUN_0050ec40` /
   `FUN_0050ebe0` on the HUD) → flag cleared, yes/no popup `Level.res TEXT 0xf443b[0xeb]` "You've won
@@ -92,7 +92,7 @@ There is no separate "battle mode". `game+0x4a50` is the **victory reached** fla
   `FUN_0050eb80(0)` (abort button off). Its confirm posts game message `(kind 0, code 0x2a)`: handler
   `0x4dc2c0`, second jump table (`0x4dcdac` / index `0x4dcde8`), case `0x2a` → `0x4dcd07` →
   `FUN_004e3260` (`0x4dcd0a`) **[bin]**. While `+0x4a50` is set and a PC is held, each held PC's
-  portrait gets `FUN_005d9160` **[bin; unk: effect]**.
+  captor button (`BTTN 0xd1`) on his portrait blinks, 25 ticks each way (`FUN_005d9160` → `0x5c9430`) **[bin]**.
 - **"No"** **[bin]**: `FUN_0050ea80` binds the popup (class `FUN_00535a30`, `0x478` bytes) to the
   leave button when its third argument is 1 (`popup+0xc0 = 1`, `+0xc4 = HUD+0x27d0`), else to the
   abort button. Opening it disables that button (`0x536475` → `FUN_0050eca0(0)`); closing it
@@ -104,10 +104,14 @@ There is no separate "battle mode". `game+0x4a50` is the **victory reached** fla
   (`0x545220`, also on `PIC 0xed`) whose `BTTN 0x91` (green check) and `BTTN 0x92` (red seal) carry
   tooltips `TEXT 0xf443b[330]` (`0x14a` `"Yes"`, `0x5454e6`) and `[331]` (`0x14b` `"No"`, `0x5454a9`)
   **[bin]**; `[236]` `"Quit"` / `[237]` `"Continue"` are unused by `0x5e23d0`.
-- Reinforcements (same handler, first jump table `0x4dcd2c` / index `0x4dcd84`, kind 2 code `0x28`
-  → `0x4dc956`, also console `0x45eb44`): `FUN_004e2390(pc)` brings in a random undeployed unnamed
-  band member (`FUN_00452130`, same profile first, band record `+0x44 = 1` = deployed) for a dead PC
-  and hides the dead PC's portrait (`FUN_004936a0(0)`) **[bin; unk: who posts 2/0x28]**.
+- **Reinforcements** **[bin]**: when an unnamed merry man dies (`RHPC::OnDie` `0x493c10`) and `FUN_00452130(profile)`
+  finds an unnamed member who is not in the mission (`+0x44 == 0`; one of the same profile if there is one, at random),
+  his portrait shows the button `BTTN 0xe0` in its middle (`0x5d9070`, `0x5da1f0`). A click (`0x5d8392`, kind 2 code
+  `0x27` → `0x4dc93a`) plays jingle 0 and sets `pc+0x5ec = 100`, counted down per tick (`0x49fbc0`); then code `0x28` →
+  `FUN_004e2390`: a member chosen the same way appears off the map behind a random `HIRN/POW ` point, walks in through it
+  and on to a free spot within ±50 px (10 tries, `0x4e25e0..0x4e2712`), and the dead man's portrait goes
+  (`FUN_004936a0(0)`). Without such a point there is only a log line. Engine: `crate::reinforce`. The new man's sprite is
+  the last of the scene; the offer is made once, at the death.
 - `FUN_004e3260` (`0x4e3260`) is the **one mission-end routine** for every end (party down
   `0x4c72eb`, script 2 `0x4c7201`, the two camera defeats `0x4c731f` / `0x4c73b7`, `+0x4a53`
   `0x4c708e`, the popup `0x4dcd0a`) **[bin]**:
@@ -257,13 +261,14 @@ the campaign map) → AC Str03 → HI H12 → `Outro.vid` → EY SherwoodOutro (
 
 - **Mission start (review R36 H2/M1/L3)** — after `load_script` (`start`), the session pushes the scripts'
   `Initialize` state into the scene (`ScriptRuntime::apply`) before the HUD, selection and audio read `heroes()`,
-  so TOTO PCs that `Initialize` deactivates are never visible [eng]. The initial selection is `Scene::start_hero()`:
+  so TOTO PCs that `Initialize` deactivates are never visible. The initial selection is `Scene::start_hero()`:
   the first visible SCOT start hero, else the first visible hero [eng]. In the epilogue (`SherwoodOutro`), while its
   script holds `RecordLockUser`, the session also drops the selection, so its 11 TOTO PCs and Robin cannot be ordered
   [eng]; the input lock itself works in every mission ([runtime](script-runtime.md#input-lock)).
 
-Left open:
-- Whether the epilogue really waits for `RecordUnLockUser` in Game.exe (rather than for some other end)
-  is not confirmed.
-- Whether Game.exe's HUD portraits list TOTO PCs before `AddPCToGang` (gang list vs the level PC list
-  `+0x4940`) is [unk].
+- **Epilogue end** **[bin]**: Game.exe does not wait for the unlock. The script answers 1 at the first check (T = 0), so "You've won
+  the mission. Do you want to leave now?" opens in the first second; "No" leaves the show running until the leave button is
+  used. The engine plays the show and then ends by itself **[eng]**.
+- **TOTO PCs on the HUD** **[bin]**: every PC gets a portrait at load (`0x492006`). `Deactivate` (`0x575695` → `0x4e3660`: `+0x4e8 = 0`,
+  message 0xc) takes it off, `Activate` (message 0xb) brings it back; `AddPCToGang` does not touch it. So portrait = active, as
+  in the engine. `Deactivate` also empties his three QuickAction slots (`0x57569c`).

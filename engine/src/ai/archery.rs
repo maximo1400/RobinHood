@@ -84,14 +84,15 @@ pub struct Archery {
     pub quiver: BTreeMap<usize, u16>,
 }
 
-/// Buildings (index among the enterable `FARM` entries) with an arrow reserve: `CAVE` chunk, per building
+/// `CAVE` chunk: per building (`GetBuilding` index) its tenants (`GetActor` indices) and arrow reserve,
 /// `u16 n, n × u16 tenant, u8 reserve` (`FUN_004c1f90`) [bin].
+pub fn houses(cave: &[u8]) -> Vec<(Vec<u16>, u8)> {
+    Reader::new(cave).list(|r| Ok((r.list(|r| r.u16())?, r.u8()?))).unwrap_or_default()
+}
+
+/// Buildings with an arrow reserve.
 pub fn reserves(cave: &[u8]) -> Vec<usize> {
-    let flags = Reader::new(cave).list(|r| {
-        r.list(|r| r.u16())?;
-        r.u8()
-    });
-    flags.unwrap_or_default().iter().enumerate().filter(|f| *f.1 != 0).map(|f| f.0).collect()
+    houses(cave).iter().enumerate().filter(|f| f.1.1 != 0).map(|f| f.0).collect()
 }
 
 impl crate::save::codec::Bin for Post {
@@ -160,7 +161,7 @@ pub fn join_point(path: &ArcheryPath, from: Vec2, here: impl Fn(&ArcheryPoint) -
 
 /// Run target off the map behind `exit` (`FUN_004fc8f0`): against its facing to the map border, then on in 10 px
 /// steps until the box of a standing man (-50, -70, 50, 20) no longer touches the map [bin].
-fn exit_off_map(exit: ExitPoint, width: f32, height: f32) -> Vec2 {
+pub(crate) fn exit_off_map(exit: ExitPoint, width: f32, height: f32) -> Vec2 {
     let (fx, fy) = dir_vector((exit.dir % 16) as u8);
     let (dx, dy) = (-fx, -fy);
     let (x, y) = (f32::from(exit.x), f32::from(exit.y));

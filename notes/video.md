@@ -63,6 +63,6 @@ patch overlay (`game/2047/data/Cinematics/`):
   - `rhvideo Intro` — interactive SDL3 window with audio and Esc/Space/Return/click skip
   - `rhvideo Intro --frames ../extracted/round6 --at 5,10,20` — headless PNG frame dump (`video_intro_5s.png`, etc.)
 
-## 5. Open questions
+## 5. Credits screen
 
 - In-game `Credits` screen (referenced by `Level.res` `0xf443b[3]`, not part of the `.vid` files; implemented in `MenuScreen::Credits`).

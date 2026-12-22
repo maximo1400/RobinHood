@@ -5,7 +5,7 @@ Sources: Ghidra 12.2 decompilation of `game/Game.exe` (all functions 0x400000–
 `engine/src/anim.rs`. Machine-readable table: `notes/anim-ids.md`.
 
 Legend: **[bin]** read in Game.exe code · **[data]** checked against the shipped files · **[vis]** judged from the
-frames (`rhanim.py sheet`) · **[inf]** inferred, not proven.
+frames (`rhanim.py sheet`).
 
 ## 1. Tick length: 40 ms (25 ticks/s) [bin]
 
@@ -33,7 +33,7 @@ Play modes of `FUN_005b7820` (third argument of `FUN_005b8050`, set up by `FUN_0
 | 1 | play once, then frame 0 (returns 0) |
 | 2 | one frame per tick, ignores durations (`0x5b7a46`; not used by climbs) |
 | 3 | advance 2 frames per step |
-| 4, 5 | idle loops that start only with probability (`rand() > 0x82` / `> 0x146` → wait) |
+| 4, 5 | idle loops that start only with probability (`rand() > 0x82` / `> 0x146` → wait); no caller asks for them |
 | 7 | turn in place: at the key frame, rotate facing by −2 (mod 16), up to 8 times |
 | 8, 9 | play to frame n−1 / n−2 and hold |
 | 0xb | hold frame 0 |
@@ -120,8 +120,7 @@ The group `point` is read into a float pair (facing vector / hot spot, not used 
   a blow lands, and so on. 76 % of groups have unk = n−1, which is "near the end". Mode 6 starts playing at this frame.
 - **frame `extra` = movement step.** When a frame starts (counter 0), a moving character advances |extra| × speed
   pixels (`FUN_005b86b0` via `FUN_005bdc20`; mode 3 doubles it). Negative values move the same distance.
-  The sign is dropped by the loader; what it meant to the authoring tool is **[inf]** and cannot be told from
-  Game.exe, which only reads |extra|.
+  The sign is dropped by the loader; Game.exe only reads |extra|, so it has no effect.
 - **frame `flags` = SFX id** played when the frame starts. `FUN_005bb5f0` returns it when the counter is 0 and it
   differs from the last one (`+0x18a`). Callers (`FUN_00486a80`, `FUN_00491570`, `FUN_004a6070`, `FUN_004a8300`)
   post it with the sprite position and `sprite+0xfc` (or 9) through `FUN_0045abf0` (event type 4). RHsoundcache
@@ -151,8 +150,8 @@ The group `point` is read into a float pair (facing vector / hot spot, not used 
 - The other points are filled from the team the player chose (`+0x1b4` list) with `FUN_00454c00(point, hero)`. It
   accepts a hero only if the hero's item/skill ids (profile +0x48..+0x50 and +0x5c..+0x68) cover the point's
   **10 SCOT flag bits**: bit0 needs skill 0x15, bit1 0x16, bit2 0x1c, bit3 item 1, bit4 0x19/0x1a, bit5 0x1b,
-  bit6 item 2/3, bit7 9, bit8 0xd/0xe, bit9 0x17. The skill names are not identified yet.
-  When no candidate fits, the next pass takes any hero. In campaign mode 8 the points are shuffled (100 random swaps).
+  bit6 item 2/3, bit7 9, bit8 0xd/0xe, bit9 0x17 (names at `0x56c700`).
+  A point only one man fits is filled first, then the first of several, then anybody. In campaign mode 8 the points are shuffled (100 random swaps).
 - The PC object stores its beam index at `+0x4ea` (`FUN_00491fd0`). The script native at 0x571610 maps beam index →
   PC, and `hidden_pcNN` / `BeamMe…` names are just script handles of the points.
 - profile.cpf section 3 (PCs) gives `rhs` directly (`RobinHood`, `RobinTown`, `LittleJohn`, `Friar Tuck`,
@@ -183,7 +182,7 @@ Full addresses in `notes/actions.md`.
 | 95 | flying arrow (`ACCESSORIES_Arrow.rhs`, 16 dirs × 9 pitch frames) | binary+visual |
 | 101, 102 | take a body / leave it (`RecordTakeCorpse`/`RecordLeaveCorpse`) | binary+visual |
 | 118, 119, 178 | body lifted / on the shoulder / put down to lying (played by the carried one) | visual |
-| 120, 121, 179 | body shoulder → hanging upright, hanging, back (purpose unknown) | visual |
+| 120, 121, 179 | body shoulder → hanging upright, hanging, back (carrier without skill 25) | visual |
 | 122, 282 | search a body (takes the purse) | binary |
 | 123 | punch / knock out (KO 150 with item 3, else 80) | binary+visual |
 | 126, 248 | pick up an item standing / crouched | binary |
@@ -259,14 +258,9 @@ missing groups. Walking on stairs uses 151, running on stairs still uses 10. Bow
 actions check stance on entry. The engine has no general three-mask order planner or debug console. Its AI
 usually changes facing instantly and it stops on the destination before playing the stop pose.
 
-## Open questions
+## Notes
 - The ids once marked "unknown" are resolved in [anim-ids](anim-ids.md): 97-99 (hop with melee opponents), 120 / 121 / 179 (carried man of a carrier without skill 25), 184 (kick), 215 (script, covered pits), 228 / 231 (aliases of the ladder climbs 35 / 38). The order dispatchers: `FUN_00475bd0` (byte table 0x47881c, ids
   0x28..0x145), `FUN_00464b20` (below that), PC `0x496510` (byte table 0x49af28, ids from 0xe), soldier `0x4a3040` (byte
   table 0x4a43dc, ids from 0x33).
-- Real patrol behaviour (pauses at waypoints, waypoint scripts, `path2`) and walk vs run choice per soldier.
-- Skill ids behind the SCOT flag bits (profile.cpf PC numeric fields).
-- When "Robin des villes" (RobinTown) is used instead of RobinHood (the team composition per campaign chapter).
-- Footsteps: the `FUN_0045abf0` event carries `sprite+0xfc` as the ground material (9 for some action sounds,
-  `0x4a83bc`) to `FUN_005ae380`; climbs and links write it from their record (`0x4921cf`, `0x46ce3d`). The write
-  on ordinary ground is not found. Engine: `Materials::at` under the feet [data].
-- Mode-4/5 idle randomness and when the game picks idle 0/1 vs 3 at runtime.
+- Idle 0 or 3: the pose decides (0 weapon planted, 3 ready). Idle 0 turns to 1 for one turn in 1 of 10 loops (`0x464bd1`), but not under
+  the idle element 0xa0 (`0x464bc4`), which every resting character has (`0x4a0d9a`, `0x48d4de`): not seen in play [bin].

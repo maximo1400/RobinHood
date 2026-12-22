@@ -13,7 +13,9 @@
 //! `--select WHO[+WHO...]@T` selects heroes (as in the game, they flash), `--carry HERO:BODY@T` puts a body on a hero's
 //! shoulder, `--drop HERO@T` lays it down, `--hover WHO` outlines a character as if under the cursor,
 //! `--pointer X,Y` puts the mouse there (`--bow`: with the bow armed; `--behind`: with "Go behind house" held),
-//! `--kill HERO@T` strikes a hero dead, `--no-background` turns "Background animations" off.
+//! (its cursor is drawn there),
+//! `--kill HERO@T` strikes a hero dead, `--attack HERO:SOLDIER@T` draws the sword on a soldier, `--apple SOLDIER@T` marks
+//! him as hit by an apple, `--no-background` turns "Background animations" off.
 //! `--walk-from X,Y` runs the mission to --time, places Robin (or the starting hero) and draws the Tab
 //! overlay. Add `--cursor X,Y` to show the context cursor or `--unlock` to clear door locks.
 //! `--cones` draws the enemy view cones on every still.
@@ -55,6 +57,8 @@ enum Event {
     Carry { hero: String, body: String },
     Drop { hero: String },
     Kill { hero: String },
+    Attack { hero: String, soldier: String },
+    Apple { soldier: String },
 }
 
 /// How `--script` draws its stills.
@@ -76,6 +80,7 @@ fn parse_event(kind: &str, v: &str) -> Result<(f64, Event)> {
     match kind {
         "--select" => return Ok((time()?, Event::Select { who: what.into() })),
         "--kill" => return Ok((time()?, Event::Kill { hero: what.into() })),
+        "--apple" => return Ok((time()?, Event::Apple { soldier: what.into() })),
         "--drop" => return Ok((time()?, Event::Drop { hero: what.into() })),
         _ => {}
     }
@@ -87,6 +92,7 @@ fn parse_event(kind: &str, v: &str) -> Result<(f64, Event)> {
     let ev = match kind {
         "--use" => Event::Use { hero: who.into(), target: rest.into() },
         "--carry" => Event::Carry { hero: who.into(), body: rest.into() },
+        "--attack" => Event::Attack { hero: who.into(), soldier: rest.into() },
         "--put" => Event::Put { who: who.into(), at: point()? },
         "--order" | "--order-run" => Event::Order { who: who.into(), to: point()?, run: kind == "--order-run" },
         _ => Event::Walk { who: who.into(), to: point()? },
@@ -141,7 +147,7 @@ fn main() -> Result<()> {
             "--bow" => armed = Some(Order::Shoot),
             "--behind" => behind = true,
             "--no-background" => background = false,
-            "--use" | "--put" | "--walk" | "--order" | "--order-run" | "--select" | "--carry" | "--drop" | "--kill" => {
+            "--use" | "--put" | "--walk" | "--order" | "--order-run" | "--select" | "--carry" | "--drop" | "--kill" | "--attack" | "--apple" => {
                 let v = val()?;
                 events.push(parse_event(&a, &v)?);
             }
@@ -381,6 +387,7 @@ fn scripted(
                 r.set_mark_art(&sys.default_res)?;
                 highlights.hover = hover.as_ref().map(|w| resolve(&scene, &rt, w)).transpose()?.map(|x| x.1);
                 highlights.pointed = if behind { Pointed::Everything } else { Pointed::Nothing };
+                let mut shown = None;
                 if let Some(p) = pointer {
                     let hud = rhviewer::ui::Hud::new(gd, &sys, &scene)?;
                     let cursor = rhviewer::game::context_cursor(&scene, &hud, &selected, armed, p, t);
@@ -389,6 +396,7 @@ fn scripted(
                     if !behind && armed.is_none() {
                         highlights.pointed = rhviewer::highlight::pointed(&scene, &selected, cursor, p);
                     }
+                    shown = Some((p, if behind { rhviewer::game::behind_cursor(&scene, &selected, p, cursor) } else { cursor }));
                     eprintln!("  t{t} pointer {p:?}: {cursor:?}, {:?}, outline {:?}", highlights.pointed, highlights.hover);
                 }
                 r.highlights = highlights.clone();
@@ -396,6 +404,11 @@ fn scripted(
                 let mut ui = Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys: &sys };
                 rhviewer::render::draw_ko_stars(&mut ui, &scene, &cam, t)?;
                 rhviewer::ui::workplaces::draw_work_icons(&mut ui, &cam, &scene, &rt, t)?;
+                if let Some((p, kind)) = shown {
+                    let at = cam.to_screen(p.0, p.1);
+                    eprintln!("  cursor {kind:?} ({:#x})", kind.cur_id());
+                    ui.cursor(kind.cur_id(), at.x as i32, at.y as i32, t)?;
+                }
                 let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
                 write_png(&out.join(format!("{m}_{name}_t{s:06.2}.png")), &shot)?;
             }
@@ -450,6 +463,14 @@ fn apply_event(scene: &mut Scene, rt: &mut ScriptRuntime, ev: &Event) -> Result<
         Event::Kill { hero } => {
             let h = resolve(scene, rt, hero)?.1;
             scene.on_hero_hit(h, None, rhviewer::actions::Hit { health: 1000, ko: 0 });
+        }
+        Event::Attack { hero, soldier } => {
+            let (h, g) = (resolve(scene, rt, hero)?.1, resolve(scene, rt, soldier)?.1);
+            eprintln!("{hero} attacks {soldier}: {:?}", scene.order_action(h, Order::Sword, g));
+        }
+        Event::Apple { soldier } => {
+            let g = resolve(scene, rt, soldier)?.1;
+            scene.actions.npcs.get_mut(&g).context("no such soldier")?.apple_until = u64::MAX;
         }
         Event::Drop { hero } => {
             let h = resolve(scene, rt, hero)?.1;

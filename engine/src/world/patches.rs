@@ -19,7 +19,7 @@ pub struct PatchState {
     /// `IsPatchActive` (#144): changes only when an activation completes (`0x550070`) or on `DeactivatePatch`.
     pub active: bool,
     pub anim_active: bool,
-    /// `patch+0xc`, set only by `SetPatchFlagC` (#254) and saved; no reader found [bin; indirect reads unk].
+    /// `patch+0xc`, set by `SetPatchFlagC` (#254) and saved: the pointer shows the barred door over the zone [bin].
     pub flag_c: bool,
     /// True when the patch's `.rhs` object has distinct inactive (`g0`) and active (`g1`) groups.
     pub multi_group: bool,
@@ -38,6 +38,12 @@ pub struct PatchState {
     pub cells_off: Vec<(u16, u16)>,
     pub obs_off: Vec<u16>,
     pub doors: Vec<u16>,
+    /// Passing one of `doors` activates it ([`Patch::by_door`]).
+    pub by_door: bool,
+    /// `(flat walk area, bit pair)` of the walking holes it switches ([`Patch::hole`]).
+    pub hole: Option<(u16, u32)>,
+    /// Layer and outline of the ground that sets it off when a PC steps in; empty for most.
+    pub zone: (u16, Vec<(f32, f32)>),
 }
 
 /// Manages all `TUPO` (level) + `POUF` (mission) patches and `FARM` gate/door open states.
@@ -56,6 +62,8 @@ pub struct PatchSystem {
     door_alt_flags: Vec<[bool; 4]>,
     /// Maps `(mask.layer, per_layer_mask_index)` -> global index in `Level::masks`.
     layer_masks: HashMap<(u16, u16), usize>,
+    /// Walking holes that closed this tick, with their nav area: whoever stands in one is crushed (`0x4d2a53`) [bin].
+    pub crushing: Vec<(usize, Vec<(f32, f32)>)>,
 }
 
 impl PatchSystem {
@@ -92,6 +100,7 @@ impl PatchSystem {
             door_flags,
             door_alt_flags,
             layer_masks,
+            crushing: Vec::new(),
         };
         for (i, p) in level.patches.iter().chain(&mission.patches).enumerate() {
             // Constructor `0x54ec14` clears `[patch+0]` for every patch: all start inactive [C].
@@ -114,6 +123,9 @@ impl PatchSystem {
                 cells_off: p.cells_off.clone(),
                 obs_off: p.obs_off.clone(),
                 doors: p.doors.clone(),
+                by_door: p.by_door,
+                hole: p.hole.map(|(area, _, n)| (area, n)),
+                zone: (p.zone_to.1, p.polys[4].iter().map(|q| (q.0 as f32, q.1 as f32)).collect()),
             });
         }
         sys.rebind_sprites(sprites);
@@ -214,6 +226,8 @@ impl PatchSystem {
         let swap = p.active && !p.opening;
         p.active = false;
         p.opening = false;
+        let mut nav = nav;
+        self.switch_hole(patch_idx, nav.as_deref_mut(), false);
         if swap {
             self.swap_doors(patch_idx, nav);
         }
@@ -236,9 +250,42 @@ impl PatchSystem {
         } else if p.repeatable {
             p.active = false;
         }
+        let mut nav = nav;
+        self.switch_hole(patch_idx, nav.as_deref_mut(), true);
         self.swap_doors(patch_idx, nav);
         self.recompute_masks_and_obstacles();
         self.apply_sprite(patch_idx, sprites);
+    }
+
+    /// Opens and closes the patch's walking holes after `active` changed (`0x54fe50`); the end of an activation
+    /// crushes who stands in one that closes, `DeactivatePatch` and a load do not [bin].
+    fn switch_hole(&mut self, patch_idx: usize, nav: Option<&mut NavMesh>, crush: bool) {
+        let p = &self.patches[patch_idx];
+        if let (Some((area, n)), Some(nav)) = (p.hole, nav)
+            && let Some((area, closed)) = nav.switch_hole(area, n, p.active)
+            && crush
+        {
+            self.crushing.extend(closed.into_iter().map(|h| (area, h)));
+        }
+    }
+
+    /// The walk areas of a loaded game follow the patches' states.
+    pub fn sync_holes(&mut self, nav: &mut NavMesh) {
+        for i in 0..self.patches.len() {
+            self.switch_hole(i, Some(nav), false);
+        }
+    }
+
+    /// The patches a PC on `layer` sets off by walking from `from` to `to`: he stepped into the zone. Stepping out
+    /// again only matters to a repeatable patch, and none with a zone is (`0x46cd7a..0x46cda4`) [bin + data].
+    pub fn stepped_on(&self, layer: u16, from: (f32, f32), to: (f32, f32)) -> Vec<usize> {
+        let inside = |p: &PatchState, q| p.zone.0 == layer && !p.zone.1.is_empty() && crate::nav::in_poly(&p.zone.1, q);
+        self.patches.iter().filter(|p| !p.active && inside(p, to) && !inside(p, from)).map(|p| p.index).collect()
+    }
+
+    /// The patch a man sets off by passing door `door` (`door+0xb0`).
+    pub fn patch_of_door(&self, door: usize) -> Option<usize> {
+        self.patches.iter().rposition(|p| p.by_door && p.doors.iter().any(|&d| d as usize == door))
     }
 
     /// Swap `+0x8c..+0x8f` with `+0x90..+0x93` on each door (`0x54fe10`) [bin].
