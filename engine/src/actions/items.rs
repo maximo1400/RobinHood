@@ -698,7 +698,7 @@ impl Scene {
 
     /// Clear what NPC `i` was about to do. An abort runs down the whole chain (`0x5853d9..0x58541a`), so whoever is taking a
     /// net off, even still at the tugs, has it off at once: `FUN_00479970` is the abort of every human [bin].
-    pub(super) fn break_off_acts(&mut self, i: usize) {
+    pub(crate) fn break_off_acts(&mut self, i: usize) {
         let Some(n) = self.actions.npcs.get_mut(&i) else { return };
         let running = n.running.take().map(|r| r.effect);
         let net = running.into_iter().chain(std::mem::take(&mut n.acts).into_iter().map(|a| a.effect)).find_map(|e| match e {

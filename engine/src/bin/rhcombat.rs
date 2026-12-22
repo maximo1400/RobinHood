@@ -2,8 +2,8 @@
 //! `notes/actions.md` §6, `notes/ai.md`), rendered offscreen with the AI on.
 //!
 //! `rhcombat OUT_DIR [--data DIR] [--mission M] [--zoom Z]`
-//! `rhcombat --stats [--data DIR] [--mission M] [--seeds N] [--pause T]`: Robin against every sword soldier of the map one at
-//! a time, summed up per soldier type (no screenshots). He strikes `T` ticks (30) after the last blow or first contact.
+//! `rhcombat --stats [--data DIR] [--mission M] [--seeds N] [--pause T] [--foes K] [--sight]`: Robin against every sword soldier of the map,
+//! `K` (1) at a time, summed up per type of the first (no screenshots). He strikes `T` ticks (30) after the last blow or first contact.
 
 #[path = "support/stage.rs"]
 mod stage;
@@ -21,6 +21,8 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut data, mut mission, mut zoom) = (PathBuf::from("../game"), "H02_Not_EC".to_string(), 2.0f32);
     let (mut out, mut stats, mut seeds, mut pause) = (None, false, 4u32, 30u64);
+    let mut foes = 1usize;
+    let mut sight = false; // the men start at the decision before the fight, not on the run
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
         match a.as_str() {
@@ -29,12 +31,14 @@ fn main() -> Result<()> {
             "--stats" => stats = true,
             "--seeds" => seeds = val()?.parse()?,
             "--pause" => pause = val()?.parse()?,
+            "--foes" => foes = val()?.parse()?,
+            "--sight" => sight = true,
             "--zoom" => zoom = val()?.parse()?,
             _ => out = Some(PathBuf::from(a)),
         }
     }
     if stats {
-        return fight_stats(&GameData::new(data)?, &mission, seeds, pause);
+        return fight_stats(&GameData::new(data)?, &mission, seeds, pause, foes, sight);
     }
     let out = out.context("usage: rhcombat OUT_DIR [--data DIR] [--mission M] [--zoom Z]")?;
     std::fs::create_dir_all(&out)?;
@@ -200,8 +204,9 @@ struct Tally {
 }
 
 /// Robin, who strikes `pause` ticks after first contact and after each of his blows, against each sword soldier who comes at him from 150 px.
-fn fight_stats(gd: &GameData, mission: &str, seeds: u32, pause: u64) -> Result<()> {
+fn fight_stats(gd: &GameData, mission: &str, seeds: u32, pause: u64, foes: usize, sight: bool) -> Result<()> {
     const LIMIT: u64 = 3000;
+    let start = if sight { sub::ATTACKING_REACTIONTIME } else { sub::RUNNING_TO_ENEMY };
     let mut table = std::collections::BTreeMap::<(String, u16), Tally>::new();
     let men = {
         let s = Scene::load(gd, mission)?;
@@ -222,17 +227,20 @@ fn fight_stats(gd: &GameData, mission: &str, seeds: u32, pause: u64) -> Result<(
             s.ai.area_prism.clear();
             s.ai.rng = (seed * 7919 + k as u32 * 104_729) | 1;
             let robin = hero(&s, "RobinHood");
-            let Some(g) = s.ai.npc_of(v) else { continue };
-            for (j, n) in s.ai.npcs.iter_mut().enumerate() {
-                if j != g {
-                    n.locked = true;
-                }
-            }
+            s.ai.npcs.iter_mut().for_each(|n| n.locked = true);
             place_near(&mut s, robin, v, if seed % 2 == 0 { 150.0 } else { -150.0 });
             let hp = s.feet_of(robin);
-            let n = &mut s.ai.npcs[g];
-            (n.locked, n.locks, n.target, n.main, n.sub, n.lost, n.last_seen) =
-                (false, 0, Some(robin), 4, sub::RUNNING_TO_ENEMY, 0, hp);
+            let gang: Vec<usize> = (0..foes.min(men.len())).map(|j| men[(k + j) % men.len()]).collect();
+            for (j, &m) in gang.iter().enumerate() {
+                if j > 0 {
+                    let step = 35.0 * j.div_ceil(2) as f32;
+                    place_near(&mut s, m, v, if j % 2 == 1 { step } else { -step });
+                }
+                let Some(g) = s.ai.npc_of(m) else { continue };
+                let n = &mut s.ai.npcs[g];
+                (n.locked, n.locks, n.target, n.main, n.sub, n.lost, n.last_seen) =
+                    (false, 0, Some(robin), 4, start, 0, hp);
+            }
             let key = (s.sprites[v].object().name.clone(), s.melee_skill(v));
             let mut one = Tally { fights: 1, ..Tally::default() };
             let (mut met, mut over, mut ready) = (None, false, None);
@@ -241,8 +249,8 @@ fn fight_stats(gd: &GameData, mission: &str, seeds: u32, pause: u64) -> Result<(
                 for e in s.drain_action_events() {
                     if let ActionEvent::Strike { by, target, health, ko, .. } = e {
                         met.get_or_insert(t);
-                        let side = if (by, target) == (v, robin) {
-                            let (a, b) = (s.feet_of(v), s.feet_of(robin));
+                        let side = if target == robin {
+                            let (a, b) = (s.feet_of(by), s.feet_of(robin));
                             one.dist += (a.0 - b.0).hypot(a.1 - b.1);
                             &mut one.soldier
                         } else {
@@ -252,24 +260,24 @@ fn fight_stats(gd: &GameData, mission: &str, seeds: u32, pause: u64) -> Result<(
                         side.1 += u32::from(health > 0 || ko > 0);
                     }
                 }
-                if s.is_down(robin) || s.is_down(v) {
+                if s.is_down(robin) || gang.iter().all(|&m| s.is_down(m)) {
                     one.losses = u32::from(s.is_down(robin));
                     one.wins = 1 - one.losses;
                     one.ticks = t - met.unwrap_or(t);
                     over = true;
                     break;
                 }
-                let n = &s.ai.npcs[g];
-                let near = (s.feet_of(v).0 - s.feet_of(robin).0).hypot(s.feet_of(v).1 - s.feet_of(robin).1) < 80.0;
-                if s.actions.heroes[&robin].busy() || !near {
+                let gap = |m: usize| (s.feet_of(m).0 - s.feet_of(robin).0).hypot(s.feet_of(m).1 - s.feet_of(robin).1);
+                let fights = |m: &usize| {
+                    !s.is_down(*m) && gap(*m) < 80.0 && s.ai.npc_of(*m).is_some_and(|g| s.ai.npcs[g].target == Some(robin))
+                };
+                let near = gang.iter().copied().filter(fights).min_by(|&a, &b| gap(a).total_cmp(&gap(b)));
+                let Some(m) = near.filter(|_| !s.actions.heroes[&robin].busy()) else {
                     ready = None;
                     continue;
-                }
-                if n.target == Some(robin)
-                    && t >= *ready.get_or_insert(t + pause)
-                    && s.can_order(robin, Order::Sword, v).is_ok()
-                {
-                    s.order_action(robin, Order::Sword, v).ok();
+                };
+                if t >= *ready.get_or_insert(t + pause) && s.can_order(robin, Order::Sword, m).is_ok() {
+                    s.order_action(robin, Order::Sword, m).ok();
                 }
             }
             if !over && one.soldier.0 + one.robin.0 == 0 {

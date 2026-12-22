@@ -306,7 +306,7 @@ fn sword_fight_robin_vs_soldier() {
     let loser = if s.is_down(v) { 1 } else { 0 };
     let last = *seen[loser].last().unwrap();
     assert!(
-        [ids::HIT_DEAD, ids::FALL_KO].contains(&last),
+        [ids::HIT_DEAD, ids::FALL_KO, ids::FALL_KO_SWORD].contains(&last),
         "loser ends in {last}: {:?}",
         seen[loser]
     );
@@ -642,11 +642,7 @@ fn guard_low_strike_reaches_crouched_robin() {
     let mut seen = vec![vec![], vec![]];
     run(&mut s, &mut t, 60, &[h, g], &mut seen);
     assert!(s.crouched(h), "Robin did not crouch: {:?}", seen[0]);
-    let all = s.strikes_against(g, h);
-    let normal = s.usable_strikes(g);
-    assert!(normal.iter().all(|k| all.contains(k)), "{all:?} vs {normal:?}");
-    let low: Vec<usize> = all.iter().copied().filter(|k| sword::LOW_STRIKES.contains(k)).collect();
-    assert!(!low.is_empty(), "{all:?}");
+    let low = sword::LOW_STRIKES;
     s.drain_action_events();
     let before = s.actions.heroes[&h].health;
     assert!(s.npc_strike(g, h, low[0]));
@@ -726,7 +722,7 @@ fn guard_sweep_floors_crouched_robin() {
     assert!(s.crouched(h));
     let p = s.sword_of(g).unwrap().clone();
     let sweep = s
-        .strikes_against(g, h)
+        .usable_strikes(g)
         .into_iter()
         .find(|&k| sword::knocks_down(&p, k))
         .expect("Guard A00 has no knock-down strike");

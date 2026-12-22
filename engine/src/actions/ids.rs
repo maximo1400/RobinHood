@@ -61,6 +61,8 @@ pub const BOW_SHOOT_ARC: u16 = 94;
 pub const BOW_RAISE: u16 = 90;
 /// 0x472747 [bin]
 pub const BOW_STRETCH: u16 = 87;
+/// Held pose of a drawn bow (dispatcher case 0x15) [bin].
+pub const BOW_HOLD: u16 = 89;
 /// Let the string go without a shot, before [`BOW_PUT_AWAY`] (element 0x20) [bin].
 pub const BOW_RELAX: u16 = 88;
 /// FUN_0046e2e0 [bin + data]
