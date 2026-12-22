@@ -823,3 +823,70 @@ fn an_outline_fades_with_the_hero_passing_a_house_door() {
         assert!(seen.windows(2).all(|w| w[1] < w[0]) && *seen.last().unwrap() >= 0.4, "side {side}: {seen:?}");
     }
 }
+
+/// 0x4d0cf5 0x57eb80 0x491570 0x4965dd 0x57ec6d 0x57ec80 [bin]
+#[test]
+fn a_house_with_a_hero_in_it_fills_its_doors_and_shows_the_bodies_there() {
+    use crate::highlight::Highlights;
+    let Some(mut s) = scene("H03_Der_MK", &["LittleJohn", "RobinHood"]) else { return };
+    let john = s.heroes().into_iter().find(|&i| s.sprites[i].label.starts_with("LittleJohn")).unwrap();
+    let robin = s.heroes().into_iter().find(|&i| i != john).unwrap();
+    let li = house_door(&s);
+    let l = s.nav.as_ref().unwrap().links[li].clone();
+    let (_, body) = isolate_guard(&mut s);
+    let n = s.actions.npcs.get_mut(&body).unwrap();
+    n.state = crate::actions::NpcState::KnockedOut { until: u64::MAX / 2 };
+    n.ko_meter = 300;
+    n.carried_by = Some(john);
+    s.actions.heroes.get_mut(&john).unwrap().carrying = Some(body);
+    put(&mut s, john, li, 0);
+    let mut hl = Highlights::default();
+    hl.select(&[john], 0);
+    let flash: Vec<_> = (0..25).map(|t| hl.outline(&s, john, t).map(|o| (o * 100.0).round())).collect();
+    assert_eq!((flash[0], flash[10], flash[20]), (Some(100.0), Some(70.0), None));
+    hl.select(&[john], 30);
+    assert_eq!(hl.outline(&s, john, 31), None, "a hero who stays selected does not flash again");
+    assert_eq!(hl.doors(&s).count(), 0);
+
+    assert_eq!(s.order_move_into(&[john], l.b.area, l.b.pos, false), 1);
+    let mut faded = 0;
+    for t in 40..=400 {
+        s.step(t);
+        assert_eq!(hl.outline(&s, body, t), hl.outline(&s, john, t), "the body fades along at {t}");
+        faded += usize::from(hl.outline(&s, body, t).is_some());
+    }
+    assert!(faded > 3 && s.inside_building(john));
+    let doors = s.nav.as_ref().unwrap().areas[l.b.area].links.len();
+    assert!(doors >= 1);
+    assert_eq!(hl.doors(&s).count(), doors);
+    s.nav.as_mut().unwrap().links[li].trigger_active = false;
+    assert_eq!(hl.doors(&s).count(), doors - 1, "an inactive door is not filled");
+
+    // Laid down in there, the body shows as long as a hero is in the same house.
+    s.actions.heroes.get_mut(&john).unwrap().carrying = None;
+    s.actions.npcs.get_mut(&body).unwrap().carried_by = None;
+    assert_eq!(hl.outline(&s, body, 401), Some(1.0));
+    put(&mut s, robin, li, 1);
+    put(&mut s, john, li, 0);
+    assert_eq!(hl.outline(&s, body, 401), Some(1.0));
+    put(&mut s, robin, li, 0);
+    assert_eq!(hl.outline(&s, body, 401), None);
+}
+
+/// 0x4a51f3 0x486d62 [bin]
+#[test]
+fn only_a_character_the_cursor_acts_on_is_outlined() {
+    use crate::actions::Order;
+    use crate::highlight::hovered;
+    use crate::ui::CursorKind;
+    let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+    let (_, guard) = isolate_guard(&mut s);
+    let f = s.feet_of(guard);
+    let p = (f.0, f.1 - 20.0);
+    let at = |c| hovered(&s, c, p, 0);
+    assert_eq!(at(CursorKind::Attack), Some(guard));
+    assert_eq!(at(CursorKind::Item(Order::ThrowPurse, true)), Some(guard));
+    for c in [CursorKind::SelectHero(0), CursorKind::TargetRed, CursorKind::Item(Order::ThrowPurse, false), CursorKind::Default, CursorKind::HoverUi] {
+        assert_eq!(at(c), None, "{c:?}");
+    }
+}

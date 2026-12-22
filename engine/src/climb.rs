@@ -149,10 +149,9 @@ impl ClimbState {
         }
     }
 
-    /// Opacity of the door outline: 1 falling to 0.4 (`0x47a8a0`) [bin].
+    /// Opacity of the door outline.
     pub fn glow_opacity(&self) -> Option<f32> {
-        let (left, total) = self.glow;
-        (left > 0).then(|| 0.4 + 0.6 * f32::from(left) / f32::from(total.max(1)))
+        crate::highlight::fade(self.glow.0.into(), self.glow.1.into())
     }
 
     pub fn serialize_state(&self, w: &mut BinWriter) {
