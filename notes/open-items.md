@@ -14,4 +14,4 @@ notes; keep this list in sync when an item is closed or found.
 - A standing hero is floored by a knock-down blow only when it did damage (deliberate: Game.exe floors him through his parry too). → [actions](actions.md)
 
 ## Approximate (inferred values)
-- No inferred values are left outside movement and rendering (original paths not traced there). Engine-only choices are tagged `[eng]`, in the AI each with its reason.
+- None left. Engine-only choices are tagged `[eng]`, in the AI each with its reason.
