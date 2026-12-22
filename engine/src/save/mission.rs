@@ -50,7 +50,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// cancelled orders.
 /// 57 the heroes' last steps, for the lead of arrows, and the door outline. 56 was never used.
 /// 58 NPCs turning on the spot, the sight meter of objects.
-pub const SAVE_VERSION: u16 = 58;
+/// 61 places in a fight, the sword stance. 59 and 60 belong to other branches.
+pub const SAVE_VERSION: u16 = 61;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -564,7 +565,7 @@ record!(AiNpc {
     attentive since 47 = false, weapon_wanted since 47 = false, victims since 48 = Vec::new(),
     charly since 49 = Default::default(), alarmed_at since 49 = None, marker since 53 = Default::default(),
     object_meter since 58 = 0.0, object_input since 58 = 0.0,
-    blows since 58 = [0; 3],
+    blows since 58 = [0; 3], placing since 61 = 0, rushes since 61 = false,
 });
 record!(crate::ai::marker::Marker { kind, until, state });
 record!(crate::ai::charly::Charly { npc, sync, acc, step, meter, score, route });

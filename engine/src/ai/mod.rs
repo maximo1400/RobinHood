@@ -22,6 +22,7 @@ mod money;
 pub mod names;
 pub mod overlay;
 mod parade;
+mod tactics;
 pub mod patrol;
 pub mod perception;
 pub mod phalanx;
@@ -486,6 +487,10 @@ pub struct Npc {
     pub object_input: f32,
     /// The last blows he met, newest first: strike slot + 1, 0 = none (AI `+0x288..+0x290`) [bin].
     pub blows: [u8; 3],
+    /// Walking to a place of his choice in the fight, see `ai::tactics`.
+    pub placing: u8,
+    /// His opponent falters (event 0x38): the next decision is `FUN_0043db20(1)`.
+    pub rushes: bool,
     /// Next tick a strike / shot may start.
     pub next_act: u64,
     /// Purse before a search of a brawl victim (0x42611c).
@@ -2413,6 +2418,7 @@ impl Ai {
     fn stimuli(&mut self, scene: &mut Scene, tick: u64) {
         // Queued until read: an NPC strike inside the AI step can exhaust somebody too.
         let exhausted = std::mem::take(&mut scene.actions.stimuli.exhausted);
+        let recovered = std::mem::take(&mut scene.actions.stimuli.recovered);
         if !self.perception {
             return;
         }
@@ -2430,9 +2436,14 @@ impl Ai {
                     && !scene.npc_disabled(n.sprite)
                 {
                     self.turn_wait.remove(&n.sprite);
-                    n.next_act = tick;
+                    (n.next_act, n.rushes) = (tick, true);
                     self.events.push(AiEvent::AdversaryWeak { npc: n.sprite, target: weak });
                 }
+            }
+        }
+        for s in recovered {
+            if let Some(i) = self.npc_of(s) {
+                self.recovered(i, tick);
             }
         }
         // `EVENT-GET-ARROW` (`0x4a69d9`, P0 = 0) [bin].
@@ -3553,6 +3564,9 @@ impl Ai {
         }
         // `(4, 0xad)`, the step up to him, is the walk (a goal) within [`SWORDFIGHT`]; on arrival he decides at once
         // (`0x42aba0..0x42abc6`) [bin].
+        if self.placing(scene, i, tick) {
+            return;
+        }
         if self.npcs[i].goal.is_some() {
             if flat > approach && self.moving(scene, i) {
                 return;
@@ -3577,6 +3591,18 @@ impl Ai {
         }
         if self.stupid_melee || self.turn_left(scene, i) > 1 {
             return; // `0x43e330`, `0x43def9..0x43df07`
+        }
+        // `0x43e383..0x43e468` [bin]: an ordinary soldier of skill 60 runs up to an enemy who falters.
+        if std::mem::take(&mut self.npcs[i].rushes)
+            && self.rank(scene, i) == 0
+            && flat > reach(scene, si, 2)
+            && scene.soldier_skill(si) >= 60
+        {
+            self.go_to(scene, i, hp, h_layer, true);
+            return;
+        }
+        if self.take_position(scene, i, h, tick) {
+            return;
         }
         // `0x43e67c..0x43e764` [bin]: out of `dist[2]` of both he steps up to `dist[1]`, a combat trainer does not
         // (`+0xa39`, `0x47e263`); only trainers are `invulnerable` [eng].

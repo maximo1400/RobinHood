@@ -2003,6 +2003,100 @@ fn soldier_answers_only_a_blow_he_knows() {
     assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
 }
 
+/// `0x473311..0x47332e`: the raised guard takes the damage off a blow, a sweep floors him all the same. And he breaks
+/// his own blow off to answer one he knows (`0x41a3e0`).
+#[test]
+fn a_sweep_floors_a_man_behind_his_guard_and_an_answer_breaks_his_blow_off() {
+    let Some((s, gs, h)) = sword_duel() else { return };
+    let slots = s.hero_strikes(h);
+    let sword = s.sword_of(h).unwrap().clone();
+    drop(s);
+    let (mut floored, mut held, mut broken) = (0, 0, 0);
+    for (k, &slot) in slots.iter().enumerate() {
+        for seed in 0..12 {
+            let mut s = load(H01).unwrap();
+            let g = s.ai.npc_of(gs).unwrap();
+            s.hold_others(&[g]);
+            s.beside(h, gs, 30.0, (1.0, 0.0));
+            s.actions.soldier_skills.insert(gs, 49); // guard or counter-blow, no step back
+            s.fight(g, h, u64::MAX - 1);
+            s.npc(g).blows = [slot as u8 + 1, 0, 0];
+            s.ai.rng = (k * 100 + seed) as u32 * 7919;
+            let own = s.npc_strike(gs, h, 8) && s.npc_striking(gs);
+            s.order_sword_strike(h, gs, slot).unwrap();
+            let mut guard = false;
+            s.until(40, |s| {
+                let anim = s.sprites[gs].anim;
+                broken += u32::from(own && !guard && anim == ids::PARRY_HOLD);
+                guard |= anim == ids::PARRY_HOLD;
+                let met = s.drain_action_events().iter().any(|e| {
+                    matches!(e, ActionEvent::Strike { target, parried: true, health: 0, .. } if *target == gs)
+                });
+                if met && guard {
+                    let sweeps = crate::actions::sword::knocks_down(&sword, slot);
+                    assert_eq!(s.npc_floored(gs), sweeps, "blow {slot}");
+                    (floored, held) = (floored + u32::from(sweeps), held + u32::from(!sweeps));
+                }
+                met
+            });
+        }
+    }
+    assert!(floored > 0 && held > 0 && broken > 0, "floored {floored}, held {held}, broke off {broken}");
+}
+
+/// `FUN_00441650`: while a comrade holds Robin, a clever soldier leaves Robin's front.
+#[test]
+fn a_clever_soldier_leaves_the_front_of_a_man_his_comrade_holds() {
+    let Some(mut s) = load(H01) else { return };
+    let h = s.named("RobinHood");
+    let guards = s.npcs(|n| n.role == Role::Guard && !n.ranged);
+    let (a, b) = (guards[0], guards[1]);
+    let (sa, sb) = (s.sp(a), s.sp(b));
+    s.no_walls();
+    s.hold_others(&[a, b]);
+    s.beside(h, sa, 40.0, (1.0, 0.0));
+    s.beside(sb, h, 45.0, (-0.6, 0.8));
+    s.mover(h).dir = crate::anim::dir_from_vector(-1.0, 0.0);
+    s.actions.soldier_intel_skills.insert(sb, 90);
+    s.actions.line_guards.clear();
+    s.rank(b, 0);
+    s.fight(a, h, u64::MAX - 1);
+    s.fight(b, h, 0);
+    s.ai.fights.extend([(h, sa), (h, sb)]);
+    assert!(s.until(400, |s| {
+        s.npc(b).next_act = s.npc(b).next_act.min(s.t + 1);
+        s.ai.strike_fatigue.insert(sb, [9999; 9]); // his own blow would turn Robin to him
+        s.npc(b).placing != 0
+    }));
+    s.until(100, |s| s.npc(b).placing == 0);
+    let (at, me) = (s.feet_of(h), s.feet_of(sb));
+    assert!(me.0 > at.0 - 1.0, "Robin looks west from {at:?}, he stands at {me:?}");
+}
+
+/// `0x4404a1..0x44051a`: guards stand in line, 30 px beside a comrade or midway between two.
+#[test]
+fn guards_form_a_line() {
+    let Some(mut s) = load(H01) else { return };
+    let guards: Vec<usize> = s.npcs(|n| n.role == Role::Guard && !n.ranged).into_iter()
+        .filter(|&i| s.actions.line_guards.contains(&s.ai.npcs[i].sprite)).take(3).collect();
+    let [a, b, c] = guards[..] else { panic!("{guards:?}") };
+    let (sa, sb, sc) = (s.sp(a), s.sp(b), s.sp(c));
+    s.no_walls();
+    for i in [a, b, c] {
+        s.rank(i, 0);
+    }
+    s.beside(sb, sa, 40.0, (1.0, 0.0));
+    s.beside(sc, sa, 80.0, (1.0, 0.0));
+    for x in [sa, sb, sc] {
+        s.mover(x).dir = 0;
+    }
+    let (pa, pb) = (s.feet_of(sa), s.feet_of(sb));
+    let place = s.ai(|ai, scene| ai.line_place(scene, b, &[sa, sc])).unwrap().0;
+    assert!(dist(place, pb) < 1.0, "midway: {place:?}, not {pb:?}");
+    let place = s.ai(|ai, scene| ai.line_place(scene, c, &[sa, sb])).unwrap().0;
+    assert!(dist(place, off(pa, (1.0, 0.0), 70.0)) < 1.0, "30 px beside the nearest: {place:?}");
+}
+
 /// A sword order has continuous noise. A landed blow posts only the victim's cry.
 #[test]
 fn sword_strikes_post_no_noise_only_victim_cries() {
@@ -2121,6 +2215,9 @@ fn merry_man_and_guard_fight_each_other() {
     let f = s.forward(g);
     s.beside(ms, gs, 120.0, f);
     s.post(m);
+    for sprite in [ms, gs] {
+        s.actions.npcs.get_mut(&sprite).unwrap().health = 400; // neither falls to the first blow
+    }
     let (mut by_m, mut by_g) = (false, false);
     let fought = s.until(800, |s| {
         for e in s.drain_action_events() {

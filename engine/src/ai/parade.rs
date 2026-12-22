@@ -58,13 +58,12 @@ impl Ai {
         for &v in &blow.victims {
             let Some(i) = self.npc_of(v) else { continue };
             let n = &self.npcs[i];
-            // [eng] Game.exe also breaks off an action of his own (`0x41a3e0`); here a busy man goes on with it.
             if n.main == ATTACKING
                 && n.sub == SWORDFIGHT
                 && !n.script_locked()
                 && n.blows.contains(&(blow.slot as u8 + 1))
                 && !scene.npc_disabled(v)
-                && !scene.npc_busy(v)
+                && (!scene.npc_busy(v) || scene.npc_striking(v))
             {
                 self.answer_blow(scene, i, blow, tick);
             }
@@ -77,7 +76,8 @@ impl Ai {
         let Some(h) = target else { return };
         let skill = scene.soldier_skill(si);
         let left = scene.blow_left(h).unwrap_or(NO_BLOW);
-        // `FUN_00485240(1)`: a blow of his own that is over first, else the guard, else nothing.
+        // `FUN_00485240(1)`: a blow of his own that is over first, else the guard (the second roll at `0x4852b0` is
+        // the heroes' only). Either breaks off the blow he is striking (`0x41a3e0`).
         let mut counter = None;
         if self.next_rand() % 100 < skill.max(50) {
             let foe = Melee { h, d: scene.blow_dist(si, h), skill, drunk: drunkenness(scene, si) };
@@ -87,10 +87,9 @@ impl Ai {
                 k < 9 && (left >= NO_BLOW || len.is_some_and(|l| l + 2 < left))
             });
             counter = self.pick_strike(scene, i, &foe, &strikes);
-        } else if self.next_rand() % 100 < skill {
-            return;
         }
         if let Some(k) = counter {
+            scene.break_off_acts(si);
             if scene.npc_strike(si, h, k) {
                 self.stop_step(i, scene);
                 self.npcs[i].next_act = AFTER_STRIKE;
@@ -100,6 +99,7 @@ impl Ai {
         if scene.ticks_of(si, crate::actions::ids::PARRY_RAISE).is_none_or(|l| l >= left) {
             return;
         }
+        scene.break_off_acts(si);
         if skill >= 50
             && let Some(reach) = scene.knock_reach(blow.by, blow.slot)
             && let Some(to) = self.room_from(scene, i, blow.by, reach)
@@ -117,6 +117,7 @@ impl Ai {
 
     /// A walk up to the enemy (`(4, 0xad)`) ends with the answer.
     fn stop_step(&mut self, i: usize, scene: &mut Scene) {
+        self.npcs[i].placing = 0;
         if self.npcs[i].goal.take().is_some() && !scene.npc_busy(self.npcs[i].sprite) {
             self.halt(scene, i);
         }
