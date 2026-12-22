@@ -858,7 +858,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let bank = self.bank;
         let visible_sprite = |i| -> Option<DrawItem> {
             let s: &crate::scene::Sprite = &scene.sprites[i];
-            if s.hidden {
+            if s.hidden || scene.scenery_off(i) {
                 return None;
             }
             let p = scene.sprite_placement_at(i, tick)?;
