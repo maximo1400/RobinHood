@@ -54,7 +54,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 63 the drop off a ladder, walkers' detours round each other.
 /// 65 neighbours in the battle line, a patrol chief's last report. 64 and 66 were never released.
 /// 67 reinforcements for fallen merry men, the weights of the music, the names of merry men, the speed of carts.
-pub const SAVE_VERSION: u16 = 67;
+/// 69 whether a walk is to a place only. 68 is taken by another branch.
+pub const SAVE_VERSION: u16 = 69;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -505,10 +506,12 @@ impl Bin for crate::avoid::Avoid {
     fn write(&self, w: &mut BinWriter) {
         w.put(&(self.on, self.tries));
         w.put(&(self.seen, self.heading));
+        w.put(&self.to_place);
     }
     fn read(r: &mut BinReader<'_>) -> Result<Self> {
         let ((on, tries), (seen, heading)) = (r.get()?, r.get()?);
-        Ok(Self { on, tries, seen, heading, ..Default::default() })
+        let to_place = r.version() >= 69 && r.get()?;
+        Ok(Self { on, tries, seen, heading, to_place, ..Default::default() })
     }
 }
 

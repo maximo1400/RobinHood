@@ -4,6 +4,7 @@
 //! one is bent along it (`0x520e10`), away to the side it already leans to. A bent stride needs free ground and a clear
 //! line to the target (`0x4f9170`, `0x4f6c20`) and must not lead back where the leg has been (`0x563ed0`); else the
 //! walker goes straight on through the others, and gives the walk up after 50 such strides (`0x563e90`).
+//! Walls count as well while somebody is in the way, carts always: their sides and corners bend a stride like a person.
 
 use crate::nav::{NavArea, Vec2};
 use crate::nav::PathPoint;
@@ -34,6 +35,117 @@ pub struct Circle {
 pub const STANDING: (f32, f32) = (4.0, 12.0);
 pub const LYING: (f32, f32) = (10.0, 15.0);
 pub const RIDER: (f32, f32) = (20.0, 35.0);
+
+/// Soft band along a wall (`0x4e9a97`, `0x4ea0c2`) and along a cart's footprint (`0x4ad886`, `0x4ad911`); the core is 0.
+const WALL: f32 = 5.0;
+const CART: f32 = 15.0;
+
+/// What a stride is bent along.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shape {
+    Round(Circle),
+    /// Between the normals of the two sides that meet there, from the corner to its neighbours (`0x4e9f40`, `0x520ce0`).
+    Corner(Circle, [Vec2; 2]),
+    /// A straight side, its unit normal and band (`0x51fdc0`).
+    Side { a: Vec2, b: Vec2, normal: Vec2, rim: f32 },
+}
+
+impl Shape {
+    /// The sides and corners of the walls within [`WALL`] of `pos` (`0x4ec560`, `0x4ed070`, `0x561bac`, `0x561ccd`).
+    fn walls(area: &NavArea, pos: Vec2) -> Vec<Shape> {
+        let edges = area.edges_near(pos, WALL);
+        let mut out = Vec::new();
+        for (k, &(a, b)) in edges.iter().enumerate() {
+            let mut normal = normal(a, b);
+            let d = dot(sub(pos, a), normal);
+            if d < 0.0 {
+                normal = (-normal.0, -normal.1);
+            }
+            if d.abs() <= WALL {
+                out.push(Shape::Side { a, b, normal, rim: WALL });
+            }
+            for &(c, e) in &edges[k + 1..] {
+                let met = [(a, b, c, e), (a, b, e, c), (b, a, c, e), (b, a, e, c)];
+                if let Some(&(at, p, _, q)) = met.iter().find(|m| m.0 == m.2)
+                    && len(sub(pos, at)) <= WALL
+                {
+                    out.push(Shape::Corner(Circle { at, core: 0.0, rim: WALL }, [sub(p, at), sub(q, at)]));
+                }
+            }
+        }
+        out
+    }
+
+    /// The sides and corners of a cart's footprint (`0x4ad84c..0x4ad957`).
+    pub fn cart(poly: &[Vec2]) -> Vec<Shape> {
+        let n = poly.len();
+        let area: f32 = (0..n).map(|k| poly[k].0 * poly[(k + 1) % n].1 - poly[(k + 1) % n].0 * poly[k].1).sum();
+        (0..n)
+            .flat_map(|k| {
+                let (a, b, c) = (poly[k], poly[(k + 1) % n], poly[(k + 2) % n]);
+                let out = if area > 0.0 { normal(b, a) } else { normal(a, b) };
+                [
+                    Shape::Side { a, b, normal: out, rim: CART },
+                    Shape::Corner(Circle { at: b, core: 0.0, rim: CART }, [sub(a, b), sub(c, b)]),
+                ]
+            })
+            .collect()
+    }
+
+    fn rim(&self) -> f32 {
+        match self {
+            Shape::Round(c) | Shape::Corner(c, _) => c.rim,
+            Shape::Side { rim, .. } => *rim,
+        }
+    }
+
+    /// How near the stride's line passes, the order they are taken in (`0x560840`).
+    fn nearness(&self, pos: Vec2, new: Vec2, radius: f32) -> f32 {
+        match self {
+            Shape::Round(c) | Shape::Corner(c, _) => {
+                dot(sub(c.at, pos), normal(pos, new)).abs() - radius - c.core
+            }
+            Shape::Side { a, normal, .. } => dot(sub(pos, *a), *normal).min(dot(sub(new, *a), *normal)) - radius,
+        }
+    }
+
+    fn bend(&self, pos: Vec2, new: Vec2, radius: f32) -> Option<Vec2> {
+        match *self {
+            Shape::Round(c) => c.bend(pos, new, radius),
+            Shape::Corner(c, sides) => {
+                let out = sub(new, c.at);
+                if sides.iter().any(|&s| dot(out, s) > 0.0) {
+                    return None;
+                }
+                c.bend(pos, new, radius)
+            }
+            // `0x51fea0`, `0x51ff60`
+            Shape::Side { a, b, normal, rim } => {
+                let (was, dist) = (dot(sub(pos, a), normal), dot(sub(new, a), normal));
+                let beside = dot(sub(new, a), sub(b, a)) >= 0.0 && dot(sub(new, b), sub(a, b)) >= 0.0;
+                if !(0.0..rim).contains(&dist) || !beside {
+                    return None;
+                }
+                let stride = sub(new, pos);
+                let far = len(stride);
+                let inward = if dist >= radius {
+                    (dist - radius) / rim * (was - dist)
+                } else if was < radius {
+                    -0.95 * far
+                } else {
+                    was - radius
+                };
+                if inward.abs() > far {
+                    return None;
+                }
+                let along = (far * far - inward * inward).sqrt();
+                let t = (-normal.1, normal.0);
+                let along = if dot(stride, t) >= 0.0 { along } else { -along };
+                Some((pos.0 + t.0 * along - normal.0 * inward, pos.1 + t.1 * along - normal.1 * inward))
+            }
+        }
+    }
+}
 
 impl Circle {
     pub fn new(at: Vec2, (core, soft): (f32, f32)) -> Circle {
@@ -79,7 +191,9 @@ pub struct Avoid {
     /// `+0xd6`: where the last bent stride went.
     pub heading: Option<u8>,
     /// Not saved: set by the scene before each step.
-    pub around: Vec<Circle>,
+    pub around: Vec<Shape>,
+    /// The walk is to a place only, so whoever stands there is in the way (`+0x120` is nobody).
+    pub to_place: bool,
     /// Not saved: a stride due that [`Mover::step_around`] takes.
     pub due: Option<f32>,
 }
@@ -118,7 +232,8 @@ impl Mover {
         let pos = self.pos;
         let to = sub(target, pos);
         let far = len(to);
-        if far <= d {
+        // [eng] Where he already touches a wall no stride is free: the planned path leads out.
+        if far <= d || !area.point_free(pos, half) {
             self.advance_straight(d);
             return true;
         }
@@ -126,17 +241,27 @@ impl Mover {
         let straight = (pos.0 + ahead.0 * d, pos.1 + ahead.1 * d);
         let radius = (RADIUS - SHRINK * f32::from(self.avoid.tries)).max(1.0);
         let reach = SIGHT + radius;
-        // By the distance from the line of the stride (`0x560840`).
-        let mut circles: Vec<(f32, Circle)> = self.avoid.around.iter()
-            .filter(|c| (c.at.0 - straight.0).abs() <= reach && (c.at.1 - straight.1).abs() <= reach)
-            .filter(|c| dot(sub(c.at, pos), ahead) >= AHEAD)
-            .map(|&c| (dot(sub(c.at, pos), (-ahead.1, ahead.0)).abs() - c.core, c))
+        let mut shapes: Vec<Shape> = self.avoid.around.iter().copied()
+            .filter(|s| match s {
+                Shape::Round(c) => {
+                    (c.at.0 - straight.0).abs() <= reach
+                        && (c.at.1 - straight.1).abs() <= reach
+                        && dot(sub(c.at, pos), ahead) >= AHEAD
+                }
+                _ => true,
+            })
             .collect();
-        circles.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if !shapes.is_empty() {
+            shapes.extend(Shape::walls(area, pos));
+        }
         let mut new = straight;
         let mut bent = false;
-        for (_, c) in &circles {
-            if let Some(p) = c.bend(pos, new, radius) {
+        // The nearest to the line of the stride first, the line drawn anew after each (`0x562083..0x56259f`).
+        loop {
+            shapes.retain(|s| s.nearness(pos, new, radius) <= s.rim());
+            let by = |k: &usize| shapes[*k].nearness(pos, new, radius);
+            let Some(k) = (0..shapes.len()).min_by(|a, b| by(a).total_cmp(&by(b))) else { break };
+            if let Some(p) = shapes.swap_remove(k).bend(pos, new, radius) {
                 (new, bent) = (p, true);
             }
         }
@@ -182,6 +307,12 @@ fn sub(a: Vec2, b: Vec2) -> Vec2 {
     (a.0 - b.0, a.1 - b.1)
 }
 
+/// Unit normal of the line from `a` to `b`.
+fn normal(a: Vec2, b: Vec2) -> Vec2 {
+    let (d, l) = (sub(b, a), len(sub(b, a)).max(1e-6));
+    (-d.1 / l, d.0 / l)
+}
+
 fn dot(a: Vec2, b: Vec2) -> f32 {
     a.0 * b.0 + a.1 * b.1
 }
@@ -206,5 +337,20 @@ mod tests {
         let rim = c.bend((-19.0, 1.0), (-15.0, 1.0), RADIUS).unwrap();
         assert!(len(rim) > 15.0 && len(rim) < 19.0, "{rim:?}");
         assert_eq!(c.bend((-30.0, 1.0), (-26.0, 1.0), RADIUS), None);
+    }
+
+    /// `0x51ff60`, `0x520ce0`: a stride towards a side of the footprint ends at the walker's radius from it, one past a
+    /// corner is bent around the corner, one inside or farther off than the soft band is let alone.
+    #[test]
+    fn a_stride_keeps_off_a_footprint() {
+        for poly in [[(0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (0.0, 20.0)], [(0.0, 20.0), (40.0, 20.0), (40.0, 0.0), (0.0, 0.0)]] {
+            let bend = |pos, new| Shape::cart(&poly).iter().find_map(|s| s.bend(pos, new, RADIUS));
+            let beside = bend((10.0, 25.0), (13.0, 22.0)).unwrap();
+            assert!((beside.1 - 24.0).abs() < 1e-3 && beside.0 > 13.0, "{beside:?}");
+            let corner = bend((45.0, 25.0), (42.0, 22.0)).unwrap();
+            assert!((len(sub(corner, (40.0, 20.0))) - RADIUS).abs() < 1e-3, "{corner:?}");
+            assert_eq!(bend((10.0, 40.0), (13.0, 37.0)), None);
+            assert_eq!(bend((10.0, 10.0), (13.0, 12.0)), None);
+        }
     }
 }

@@ -552,6 +552,24 @@ impl NavArea {
         !self.hits_closed_hole(a, b, half)
     }
 
+    /// The wall lines whose box comes within `reach` of `p`, those of switched holes while they block (`0x4ec487`,
+    /// `0x4ecf98`).
+    pub fn edges_near(&self, p: Vec2, reach: f32) -> Vec<(Vec2, Vec2)> {
+        let (x0, y0, x1, y1) = (p.0 - reach, p.1 - reach, p.0 + reach, p.1 + reach);
+        let g = &self.grid;
+        let (cx0, cy0, cx1, cy1) = g.range(x0, y0, x1, y1);
+        let mut found: Vec<u32> = (cy0..=cy1)
+            .flat_map(|cy| (cx0..=cx1).flat_map(move |cx| &g.cells[cy * g.w + cx]))
+            .copied()
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        let switched = self.closed_holes().flat_map(|h| (0..h.len()).map(|i| (h[i], h[(i + 1) % h.len()])));
+        found.into_iter().map(|e| self.edges[e as usize]).chain(switched)
+            .filter(|(a, b)| a.0.max(b.0) >= x0 && a.0.min(b.0) <= x1 && a.1.max(b.1) >= y0 && a.1.min(b.1) <= y1)
+            .collect()
+    }
+
     pub fn point_free(&self, p: Vec2, half: Vec2) -> bool {
         self.contains(p) && self.segment_free(p, p, half)
     }

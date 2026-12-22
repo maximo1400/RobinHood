@@ -2716,12 +2716,21 @@ impl Ai {
         let me = self.pos(scene, i);
         let observer = n.sprite;
         let mult = if scene.npc_bent(observer) { PERCEPTION_LOOKOUT_MULT } else { PERCEPTION_MULT };
+        let look = force || key & 0xf == 0;
         let (mut input, mut best) = (0.0, None);
+        let mut view = None;
         for j in 0..self.npcs.len() {
             let o = &self.npcs[j];
             let t = o.sprite;
-            if o.role != foe
-                || o.locked
+            if o.role != foe {
+                continue;
+            }
+            // Neither seen now nor at the last look: nothing to do, whatever his state (most pairs of a crowd).
+            let seen = if look { self.visibility_from(scene, i, t, &mut view, None) } else { 0.0 };
+            if seen <= 0.0 && !self.sight_cache.contains_key(&(observer, t)) {
+                continue;
+            }
+            if o.locked
                 || scene.sprites[t].hidden
                 || scene.is_down(t)
                 || scene.npc_disabled(t)
@@ -2729,14 +2738,14 @@ impl Ai {
                 continue;
             }
             // The score is kept between two looks, so it counts every tick (`0x489057..0x489094`) [bin].
-            let raw = if force || key & 0xf == 0 {
+            let raw = if look {
                 let m = scene.sprites[t].motion.as_deref();
                 let moving = m.is_some_and(|m| m.is_moving());
                 let running = moving && m.is_some_and(|m| m.running);
                 let gait = perception::movement_vis_mult(
                     false, moving, running, scene.sprites[t].anim, self.has_opponents(scene, t),
                 );
-                let raw = FOE_VALUE * self.visibility(scene, i, t) * gait;
+                let raw = FOE_VALUE * seen * gait;
                 if raw > 0.0 {
                     self.sight_cache.insert((observer, t), (raw, raw));
                 } else {
