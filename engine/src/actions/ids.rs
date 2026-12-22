@@ -135,6 +135,9 @@ pub const BOW_DOWN_LOW: u16 = 268;
 pub const BOW_UP: u16 = 269;
 pub const BOWING_LOW: u16 = 270;
 /// FUN_004820e0
+pub const PARRY_RAISE: u16 = 76;
+pub const PARRY_HOLD: u16 = 77;
+pub const PARRY_LOWER: u16 = 78;
 pub const SWORD_STRIKE_FIRST: u16 = 67;
 /// FUN_004df950 [bin]
 pub const THROW_PURSE: u16 = 124;

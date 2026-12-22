@@ -101,6 +101,8 @@ pub const GROUP_WAIT_TICKS: u64 = 20;
 /// Length of a report without bark [inf], and at most with one (`0x429625`) [bin].
 pub const REPORT_TICKS: u64 = 30;
 pub const REPORT_BARK_TIMEOUT: u64 = 150;
+/// [`Npc::next_act`] of a man whose bark the talk waits for.
+pub(super) const TALKING: u64 = 1;
 /// Pointing anim (element `0x77`, `FUN_0048d1b0`) [bin], and the time without it [inf].
 pub const POINT_ANIM: u16 = 206;
 pub const POINT_TICKS: u64 = 40;
@@ -195,14 +197,27 @@ impl Ai {
         self.radio_barks.push(RadioBark { sprite, bark, flags });
     }
 
-    /// Event 0x3b advances a report or the call to a missing comrade (0x42963e, 0x429ce5) [bin].
+    /// Event 0x3b (the end of his bark) advances a talk: a report (`0x42963e`, `0x428a6a`, `0x4285d8`), the call to
+    /// a missing comrade and the officer's words with him (`0x429ce5`, `0x429f11`, `0x42a005`), an officer who calls
+    /// for help after an arrow (`0x427280`) [bin].
     pub fn radio_bark_ended(&mut self, sprite: usize, tick: u64) {
-        if let Some(i) = self.npc_of(sprite) {
-            let n = &mut self.npcs[i];
-            if n.main == SEEKING && matches!(n.sub, GIVE_ALERTING_REPORT_START | SEND_CHARLY) {
-                n.until = n.until.min(tick);
-            }
+        let Some(i) = self.npc_of(sprite).filter(|&i| self.npcs[i].main == SEEKING) else { return };
+        let waits = match self.npcs[i].sub {
+            GIVE_ALERTING_REPORT_START | SEND_CHARLY | OFFICER_LECTURE | dispatch::GET_REPORT => Some(i),
+            dispatch::GIVE_REPORT | sub::ARROW_JUST_WATCHING if self.npcs[i].next_act == TALKING => Some(i),
+            // The officer waits for the man's answer.
+            CHARLY_ANSWER => self.radio.get(&i).and_then(|r| r.link)
+                .filter(|&o| self.npcs.get(o).is_some_and(|n| n.main == SEEKING && n.sub == OFFICER_LECTURE)),
+            _ => None,
+        };
+        if let Some(j) = waits {
+            self.npcs[j].until = self.npcs[j].until.min(tick);
         }
+    }
+
+    /// How long a bark holds up the talk: to its end with audio ([`Self::radio_bark_ended`]), else `fixed`.
+    pub(super) fn speech(&self, fixed: u64) -> u64 {
+        if self.bark_end_feedback { REPORT_BARK_TIMEOUT } else { fixed }
     }
 
     /// Saves before v45 carry the missing man's route alone. Keep it across a
@@ -218,7 +233,7 @@ impl Ai {
     }
 
     /// `FUN_0043c960`: a rank-0 soldier runs to the nearest free officer to report `at`.
-    /// False when no officer is in reach or another soldier is already reporting.
+    /// False when no officer is in reach or he sees another soldier who is already reporting.
     pub(super) fn report_to_officer(
         &mut self,
         scene: &mut Scene,
@@ -248,7 +263,7 @@ impl Ai {
                     | GROUP_CALLED_BY_OFFICER..=GROUP_GET_INSTRUCTED
                     | RUNNING_TO_OFFICER
                     | RUNNING_TO_OFFICER_SEEN,
-                ) => return false,
+                ) if self.patrol_sees(scene, i, j) => return false, // `0x43cb8a..0x43cb9b` [bin]
                 (1, _) if o.main == DEFAULT => {
                     let d = dist(me, self.pos(scene, j)) + 100.0 * self.layer(scene, j).abs_diff(self.layer(scene, i)) as f32;
                     if d < OFFICER_REACH && best.is_none_or(|b| d < b.0) {
@@ -432,8 +447,7 @@ impl Ai {
                 if let Some(b) = bark {
                     self.emit_radio_bark(si, b, BARK_FLAGS_REPORT);
                 }
-                let wait =
-                    if bark.is_some() && self.bark_end_feedback { REPORT_BARK_TIMEOUT } else { REPORT_TICKS };
+                let wait = if bark.is_some() { self.speech(REPORT_TICKS) } else { REPORT_TICKS };
                 self.set(i, SEEKING, GIVE_ALERTING_REPORT_START, tick + wait);
             }
             GIVE_ALERTING_REPORT_START if timed_out => {
@@ -589,16 +603,15 @@ impl Ai {
         } else if self.npcs[j].main == DEFAULT {
             self.drop_task(scene, i, self.pos(scene, j));
             self.emit_radio_bark(self.npcs[i].sprite, 0x17, 0x100);
-            let wait = if self.bark_end_feedback { REPORT_BARK_TIMEOUT } else { GROUP_WAIT_TICKS };
-            self.set(i, SEEKING, SEND_CHARLY, tick + wait);
+            self.set(i, SEEKING, SEND_CHARLY, tick + self.speech(GROUP_WAIT_TICKS));
         } else {
             return false;
         }
         true
     }
 
-    /// The missing man's return and the officer's lecture. Fixed speech lengths as
-    /// in dispatch [eng], calls and timers at 0x42d66f, 0x429d60..0x42a278 [bin].
+    /// The missing man's return and the officer's lecture. Speech lengths:
+    /// [`Self::speech`]; calls and timers at 0x42d66f, 0x429d60..0x42a278 [bin].
     fn behave_charly(&mut self, scene: &mut Scene, i: usize, r: &Radio, tick: u64) {
         let Npc { sub, sprite: si, until, .. } = self.npcs[i];
         let Some(j) = r.link.filter(|&j| j < self.npcs.len() && self.able(scene, j)) else {
@@ -652,7 +665,7 @@ impl Ai {
                 self.turn_to(scene, i, at);
                 self.face_point(scene, j, self.pos(scene, i));
                 self.emit_radio_bark(self.npcs[j].sprite, 0x46, 0x100);
-                self.set(j, SEEKING, OFFICER_LECTURE, tick + REPORT_TICKS);
+                self.set(j, SEEKING, OFFICER_LECTURE, tick + self.speech(REPORT_TICKS));
                 self.set(i, SEEKING, CHARLY_LISTENING, u64::MAX);
             }
             OFFICER_WAIT_CHARLY if due => {
@@ -666,7 +679,7 @@ impl Ai {
             OFFICER_LECTURE if due && other == CHARLY_LISTENING => {
                 self.emit_radio_bark(self.npcs[j].sprite, 0x14, 0x100);
                 self.set(j, SEEKING, CHARLY_ANSWER, u64::MAX);
-                self.npcs[i].until = tick + REPORT_TICKS;
+                self.npcs[i].until = tick + self.speech(REPORT_TICKS);
             }
             OFFICER_LECTURE if due && other == CHARLY_ANSWER => {
                 let me = self.pos(scene, i);
