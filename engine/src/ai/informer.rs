@@ -18,8 +18,8 @@ const START_TICKS: u64 = 10;
 const END_TICKS: u64 = 30;
 /// The soldier's looks at the civilian and at the place (`0x95`, `0xfd`, `0x94`) [bin].
 const SOLDIER_LOOK_TICKS: u64 = 30;
-/// Extra distance of a soldier on another layer (`0x40e290`: `+ 0xfa`) [bin].
-const OTHER_LAYER: f32 = 250.0;
+/// Extra distance of a soldier on another layer (`0x40e3ee`) [bin].
+const OTHER_LAYER: f32 = 1000.0;
 /// Search radius of the soldier (`0x42c0af`: 300) [bin].
 const SEARCH_RADIUS: f32 = 300.0;
 /// Report kind of a body seen by a civilian (`0x40d89c`) [bin]; a hero is [`REPORT_ENEMY`].

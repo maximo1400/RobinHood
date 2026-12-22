@@ -3604,15 +3604,32 @@ fn archer_aims_before_each_shot() {
     let Some((mut s, g, h)) = archer_duel(250.0) else { return };
     let (gs, start) = (s.sp(g), s.pos(g));
     let aim = u64::from((110 - s.ranged_skill(gs)) / 2);
-    let mut shots = Vec::new();
+    let (mut shots, mut anims) = (Vec::new(), Vec::new());
     s.until(600, |s| {
         s.heal(h);
+        note(&mut anims, s.sprites[gs].anim);
         shots.extend((0..s.shots(gs)).map(|_| s.t));
         shots.len() == 3
     });
     assert_eq!(shots.len(), 3, "{shots:?}, sub {}", sub::name(s.sub(g)));
     assert!(shots[0] > aim && shots.windows(2).all(|w| w[1] - w[0] >= aim), "{shots:?} (aim {aim})");
     assert!(dist(s.pos(g), start) < 5.0);
+
+    // The bow goes up once and comes down when he has to run (elements 0x1d, 0x23, 0x20).
+    let up = anims.iter().position(|&a| a == ids::BOW_DRAW).unwrap();
+    let round = [ids::BOW_STRETCH, ids::BOW_HOLD, ids::BOW_SHOOT];
+    assert!(anims[up + 1..].iter().zip(round.iter().cycle()).all(|(a, b)| a == b), "{anims:?}");
+    assert!(s.until(100, |s| s.sprites[gs].anim == ids::BOW_HOLD) && s.reloaded().npc_bow_up(gs));
+    let at = s.ahead(g, 60.0);
+    s.mover(h).pos = at;
+    anims.clear();
+    s.until(200, |s| {
+        s.heal(h);
+        note(&mut anims, s.sprites[gs].anim);
+        dist(s.pos(g), start) > 5.0
+    });
+    let down = anims.iter().position(|&a| a == ids::BOW_RELAX).unwrap_or_else(|| panic!("{anims:?}"));
+    assert!(anims[down + 1] == ids::BOW_PUT_AWAY && !s.npc_bow_up(gs), "{anims:?}");
 }
 
 /// Code 0x14: every shot of a soldier takes an arrow; with none left and no reserve in the mission he

@@ -358,6 +358,7 @@ impl HitPosture {
         if matches!(
             anim,
             ids::BOW_DRAW
+                | ids::BOW_HOLD
                 | ids::BOW_SHOOT
                 | ids::BOW_SHOOT_ARC
                 | ids::BOW_RAISE

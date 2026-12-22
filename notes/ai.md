@@ -1580,7 +1580,7 @@ have the animations **[data]**.
 - EVENT-SEESBODY `0x40d800`: the same, `(2, 0x3d)` 60 ticks. Kinds 1..5 give a friendly civilian no body at all.
 - EVENT-HEAR `0x40d690`: only type 7, a victim's cry. The sheriff's run to a soldier without a place to tell, the friendly ones flee.
   Arrows, blows and steps: no reaction on either side.
-- The soldier, `FUN_0040e290`: conscious, AI free, in DEFAULT, nearest (3D, +250 on another layer), no distance limit, a way to him. None,
+- The soldier, `FUN_0040e290`: conscious, AI free, in DEFAULT, nearest (3D, +1000 on another layer, `0x40e3ee`), no distance limit, a way to him. None,
   or a fighting soldier in sight → flees (8 runs).
 - `(3, 0x8e)` to within 70 px. Any soldier he sees on the way, or the one he reaches, gets CALL-ALERT 0x22. Refused (busy, script filter) →
   flees. The chosen one busy when he arrives → another one, else back to duty.

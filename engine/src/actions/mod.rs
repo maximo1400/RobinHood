@@ -669,6 +669,8 @@ pub struct Npc {
     pub sword: Option<usize>,
     /// [bin]
     pub bent: bool,
+    /// Bow up, string stretched, between shots (`human+0x144` 4 / 5) [bin].
+    pub bow_up: bool,
     /// Felled by an NPC: no guard takes note of the body (`+0x4ee` = 0, `0x48b577`, `0x48da29`) [bin].
     pub unnoted: bool,
     acts: VecDeque<NpcAct>,
@@ -680,9 +682,13 @@ impl Npc {
         self.running.is_some_and(|r| r.anim == ids::LEAVE_PARAPET)
     }
 
-    /// His walk starts after the running order: straightening up from a bow.
+    /// His walk starts after the running order: straightening up from a bow, or putting the weapon bow away.
     pub(crate) fn straightens_up(&self) -> bool {
-        self.running.is_some_and(|r| r.anim == ids::BOW_UP)
+        self.running.is_some_and(|r| r.anim == ids::BOW_UP) || self.puts_bow_away()
+    }
+
+    pub(crate) fn puts_bow_away(&self) -> bool {
+        !self.bent && self.running.is_some_and(|r| matches!(r.anim, ids::BOW_RELAX | ids::BOW_PUT_AWAY))
     }
 
     pub fn down(&self) -> bool {
@@ -1344,6 +1350,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     recover_at: None,
                     sword,
                     bent: false,
+                    bow_up: false,
                     unnoted: false,
                     acts: VecDeque::new(),
                     running: None,
@@ -3779,7 +3786,24 @@ impl Scene {
             let t = AnimTable::new(s.object());
             [ids::BOW_BENT, ids::BOW_SHOOT_DOWN].iter().all(|&a| t.has(a))
         });
-        can && self.npc_queue(i, &[act(ids::BOW_DRAW), act(ids::BOW_STRETCH), act(ids::BOW_BEND)])
+        let acts = [act(ids::BOW_DRAW), act(ids::BOW_STRETCH), act(ids::BOW_BEND)];
+        can && self.npc_queue(i, if self.npc_bow_up(i) { &acts[2..] } else { &acts })
+    }
+
+    pub fn npc_bow_up(&self, i: usize) -> bool {
+        self.actions.npcs.get(&i).is_some_and(|n| n.bow_up)
+    }
+
+    /// Element 0x1d: draw and stretch the bow, which then stays up (`0x431d6c`, `0x472778..0x4727cd`) [bin].
+    pub(crate) fn npc_raise_bow(&mut self, i: usize, target: usize) -> bool {
+        let act = |anim| NpcAct { anim, face: Some(target), effect: NpcEffect::None };
+        self.npc_queue(i, &[act(ids::BOW_DRAW), act(ids::BOW_STRETCH)])
+    }
+
+    /// Element 0x20, before whatever needs a plain stance (`0x475970`, `0x4728b6..0x4728e6`) [bin].
+    pub(crate) fn npc_stow_bow(&mut self, i: usize) -> bool {
+        let act = |anim| NpcAct { anim, face: None, effect: NpcEffect::None };
+        self.npc_queue(i, &[act(ids::BOW_RELAX), act(ids::BOW_PUT_AWAY)])
     }
 
     /// FUN_0046e2e0 [bin]
@@ -3800,7 +3824,7 @@ impl Scene {
 
     pub(crate) fn npc_bend_broken(&mut self, i: usize) {
         if let Some(n) = self.actions.npcs.get_mut(&i) {
-            n.bent = false;
+            (n.bent, n.bow_up) = (false, false);
         }
     }
 
@@ -3816,10 +3840,20 @@ impl Scene {
         if self.npc_bent(i) {
             // 0x47b8a0 0x472cfb [bin]
             self.npc_queue(i, &[shot(BOW_SHOOT_DOWN), pose(BOW_STRETCH), pose(BOW_BEND)])
-        } else if self.shoots_arc(i, target) && AnimTable::new(self.sprites[i].object()).has(BOW_RAISE) {
-            self.npc_queue(i, &[pose(BOW_DRAW), pose(BOW_RAISE), shot(BOW_SHOOT_ARC), pose(BOW_PUT_AWAY)])
         } else {
-            self.npc_queue(i, &[pose(BOW_DRAW), shot(BOW_SHOOT), pose(BOW_PUT_AWAY)])
+            // Element 0x23 (`0x472a7c..0x472cc8`): the string is stretched again after the shot [bin].
+            let arc = self.shoots_arc(i, target) && AnimTable::new(self.sprites[i].object()).has(BOW_RAISE);
+            let acts = [
+                pose(BOW_DRAW),
+                pose(BOW_STRETCH),
+                pose(BOW_RAISE),
+                shot(if arc { BOW_SHOOT_ARC } else { BOW_SHOOT }),
+                pose(BOW_STRETCH),
+            ];
+            let up = self.npc_bow_up(i);
+            let acts: Vec<NpcAct> =
+                acts.into_iter().enumerate().filter(|&(k, _)| k >= 2 && (arc || k != 2) || k < 2 && !up).map(|a| a.1).collect();
+            self.npc_queue(i, &acts)
         }
     }
 
@@ -4010,11 +4044,13 @@ impl Scene {
                             m.weapon_ready = r.anim == 141;
                         }
                     }
-                    ids::BOW_BEND => n.bent = true,
+                    ids::BOW_STRETCH => n.bow_up = true,
+                    ids::BOW_RELAX => n.bow_up = false,
+                    ids::BOW_BEND => (n.bent, n.bow_up) = (true, false),
                     ids::BOW_STRAIGHTEN | ids::LEAVE_PARAPET => n.bent = false,
                     _ => {}
                 }
-                let (dir, bent) = (n.dir, n.bent);
+                let (dir, bent, bow_up) = (n.dir, n.bent, n.bow_up);
                 let empty = n.acts.is_empty();
                 if let NpcEffect::Strike { slot, .. } = r.effect {
                     self.on_strike_finished(i, slot);
@@ -4030,6 +4066,7 @@ impl Scene {
                     let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
                         let t = s.object().anim_table();
                         if bent && t.has(ids::BOW_BENT) { return ids::BOW_BENT; }
+                        if bow_up && t.has(ids::BOW_HOLD) { return ids::BOW_HOLD; }
                         // Bowed or kneeling again at his post: the idle of that posture (`0x4725ba`).
                         if r.anim == ids::BOW_DOWN_LOW && t.has(ids::BOWING_LOW) { return ids::BOWING_LOW; }
                         if r.anim == ids::KNEEL_DOWN && t.has(ids::KNEELING) { return ids::KNEELING; }
@@ -6026,7 +6063,9 @@ impl Scene {
                     // (the "falling loop" under auto-continue melee) **[inf]**.
                     self.actions.npc_knock_grace.insert(i, tick + KNOCK_GRACE_TICKS);
                 }
-                self.play(i, anim::ids::STAND, dir, false);
+                // A light hit leaves the bow up (order 111 ends in the bow stance) [bin].
+                let up = cur_anim == ids::HIT_BOW && self.npc_bow_up(i) && self.sprites[i].object().anim_table().has(ids::BOW_HOLD);
+                self.play(i, if up { ids::BOW_HOLD } else { anim::ids::STAND }, dir, false);
                 if !self.actions.npcs[&i].down() {
                     self.ai.set_lock(i, crate::ai::LockOwner::Combat, false);
                     if was_stung
@@ -6149,7 +6188,8 @@ part!(Hero {
 part!(Npc {
     health, max_health, ko_meter, ko_countdown, ko_period, ko_scale, state, tied, carried_by, dir, money, is_civilian,
     // Save version 6: net, apple mark, drunkenness.
-    netted, apple_until, drunk, last, vel, recover_at, sword, bent since 36 = false, unnoted since 58 = false, acts, running,
+    netted, apple_until, drunk, last, vel, recover_at, sword, bent since 36 = false, bow_up since 61 = false,
+    unnoted since 58 = false, acts, running,
 });
 record!(Approaching { goal, aimed_at, tries, aimed_tick since 36 = 0 });
 record!(Running<Effect> => Running { anim, start, key, len, effect, fired });

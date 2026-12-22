@@ -1512,7 +1512,7 @@ impl Ai {
         self.prune_phalanx(scene);
         self.prune_archery(scene);
         // Bending starts only when the action animation finishes, after the AI step.
-        let bent = scene.actions.npcs.values().any(|n| n.bent);
+        let bent = scene.actions.npcs.values().any(|n| n.bent || n.bow_up);
         if bent {
             self.straighten_archers(scene);
         }
