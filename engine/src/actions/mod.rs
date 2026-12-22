@@ -1118,9 +1118,18 @@ impl Actions {
         std::mem::take(&mut self.target_arrow_hits)
     }
 
-    fn push(&mut self, e: ActionEvent) {
+    pub(crate) fn push(&mut self, e: ActionEvent) {
         self.events.push(e);
     }
+
+    /// Splashes of missiles lost in water at `tick`.
+    pub(crate) fn splashes_at(&self, tick: u64) -> impl Iterator<Item = (f32, f32)> {
+        self.events.iter().filter_map(move |e| match *e {
+            ActionEvent::Splash { tick: t, pos } if t == tick => Some(pos),
+            _ => None,
+        })
+    }
+
     fn roll99(&mut self) -> u16 {
         self.rng = self.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
         ((self.rng >> 16) & 0x7fff) as u16 % 99 + 1

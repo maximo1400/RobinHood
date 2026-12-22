@@ -112,6 +112,10 @@ pub struct ClimbState {
     pub inside: bool,
     /// Visibility change to apply to the sprite this tick.
     pub vis_change: Option<bool>,
+    /// Length of the stride made this tick (not saved).
+    pub stride: f32,
+    /// Long strides on water since the last splash (`sprite+0x228`, not saved).
+    pub wading: u8,
     pub legup: Option<crate::actions::legup::LegUp>,
     /// The next PPPP jump is taken from Little John's hands (posture 0x10): 131 / 132 instead of
     /// 25 / 31, jump-up threshold 100, take-off 40 higher (`FUN_0049dbc0`, 0x496c4a) [bin].
@@ -147,6 +151,26 @@ impl ClimbState {
             }
             _ => t.hang,
         }
+    }
+
+    /// World point (x, y on the ground plane, z) of a jumper at `pos` from the end of his take-off to the end of the
+    /// landing: posture 9 (`0x496c36`, `0x4970dc`, `0x497424`, `0x4976f0`) [bin].
+    pub fn airborne(&self, nav: &NavMesh, pos: Vec2) -> Option<(f32, f32, f32)> {
+        let t = self.transit.as_ref()?;
+        let front = t.phases.front()?;
+        let flying = matches!(front, Phase::Fly { .. });
+        if !matches!(t.kind, LinkKind::Jump { .. }) || !flying && t.phases.iter().any(|p| matches!(p, Phase::Fly { .. })) {
+            return None;
+        }
+        let l = nav.links.get(t.link)?;
+        // World y of the two ends: each lies on its floor.
+        let (a, b) = (l.a.pos.1 + f32::from(l.heights.0), l.b.pos.1 + f32::from(l.heights.1));
+        let (y0, y1) = if t.end.area == l.b.area { (a, b) } else { (b, a) };
+        let y = match *front {
+            Phase::Fly { ticks, .. } => y0 + (y1 - y0) * (t.elapsed as f32 / ticks as f32).min(1.0),
+            _ => y1,
+        };
+        Some((pos.0, y, y - pos.1 + self.lift))
     }
 
     /// Opacity of the door outline.

@@ -820,6 +820,14 @@ impl Hud {
         if self.reveal.popped { RectI::new(0, 0, vw, vh).centre(w, h) } else { RectI::new(vw - w - 16, 66, w, h) }
     }
 
+    /// The hero whose show-captor button the pointer is on (`0x5d83ce`: the captor is outlined) [bin].
+    pub fn captor_button(&self) -> Option<usize> {
+        match self.hovered {
+            Some(Target::Clover(i)) => self.heroes.get(i).map(|h| h.sprite_idx),
+            _ => None,
+        }
+    }
+
     pub fn hits_ui(&self, x: f32, y: f32) -> bool {
         let mm = self.minimap_rect();
         let layout = self.portrait_layout();

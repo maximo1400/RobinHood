@@ -364,6 +364,7 @@ fn scripted(
                 let mut canvas = Canvas::from_surface(surface)?;
                 let creator = canvas.texture_creator();
                 let mut r = SceneRenderer::new(&creator, bank, &scene)?;
+                r.set_splash_art(&sys.default_res)?;
                 highlights.hover = hover.as_ref().map(|w| resolve(&scene, &rt, w)).transpose()?.map(|x| x.1);
                 r.highlights = highlights.clone();
                 r.draw(&mut canvas, &scene, &cam, t, DrawOptions::default())?;

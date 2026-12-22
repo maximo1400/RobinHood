@@ -14,6 +14,7 @@ use rhviewer::formats::bank::SpriteBank;
 use rhviewer::game::{self, Command, GameFlow, OutcomeChoice, OutcomePage, State};
 use rhviewer::gamedata::GameData;
 use rhviewer::gamedata::GameData as Gd;
+use rhviewer::highlight::Pointed;
 use rhviewer::input::{BindAction, InputBindings, KeyBindingSet};
 use rhviewer::orders::ClickTracker;
 use rhviewer::render::profile::{self, Stage};
@@ -486,6 +487,7 @@ impl<'tc, C> Session<'tc, C> {
         sys.set_mission(&scene.mission_name);
         on_step(sys, if saved.is_some() { 0.75 } else { 0.72 }, loading::STEP_ELEMENTS);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
+        renderer.set_splash_art(&sys.default_res)?;
         renderer.outlines = settings.display_outlines;
         renderer.occluded_outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
@@ -2069,6 +2071,16 @@ impl<'tc, C> Session<'tc, C> {
                                             eprintln!("no path to {landing:?}");
                                         }
                                     }
+                                    game::MovePick::Patch(k) => {
+                                        if let Some((area, target)) = self.scene.patch_goal(k) {
+                                            let who = self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target, run })?;
+                                            if !self.move_group(&who, tick, |scene| scene.order_move_into(&who, area, target, run)) {
+                                                eprintln!("no path to {target:?}");
+                                            }
+                                        } else {
+                                            self.scene.no_room.extend(who.first());
+                                        }
+                                    }
                                     game::MovePick::Door(link) => {
                                         let who = self.plan_each(&who, |hero| QuickCommand::Door { hero, link, run })?;
                                         if !self.move_group(&who, tick, |scene| scene.order_through_door(&who, link, run)) {
@@ -2433,7 +2445,16 @@ impl<'tc, C> Session<'tc, C> {
         let at = self.to_map(mx, my);
         let on_map = !self.popup_open() && !self.hud.hits_ui(x, y);
         let hover = (hud && on_map).then(|| rhviewer::highlight::hovered(&self.scene, self.hud.cursor, at, tick)).flatten();
-        self.renderer.highlights.hover = hover;
+        self.renderer.highlights.hover = hover.or_else(|| self.scene.lucky_captor(self.hud.captor_button().filter(|_| hud)?));
+        self.renderer.highlights.pointed = if !hud || self.popup_open() || self.input_locked() {
+            Pointed::Nothing
+        } else if self.go_behind_house_held {
+            Pointed::Everything
+        } else if on_map && self.armed.is_none_or(|o| self.sel.heroes.first().is_some_and(|&h| self.scene.item_stance(h) == Some(o))) {
+            rhviewer::highlight::pointed(&self.scene, &self.sel.heroes, self.hud.cursor, at)
+        } else {
+            Pointed::Nothing
+        };
         self.renderer.highlights.select(&self.sel.heroes, tick);
         profile::time(Stage::Scene, || -> Result<()> {
             for _ in 0..profile::scene_repeat() {

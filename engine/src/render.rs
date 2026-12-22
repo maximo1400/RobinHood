@@ -156,6 +156,7 @@ struct FrameKey {
     tinted: bool,
     transparent_shadows: bool,
     stronger_shadows: bool,
+    blipped: bool,
     lighting: bool,
     /// (x, y, layer, outline, outlines_enabled) of a masked placement; `None` when no mask applies.
     masked: Option<(i32, i32, u16, u16, bool)>,
@@ -250,8 +251,6 @@ struct Scratch {
     scenery: Vec<(usize, Placement)>,
 }
 
-/// `SHADOW_FACTOR / 256` as an 8-bit modulate value (closest to the original 153/256 ≈ 60 % brightness).
-const SHADOW_MOD: u8 = ((occlusion::SHADOW_FACTOR * 255 + 128) / 256) as u8;
 /// Optional higher-contrast shadow modulate value (~45 % brightness, 55 % shadow vs original 40 %) **[eng]**.
 pub const STRONGER_SHADOW_MOD: u8 = 115;
 
@@ -401,6 +400,8 @@ pub struct SceneRenderer<'tc, C> {
     masked: FastMap<FrameKey, (FrameTex<'tc>, u64, Vec<usize>)>,
     info: Vec<SpriteInfo>,
     places: Vec<Option<crate::draw_order::Place>>,
+    /// Frames of a splash on water.
+    splash: Vec<(f32, f32, Texture<'tc>)>,
     masks: Vec<Option<DecodedMask>>,
     /// Grid over the level's FACE masks (`masks_hiding` per character without scanning them all).
     mask_index: MaskIndex,
@@ -597,6 +598,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             masked: FastMap::default(),
             info: sprite_infos(scene),
             places: crate::draw_order::places(scene),
+            splash: Vec::new(),
             masks,
             mask_index: MaskIndex::new(&scene.level),
             draws: 0,
@@ -740,15 +742,23 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Ok(())
     }
 
-    /// The doors of houses with selected heroes in them, filled blue: RGB(0, 0x60, 0xd0) at 0x60 / 256
-    /// (`0x57d260` → `0x5eec00`) [bin].
-    fn draw_house_doors<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, scene: &Scene, cam: &Camera, (vw, vh): (u32, u32)) -> Result<()> {
-        for poly in self.highlights.doors(scene) {
-            let ring: Vec<FPoint> = poly.iter().map(|&(x, y)| cam.to_screen(f32::from(x), f32::from(y))).collect();
+    /// The zones of [`crate::highlight::Highlights::fills`] painted `on` a sprite or the ground (`0x57d260` →
+    /// `0x5eec00`) [bin].
+    fn draw_fills<T: RenderTarget<Context = C>>(
+        &self,
+        canvas: &mut Canvas<T>,
+        fills: &[crate::highlight::Fill],
+        on: Option<usize>,
+        cam: &Camera,
+        (vw, vh): (u32, u32),
+    ) -> Result<()> {
+        for f in fills.iter().filter(|f| f.after.map(|a| a.0) == on) {
+            let ring: Vec<FPoint> = f.poly.iter().map(|&(x, y)| cam.to_screen(f32::from(x), f32::from(y))).collect();
             let mut spans = Vec::new();
             collect_polygon_spans(&ring, &[], vw as i32, vh as i32, &mut spans);
+            let [r, g, b, a] = f.colour;
             canvas.set_blend_mode(BlendMode::Blend);
-            canvas.set_draw_color(Color::RGBA(0, 0x60, 0xd0, 0x60));
+            canvas.set_draw_color(Color::RGBA(r, g, b, a));
             canvas.fill_rects(&spans)?;
             canvas.set_blend_mode(BlendMode::None);
         }
@@ -828,6 +838,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let soft = lighting && key.transparent_shadows && key.style != Style::ElementHard;
         let hard_shadow = (lighting && !soft).then(|| occlusion::shadow_color(self.mode));
         let mut rgba = Vec::with_capacity(px.len() * 4);
+        let shade = ((occlusion::shadow_factor(self.mode, key.blipped) * 255 + 128) / 256) as u8;
+        let shade = if key.stronger_shadows { (u32::from(shade) * u32::from(STRONGER_SHADOW_MOD) / 152) as u8 } else { shade };
         let any_shadow = soft && px.contains(&KEY_SHADOW);
         let mut shadow = Vec::with_capacity(if any_shadow { px.len() * 4 } else { 0 });
         for &c in &px {
@@ -841,7 +853,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             };
             rgba.extend_from_slice(&out);
             if any_shadow {
-                let s = if c == KEY_SHADOW { if key.stronger_shadows { STRONGER_SHADOW_MOD } else { SHADOW_MOD } } else { 255 };
+                let s = if c == KEY_SHADOW { shade } else { 255 };
                 shadow.extend_from_slice(&[s, s, s, 255]);
             }
         }
@@ -864,6 +876,32 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         })
     }
 
+    /// Take the art of the splashes from `DEFAULT.RES`. The blit `0x623f10` uses a pixel's own blue as its
+    /// opacity [bin].
+    pub fn set_splash_art(&mut self, res: &crate::formats::sres::ResArchive) -> Result<()> {
+        self.splash.clear();
+        for im in res.picc(crate::scene::SPLASH_PICC).unwrap_or_default() {
+            let (w, h) = (u32::from(im.width), u32::from(im.height));
+            let mut rgba = im.decode_rgba()?;
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px[3] = if px[3] == 255 { px[2] & 0xf8 } else { 0 };
+            }
+            let mut tex = self.creator.create_texture_static(PixelFormat::RGBA32, w, h)?;
+            tex.update(None, &rgba, w as usize * 4)?;
+            tex.set_blend_mode(BlendMode::Blend);
+            tex.set_scale_mode(self.filter);
+            self.splash.push((w as f32, h as f32, tex));
+        }
+        Ok(())
+    }
+
+    fn draw_splash<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, cam: &Camera, at: (f32, f32), frame: usize) -> Result<()> {
+        if let Some((w, h, tex)) = self.splash.get(frame) {
+            canvas.copy(tex, None, cam.rect(at.0 - w / 2.0, at.1 - h / 2.0, *w, *h)).map_err(|e| anyhow!("{e}"))?;
+        }
+        Ok(())
+    }
+
     /// The sprites in draw order (baked patches, then by depth), then the occluded-enemy outlines.
     #[allow(clippy::too_many_arguments)]
     fn draw_sprites<T: RenderTarget<Context = C>>(
@@ -884,9 +922,12 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         sc.baked.extend(scene.world.patches.baked_sprites());
         let bank = self.bank;
         let highlights = &self.highlights;
+        let mut fills = highlights.fills(scene);
+        // Hidden sprites only here for the fills on them.
+        let hosts: Vec<usize> = fills.iter().filter_map(|f| f.after.filter(|a| a.1 && scene.sprites[a.0].hidden)).map(|a| a.0).collect();
         let visible_sprite = |i| -> Option<DrawItem> {
             let s: &crate::scene::Sprite = &scene.sprites[i];
-            if s.hidden && (s.kind != SpriteKind::Actor || highlights.outline(scene, i, tick).is_none()) || scene.scenery_off(i) {
+            if s.hidden && !hosts.contains(&i) && (s.kind != SpriteKind::Actor || highlights.outline(scene, i, tick).is_none()) || scene.scenery_off(i) {
                 return None;
             }
             let p = scene.sprite_placement_at(i, tick)?;
@@ -919,17 +960,35 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         // and the scenery drawn after them, in draw order.
         sc.enemies.clear();
         sc.scenery.clear();
-        // The house fill lies on the ground scenery, under everything that is sorted (`0x4d0c7a`, `0x4d116d`) [bin].
+        fills.retain(|f| f.after.is_none_or(|(s, always)| always || sc.sorted.iter().any(|&(i, _)| i == s)));
+        // The other fills lie on the ground scenery, under everything that is sorted (`0x4d0c7a`, `0x4d116d`) [bin].
         let flat = |i: usize| sc.baked.contains(&i) || matches!(self.places.get(i), Some(Some(crate::draw_order::Place::Flat(_))));
         let ground = sc.sorted.iter().position(|&(i, _)| !flat(i)).unwrap_or(sc.sorted.len());
         if ground == sc.sorted.len() {
-            self.draw_house_doors(canvas, scene, cam, (vw, vh))?;
+            self.draw_fills(canvas, &fills, None, cam, (vw, vh))?;
         }
+        let mut last = None;
+        // The splashes between the characters, by depth (`0x4d11a7`), the rest on top (`0x4d1289`) [bin].
+        let mut splashes: Vec<_> = scene.splashes.iter().filter_map(|s| Some((s, s.frame(tick)?))).collect();
+        splashes.sort_by(|a, b| b.0.depth.total_cmp(&a.0.depth));
         for (order, &(_, (idx, p, fw, fh, dst))) in sc.sorted.iter().enumerate() {
-            if order == ground {
-                self.draw_house_doors(canvas, scene, cam, (vw, vh))?;
+            if last.is_some() {
+                self.draw_fills(canvas, &fills, last, cam, (vw, vh))?;
             }
-            let outline = (scene.sprites[idx].kind == SpriteKind::Actor).then(|| self.highlights.outline(scene, idx, tick)).flatten();
+            last = Some(idx);
+            if matches!(scene.sprites[idx].kind, SpriteKind::Hero | SpriteKind::Actor) && !splashes.is_empty() {
+                let depth = scene.depth_at(idx, tick);
+                while let Some((s, f)) = splashes.pop_if(|(s, _)| s.depth <= depth) {
+                    self.draw_splash(canvas, cam, s.at, f)?;
+                }
+            }
+            if order == ground {
+                self.draw_fills(canvas, &fills, None, cam, (vw, vh))?;
+            }
+            if hosts.contains(&idx) {
+                continue;
+            }
+            let outline = matches!(scene.sprites[idx].kind, SpriteKind::Actor | SpriteKind::Target).then(|| self.highlights.outline(scene, idx, tick)).flatten();
             // Only outlined: somebody in a house.
             if scene.sprites[idx].hidden {
                 self.draw_outline(canvas, idx, &p, cam, outline.unwrap_or(1.0))?;
@@ -954,7 +1013,10 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 let feet = (feet.0 as f32, feet.1 as f32);
                 // A key-frame step onto / off a ledge is tested from the hang point (`ClimbState::occlusion_feet`).
                 let feet = s.motion.as_deref().and_then(|m| m.climb.occlusion_feet()).unwrap_or(feet);
-                if self.occlusion {
+                if let Some(at) = scene.airborne(idx, tick).filter(|_| self.occlusion) {
+                    occlusion::masks_hiding_airborne(&scene.level, &scene.ai.prisms, (p.x, p.y, fw, fh), at, &mut sc.masks);
+                    sc.masks.retain(|&i| scene.world.patches.is_mask_enabled(i));
+                } else if self.occlusion {
                     self.mask_index.hiding(&scene.level, si.layer, (p.x, p.y, fw, fh), feet, &mut sc.masks);
                     sc.masks.retain(|&i| scene.world.patches.is_mask_enabled(i));
                 }
@@ -966,6 +1028,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 tinted,
                 transparent_shadows,
                 stronger_shadows: self.stronger_shadows,
+                blipped: character && scene.is_blipped(idx),
                 lighting: self.lighting,
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, si.outline, self.outlines)),
             };
@@ -1003,6 +1066,12 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                     sc.scenery.push((order, p));
                 }
             }
+        }
+        if last.is_some() {
+            self.draw_fills(canvas, &fills, last, cam, (vw, vh))?;
+        }
+        while let Some((s, f)) = splashes.pop() {
+            self.draw_splash(canvas, cam, s.at, f)?;
         }
         if !sc.enemies.is_empty() {
             self.draw_occluded_outlines(canvas, cam, &sc.enemies, &sc.scenery)?;
@@ -1250,7 +1319,9 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
                     let st = if element_flag(s) != 0 { Style::ElementSoft } else { Style::ElementHard };
                     (st, 0, 0)
                 }
-                SpriteKind::Target | SpriteKind::Scroll | SpriteKind::Bonus => (Style::Target, 0, 0),
+                // 0x4bad32
+                SpriteKind::Target => (Style::Target, 0, OUTLINE_ENEMY),
+                SpriteKind::Scroll | SpriteKind::Bonus => (Style::Target, 0, 0),
                 SpriteKind::Cart => (Style::ElementSoft, 0, 0),
                 SpriteKind::Hero => {
                     let layer = scene

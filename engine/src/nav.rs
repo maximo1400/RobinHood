@@ -978,6 +978,20 @@ impl NavMesh {
         self.jump_zones.iter().any(|z| crate::formats::level::point_in_poly(&z.poly, p.0, p.1))
     }
 
+    /// The jump zones (`PPPP`) as polygons.
+    pub(crate) fn jump_zone_polys(&self) -> impl Iterator<Item = &[Point]> {
+        self.jump_zones.iter().map(|z| z.poly.as_slice())
+    }
+
+    /// The jump zone at `p` with a jump into it from `area` ([`Self::jump_at`]).
+    pub(crate) fn jump_zone_at(&self, area: usize, p: Vec2) -> Option<usize> {
+        let from = |&(li, side, _): &(usize, usize, bool)| {
+            let l = &self.links[li];
+            (if side == 0 { l.a.area } else { l.b.area }) == area && l.enabled && (l.start_ok[side] || l.legup[side])
+        };
+        self.jump_zones.iter().position(|z| crate::formats::level::point_in_poly(&z.poly, p.0, p.1) && z.jumps.iter().any(from))
+    }
+
     /// 0x4e2150 → 0x51e8e0 [bin]. A jump zone offers only jumps from the PC's
     /// current area. Rank them by squared distances to take-off and landing.
     /// 0x51e7d6..0x51e7ea calls 0x51b870 with (check_posture=0, allow_boost=1).

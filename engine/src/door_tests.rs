@@ -846,7 +846,7 @@ fn a_house_with_a_hero_in_it_fills_its_doors_and_shows_the_bodies_there() {
     assert_eq!((flash[0], flash[10], flash[20]), (Some(100.0), Some(70.0), None));
     hl.select(&[john], 30);
     assert_eq!(hl.outline(&s, john, 31), None, "a hero who stays selected does not flash again");
-    assert_eq!(hl.doors(&s).count(), 0);
+    assert_eq!(hl.fills(&s).len(), 0);
 
     assert_eq!(s.order_move_into(&[john], l.b.area, l.b.pos, false), 1);
     let mut faded = 0;
@@ -858,9 +858,9 @@ fn a_house_with_a_hero_in_it_fills_its_doors_and_shows_the_bodies_there() {
     assert!(faded > 3 && s.inside_building(john));
     let doors = s.nav.as_ref().unwrap().areas[l.b.area].links.len();
     assert!(doors >= 1);
-    assert_eq!(hl.doors(&s).count(), doors);
+    assert_eq!(hl.fills(&s).len(), doors);
     s.nav.as_mut().unwrap().links[li].trigger_active = false;
-    assert_eq!(hl.doors(&s).count(), doors - 1, "an inactive door is not filled");
+    assert_eq!(hl.fills(&s).len(), doors - 1, "an inactive door is not filled");
 
     // Laid down in there, the body shows as long as a hero is in the same house.
     s.actions.heroes.get_mut(&john).unwrap().carrying = None;

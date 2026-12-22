@@ -1725,6 +1725,8 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 /// Shared by the hover cursor and both immediate and planned right-click orders.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MovePick {
+    /// The zone of a patch ([`Scene::patch_at`]).
+    Patch(usize),
     Door(usize),
     Landing(crate::scene::Crossing),
     Ground,
@@ -1732,6 +1734,9 @@ pub enum MovePick {
 
 pub fn movement_pick(scene: &Scene, selected: &[usize], p: (f32, f32)) -> MovePick {
     let Some(&hero) = selected.first() else { return MovePick::Ground };
+    if let Some(k) = scene.patch_at(p) {
+        return MovePick::Patch(k);
+    }
     // An actual door sector (0x4cc6a0, 0x4cc970 [bin]) beats a nearby jump or ladder.
     if let Some(li) = scene.door_at(p) {
         return MovePick::Door(li);
@@ -2104,6 +2109,15 @@ pub fn context_cursor_with_modifier(
     let pick = movement_pick(scene, selected, p);
     if let MovePick::Landing((_, _, up)) = pick {
         return if up { JumpUp } else { JumpDown };
+    }
+    let mut pick = pick;
+    if let MovePick::Patch(k) = pick {
+        // `0x4cc3d3`, `0x4cc983`: its first door's cursor, without doors by the flag `+0xc` [bin].
+        let door = scene.world.patches.patches[k].doors.first().and_then(|&d| nav.door_links.get(usize::from(d)).copied().flatten());
+        match door {
+            Some(li) => pick = MovePick::Door(li),
+            None => return if scene.patch_goal(k).is_some() { Door } else { Locked },
+        }
     }
     if let MovePick::Door(i) = pick {
         // `FUN_004cc970` [bin]: the lock picks for exactly one selected hero with skill 0x1c.

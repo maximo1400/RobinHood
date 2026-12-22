@@ -394,6 +394,7 @@ impl Mover {
     /// the rest of the stride is lost.
     /// 0x560460 0x5b9397..0x5b9465 [bin]
     pub(crate) fn advance(&mut self, d: f32) {
+        self.climb.stride = d;
         while d > 0.0 && self.is_moving() {
             let p = self.path[self.next];
             let rem = dist(self.pos, p.pos);
