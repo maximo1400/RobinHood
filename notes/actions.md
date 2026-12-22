@@ -1118,7 +1118,9 @@ Decoded [bin] unless marked:
       `+0x18` (`RHSword +0x25c` → record `+4`), from z + 10 when height ≥ 40 else z + 50 − height. Section-1 data:
       `+0x18/+0x1a` = 40 / 50 on records 4 (Will), 15 (sword soldier, Soldier A) and 24, 30 / 40 on record 8
       (merry men); 0 elsewhere (the Trainer's record 13 → zero width, blocks nothing). Byte `+0x17` is 1 exactly on
-      these four records [data].
+      these four records [data]. Soldiers who raise a shield (`FUN_00447070` tests the byte, `0x4470d0`), over
+      the 39 missions [data]: all 451 `Soldier A` (`A00`..`A04` record 15, `A05` record 24) and nobody else. The camp's Trainer (one man,
+      record 13, byte 0) carries one and has the frames 170..173, but never raises it.
     - Engine (`Scene::shield_wall`, `shield_block`): the 3D segment flown in the tick vs. that box, height band included.
       Lobbed apples and high bow shots pass over it.
   - On a block:
