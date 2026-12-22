@@ -251,7 +251,9 @@ impl Play {
         let at = self.feet_of(h);
         let n = self.npc(g);
         (n.main, n.sub, n.target) = (ATTACKING, SWORDFIGHT, Some(h));
-        (n.last_seen, n.lost, n.next_act) = (at, 0, next);
+        (n.last_seen, n.lost, n.next_act, n.weapon_wanted) = (at, 0, next, true);
+        let sprite = n.sprite;
+        self.mover(sprite).weapon_ready = true;
     }
 
     fn rank(&mut self, i: usize, rank: u32) {
@@ -1910,7 +1912,7 @@ fn sword_duel() -> Option<(Play, usize, usize)> {
 fn normal_strikes_require_positive_scores_and_wide_strikes_need_two_hits() {
     let Some((mut s, guard, h)) = sword_duel() else { return };
     let i = s.ai.npc_of(guard).unwrap();
-    let mut foe = Melee { h, d: 30., skill: 100, drunk: 0 };
+    let mut foe = Melee { h, skill: 100, drunk: 0 };
     s.ai(|ai, scene| {
         assert_eq!(ai.pick_strike(scene, i, &foe, &[0]), Some(0));
         ai.strike_fatigue.insert(guard, [200; 9]);
@@ -1987,7 +1989,7 @@ fn soldier_answers_only_a_blow_he_knows() {
                     answer = Some(0);
                 } else if s.ai.npcs[g].sub == STEP_BACK {
                     answer = Some(1);
-                } else if crate::actions::sword::strike_of_anim(anim).is_some() {
+                } else if crate::actions::sword::strike_of_anim(anim).is_some_and(|k| k < 9) {
                     answer = Some(2);
                 }
                 let hurt = s.drain_action_events().iter().any(|e| {
@@ -2001,6 +2003,176 @@ fn soldier_answers_only_a_blow_he_knows() {
         }
     }
     assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+}
+
+/// Order 54 (`FUN_0047dc00`): between the blows the two take turns at low strikes the other ducks under. They do no
+/// harm, the blades clash; and each of them is a rest.
+#[test]
+fn two_men_sword_in_hand_take_turns_at_harmless_low_strikes() {
+    let Some((mut s, gs, h)) = sword_duel() else { return };
+    let g = s.ai.npc_of(gs).unwrap();
+    s.beside(h, gs, 40.0, (1.0, 0.0));
+    s.actions.auto_continue_melee = false;
+    s.cancel_actions(&[h]);
+    s.fight(g, h, u64::MAX - 1);
+    s.set_melee_fatigue(gs, 90);
+    let (health, mut anims, mut clashes) = (s.health_of(h), [vec![], vec![]], [0, 0]);
+    s.until(400, |s| {
+        for (k, i) in [gs, h].into_iter().enumerate() {
+            let a = s.sprites[i].anim;
+            if !anims[k].contains(&a) {
+                anims[k].push(a);
+            }
+        }
+        for e in s.drain_action_events() {
+            match e {
+                ActionEvent::Clash { by, .. } => clashes[usize::from(by == h)] += 1,
+                ActionEvent::Strike { .. } => panic!("a real blow"),
+                _ => {}
+            }
+        }
+        false
+    });
+    assert!(clashes[0] > 2 && clashes[1] > 2, "{clashes:?}");
+    for a in &anims {
+        assert!([54, 59, 60, 61, 62].iter().all(|x| a.contains(x)), "{anims:?}");
+    }
+    assert_eq!(s.health_of(h), health);
+    assert!(s.melee_fatigue(gs) < 90);
+}
+
+/// `0x476c34..0x476d71`: the low strike of a man behind his enemy is a real blow of one point.
+#[test]
+fn a_low_strike_in_the_back_hurts() {
+    let Some((mut s, gs, h)) = sword_duel() else { return };
+    let guards = s.npcs(|n| n.role == Role::Guard && !n.ranged);
+    let b = guards.into_iter().find(|&k| s.sp(k) != gs).unwrap();
+    let (g, bs) = (s.ai.npc_of(gs).unwrap(), s.sp(b));
+    s.no_walls();
+    s.actions.auto_continue_melee = false;
+    s.cancel_actions(&[h]);
+    s.hold_others(&[g, b]);
+    s.free(b);
+    s.beside(h, gs, 40.0, (1.0, 0.0));
+    s.beside(bs, h, 40.0, (1.0, 0.0));
+    s.fight(g, h, u64::MAX - 1);
+    s.fight(b, h, u64::MAX - 1);
+    assert!(s.until(600, |s| s.drain_action_events().iter().any(|e| {
+        matches!(e, ActionEvent::Strike { by, target, health: 1, .. } if *by != h && *target == h)
+    })));
+}
+
+/// `FUN_0047e1e0`: nearer than `dist[0]` a soldier steps back, his face to the enemy.
+#[test]
+fn a_soldier_steps_back_from_an_enemy_too_near() {
+    let Some((mut s, gs, h)) = sword_duel() else { return };
+    let g = s.ai.npc_of(gs).unwrap();
+    s.actions.auto_continue_melee = false;
+    s.cancel_actions(&[h]);
+    let near = f32::from(s.sword_of(gs).unwrap().dist[0]);
+    s.beside(h, gs, near - 6.0, (1.0, 0.0));
+    s.fight(g, h, u64::MAX - 1);
+    let gap = |s: &Play| s.blow_dist(gs, h);
+    let mut back = false;
+    assert!(s.until(300, |s| {
+        back |= s.sprites[gs].anim == 56;
+        gap(s) >= near
+    }), "{} of {near}", gap(&s));
+    assert!(back);
+}
+
+/// `0x473311..0x47332e`: the raised guard takes the damage off a blow, a sweep floors him all the same. And he breaks
+/// his own blow off to answer one he knows (`0x41a3e0`).
+#[test]
+fn a_sweep_floors_a_man_behind_his_guard_and_an_answer_breaks_his_blow_off() {
+    let Some((s, gs, h)) = sword_duel() else { return };
+    let slots = s.hero_strikes(h);
+    let sword = s.sword_of(h).unwrap().clone();
+    drop(s);
+    let (mut floored, mut held, mut broken) = (0, 0, 0);
+    for (k, &slot) in slots.iter().enumerate() {
+        for seed in 0..12 {
+            let mut s = load(H01).unwrap();
+            let g = s.ai.npc_of(gs).unwrap();
+            s.hold_others(&[g]);
+            s.beside(h, gs, 30.0, (1.0, 0.0));
+            s.actions.soldier_skills.insert(gs, 49); // guard or counter-blow, no step back
+            s.fight(g, h, u64::MAX - 1);
+            s.npc(g).blows = [slot as u8 + 1, 0, 0];
+            s.ai.rng = (k * 100 + seed) as u32 * 7919;
+            let own = s.npc_strike(gs, h, 8) && s.npc_striking(gs);
+            s.order_sword_strike(h, gs, slot).unwrap();
+            let mut guard = false;
+            s.until(40, |s| {
+                let anim = s.sprites[gs].anim;
+                broken += u32::from(own && !guard && anim == ids::PARRY_HOLD);
+                guard |= anim == ids::PARRY_HOLD;
+                let met = s.drain_action_events().iter().any(|e| {
+                    matches!(e, ActionEvent::Strike { target, parried: true, health: 0, .. } if *target == gs)
+                });
+                if met && guard {
+                    let sweeps = crate::actions::sword::knocks_down(&sword, slot);
+                    assert_eq!(s.npc_floored(gs), sweeps, "blow {slot}");
+                    (floored, held) = (floored + u32::from(sweeps), held + u32::from(!sweeps));
+                }
+                met
+            });
+        }
+    }
+    assert!(floored > 0 && held > 0 && broken > 0, "floored {floored}, held {held}, broke off {broken}");
+}
+
+/// `FUN_00441650`: while a comrade holds Robin, a clever soldier leaves Robin's front.
+#[test]
+fn a_clever_soldier_leaves_the_front_of_a_man_his_comrade_holds() {
+    let Some(mut s) = load(H01) else { return };
+    let h = s.named("RobinHood");
+    let guards = s.npcs(|n| n.role == Role::Guard && !n.ranged);
+    let (a, b) = (guards[0], guards[1]);
+    let (sa, sb) = (s.sp(a), s.sp(b));
+    s.no_walls();
+    s.hold_others(&[a, b]);
+    s.beside(h, sa, 40.0, (1.0, 0.0));
+    s.beside(sb, h, 45.0, (-0.6, 0.8));
+    s.mover(h).dir = crate::anim::dir_from_vector(-1.0, 0.0);
+    s.actions.soldier_intel_skills.insert(sb, 90);
+    s.actions.line_guards.clear();
+    s.rank(b, 0);
+    s.fight(a, h, u64::MAX - 1);
+    s.fight(b, h, 0);
+    s.ai.fights.extend([(h, sa), (h, sb)]);
+    assert!(s.until(400, |s| {
+        s.npc(b).next_act = s.npc(b).next_act.min(s.t + 1);
+        s.ai.strike_fatigue.insert(sb, [9999; 9]); // his own blow would turn Robin to him
+        s.npc(b).placing != 0
+    }));
+    s.until(100, |s| s.npc(b).placing == 0);
+    let (at, me) = (s.feet_of(h), s.feet_of(sb));
+    assert!(me.0 > at.0 - 1.0, "Robin looks west from {at:?}, he stands at {me:?}");
+}
+
+/// `0x4404a1..0x44051a`: guards stand in line, 30 px beside a comrade or midway between two.
+#[test]
+fn guards_form_a_line() {
+    let Some(mut s) = load(H01) else { return };
+    let guards: Vec<usize> = s.npcs(|n| n.role == Role::Guard && !n.ranged).into_iter()
+        .filter(|&i| s.actions.line_guards.contains(&s.ai.npcs[i].sprite)).take(3).collect();
+    let [a, b, c] = guards[..] else { panic!("{guards:?}") };
+    let (sa, sb, sc) = (s.sp(a), s.sp(b), s.sp(c));
+    s.no_walls();
+    for i in [a, b, c] {
+        s.rank(i, 0);
+    }
+    s.beside(sb, sa, 40.0, (1.0, 0.0));
+    s.beside(sc, sa, 80.0, (1.0, 0.0));
+    for x in [sa, sb, sc] {
+        s.mover(x).dir = 0;
+    }
+    let (pa, pb) = (s.feet_of(sa), s.feet_of(sb));
+    let place = s.ai(|ai, scene| ai.line_place(scene, b, &[sa, sc])).unwrap().0;
+    assert!(dist(place, pb) < 1.0, "midway: {place:?}, not {pb:?}");
+    let place = s.ai(|ai, scene| ai.line_place(scene, c, &[sa, sb])).unwrap().0;
+    assert!(dist(place, off(pa, (1.0, 0.0), 70.0)) < 1.0, "30 px beside the nearest: {place:?}");
 }
 
 /// A sword order has continuous noise. A landed blow posts only the victim's cry.
@@ -2022,6 +2194,32 @@ fn sword_strikes_post_no_noise_only_victim_cries() {
         s.npc_disabled(gs) || s.hero_down(h)
     });
     assert!(landed > 0 && cries > 0, "landed {landed}, cries {cries}");
+}
+
+/// `FUN_0044cf00`: a second body seen on the way to the first waits its turn; `0x434586`: a searching man goes to a
+/// body at once, without the 20 ticks of surprise.
+#[test]
+fn a_guard_goes_from_body_to_body() {
+    let Some(mut s) = load(H01) else { return };
+    let guards = s.npcs(|n| n.role == Role::Guard && !n.ranged);
+    let (g, a, b) = (guards[0], guards[1], guards[2]);
+    let (gs, sa, sb) = (s.sp(g), s.sp(a), s.sp(b));
+    s.hide_heroes();
+    s.hold_others(&[g]);
+    s.beside(sa, gs, 60.0, (1.0, 0.0));
+    s.beside(sb, gs, 60.0, (-1.0, 0.0));
+    for x in [sa, sb] {
+        s.hit(x, 9999, 0);
+    }
+    s.npc(g).known = vec![sa, sb];
+    let t = s.t;
+    s.set(g, SEEKING, SEEKPOINT);
+    s.ai(|ai, s| ai.on_body_seen(s, g, sa, t));
+    assert_eq!((s.sub(g), s.npc(g).body), (SEEKING_BODY, Some(sa)));
+    s.ai(|ai, s| ai.on_body_seen(s, g, sb, t));
+    assert_eq!((s.npc(g).body, s.npc(g).bodies.clone()), (Some(sa), vec![sb]));
+    assert!(s.until(300, |s| s.npc(g).body == Some(sb)));
+    assert!(s.until(300, |s| s.sub(g) == LOOKING_DEAD_BODY));
 }
 
 /// H01: a guard on the raised walkway sees a knocked-out comrade 120 px away, walks over and wakes him. The
@@ -2112,6 +2310,9 @@ fn merry_man_and_guard_fight_each_other() {
     let (ms, gs) = (s.sp(m), s.sp(g));
     s.hide_heroes();
     s.hold_others(&[]);
+    for sprite in s.ai.npcs.iter().map(|n| n.sprite).collect::<Vec<_>>() {
+        s.sprites[sprite].hidden = true; // else they go for others too
+    }
     for k in [m, g] {
         let sprite = s.sp(k);
         s.sprites[sprite].hidden = false;
@@ -2121,6 +2322,9 @@ fn merry_man_and_guard_fight_each_other() {
     let f = s.forward(g);
     s.beside(ms, gs, 120.0, f);
     s.post(m);
+    for sprite in [ms, gs] {
+        s.actions.npcs.get_mut(&sprite).unwrap().health = 400; // neither falls to the first blow
+    }
     let (mut by_m, mut by_g) = (false, false);
     let fought = s.until(800, |s| {
         for e in s.drain_action_events() {
@@ -2252,7 +2456,6 @@ fn tired_hero() -> Option<(Play, usize, usize, usize)> {
 fn exhaustion_titbit_and_adversary_weak_reaction_and_bark() {
     let Some((mut s, g, gs, h)) = tired_hero() else { return };
     s.fight(g, h, 500);
-    s.ai.turn_wait.insert(gs, 500);
     let mut audio = GameplayAudio::new(&test_game_data().unwrap(), &s);
     let mut titbit = false;
     let weak = s.until(80, |s| {
@@ -2266,7 +2469,7 @@ fn exhaustion_titbit_and_adversary_weak_reaction_and_bark() {
     });
     assert_eq!(crate::render::EXHAUSTED_TITBIT_PICC, 0x0d);
     assert!(titbit && weak, "titbit {titbit}, event {weak}");
-    assert!(!s.ai.turn_wait.contains_key(&gs) && s.npc(g).next_act <= s.t + 25);
+    assert!(s.npc(g).next_act <= s.t + 25);
     assert!(audio.pending_count() > 0);
 }
 
@@ -2278,8 +2481,6 @@ fn normal_strikes_do_not_wait_for_the_turn() {
     assert!(s.until(80, |s| s.is_exhausted(h)));
     assert_eq!(s.hero_melee_target(h), Some(gs));
     s.fight(g, h, 0);
-    let t = s.t;
-    s.ai.turn_wait.insert(gs, t + 500);
     s.actions.auto_continue_melee = false;
     s.drain_action_events();
     assert!(s.until(200, |s| s.strikes(gs, h) > 0));
@@ -2297,7 +2498,12 @@ fn soldier_turns_and_waits_ten_ticks_before_he_attacks() {
         s.mover(gs).dir = (s.m(gs).dir + sectors) % 16;
         let t = s.t;
         s.ai(|ai, s| ai.engage(s, g, h, t));
-        assert!(s.until(40, |s| s.sub(g) == RUNNING_TO_ENEMY || s.sub(g) == SWORDFIGHT));
+        let mut steps = false;
+        assert!(s.until(40, |s| {
+            steps |= matches!(s.sprites[gs].anim, 50 | 150);
+            s.sub(g) == RUNNING_TO_ENEMY || s.sub(g) == SWORDFIGHT
+        }));
+        assert!(steps || wait == 0, "he slides round");
         let took = s.t - t;
         let want = if wait > 0 { u64::from(sectors) + wait } else { 0 };
         assert!((want..=want + 2).contains(&took), "{d} px: {took}, not {want}");
@@ -2305,7 +2511,7 @@ fn soldier_turns_and_waits_ten_ticks_before_he_attacks() {
 }
 
 /// The approach ends `dist[1]` before the enemy (`0x42f8cd`..`0x42fc80`) with 20 ticks to the first decision
-/// (`0x42ff68`). Out of `dist[2]` of both he steps up to `dist[1]` again (`0x43e69b..0x43e769`), beyond `dist[3]`
+/// (`0x42ff68`). Out of `dist[2]` of both he steps up again (`0x43e69b..0x43e769`, `FUN_0047e1e0`), beyond `dist[3]`
 /// he leaves the fight and runs (`0x47dcc7..0x47dd7a`).
 #[test]
 fn soldier_keeps_the_distances_of_his_sword_record() {
@@ -2328,10 +2534,10 @@ fn soldier_keeps_the_distances_of_his_sword_record() {
     s.run(1);
     assert_eq!((s.sub(g), s.feet_of(gs)), (SWORDFIGHT, at));
     s.beside(h, gs, step + 10.0, f);
-    assert!(s.until(120, |s| gap(s) <= stop + 1.0), "{}", gap(&s));
+    assert!(s.until(120, |s| gap(s) <= step), "{}", gap(&s));
     assert_eq!(s.sub(g), SWORDFIGHT);
 
-    s.beside(h, gs, leave + 5.0, f);
+    s.beside(h, gs, leave + 12.0, f);
     assert!(s.until(60, |s| s.sub(g) == RUNNING_TO_ENEMY));
 }
 
@@ -2983,7 +3189,7 @@ fn radio_barks_emit_and_play_through_gameplay_audio() {
     }
 }
 
-/// A report bark that never starts (speaker without a soldier voice, or dropped) ends the `0x60` wait
+/// A report bark that never starts (no soldier voice, or dropped) ends the `0x60` wait
 /// at once; one that plays ends at its start tick plus the WAV length in ticks (not the mixer's wall-clock
 /// playback), within the 150-tick timeout.
 #[test]
@@ -3011,6 +3217,14 @@ fn report_bark_end_is_a_sim_tick_deadline() {
     assert!(sprite == gs && (41..=40 + radio::REPORT_BARK_TIMEOUT).contains(&end), "end {end}");
     audio.render_frames(crate::audio::FRAMES_PER_TICK * 400);
     assert!(barks.drain_bark_ends().is_empty());
+
+    // Too far to be heard: he still speaks for as long (`0x5a9749..0x5a97ab`).
+    let mut barks = GameplayAudio::new(&gd, &s);
+    audio.set_camera_center((s.pos(g).0 + 5000.0, s.pos(g).1));
+    barks.observe_tick(&s, 40, &[]);
+    assert_eq!(barks.flush(&mut audio), 0);
+    let [(sprite, end)] = barks.drain_bark_ends()[..] else { panic!() };
+    assert!(sprite == gs && end > 41, "end {end}");
 }
 
 /// WP-3 / P2-1: the search for a missing comrade (kind 3) spreads the officer's group along the comrade's `RAIL`.
@@ -3394,15 +3608,32 @@ fn archer_aims_before_each_shot() {
     let Some((mut s, g, h)) = archer_duel(250.0) else { return };
     let (gs, start) = (s.sp(g), s.pos(g));
     let aim = u64::from((110 - s.ranged_skill(gs)) / 2);
-    let mut shots = Vec::new();
+    let (mut shots, mut anims) = (Vec::new(), Vec::new());
     s.until(600, |s| {
         s.heal(h);
+        note(&mut anims, s.sprites[gs].anim);
         shots.extend((0..s.shots(gs)).map(|_| s.t));
         shots.len() == 3
     });
     assert_eq!(shots.len(), 3, "{shots:?}, sub {}", sub::name(s.sub(g)));
     assert!(shots[0] > aim && shots.windows(2).all(|w| w[1] - w[0] >= aim), "{shots:?} (aim {aim})");
     assert!(dist(s.pos(g), start) < 5.0);
+
+    // The bow goes up once and comes down when he has to run (elements 0x1d, 0x23, 0x20).
+    let up = anims.iter().position(|&a| a == ids::BOW_DRAW).unwrap();
+    let round = [ids::BOW_STRETCH, ids::BOW_HOLD, ids::BOW_SHOOT];
+    assert!(anims[up + 1..].iter().zip(round.iter().cycle()).all(|(a, b)| a == b), "{anims:?}");
+    assert!(s.until(100, |s| s.sprites[gs].anim == ids::BOW_HOLD) && s.reloaded().npc_bow_up(gs));
+    let at = s.ahead(g, 60.0);
+    s.mover(h).pos = at;
+    anims.clear();
+    s.until(200, |s| {
+        s.heal(h);
+        note(&mut anims, s.sprites[gs].anim);
+        dist(s.pos(g), start) > 5.0
+    });
+    let down = anims.iter().position(|&a| a == ids::BOW_RELAX).unwrap_or_else(|| panic!("{anims:?}"));
+    assert!(anims[down + 1] == ids::BOW_PUT_AWAY && !s.npc_bow_up(gs), "{anims:?}");
 }
 
 /// Code 0x14: every shot of a soldier takes an arrow; with none left and no reserve in the mission he
@@ -5263,6 +5494,7 @@ fn knight_charges_past_rides_on_and_turns_back() {
         .expect("a knight with room to ride");
     let ks = s.sp(i);
     s.hold_others(&[i]);
+    s.actions.soldier_spirit.insert(ks, (100, 0)); // not too proud to charge
     s.place(h, at, layer);
     let from = s.pos(i);
     s.mover(ks).dir = crate::anim::dir_from_vector(at.0 - from.0, at.1 - from.1);
@@ -5438,4 +5670,108 @@ fn a_soldier_who_cannot_get_drunk_refuses_ale_under_a_rain_cloud() {
     assert_eq!(s.main(g), DEFAULT);
     let t = s.t;
     assert_eq!(s.npc(g).head_icon(t), Some(HeadIcon::Marker(RAIN_CLOUD)));
+}
+
+/// Two guards and an enemy in front of the first, for the decision before a fight.
+fn facing_robin(gap: f32) -> Option<(Play, usize, usize, usize)> {
+    let (mut s, g, gs) = guard_in(H01)?;
+    let h = s.hero();
+    let f = s.forward(g);
+    s.no_walls();
+    s.stand(h);
+    s.beside(h, gs, gap, f);
+    s.heal(h);
+    s.attack(g, h);
+    s.set(g, ATTACKING, ATTACKING_REACTIONTIME);
+    s.npc(g).until = 0;
+    Some((s, g, gs, h))
+}
+
+/// `FUN_00432d30` [bin]: alone against one hero he fights unless he is badly hurt; then he runs for an officer once
+/// (`+0x172`), later he flees. Courage 100 always fights.
+#[test]
+fn wounded_guard_gives_way() {
+    let outcome = |health: i32, courage: u16, ran: bool| {
+        let (mut s, g, gs, _) = facing_robin(150.0)?;
+        s.actions.soldier_spirit.insert(gs, (courage, 0));
+        let n = s.actions.npcs.get_mut(&gs).unwrap();
+        n.health = (i32::from(n.max_health) * health / 100).max(1) as _;
+        // An officer at his post behind him: his presence counts thirtyfold, but not for a man half dead.
+        let o = s.ai.npcs.iter().position(|n| n.role == Role::Guard && n.sprite != gs)?;
+        let os = s.sp(o);
+        s.rank(o, 1);
+        s.rank(g, 0);
+        s.free(o);
+        s.post(o);
+        s.sprites[os].hidden = false;
+        let f = s.forward(g);
+        s.beside(os, gs, 250.0, (-f.0, -f.1));
+        s.npc(g).idle_ticks = if ran { GAVE_ORDERS } else { 0 };
+        s.ai(|ai, s| ai.decide(s, g, &[], 1));
+        Some((s.main(g), s.sub(g)))
+    };
+    let Some(sound) = outcome(100, 40, false) else { return };
+    assert_eq!(sound.0, ATTACKING);
+    assert_eq!(outcome(1, 1, false).unwrap(), (SEEKING, radio::RUNNING_TO_OFFICER));
+    assert_eq!(outcome(1, 1, true).unwrap().0, FLEEING);
+    assert_eq!(outcome(1, 100, false).unwrap().0, ATTACKING);
+}
+
+/// `FUN_0044a090`, code 0xf [bin]: a man of worth lets the lesser ones fight and keeps 100 to 200 px away, but takes
+/// up his sword when nobody else has the enemy and he comes near.
+#[test]
+fn proud_man_lets_lesser_men_fight() {
+    let Some((mut s, g, gs, h)) = facing_robin(150.0) else { return };
+    let o = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !n.ranged && n.sprite != gs).unwrap();
+    let os = s.sp(o);
+    let f = s.forward(g);
+    s.sprites[os].hidden = false;
+    s.beside(os, gs, 60.0, f);
+    s.actions.soldier_spirit.insert(gs, (100, 50));
+    s.actions.soldier_spirit.insert(os, (100, 0));
+    s.ai(|ai, s| ai.decide(s, g, &[], 1));
+    assert_eq!(s.sub(g), PROUD);
+    s.npc(g).sub = PROUD_OVERVIEW;
+    s.beside(h, gs, 60.0, f);
+    s.ai(|ai, s| ai.decide(s, g, &[], 1));
+    assert!(matches!(s.sub(g), RUNNING_TO_ENEMY | SWORDFIGHT), "{:x}", s.sub(g));
+    // Too near while another man has him: back.
+    s.set(g, ATTACKING, PROUD_OVERVIEW);
+    s.fight(o, h, u64::MAX);
+    s.ai.fights.insert((h, os));
+    s.ai(|ai, s| ai.decide(s, g, &[], 1));
+    assert_eq!(s.sub(g), PROUD_RETIRE);
+}
+
+/// `FUN_00442470` [bin]: with a comrade at the enemy the observer keeps his distance (200 px less his courage) with
+/// 50 px of slack, and strikes once the enemy turns his back or nobody has him.
+#[test]
+fn observer_keeps_his_ring_and_waits_for_a_chance() {
+    let run = |gap: f32, back: bool, fought: bool| {
+        let (mut s, g, gs, h) = facing_robin(gap)?;
+        let o = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !n.ranged && n.sprite != gs)?;
+        let os = s.sp(o);
+        let f = s.forward(g);
+        s.sprites[os].hidden = false;
+        s.beside(os, h, 40.0, f);
+        s.actions.soldier_spirit.insert(gs, (50, 0));
+        if fought {
+            s.fight(o, h, u64::MAX);
+            s.ai.fights.insert((h, os));
+        }
+        let (a, b) = (s.pos(g), s.feet_of(h));
+        let to_him = crate::anim::dir_from_vector(b.0 - a.0, b.1 - a.1);
+        s.mover(h).dir = if back { to_him } else { (to_him + 8) & 15 };
+        s.set(g, ATTACKING, OBSERVE);
+        s.ai(|ai, s| ai.observe(s, g, &[], 1));
+        let to = s.npc(g).goal;
+        Some((s.sub(g), to.map(|p| dist(p, b) - dist(a, b))))
+    };
+    let Some(near) = run(60.0, false, true) else { return };
+    assert!(near.0 == OBSERVE_AND_MOVE && near.1.unwrap() > 20.0, "{near:?}");
+    let far = run(260.0, false, true).unwrap();
+    assert!(far.0 == OBSERVE_AND_MOVE && far.1.unwrap() < -20.0, "{far:?}");
+    for (back, fought) in [(true, true), (false, false)] {
+        assert_eq!(run(150.0, back, fought).unwrap().0, RUNNING_TO_ENEMY, "{back} {fought}");
+    }
 }

@@ -12,6 +12,7 @@ pub mod ambush;
 pub mod archery;
 mod charge;
 pub mod charly;
+mod decision;
 pub mod dispatch;
 pub mod filter;
 pub mod flee;
@@ -22,6 +23,7 @@ mod money;
 pub mod names;
 pub mod overlay;
 mod parade;
+mod tactics;
 pub mod patrol;
 pub mod perception;
 pub mod phalanx;
@@ -130,7 +132,13 @@ pub mod sub {
     pub const ATTACKING_REACTIONTIME_TURNING: u8 = 0x98;
     pub const ATTACKING_REACTIONTIME: u8 = 0x99;
     pub const RUNNING_TO_ENEMY: u8 = 0x9b;
+    /// Looks for another enemy, then decides (`FUN_00430300`; 0x9e and 0x9f in one).
+    pub const OVERVIEW: u8 = 0x9f;
     pub const SWORDFIGHT: u8 = 0xa0;
+    /// Others fight, he waits for his chance, see `ai::decision`.
+    pub const APPROACH_TO_OBSERVE: u8 = 0xa6;
+    pub const OBSERVE: u8 = 0xa7;
+    pub const OBSERVE_AND_MOVE: u8 = 0xa8;
     /// Main 4: out of the reach of a blow.
     pub const STEP_BACK: u8 = 0xec;
     /// The mounted knights' charge, see `ai::charge`.
@@ -153,6 +161,12 @@ pub mod sub {
     pub const RUNNING_TO_PHALANX: u8 = 0xbc;
     pub const OFFICER_GIVING_ORDERS: u8 = 0xbd;
     pub const OFFICER_GIVING_ORDERS_WAITING: u8 = 0xbe;
+    /// Too proud to attack while lesser men are there.
+    pub const PROUD: u8 = 0xbf;
+    pub const PROUD_OVERVIEW: u8 = 0xc0;
+    pub const PROUD_RETIRE: u8 = 0xc1;
+    pub const PROUD_RETIRE_TURN: u8 = 0xc2;
+    pub const PROUD_APPROACH: u8 = 0xc3;
     /// On the way along an `NLIP` path, and the last leg to his shooting point.
     pub const ARCHER_RUN_ON_PATH: u8 = 0xc6;
     pub const ARCHER_FINAL_SPRINT: u8 = 0xc7;
@@ -225,8 +239,6 @@ use sub::*;
 pub const METER_SHADOW: f32 = 100.0;
 /// ... of `EVENT-VIEW`.
 pub const METER_VIEW: f32 = 1000.0;
-/// Ticks between two stance beats while waiting for the melee turn (`FUN_0047dc00`).
-pub const TURN_BEAT_TICKS: u64 = 12;
 /// `CALL-LOOKTHERE` on seeing a body (`0x4345c1`) or an enemy (`0x4332d5`): `push 0x64` [bin].
 pub const SIGHT_CALL_RADIUS: f32 = 100.0;
 /// `0x439f48`.
@@ -350,7 +362,7 @@ pub const NOISE_WALK_TICKS: u64 = 200;
 /// [`Npc::idle_ticks`]: bit 0 = the shadow condition held on the last sight tick, bits 8..=23 = regrowing sight
 /// range (0 = normal).
 const SHADOW_FLAG: u32 = 1;
-/// Bit 1: the officer has given his combat order (AI +0x172, 0x431625).
+/// Bit 1: the officer has given his combat order, or a soldier has run for one (AI +0x172, 0x431625, 0x4315a6).
 const GAVE_ORDERS: u32 = 2;
 const SIGHT_REGROW_SHIFT: u32 = 8;
 const SIGHT_REGROW_MASK: u32 = 0xffff << SIGHT_REGROW_SHIFT;
@@ -486,6 +498,14 @@ pub struct Npc {
     pub object_input: f32,
     /// The last blows he met, newest first: strike slot + 1, 0 = none (AI `+0x288..+0x290`) [bin].
     pub blows: [u8; 3],
+    /// Bodies he saw while he was at another, in that order (AI `+0x54`) [bin].
+    pub bodies: Vec<usize>,
+    /// Whom he will loot, nearest first (AI `+0x200`, made once at the end of 0x32) [bin].
+    pub loot: Vec<usize>,
+    /// Walking to a place of his choice in the fight, see `ai::tactics`.
+    pub placing: u8,
+    /// His opponent falters (event 0x38): the next decision is `FUN_0043db20(1)`.
+    pub rushes: bool,
     /// Next tick a strike / shot may start.
     pub next_act: u64,
     /// Purse before a search of a brawl victim (0x42611c).
@@ -535,7 +555,7 @@ impl Npc {
         matches!(self.sub, SEEKING_COMBAT_ALERT | SEEKING_COMBAT_ALERT_REACTIONTIME)
     }
 
-    fn script_locked(&self) -> bool {
+    pub(crate) fn script_locked(&self) -> bool {
         self.locks & LockOwner::Script as u8 != 0
     }
 
@@ -604,7 +624,7 @@ pub struct Ai {
     pub strike_fatigue: HashMap<usize, [u16; 9]>,
     /// Heroes under `SetInvisible` (PC `+0x23e`).
     pub invisible: HashSet<usize>,
-    /// Soldiers (sprites) waiting for the melee turn until a tick (`FUN_0047dc00`, `+0x288..+0x28a`).
+    /// Unused since save version 61, kept for its place in older files: the turns are `Actions::stances`.
     pub turn_wait: HashMap<usize, u64>,
     /// Search stops, flags and queued beggars (`[esi+0x78]`) by sprite.
     pub seek_queue: HashMap<usize, VecDeque<SeekStep>>,
@@ -1052,7 +1072,7 @@ impl Ai {
     }
 
     /// Actor creation ID (`actor+0xc`, `0x462063`, `0x4bed09`, `0x4c1d86` OILE, `0x4c1e5e` BORG) [bin].
-    fn actor_id(&self, scene: &Scene, i: usize) -> u16 {
+    pub(super) fn actor_id(&self, scene: &Scene, i: usize) -> u16 {
         let a = &scene.actors[self.npcs[i].actor];
         let base = if a.kind == ActorKind::Civilian { self.first_civilian_id } else { self.first_soldier_id };
         base.wrapping_add(a.index as u16)
@@ -1458,6 +1478,8 @@ impl Ai {
                 }
             } else if let Some(action) = hero_rec.and_then(|h| h.action()) {
                 action
+            } else if scene.stance_acts(sprite) {
+                s.anim
             } else if matches!(s.anim, 59..=79 | 96 | 100) {
                 // Finished sword/strangle/finish anim with no active order: idle element `0xa1` (`0x464630`)
                 // returns to standing idle (15 px) [bin].
@@ -1503,7 +1525,7 @@ impl Ai {
         self.prune_phalanx(scene);
         self.prune_archery(scene);
         // Bending starts only when the action animation finishes, after the AI step.
-        let bent = scene.actions.npcs.values().any(|n| n.bent);
+        let bent = scene.actions.npcs.values().any(|n| n.bent || n.bow_up);
         if bent {
             self.straighten_archers(scene);
         }
@@ -2253,6 +2275,22 @@ impl Ai {
         if !self.attends(i, attention::BODY) {
             return;
         }
+        let n = &mut self.npcs[i];
+        match n.sub {
+            // Table `0x4346c0`: one after the other; who searches goes there at once [bin].
+            BODY_REACTIONTIME | SEEKING_BODY | SEEKING_NET | LOOKING_DEAD_BODY | AWAKENING_SLEEPER if n.main == SEEKING => {
+                if n.body != Some(b) && !n.bodies.contains(&b) {
+                    n.bodies.push(b);
+                }
+                return;
+            }
+            SEEKPOINT | ambush::PASSED_AMBUSH_LEFT..=ambush::CHECKING_AMBUSH_POINT | SEEKING_CHARLY if n.main == SEEKING => {
+                self.attention.insert(i, attention::BODY);
+                self.go_to_body(scene, i, b, tick);
+                return;
+            }
+            _ => {}
+        }
         self.attention.insert(i, attention::BODY);
         self.npcs[i].body = Some(b);
         // Before he changes state himself (`0x4345c1..0x4345d8`): his patrol looks there through him.
@@ -2413,6 +2451,7 @@ impl Ai {
     fn stimuli(&mut self, scene: &mut Scene, tick: u64) {
         // Queued until read: an NPC strike inside the AI step can exhaust somebody too.
         let exhausted = std::mem::take(&mut scene.actions.stimuli.exhausted);
+        let recovered = std::mem::take(&mut scene.actions.stimuli.recovered);
         if !self.perception {
             return;
         }
@@ -2429,10 +2468,14 @@ impl Ai {
                     && matches!(n.sub, SWORDFIGHT | RUNNING_TO_ENEMY)
                     && !scene.npc_disabled(n.sprite)
                 {
-                    self.turn_wait.remove(&n.sprite);
-                    n.next_act = tick;
+                    (n.next_act, n.rushes) = (tick, true);
                     self.events.push(AiEvent::AdversaryWeak { npc: n.sprite, target: weak });
                 }
+            }
+        }
+        for s in recovered {
+            if let Some(i) = self.npc_of(s) {
+                self.recovered(i, tick);
             }
         }
         // `EVENT-GET-ARROW` (`0x4a69d9`, P0 = 0) [bin].
@@ -2652,7 +2695,7 @@ impl Ai {
             || n.role == Role::Civilian
             || n.body.is_some()
             // Unarmed allies stay out of fights.
-            || n.role == Role::Friendly && !n.ranged && scene.strikes_against(n.sprite, n.sprite).is_empty()
+            || n.role == Role::Friendly && !n.ranged && scene.usable_strikes(n.sprite).is_empty()
         {
             return;
         }
@@ -3188,19 +3231,9 @@ impl Ai {
                 if self.delegate_body(scene, i, tick) {
                     return; // an officer deals with it
                 }
-                let Npc { body, last_seen: at, .. } = self.npcs[i];
-                if let Some(b) = body.filter(|&b| scene.net_of(b).is_some()) {
-                    self.set(i, SEEKING, SEEKING_NET, u64::MAX); // `FUN_0044a750` → `FUN_0044a830` [bin]
-                    self.go(scene, i, scene.feet_of(b), true);
-                    return;
-                }
-                self.set(i, SEEKING, SEEKING_BODY, u64::MAX);
-                if !self.go(scene, i, at, true) {
-                    if dist(self.pos(scene, i), at) <= CONTACT {
-                        self.at_body(scene, i, tick);
-                    } else {
-                        self.body_alarm(scene, i, tick);
-                    }
+                match self.npcs[i].body {
+                    Some(b) => self.go_to_body(scene, i, b, tick),
+                    None => self.body_alarm(scene, i, tick),
                 }
             }
             SEEKING_BODY => {
@@ -3379,9 +3412,6 @@ impl Ai {
                 if let Some(h) = target.filter(seen) {
                     let hp = scene.feet_of(h);
                     (self.npcs[i].last_seen, self.npcs[i].lost) = (hp, 0);
-                    if timed_out && self.give_combat_orders(scene, i, hp, tick) {
-                        return;
-                    }
                 } else if cur == OFFICER_GIVING_ORDERS_WAITING {
                     // 0x42c07b: no enemy left. Search around +0xd0 without a preferred direction.
                     let n = &mut self.npcs[i];
@@ -3389,12 +3419,12 @@ impl Ai {
                     self.start_seek_search_with_flags(scene, i, at, BODY_SEARCH_RADIUS, SEEK_FLAG_LOOK_DIRECTED, tick);
                     return;
                 }
-                // `0x432f9d`: a rider charges instead of closing on foot.
-                if timed_out && !self.start_charge(scene, i, heroes, tick) {
-                    self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
-                    self.npcs[i].next_repath = 0;
-                    self.chase(scene, i, tick);
+                if timed_out {
+                    self.decide(scene, i, heroes, tick);
                 }
+            }
+            OVERVIEW | APPROACH_TO_OBSERVE | OBSERVE | OBSERVE_AND_MOVE | PROUD..=PROUD_APPROACH => {
+                self.behave_aside(scene, i, heroes, tick)
             }
             RUNNING_TO_ENEMY
             | SWORDFIGHT
@@ -3553,6 +3583,9 @@ impl Ai {
         }
         // `(4, 0xad)`, the step up to him, is the walk (a goal) within [`SWORDFIGHT`]; on arrival he decides at once
         // (`0x42aba0..0x42abc6`) [bin].
+        if self.placing(scene, i, tick) {
+            return;
+        }
         if self.npcs[i].goal.is_some() {
             if flat > approach && self.moving(scene, i) {
                 return;
@@ -3578,6 +3611,18 @@ impl Ai {
         if self.stupid_melee || self.turn_left(scene, i) > 1 {
             return; // `0x43e330`, `0x43def9..0x43df07`
         }
+        // `0x43e383..0x43e468` [bin]: an ordinary soldier of skill 60 runs up to an enemy who falters.
+        if std::mem::take(&mut self.npcs[i].rushes)
+            && self.rank(scene, i) == 0
+            && flat > reach(scene, si, 2)
+            && scene.soldier_skill(si) >= 60
+        {
+            self.go_to(scene, i, hp, h_layer, true);
+            return;
+        }
+        if self.take_position(scene, i, h, tick) {
+            return;
+        }
         // `0x43e67c..0x43e764` [bin]: out of `dist[2]` of both he steps up to `dist[1]`, a combat trainer does not
         // (`+0xa39`, `0x47e263`); only trainers are `invulnerable` [eng].
         if flat > reach(scene, si, 2).max(reach(scene, h, 2)) {
@@ -3586,15 +3631,13 @@ impl Ai {
             }
             return;
         }
-        let d = scene.blow_dist(si, h);
-        let strikes = scene.strikes_against(si, h);
+        let strikes = scene.usable_strikes(si);
         let foe = Melee {
             h,
-            d,
             skill: scene.soldier_skill(si),
             drunk: drunkenness(scene, si),
         };
-        self.melee(scene, i, &foe, &strikes, tick);
+        self.melee(scene, i, &foe, &strikes);
     }
 
     /// An enemy other than `h` is in his sight (AI list `+0x2e4` after `FUN_00430020`) [bin].
@@ -3602,7 +3645,7 @@ impl Ai {
         let side = self.sheriff_side(scene, i);
         let npcs = self.npcs.iter().filter(|o| o.role != Role::Civilian).map(|o| o.sprite);
         scene.actions.heroes.keys().copied().chain(npcs).any(|o| {
-            o != h && scene.sheriff_side(o) != side && !scene.sprites[o].hidden && !scene.is_down(o)
+            o != h && self.side_of(scene, o) != side && !scene.sprites[o].hidden && !scene.is_down(o)
                 && self.visibility(scene, i, o) > 0.0
         })
     }
@@ -3631,87 +3674,30 @@ impl Ai {
             of.min_by(|&a, &b| gap(a, to).total_cmp(&gap(b, to)).then(a.cmp(&b)))
         };
         let mut pressed = self.npcs.iter().map(|n| n.sprite).filter(|&g| {
-            g != si && scene.sheriff_side(g) == scene.sheriff_side(si) && gap(g, si) < 500.0 && enemies(g).count() > 1
+            g != si && self.side_of(scene, g) == self.side_of(scene, si) && gap(g, si) < 500.0 && enemies(g).count() > 1
         });
         let comrade = nearest(si, &mut pressed)?;
         let enemy = nearest(si, &mut enemies(comrade))?;
         (nearest(enemy, &mut around(h)) == Some(si)).then_some(enemy)
     }
 
-    /// Melee skill of the NPCs fighting `s`.
-    fn npc_foe_skill(&self, scene: &Scene, s: usize) -> u16 {
-        let foes = self.npcs.iter().filter(|o| o.target == Some(s) && !scene.is_down(o.sprite));
-        foes.fold(0, |sum, o| sum.saturating_add(scene.melee_skill(o.sprite)))
-    }
-
-    /// Strike of the swordfight decision, and the turn taking of the low strikes (`0x47de5b..0x47deef`, `FUN_0047ebc0`, `FUN_0047f420`, `0x481d93`) [bin]: after a
-    /// strike at an opponent who fights back the turn passes with the chance `+0x28a`
-    /// ([`turn_handover_chance`](crate::actions::sword::turn_handover_chance)), or at once when he reaches this
-    /// soldier but not the other way round, or on exhaustion. It returns when he strikes, stops fighting back, is
-    /// exhausted, falls out of his own reach, or yields on a stance beat.
-    fn melee(&mut self, scene: &mut Scene, i: usize, foe: &Melee, strikes: &[usize], tick: u64) {
-        use crate::actions::sword::turn_handover_chance;
-        let (h, d, si) = (foe.h, foe.d, self.npcs[i].sprite);
-        let fights_back =
-            scene.hero_melee_target(h) == Some(si) || self.npc_of(h).is_some_and(|j| self.npcs[j].target == Some(si));
-        let my_skill = scene.melee_skill(si);
-        let heroes = scene.actions.heroes.keys().filter(|&&hi| scene.hero_melee_target(hi) == Some(si));
-        let foes = heroes.fold(self.npc_foe_skill(scene, si), |sum, &hi| sum.saturating_add(scene.melee_skill(hi)));
-        let handover = turn_handover_chance(my_skill, if foes == 0 { scene.melee_skill(h) } else { foes });
-        let stance_reach = |s: usize| scene.sword_of(s).map_or(CONTACT, |p| f32::from(p.dist[2]));
-        let (mine, his) = (d <= stance_reach(si), d <= stance_reach(h));
-        if let Some(&beat) = self.turn_wait.get(&si) {
-            let struck = scene.actions.stimuli.hits.iter().any(|&(v, a)| v == si && a == Some(h));
-            if !fights_back || scene.is_exhausted(h) || struck || !his && mine {
-                self.turn_wait.remove(&si);
-            } else if scene.actions.heroes.get(&h).is_some_and(|x| x.busy() || scene.hero_floored(h))
-                || scene.npc_busy(h)
-            {
-                self.turn_wait.insert(si, tick + TURN_BEAT_TICKS * 2); // his turn is guaranteed (`+0x289 = 1`)
-            } else if tick >= beat {
-                let his_foes = self.npc_foe_skill(scene, h).max(my_skill);
-                if self.next_rand() % 100 <= turn_handover_chance(scene.melee_skill(h), his_foes) {
-                    self.turn_wait.remove(&si);
-                } else {
-                    self.turn_wait.insert(si, tick + TURN_BEAT_TICKS);
-                }
-            }
-        }
-        // Against an opponent busy with somebody else no low strike in 90 % of the ticks (`0x47dedf`) [bin].
-        let low_turn = !self.turn_wait.contains_key(&si) && (fights_back || self.next_rand() % 100 < 10);
+    /// Strike of the swordfight decision. The turns are the stance's ([`crate::actions::stance`]).
+    fn melee(&mut self, scene: &mut Scene, i: usize, foe: &Melee, strikes: &[usize]) {
+        let (h, si) = (foe.h, self.npcs[i].sprite);
         // A man reeling or on the ground is not struck (`0x43e842..`, orders 0x66, 0x68..0x6e) [bin].
         if scene.struck_or_floored(h) {
             return;
         }
-        // The turns do not hold this strike back; it comes from the 20-tick decision (`0x43db20` → `0x485240(0)`)
-        // [bin]. The roll precedes counter decay (0x485279). A separate stance beat
-        // can still give a low strike (0x47e06f). We model it when no normal strike won [eng].
-        let normal = if self.next_rand() % 100 < foe.skill.max(50) {
-            self.pick_strike(scene, i, foe, strikes)
-        } else {
-            None
-        };
-        let Some(k) = normal.or_else(|| {
-            if !low_turn {
-                return None;
-            }
-            let profile = scene.sword_of(si)?;
-            let mut low = strikes.iter().copied().filter(|&k| k >= 9 && d <= profile.reach(k).1);
-            let n = low.clone().count();
-            if n == 0 { None } else { low.nth(self.next_rand() as usize % n) }
-        }) else { return };
-        let hand_over = if scene.npc_strike(si, h, k) {
-            // `0x43e8f5..0x43e900` [bin]: only the 20-tick decision, only at a player character.
-            if normal.is_some() && scene.actions.heroes.contains_key(&h) {
-                scene.strike_flash.insert(si, tick);
+        // The roll precedes counter decay (0x485279).
+        if self.next_rand() % 100 < foe.skill.max(50)
+            && let Some(k) = self.pick_strike(scene, i, foe, strikes)
+            && scene.npc_strike(si, h, k)
+        {
+            // `0x43e8f5..0x43e900` [bin]: only at a player character.
+            if scene.actions.heroes.contains_key(&h) {
+                scene.strike_flash.insert(si, scene.actions.now);
             }
             self.npcs[i].next_act = AFTER_STRIKE;
-            fights_back && (self.next_rand() % 100 <= handover || !mine && his)
-        } else {
-            fights_back && scene.is_exhausted(si)
-        };
-        if hand_over {
-            self.turn_wait.insert(si, tick + TURN_BEAT_TICKS * 2);
         }
     }
 
@@ -3810,7 +3796,43 @@ impl Ai {
         self.flee_from(scene, i, Some(self.npcs[i].last_seen), flee::RUNS, tick);
     }
 
-    /// The body cannot be reached: alarm and search from where he stands [inf].
+    /// `FUN_0044a760`: he runs to body `b`, or to a man in a net to free him (`FUN_0044a830`) [bin].
+    fn go_to_body(&mut self, scene: &mut Scene, i: usize, b: usize, tick: u64) {
+        let at = scene.feet_of(b);
+        self.release_seek_sprite(self.npcs[i].sprite);
+        let n = &mut self.npcs[i];
+        (n.body, n.last_seen, n.head) = (Some(b), at, 0.0);
+        if scene.net_of(b).is_some() {
+            self.set(i, SEEKING, SEEKING_NET, u64::MAX);
+            self.go(scene, i, at, true);
+            return;
+        }
+        self.set(i, SEEKING, SEEKING_BODY, u64::MAX);
+        if !self.go(scene, i, at, true) {
+            if dist(self.pos(scene, i), at) <= CONTACT {
+                self.at_body(scene, i, tick);
+            } else {
+                self.body_alarm(scene, i, tick);
+            }
+        }
+    }
+
+    /// `FUN_0044cf00`: on to the next body on his list that still lies there (`FUN_004860b0`) [bin].
+    fn next_body(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
+        while !self.npcs[i].bodies.is_empty() {
+            let b = self.npcs[i].bodies.remove(0);
+            let lies = !scene.sprites[b].hidden
+                && (scene.net_of(b).is_some()
+                    || scene.actions.npcs.get(&b).is_some_and(|n| n.down() && n.carried_by.is_none()));
+            if lies {
+                self.go_to_body(scene, i, b, tick);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The body cannot be reached (`0x42cdd4`): the next one, else a search [bin].
     fn body_alarm(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let at = self.npcs[i].last_seen;
         self.npcs[i].body = None;
@@ -3889,6 +3911,10 @@ impl Ai {
     /// officer (`FUN_0043c960`), an officer calls the soldiers around him (`FUN_0043b1b0`); if that fails, or for
     /// a knight, he searches himself.
     fn start_body_search(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
+        // `0x4277ba`, `0x42784b`: another body comes first.
+        if self.next_body(scene, i, tick) {
+            return;
+        }
         let si = self.npcs[i].sprite;
         let rank = scene.soldier_ai_role(si);
         // `0x43ce02`: a man sent by an officer always reports.
@@ -3988,6 +4014,9 @@ impl Ai {
             return;
         }
         self.attention.insert(i, attention::SEARCH); // `0x43a2bc`
+        if self.next_body(scene, i, tick) {
+            return; // `0x43a2c2`
+        }
         if scene.soldier_intel(si) >= SEEK_INTEL_BEGGAR_MIN {
             // `0x43a2cf..0x43a391`: he inspects the beggars he meets.
             self.npcs[i].known.retain(|&s| !scene.world.beggars.is_beggar(s) || scene.is_down(s));
@@ -4709,7 +4738,6 @@ impl Ai {
 struct Melee {
     /// His opponent's sprite and distance.
     h: usize,
-    d: f32,
     skill: u16,
     drunk: u8,
 }

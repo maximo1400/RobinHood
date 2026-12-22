@@ -358,6 +358,7 @@ impl HitPosture {
         if matches!(
             anim,
             ids::BOW_DRAW
+                | ids::BOW_HOLD
                 | ids::BOW_SHOOT
                 | ids::BOW_SHOOT_ARC
                 | ids::BOW_RAISE
@@ -377,7 +378,7 @@ impl HitPosture {
         if strike_of_anim(anim).is_some()
             || matches!(
                 anim,
-                59..=66
+                54..=66
                     | ids::HIT_SWORD_STAGGER
                     | ids::SWORD_DAZED
                     | ids::HIT_SWORD

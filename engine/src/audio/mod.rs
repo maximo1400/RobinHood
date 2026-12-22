@@ -524,6 +524,12 @@ impl Audio {
         self.play_comment_2d(&path, pos, 1.0)
     }
 
+    /// Length of the bark [`Self::play_bark_global`] would play.
+    pub fn bark_secs(&mut self, actor_code: &str, global_situation: usize) -> Option<f64> {
+        let path = self.barks.as_ref()?.pick_global(actor_code, global_situation)?;
+        self.load_buffer(&path).ok().map(|b| b.duration_secs())
+    }
+
     pub fn resolve_dialogue_path(&self, rel_or_name: &str) -> Option<PathBuf> {
         let parts: Vec<&str> = rel_or_name.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
         if parts.is_empty() {

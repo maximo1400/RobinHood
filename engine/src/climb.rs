@@ -838,7 +838,7 @@ part!(ClimbState {
     pick,
     fall since 55 = None,
     glow since 57 = (0, 0),
-    falls since 59 = None,
+    falls since 63 = None,
 });
 record!(Shaft { kind, up_dir });
 record!(Pick { link, elapsed });
@@ -874,7 +874,7 @@ impl Bin for Transit {
             started: r.get()?,
             elapsed: r.get()?,
             hang: None,
-            landed: r.version() >= 59 && r.get()?,
+            landed: r.version() >= 63 && r.get()?,
         })
     }
 }

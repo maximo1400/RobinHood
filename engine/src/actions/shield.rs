@@ -136,6 +136,10 @@ pub struct ShieldWalk {
     pub dir: u8,
     pub face: (f32, f32),
     pub speed: f32,
+    /// First of the four gaits: this one or the sword's (`FUN_0047c130`).
+    pub base: u16,
+    /// Two animation steps a tick, each doubled (mode 3 of `0x5b86b0`, `0x5b8a08..0x5b8a72`) [bin].
+    pub rush: bool,
 }
 
 /// Ground-scale unit vector of facing `dir` (0 = up, clockwise).
@@ -150,7 +154,7 @@ pub fn step_mover(m: &mut Mover, obj: &crate::formats::rhs::RhsObject, table: &A
     if m.climb.transit.is_some()
         || m.climb.at_link.is_some()
         || m.climb.shaft.is_some()
-        || !table.has(SHIELD_WALK_FWD)
+        || !table.has(w.base)
         || !m.is_moving()
     {
         m.step(obj, table);
@@ -159,14 +163,18 @@ pub fn step_mover(m: &mut Mover, obj: &crate::formats::rhs::RhsObject, table: &A
     m.ticks += 1;
     m.climb.vis_change = None;
     let target = m.path[m.next].pos;
-    let anim = walk_anim(w.face, (target.0 - m.pos.0, target.1 - m.pos.1));
-    let anim = if table.has(anim) { anim } else { SHIELD_WALK_FWD };
+    let anim = walk_anim(w.face, (target.0 - m.pos.0, target.1 - m.pos.1)) - SHIELD_WALK_FWD + w.base;
+    let anim = if table.has(anim) { anim } else { w.base };
     m.dir = w.dir & 15;
     if anim != m.anim {
         m.set_anim(anim, obj, table);
     }
     m.group = table.group(obj, m.anim, m.dir).unwrap_or(m.group);
-    let Some(step) = m.frame_step(obj, false) else { return };
+    let Some(mut step) = m.frame_step(obj, false) else { return };
+    if w.rush {
+        let Some(second) = m.frame_step(obj, false) else { return };
+        step = 2.0 * (2.0 * step + second);
+    }
     if step == 0.0 {
         return;
     }
@@ -226,7 +234,7 @@ impl Scene {
                     let (a, b) = (self.feet_of(h), self.feet_of(p));
                     walk_speed((a.0 - b.0).hypot(a.1 - b.1))
                 });
-                Some((h, ShieldWalk { dir, face, speed }))
+                Some((h, ShieldWalk { dir, face, speed, base: SHIELD_WALK_FWD, rush: false }))
             })
             .collect()
     }
