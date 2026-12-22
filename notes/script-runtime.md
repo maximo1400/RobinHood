@@ -1,6 +1,6 @@
 # Script runtime in the engine
 
-The engine supplies natives to [rhvm](../rhvm/README.md). [O] observed, [I] inferred, [?] open.
+The engine supplies natives to [rhvm](../rhvm/README.md). [O] observed, [I] inferred.
 
 ## Index spaces
 

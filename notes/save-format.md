@@ -120,7 +120,7 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - `selected_heroes: Vec<usize>`, `armed: Option<Order>`
    - HUD toggles (`show_minimap`, `show_objectives`, `show_enemy_fov`) and beggar minimap reveal queue (`minimap_reveal`: `entries: Vec<(scroll, pos, shown)>`, `timer: u32`, `popped: bool`, v12)
    - Music resume state (`music_track: Option<String>`, `music_pos_secs: f64`)
-   - (v13) `quick_actions` (`actions::quick::QuickActions::serialize_state`; the original saves the slots with the PC, `0x493da0`): per hero `usize` + 3 slots of `QuickCommand` lists (tag `0` Move `hero, target, run` / `1` Action `hero, Order tag, target` / `2` Context `hero, target, modifier` / `3` Collect `hero, scroll`), `planning: Option<usize>`, `fresh` heroes, `playback` queues per hero, `issued` heroes. The "Start QuickActions" double-tap window (wall clock) is not saved.
+   - (v13) `quick_actions` (`actions::quick::QuickActions::serialize_state`; the original saves the slots with the PC, `0x493da0`): per hero `usize` + 3 slots of `QuickCommand` lists (tag `0` Move `hero, target, run` / `1` Action `hero, Order tag, target` / `2` Context `hero, target, modifier` / `3` Collect `hero, scroll`), `planning: Option<usize>`, `fresh` heroes, `playback` queues per hero, `issued` heroes.
 3. **`Scene` runtime state**:
    - v48 appends `victims` (indices of the men a charging knight still has to run down) to `AiNpc`; older saves read it empty.
    - v49 appends the `CheckFor` state (`charly`) to `AiNpc` and the last alarm tick (`alarmed_at`).

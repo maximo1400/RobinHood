@@ -92,7 +92,7 @@ There is no separate "battle mode". `game+0x4a50` is the **victory reached** fla
   `FUN_0050eb80(0)` (abort button off). Its confirm posts game message `(kind 0, code 0x2a)`: handler
   `0x4dc2c0`, second jump table (`0x4dcdac` / index `0x4dcde8`), case `0x2a` → `0x4dcd07` →
   `FUN_004e3260` (`0x4dcd0a`) **[bin]**. While `+0x4a50` is set and a PC is held, each held PC's
-  portrait gets `FUN_005d9160` **[bin; unk: effect]**.
+  portrait blinks (`FUN_005d9160` → `0x5c9430`) **[bin]**.
 - **"No"** **[bin]**: `FUN_0050ea80` binds the popup (class `FUN_00535a30`, `0x478` bytes) to the
   leave button when its third argument is 1 (`popup+0xc0 = 1`, `+0xc4 = HUD+0x27d0`), else to the
   abort button. Opening it disables that button (`0x536475` → `FUN_0050eca0(0)`); closing it
@@ -261,13 +261,14 @@ the campaign map) → AC Str03 → HI H12 → `Outro.vid` → EY SherwoodOutro (
 
 - **Mission start (review R36 H2/M1/L3)** — after `load_script` (`start`), the session pushes the scripts'
   `Initialize` state into the scene (`ScriptRuntime::apply`) before the HUD, selection and audio read `heroes()`,
-  so TOTO PCs that `Initialize` deactivates are never visible [eng]. The initial selection is `Scene::start_hero()`:
+  so TOTO PCs that `Initialize` deactivates are never visible. The initial selection is `Scene::start_hero()`:
   the first visible SCOT start hero, else the first visible hero [eng]. In the epilogue (`SherwoodOutro`), while its
   script holds `RecordLockUser`, the session also drops the selection, so its 11 TOTO PCs and Robin cannot be ordered
   [eng]; the input lock itself works in every mission ([runtime](script-runtime.md#input-lock)).
 
-Left open:
-- Whether the epilogue really waits for `RecordUnLockUser` in Game.exe (rather than for some other end)
-  is not confirmed.
-- Whether Game.exe's HUD portraits list TOTO PCs before `AddPCToGang` (gang list vs the level PC list
-  `+0x4940`) is [unk].
+- **Epilogue end** **[bin]**: Game.exe does not wait for the unlock. The script answers 1 at the first check (T = 0), so "You've won
+  the mission. Do you want to leave now?" opens in the first second; "No" leaves the show running until the leave button is
+  used. The engine plays the show and then ends by itself **[eng]**.
+- **TOTO PCs on the HUD** **[bin]**: every PC gets a portrait at load (`0x492006`). `Deactivate` (`0x575695` → `0x4e3660`: `+0x4e8 = 0`,
+  message 0xc) takes it off, `Activate` (message 0xb) brings it back; `AddPCToGang` does not touch it. So portrait = active, as
+  in the engine. `Deactivate` also empties his three QuickAction slots (`0x57569c`).

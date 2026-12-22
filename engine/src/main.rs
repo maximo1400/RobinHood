@@ -97,8 +97,8 @@ scroll, target or door for its context action; right-drag on a hostile enemy per
 (thrust, slash, or circular sweep). G/H/J arm action 1..3, then left click a character or target. 1-5 select,
 Q all, X none, C crouch, E stand, WASD scroll (Shift faster, works while paused), right/middle drag pans, wheel or +/- zoom,
 0 resets zoom (0.6; again: 1:1), Space pauses/unpauses, Tab toggles accessible-areas overlay, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
-Z plans a QuickAction (orders go into a hero slot; Z again = next of 3 slots), Shift+Space launches the lead's first
-(double tap or the Horn: everyone's first), portrait slot buttons launch / right click clears, Backspace clears, Shift+left-click near a
+Z plans a QuickAction (orders go into a hero slot; Z again = next of 3 slots), Shift+Space or the Horn launches
+everyone's first, portrait slot buttons launch / right click clears, Backspace clears everyone's, Shift+left-click near a
 door moves selected heroes through the house, F5 quicksave, F9 quickload. HUD: portraits select,
 minimap moves the camera, buttons crouch / stand /
 select all / objectives / minimap / accessible overlay / zoom / horn / menu.
@@ -1772,7 +1772,7 @@ impl<'tc, C> Session<'tc, C> {
                     .is_none_or(|a| a == BindAction::StartQuickActions) =>
             {
                 if add {
-                    self.start_quick_tap(now_ms);
+                    self.launch_quick_actions(None, 0);
                 } else {
                     // Only the clock stops: selecting and giving orders still work [eng].
                     self.paused = !self.paused;
@@ -1802,14 +1802,10 @@ impl<'tc, C> Session<'tc, C> {
                     BindAction::SaveQuickAction => {
                         self.quick_actions.plan_key(&self.sel.heroes);
                     }
-                    BindAction::StartQuickActions => self.start_quick_tap(now_ms),
-                    // Msg 4 (clear all three slots) for the selected heroes **[inf: which heroes]**.
-                    BindAction::ClearQuickActions => {
-                        for h in self.sel.heroes.clone() {
-                            self.quick_actions.clear_all(Some(h));
-                        }
-                        self.quick_actions.end_plan();
-                    }
+                    // Msg 1 without a hero, slot 0 (`0x518056`) [bin].
+                    BindAction::StartQuickActions => self.launch_quick_actions(None, 0),
+                    // Msg 4 without a hero: all three slots of everyone (`0x51809b`) [bin].
+                    BindAction::ClearQuickActions => self.quick_actions.clear_all(None),
                     BindAction::GoBehindHouse => self.go_behind_house_held = true,
                     BindAction::SelectAll => {
                         self.select_all(tick);
@@ -2274,7 +2270,7 @@ impl<'tc, C> Session<'tc, C> {
         sc.npc_context_order(h, v, modifier).is_ok_and(|o| sc.can_order(h, o, v).is_ok())
     }
 
-    /// Msg 1: launch slot `slot` of hero `h`, or of every hero (horn, double tap).
+    /// Msg 1: launch slot `slot` of hero `h`, or of every hero (horn, key).
     fn launch_quick_actions(&mut self, h: Option<usize>, slot: usize) {
         let mut quick = std::mem::take(&mut self.quick_actions);
         let ok = match h {
@@ -2289,20 +2285,7 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
-    /// "Start QuickActions" key (`FUN_00519c70`): a double tap launches every hero's first
-    /// QuickAction at once; a single tap launches the lead hero's after the 250 ms window.
-    fn start_quick_tap(&mut self, now_ms: u64) {
-        if self.quick_actions.start_tap(now_ms) {
-            self.launch_quick_actions(None, 0);
-        }
-    }
-
-    fn step_quick_action(&mut self, now_ms: u64) {
-        if self.quick_actions.take_single_tap(now_ms)
-            && let Some(&h) = self.sel.heroes.first()
-        {
-            self.launch_quick_actions(Some(h), 0);
-        }
+    fn step_quick_action(&mut self) {
         let script = self.script.as_ref();
         for command in self.quick_actions.next(&self.scene, |h| script.is_some_and(|rt| rt.walk_protected(h))) {
             let hero = command.hero();
@@ -3210,7 +3193,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 if !dbg.frozen && !s.paused {
                     s.advance(dt, view);
                     s.step_reinforcements(&mut flow, gd);
-                    s.step_quick_action(start.elapsed().as_millis() as u64);
+                    s.step_quick_action();
                 }
             }
             if args.bench {
@@ -5001,8 +4984,8 @@ mod tests {
         s.quick_actions.end_plan();
         s.launch_quick_actions(Some(robin), 0);
         assert!(!s.quick_actions.has(robin, 0));
-        for t in 0..40u64 {
-            s.step_quick_action(t);
+        for _ in 0..40u64 {
+            s.step_quick_action();
             play(&mut s, 0.04);
         }
         assert!(s.scene.crouched(robin), "the planned crouch was carried out");
@@ -5022,7 +5005,7 @@ mod tests {
         }
         s.quick_actions.end_plan();
         s.launch_quick_actions(Some(robin), 0);
-        s.step_quick_action(0);
+        s.step_quick_action();
         assert!(s.quick_actions.is_playing());
         let back = s.cam.to_screen(rf.0 - 40.0, rf.1);
         s.send(&sys, &click(MouseButton::Right, (back.x, back.y)));
@@ -5110,7 +5093,7 @@ mod tests {
         assert_eq!(s.quick_actions.planning(), None);
         assert!(s.quick_actions.is_playing());
         assert!(!s.quick_actions.has(robin, 0), "QuickActions are one-shot");
-        s.step_quick_action(0);
+        s.step_quick_action();
         s.sync_hud(&sys);
         assert!(s.hud.quick_action_playing);
         assert!(s.scene.sprites[robin].motion.as_deref().is_some_and(|m| m.is_moving()) || s.scene.actions.heroes[&robin].busy());
@@ -5325,7 +5308,7 @@ mod tests {
         let near = |s: &Session<'_, _>, p: (f32, f32)| (s.scene.feet_of(robin).0 - p.0).hypot(s.scene.feet_of(robin).1 - p.1) < 24.0;
         let mut arrived = [None; 2];
         for k in 0..500 {
-            s.step_quick_action(0);
+            s.step_quick_action();
             play(&mut s, 0.04);
             for (a, p) in arrived.iter_mut().zip([back, wanted]) {
                 if near(&s, p) {

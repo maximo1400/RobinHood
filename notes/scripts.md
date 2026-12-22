@@ -68,7 +68,7 @@ A u16 symbol operand = `storage<<14 | byte_offset` (low 14 bits):
 All values are 4 bytes (int, bool, float bit-pattern, or engine pointer/handle).
 SCQuadArg text form (debug printer `FUN_0063b9d0`): prefixes `*@` (deref, ref=-1), `@`, `&@`
 (address-of, ref=1); storage letters G/H/S/T; arg kinds 1=symbol, 2=int const, 3=float const.
-In the VM form no by-reference operands remain [I: the 9-byte disk quad has no ref field; the loader `FUN_0063a940` was not traced for one].
+In the VM form no by-reference operands remain: the 9-byte disk quad has no ref field [D].
 
 ## Instruction set [O] (dispatch `FUN_00639370` VMCore::Run, handlers 0x634bf0–0x638e90)
 `a := b OP c` for the 3-operand ops. pc = quad index within the class (`VMCore+0x24`).
@@ -142,8 +142,8 @@ Each function record is `name, start, f1, f2, f3, f4, f5`:
 - `f2` = return-value size (0 or 4); `f3` = parameter-block bytes = `4*nparams + f2`. Verified on
   every script CALL site: the number of preceding PARAMs equals `(f3-f2)/4` and GETPARAM
   offsets are P0, P4, … for params with the return slot after them.
-- `f1` = `nparams + 1` (minimum 2) for every function that scripts CALL [I: holds on all
-  called functions; probably the compiler's symbol count incl. return/`this`]. Only exception:
+- `f1` = `nparams + 1` (minimum 2) for every function that scripts CALL [D: all
+  called functions]. The VM works from `f2`/`f3`, so it changes nothing. Only exception:
   `HandleEvent` (f1=3, f2=0, f3=4; 73 classes) — never CALLed by scripts and never looked up by
   the engine (no name string), so it is dead code.
 - `f4`/`f5` = BEGINFUNC locals / temporaries sizes.
@@ -467,7 +467,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 251 | PlayJingle6 | I | I |  | void | 0 | 0x57b780 | FUN_005a88e0(6): `Jingle_07.wav` ([audio](audio.md#4-playback)) |
 | 252 | MakePCCrouched | E | O | pc | void | 1 | 0x57b7a0 |  |
 | 253 | TestPCActionTable253 | E | O | action | bool | 7 | 0x57b800 | Returns 1 if a PC with action+1 in slots/skills is not dead (or a dead merry man could be replaced) |
-| 254 | SetPatchFlagC | I | ? | patch, bool | void | 3 | 0x57ba50 | Sets patch+0xc; unknown |
+| 254 | SetPatchFlagC | I | ? | patch, bool | void | 3 | 0x57ba50 | Sets patch+0xc, which nothing reads ([world-objects](world-objects.md)) |
 | 255 | TestPCActionTable255 | E | O | action | bool | 7 | 0x57a6d0 | Returns 1 if a PC with `+0x4e8` set has action+1 in slots/skills |
 | 256 | GetPCType | I | O | pc | int | 2 | 0x57ba60 | Compares profile names (RobinTown, ...) |
 | 257 | SelectPC | I | O | pc, bool | void | 0 | 0x57bdb0 | NULL allowed |

@@ -905,7 +905,7 @@ fn shield_selects_a_teammate_then_aims_and_records_both() {
     let expected = QuickCommand::Protect { hero, target, at };
     assert!(s.quick_command_valid(&expected));
     assert!(s.quick_actions.launch(hero, 0, |c| *c == expected));
-    s.step_quick_action(s.tick());
+    s.step_quick_action();
     assert_eq!(s.scene.shield_protege(hero), Some(target));
 }
 
@@ -1214,7 +1214,7 @@ fn round54_formation_v_queue_and_shield_fixes() {
     assert_eq!(s.quick_actions.markers(&s.scene, &[h], None, 0).len(), 2, "double click upgrades B in place");
     for _ in 0..200 {
         s.advance(0.04, view);
-        s.step_quick_action(m.ms);
+        s.step_quick_action();
         m.ms += 40;
     }
     let end_pos = s.scene.feet_of(h);
@@ -1401,4 +1401,30 @@ fn planned_rampart_move_uses_the_same_jump_zone_as_hover() {
     (m.pos, m.area, m.layer) = ((1001., 1527.), nav.flat[77], 1);
     let p = mouse.focus(&mut s, (1094., 1482.));
     mouse.order(&mut s, p, Right, Cursor::JumpUp, QuickCommand::MoveInto { hero, area, target: (1094., 1482.5), run: false });
+}
+
+/// `0x518041` / `0x518086`: Start and Clear act on everyone's QuickActions, not on the selection.
+#[test]
+fn quick_action_keys_reach_everyone() {
+    let Some((g, mut sys)) = TestGame::new() else { return };
+    let mut s = g.mission(&mut sys, "H02_Not_EC");
+    let mut m = Mouse::new(&sys, (1280, 720));
+    play(&mut s, 0.5);
+    let heroes = s.scene.heroes()[..2].to_vec();
+    s.sel.heroes = vec![heroes[0]];
+    let plan = |s: &mut Session<_>| {
+        for &hero in &heroes {
+            s.quick_actions.plan_slot(0);
+            s.quick_actions.plan(QuickCommand::Crouch { hero, crouch: true });
+        }
+        s.quick_actions.end_plan();
+        assert!(heroes.iter().all(|&h| s.quick_actions.has(h, 0)));
+    };
+    plan(&mut s);
+    m.press(&mut s, Scancode::Backspace, Keycode::Backspace);
+    assert!(!heroes.iter().any(|&h| s.quick_actions.has(h, 0)));
+    plan(&mut s);
+    m.send(&mut s, key(Scancode::Space, Keycode::Space), Mod::LSHIFTMOD);
+    assert!(!heroes.iter().any(|&h| s.quick_actions.has(h, 0)));
+    assert!(s.quick_actions.is_playing());
 }

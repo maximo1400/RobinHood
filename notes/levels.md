@@ -79,7 +79,7 @@ u16 nLayers
               u16 nSeg; nSeg × (s16 x0,y0,x1,y1)        // blocking border segments tested by straight-line path check FUN_00557e70 (0x4eb50a, 0x5548c6) [bin]
               u32 flag(+0xec != 0)
               u16 nHoles; nHoles × {u32 id; poly}     // obstacles inside the area (rocks, trunks, houses)
-u16 n; n × (f32, f32)                                // always 1 × (6.0, 4.0) [unk; grid step?]
+u16 n; n × (f32, f32)                                // always 1 × (6.0, 4.0): the one character size the corner masks are made for ([movement](movement.md))
 graph: u16 nL; per L: u16 nA; per A: u16 nB; per B: u16 nNode;
    node: u16 k, u8[k]; s16 pos.x,pos.y; s16 p1.x,p1.y; s16 p2.x,p2.y; u32; u16 m, u16[m] links
 u16 nEdge; nEdge × {u16 from[4] (layer,area,B,node), u16 to[4], u32, u32, u16 m, u16[m]}
@@ -201,7 +201,7 @@ The engine already selects the matching animation for each of the four poses 48,
 | 0xa2 | (0, 3) | `SLEEPING-NAPPING` (`FUN_0041c130`), then `FUN_00486f60` and `FUN_00419fb0(4)`. 26 soldiers. AI starts off duty, with no KO meter or KO timer. |
 | 0x10e | (1, 0xb) | `+0x170 = 1`. 21 civilians and 89 soldiers. |
 
-**Open** — The effects of `+0x16f` and `+0x170` beyond the initial pose are unknown. Actors with routes
+`+0x16f` / `+0x170` are the pose he takes again whenever he is back on his post (`0x410e60..0x410ea4`, [ai](ai.md)) **[bin]**. Actors with routes
 start on post and take up their routes on duty **[eng]**. For action 0xa2 see
 [sleeping sentries](ai.md#sleeping-sentries). The sentry stays asleep until interrupted, even if assigned a path.
 
@@ -254,7 +254,7 @@ names like `ParchArcherDebut_80000258`, `Info_biere_80000143`: readable info/hin
 `u16 n` × { nested chunk `FLIM` v2 (`u16 n` × element, same as .rhp FLIM, coords relative to the cart), nested chunk
 `WOAW` v3 (`u16 n` × sight obstacle, same record as .rhp WOAW, n=0 in all files), `poly` footprint (area object
 +0xec vfunc+4), `s16 x, y` position, `u8 [s16,s16]`, `u8 [s16,s16]` optional points, `u16 path` (RAIL index the cart
-follows, FUN_00550f60), `u32 path_start` (+0x184, `0x4adab2` → `FUN_005505b0` sets current waypoint byte stepped by `FUN_005505c0` **[bin]**), `u32`, `s16 sight_area` }.
+follows, FUN_00550f60), `u32 path_start` (+0x184, `0x4adab2` → `FUN_005505b0` sets current waypoint byte stepped by `FUN_005505c0` **[bin]**), `u32` (3 in all ten files, no use found), `s16 sight_area` }.
 10 entries (one `chariotNN` cart per Emb*/Tac* convoy mission).
 
 ### HIRN sub-chunks [obs]
@@ -322,10 +322,6 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 
 ## Open questions
 
-- STAT graph semantics (what the per-node byte list and the edge `extra` lists are; probably cell bitmaps or visibility).
-- Field names in door (`FUN_0051b2a0`), patch, and WOAW flags.
-- Actor field meanings still open: `action` id → behaviour names, BORG `b_a38`/`u_a20`, BOOM `u2`, TING second u32.
-- Remaining unnamed PC and soldier profile fields.
 - Inventory/equipment is not stored per actor in the mission: soldiers load sword/ranged profile IDs from `profile.cpf` (`0x4a208d` → `0x47ab00`), and PCs load slots/starting ammo from `profile.cpf` (`0x565490`) via campaign `RHHumanStatus` (`0x4a0f2d` / `0x4a1053`) plus script commands **[bin]**.
 - FOOT trailing u32 and SPOK's last u32.
 - (Settled) A RAIL waypoint with `isScript` holds a script class name: 110 of 8,494 waypoints in 14 missions [data].
