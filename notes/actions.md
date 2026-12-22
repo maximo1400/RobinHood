@@ -589,6 +589,12 @@ Keyset1 (Level.res TEXT [151..178]):
 - Then, unless `FUN_0047ec10` chooses a step (element 0x14), it posts **0x38 or 0x37 (50/50): a low strike 59 or
   60** at the opponent and remembers the duck (`FUN_0047d520`: 0xd → 0x3a, 0xc → 0x39) for the next tick.
 - The target's posture does not change any of these choices.
+- **Steps** (`FUN_0047e1e0`, orders 55..58 forward / back / left / right): nearer than `dist[0]` he steps back, beyond his reach forward,
+  both with the face to the enemy; a walk with AI flag `0x800` moves the same way (`FUN_0047c130`).
+- **Engine**: `actions/stance.rs` (`Scene::step_stances`, `Stance` per fighter: turn, sure, duck, the act under way), for everybody in a
+  sword fight, heroes too. The low strike at a standing man does nothing: he ducks (61 / 62, 65 / 66 from 20 px higher) and the
+  blades clash (`ActionEvent::Clash`). A blow, an order, a parry or a hit ends it at once. An unselected hero's side steps in the
+  original are not done.
 
 ### Crouched victims [bin]
 - The crouch order 13 (`FUN_00464b20` case 0xd) sets posture 10 (`+0x144`, and sprite `+0x8c` through vfunc
@@ -656,7 +662,6 @@ Keyset1 (Level.res TEXT [151..178]):
   - `sword::resolve` returns `low_blocked` (code 0, nothing dealt) for such a target [bin].
   - `Scene::strikes_against(i, target)` offers the usable strikes, plus the low strikes against a crouched target
     (the chooser ignores the crouch; each stance turn adds a low strike) [bin]. `Ai::pick_strike` applies the gates and scores above [bin].
-    A missed normal pick can use a low strike to approximate the separate stance beat (`0x47e06f`).
   - `sword::knocks_down(profile, slot)` (types 2/4/6, slot 9) [bin]. In `Scene::strike`:
     - on a crouched hero: `Scene::knock_flat(…, get_up = false)` without the blow: the hero leaves the crouch
       (`Crouched { crouched: false }` event), plays 46 (44 if missing) and **lies** [bin];
@@ -700,7 +705,8 @@ Keyset1 (Level.res TEXT [151..178]):
 
 - NPC actions for the AI (a hit interrupts them; effects never fire on the start tick):
   - `npc_strike` (67..75);
-  - `npc_shoot` (85 → 93 with the arrow → 86);
+  - `npc_shoot` (85, 87 unless the bow is up; 90 for an arc; 93 / 94 with the arrow; 87), `npc_raise_bow` (85, 87), `npc_stow_bow` (88, 86),
+    waiting with the bow drawn: 89. A light hit (111) keeps it up (`0x431cc8`, `0x472a7c`, `0x475970`) [bin];
   - `npc_kneel(i, body, wake)`: with `wake`, sprites that have anim 189 play it, firing the wake at its key frame
     [bin]; others kneel 158 → 159 → 160 with the wake at 159 **[eng]** (the original only logs a missing anim,
     `0x5b87d3`; every soldier file has 189). The AI calls it only with `wake`: a dead body gets no animation [bin].
@@ -716,7 +722,9 @@ Keyset1 (Level.res TEXT [151..178]):
   - [bin] `Revive` (CUR 0x5d, `0x483846`) for a revivable teammate. [eng] A rescue from a net keeps Interact. When revive is unavailable the viewer uses Cancel, while `0x48384a` also tries carry (CUR 0x5b/0x5c).
 
 ### Knockdown and automatic attacks
-- [bin] `FUN_00472070` case `0x27` at `0x4732ce`: standing knockdown requires health or KO damage. Sweeps still floor crouched victims.
+- Game.exe floors with every knock-down blow (types 2 / 4 / 6, slot 9), whatever came of it, a parried one or one on the raised guard too
+  (`0x473311..0x47332e` before the code is looked at, `FUN_00483d90`) [bin]. [eng] The engine floors a *standing hero* only when health or KO
+  damage got through (a choice of the playtests); crouched heroes and all soldiers as in Game.exe.
 - Moves during a fall wait for recovery. Heroes retain FALL_KO/HIT_DEAD. GET_UP grants 35 ticks of knockdown immunity, cancelled by crouching.
 - [eng] An idle, standing, empty-handed hero turns to parry a hostile melee attacker and counters with Sword or Punch within 120 px (`AUTO_COUNTER_RANGE`). Player orders cancel. The original has no such counter: a hero already in the sword stance strikes on his turn only when not selected (`0x47df57`, see "After a blow that missed").
 - [data] `profile.cpf` §2 direct damage (`0x4502e0`, file `+0x26`): Robin 100, Marian/MerryManBow 75, Archer 10, Crossbowman 20. Soldier melee skill `+0x3e` (`0x4a1cc0`).

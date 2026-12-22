@@ -83,17 +83,26 @@ impl Ai {
         self.set(i, WONDERING, WATCHING_FOR_MORE_MONEY, until);
     }
 
-    /// 0x446a70, 0x425f49..0x425fbe. The first looter claims a body before setting out.
-    fn next_loot(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+    /// `0x446a70`: the casualties in sight, nearest first.
+    fn list_loot(&mut self, scene: &Scene, i: usize) {
         let me = self.pos(scene, i);
-        let next = self.brawl_victims.iter().filter_map(|(&s, &claimed)| {
-            let j = self.npc_of(s)?;
-            (!claimed && self.same_side(scene, i, j) && self.patrol_sees(scene, i, j)).then_some(s)
-        }).min_by_key(|&s| dist(me, scene.feet_of(s)) as u32);
-        let Some(s) = next else {
+        let seen = |&s: &usize| {
+            self.npc_of(s).is_some_and(|j| self.same_side(scene, i, j) && self.patrol_sees(scene, i, j))
+        };
+        let mut loot: Vec<usize> = self.brawl_victims.keys().copied().filter(seen).collect();
+        loot.sort_by_key(|&s| (dist(me, scene.feet_of(s)) as u32, s));
+        self.npcs[i].loot = loot;
+    }
+
+    /// `0x425f31..0x425fbe`, `0x4261ef..`: the next on his list nobody has claimed; he claims him before setting out.
+    fn next_loot(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let mut list = std::mem::take(&mut self.npcs[i].loot);
+        let next = list.iter().position(|s| self.brawl_victims.get(s) == Some(&false));
+        let Some(s) = next.map(|k| list.remove(k)) else {
             self.resume(scene, i);
             return;
         };
+        self.npcs[i].loot = list;
         self.brawl_victims.insert(s, true);
         let at = scene.feet_of(s);
         let n = &mut self.npcs[i];
@@ -110,6 +119,7 @@ impl Ai {
         match sub {
             WATCHING_FOR_MORE_MONEY if tick >= until => {
                 self.npcs[i].head = 0.0;
+                self.list_loot(scene, i);
                 self.next_loot(scene, i, tick);
             }
             APPROACHING_TO_LOOT => {

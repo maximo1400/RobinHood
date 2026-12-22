@@ -19,6 +19,7 @@ pub mod items;
 pub mod legup;
 pub mod quick;
 pub mod shield;
+pub mod stance;
 pub mod stats;
 pub mod swing;
 pub mod sword;
@@ -285,6 +286,12 @@ pub mod noise_type {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionEvent {
+    /// The blades meet in a harmless low strike.
+    Clash {
+        tick: u64,
+        by: usize,
+        target: usize,
+    },
     Hit {
         tick: u64,
         target: usize,
@@ -441,6 +448,9 @@ pub struct Stimuli {
     pub arrow_hits: Vec<ArrowHit>,
     /// Sword blows begun (event 0x19, `0x476f8b..0x476fff`) [bin].
     pub blows: Vec<StartedBlow>,
+    /// Whose reaction to a blow, or exhaustion, is over (event 0x39, `0x477610`, `0x4779d2`, `0x481ea7`); kept like
+    /// [`Self::exhausted`] [bin].
+    pub recovered: Vec<usize>,
     /// (victim, strike slot) of the blows that came down.
     pub met: Vec<(usize, usize)>,
 }
@@ -659,6 +669,8 @@ pub struct Npc {
     pub sword: Option<usize>,
     /// [bin]
     pub bent: bool,
+    /// Bow up, string stretched, between shots (`human+0x144` 4 / 5) [bin].
+    pub bow_up: bool,
     /// Felled by an NPC: no guard takes note of the body (`+0x4ee` = 0, `0x48b577`, `0x48da29`) [bin].
     pub unnoted: bool,
     acts: VecDeque<NpcAct>,
@@ -670,9 +682,13 @@ impl Npc {
         self.running.is_some_and(|r| r.anim == ids::LEAVE_PARAPET)
     }
 
-    /// His walk starts after the running order: straightening up from a bow.
+    /// His walk starts after the running order: straightening up from a bow, or putting the weapon bow away.
     pub(crate) fn straightens_up(&self) -> bool {
-        self.running.is_some_and(|r| r.anim == ids::BOW_UP)
+        self.running.is_some_and(|r| r.anim == ids::BOW_UP) || self.puts_bow_away()
+    }
+
+    pub(crate) fn puts_bow_away(&self) -> bool {
+        !self.bent && self.running.is_some_and(|r| matches!(r.anim, ids::BOW_RELAX | ids::BOW_PUT_AWAY))
     }
 
     pub fn down(&self) -> bool {
@@ -927,7 +943,11 @@ pub struct Actions {
     /// Per-soldier base ranged skill (`profile.cpf` section 4 `+0x3c`, `vfunc +0x128` = `0x4a5ba0`).
     soldier_ranged_skills: BTreeMap<usize, u16>,
     /// Per-soldier base tactical/intel skill (`profile.cpf` section 4 `+0x32`, `0x438600`).
-    soldier_intel_skills: BTreeMap<usize, u16>,
+    pub(crate) soldier_intel_skills: BTreeMap<usize, u16>,
+    /// Courage and worth (`profile.cpf` section 4 `+0x34`, `+0x38`).
+    pub(crate) soldier_spirit: BTreeMap<usize, (u16, u16)>,
+    /// Guards, who form a battle line (profile `+0x3a`) [bin].
+    pub(crate) line_guards: std::collections::BTreeSet<usize>,
     /// FUN_00438cb0 0x438eb6 [bin]
     soldier_quick_skills: BTreeMap<usize, u16>,
     /// 0x43cd09 [bin]
@@ -982,6 +1002,8 @@ pub struct Actions {
     dazed: std::collections::BTreeSet<usize>,
     /// NPCs turning on the spot, with the direction to reach. v58.
     pub(crate) turning: BTreeMap<usize, u8>,
+    /// Who stands sword in hand before an enemy. v61.
+    pub(crate) stances: BTreeMap<usize, stance::Stance>,
     /// Blows whose blade still travels. v51.
     swings: Vec<swing::Swing>,
     /// Where Little John still turns with a rider on his hands (sprite `+0xda`). v51.
@@ -1009,6 +1031,8 @@ impl Default for Actions {
             soldier_skills: BTreeMap::new(),
             soldier_ranged_skills: BTreeMap::new(),
             soldier_intel_skills: BTreeMap::new(),
+            soldier_spirit: BTreeMap::new(),
+            line_guards: Default::default(),
             soldier_quick_skills: BTreeMap::new(),
             soldier_ai_roles: BTreeMap::new(),
             soldier_flags: BTreeMap::new(),
@@ -1036,6 +1060,7 @@ impl Default for Actions {
             contest_posture: std::collections::BTreeSet::new(),
             dazed: std::collections::BTreeSet::new(),
             turning: BTreeMap::new(),
+            stances: BTreeMap::new(),
             swings: Vec::new(),
             legup_turns: BTreeMap::new(),
         }
@@ -1232,6 +1257,10 @@ impl Actions {
 
     fn attach_soldier(&mut self, i: usize, p: &stats::SoldierStats) {
         self.soldier_intel_skills.insert(i, p.intel);
+        self.soldier_spirit.insert(i, (p.courage, p.worth));
+        if p.line_guard {
+            self.line_guards.insert(i);
+        }
         self.soldier_quick_skills.insert(i, p.quick_skill);
         self.soldier_ai_roles.insert(i, p.tier);
         self.soldier_flags.insert(i, p.flags);
@@ -1338,6 +1367,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     recover_at: None,
                     sword,
                     bent: false,
+                    bow_up: false,
                     unnoted: false,
                     acts: VecDeque::new(),
                     running: None,
@@ -1996,6 +2026,16 @@ impl Scene {
         self.scaled_skill(i, &self.actions.soldier_intel_skills).unwrap_or(0)
     }
 
+    /// `+0x34` as `FUN_00432d30` reads it, not scaled by the difficulty [bin].
+    pub fn soldier_courage(&self, i: usize) -> u16 {
+        self.actions.soldier_spirit.get(&i).map_or(0, |s| s.0)
+    }
+
+    /// `+0x38` [bin].
+    pub fn soldier_worth(&self, i: usize) -> u16 {
+        self.actions.soldier_spirit.get(&i).map_or(0, |s| s.1)
+    }
+
     /// Soldier of the enemy side (vfunc `+0x130` == 1).
     pub fn is_enemy_soldier(&self, i: usize) -> bool {
         self.actions.enemy_soldiers.contains(&i)
@@ -2152,6 +2192,7 @@ impl Scene {
                 .saturating_sub(sword::FATIGUE_PANT_DECAY);
             self.set_melee_fatigue(i, cur);
             if cur == 0 && tick >= end_tick {
+                self.actions.stimuli.recovered.push(i);
                 self.actions.exhausted.remove(&i);
                 if self.actions.heroes.contains_key(&i) {
                     if !self.hero_moving(i)
@@ -2288,23 +2329,6 @@ impl Scene {
                     && sword::anim_of_strike(k).is_some_and(|a| t.has(a))
             })
             .collect()
-    }
-
-    /// Only the low strikes connect on a crouched victim (without effect), and the [`sword::knocks_down`]
-    /// sweeps floor it (`FUN_00483d90`) [bin].
-    /// FUN_00485240 FUN_0047dc00 FUN_0043db20 FUN_00485590
-    pub fn strikes_against(&self, i: usize, target: usize) -> Vec<usize> {
-        let mut v = self.usable_strikes(i);
-        if !self.crouched_any(target) || self.sword_of(i).is_none() {
-            return v;
-        }
-        let t = self.sprites[i].object().anim_table();
-        v.extend(
-            sword::LOW_STRIKES
-                .into_iter()
-                .filter(|&k| sword::anim_of_strike(k).is_some_and(|a| t.has(a))),
-        );
-        v
     }
 
     pub fn hero_strikes(&self, h: usize) -> Vec<usize> {
@@ -2925,7 +2949,7 @@ impl Scene {
             self.drop_weapon(target);
         }
         if state != Active {
-            // Without a known culprit he is noted, as after a knock-out by script (`0x57652d`) [eng].
+            // Only scripts hit without a culprit, and theirs is noted (`0x57652d`) [bin].
             let by_npc = source.is_some_and(|s| self.actions.npcs.contains_key(&s));
             if !was_down {
                 self.actions.npcs.get_mut(&target).unwrap().unnoted = by_npc;
@@ -3191,17 +3215,17 @@ impl Scene {
     fn land_strike(&mut self, a: usize, t: usize, slot: usize, ap: &sword::SwordProfile) {
         let now = self.actions.now;
         let (pa, pt) = (self.feet_of(a), self.feet_of(t));
-        // FUN_00475bd0 [bin]
-        if sword::LOW_STRIKES.contains(&slot) && !self.crouched_any(t) {
-            return;
-        }
         if slot < 9 {
             self.actions.stimuli.met.push((t, slot)); // `0x473395`
         }
         if self.npc_parries(t) && !sword::LOW_STRIKES.contains(&slot) {
+            // No damage (`0x47e954..0x47e984`), but a sweep floors him all the same (`0x473311..0x47332e`) [bin].
             self.actions.stimuli.hits.push((t, Some(a)));
             self.actions.push(ActionEvent::Strike { tick: now, by: a, target: t, slot, health: 0, ko: 0, parried: true });
-            return; // `0x47e954..0x47e984`
+            if sword::knocks_down(ap, slot) {
+                self.knock_flat(t, a, false);
+            }
+            return;
         }
         let attack_dir = dir_from_vector(pa.0 - pt.0, pa.1 - pt.1);
         // An idle standing hero attacked in melee by a hostile NPC automatically turns to face the
@@ -3630,6 +3654,7 @@ impl Scene {
             return None;
         }
         let len = self.play(i, ids::SWORD_DAZED, dir, true);
+        self.actions.stimuli.exhausted.push(i); // his opponents get event 0x38 too (`0x477934`)
         Some(tick + len.max(1))
     }
 
@@ -3718,8 +3743,10 @@ impl Scene {
         true
     }
 
-    /// The turns on the spot of `Ai::face`, one sector a tick (`0x55f0f0`) [bin]. A walk takes over the facing.
+    /// The turns on the spot of `Ai::face`, one sector a tick (`0x55f0f0`), with the steps 50 or, weapon in hand, 150
+    /// (`0x4a3819`, `0x4657fc`) [bin]. A walk takes over the facing.
     pub(crate) fn step_turns(&mut self) {
+        let now = self.actions.now;
         let mut turning = std::mem::take(&mut self.actions.turning);
         turning.retain(|&i, &mut dir| {
             if self.sprites[i].hidden || self.npc_disabled(i) {
@@ -3732,6 +3759,17 @@ impl Scene {
             let obj = &s.rhs.objects[s.object];
             let Some(m) = s.motion.as_deref_mut().filter(|m| !m.is_moving()) else { return false };
             m.dir = crate::orders::step_turn(m.dir, dir);
+            let table = obj.anim_table();
+            let steps = if m.weapon_ready && table.has(150) { 150 } else { 50 };
+            if m.dir == dir && matches!(m.anim, 50 | 150) {
+                m.go_idle(obj, table);
+            } else if m.dir != dir && table.has(steps) && matches!(m.anim, anim::ids::IDLE_REST | anim::ids::STAND | 140) {
+                m.set_anim(steps, obj, table);
+            }
+            if s.anim != m.anim {
+                m.anim_start = now;
+                (s.anim, s.anim_start, s.anim_hold) = (m.anim, now, false);
+            }
             if let Some(g) = obj.anim_table().group(obj, m.anim, m.dir) {
                 (m.group, s.group) = (g, g);
             }
@@ -3775,7 +3813,24 @@ impl Scene {
             let t = AnimTable::new(s.object());
             [ids::BOW_BENT, ids::BOW_SHOOT_DOWN].iter().all(|&a| t.has(a))
         });
-        can && self.npc_queue(i, &[act(ids::BOW_DRAW), act(ids::BOW_STRETCH), act(ids::BOW_BEND)])
+        let acts = [act(ids::BOW_DRAW), act(ids::BOW_STRETCH), act(ids::BOW_BEND)];
+        can && self.npc_queue(i, if self.npc_bow_up(i) { &acts[2..] } else { &acts })
+    }
+
+    pub fn npc_bow_up(&self, i: usize) -> bool {
+        self.actions.npcs.get(&i).is_some_and(|n| n.bow_up)
+    }
+
+    /// Element 0x1d: draw and stretch the bow, which then stays up (`0x431d6c`, `0x472778..0x4727cd`) [bin].
+    pub(crate) fn npc_raise_bow(&mut self, i: usize, target: usize) -> bool {
+        let act = |anim| NpcAct { anim, face: Some(target), effect: NpcEffect::None };
+        self.npc_queue(i, &[act(ids::BOW_DRAW), act(ids::BOW_STRETCH)])
+    }
+
+    /// Element 0x20, before whatever needs a plain stance (`0x475970`, `0x4728b6..0x4728e6`) [bin].
+    pub(crate) fn npc_stow_bow(&mut self, i: usize) -> bool {
+        let act = |anim| NpcAct { anim, face: None, effect: NpcEffect::None };
+        self.npc_queue(i, &[act(ids::BOW_RELAX), act(ids::BOW_PUT_AWAY)])
     }
 
     /// FUN_0046e2e0 [bin]
@@ -3796,7 +3851,7 @@ impl Scene {
 
     pub(crate) fn npc_bend_broken(&mut self, i: usize) {
         if let Some(n) = self.actions.npcs.get_mut(&i) {
-            n.bent = false;
+            (n.bent, n.bow_up) = (false, false);
         }
     }
 
@@ -3812,10 +3867,20 @@ impl Scene {
         if self.npc_bent(i) {
             // 0x47b8a0 0x472cfb [bin]
             self.npc_queue(i, &[shot(BOW_SHOOT_DOWN), pose(BOW_STRETCH), pose(BOW_BEND)])
-        } else if self.shoots_arc(i, target) && AnimTable::new(self.sprites[i].object()).has(BOW_RAISE) {
-            self.npc_queue(i, &[pose(BOW_DRAW), pose(BOW_RAISE), shot(BOW_SHOOT_ARC), pose(BOW_PUT_AWAY)])
         } else {
-            self.npc_queue(i, &[pose(BOW_DRAW), shot(BOW_SHOOT), pose(BOW_PUT_AWAY)])
+            // Element 0x23 (`0x472a7c..0x472cc8`): the string is stretched again after the shot [bin].
+            let arc = self.shoots_arc(i, target) && AnimTable::new(self.sprites[i].object()).has(BOW_RAISE);
+            let acts = [
+                pose(BOW_DRAW),
+                pose(BOW_STRETCH),
+                pose(BOW_RAISE),
+                shot(if arc { BOW_SHOOT_ARC } else { BOW_SHOOT }),
+                pose(BOW_STRETCH),
+            ];
+            let up = self.npc_bow_up(i);
+            let acts: Vec<NpcAct> =
+                acts.into_iter().enumerate().filter(|&(k, _)| k >= 2 && (arc || k != 2) || k < 2 && !up).map(|a| a.1).collect();
+            self.npc_queue(i, &acts)
         }
     }
 
@@ -4006,11 +4071,13 @@ impl Scene {
                             m.weapon_ready = r.anim == 141;
                         }
                     }
-                    ids::BOW_BEND => n.bent = true,
+                    ids::BOW_STRETCH => n.bow_up = true,
+                    ids::BOW_RELAX => n.bow_up = false,
+                    ids::BOW_BEND => (n.bent, n.bow_up) = (true, false),
                     ids::BOW_STRAIGHTEN | ids::LEAVE_PARAPET => n.bent = false,
                     _ => {}
                 }
-                let (dir, bent) = (n.dir, n.bent);
+                let (dir, bent, bow_up) = (n.dir, n.bent, n.bow_up);
                 let empty = n.acts.is_empty();
                 if let NpcEffect::Strike { slot, .. } = r.effect {
                     self.on_strike_finished(i, slot);
@@ -4026,6 +4093,7 @@ impl Scene {
                     let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
                         let t = s.object().anim_table();
                         if bent && t.has(ids::BOW_BENT) { return ids::BOW_BENT; }
+                        if bow_up && t.has(ids::BOW_HOLD) { return ids::BOW_HOLD; }
                         // Bowed or kneeling again at his post: the idle of that posture (`0x4725ba`).
                         if r.anim == ids::BOW_DOWN_LOW && t.has(ids::BOWING_LOW) { return ids::BOWING_LOW; }
                         if r.anim == ids::KNEEL_DOWN && t.has(ids::KNEELING) { return ids::KNEELING; }
@@ -4157,6 +4225,10 @@ impl Scene {
             NpcAct { anim: ids::PARRY_HOLD, face: Some(against), effect: NpcEffect::Parry { until } },
             NpcAct { anim: ids::PARRY_LOWER, face: None, effect: NpcEffect::None },
         ])
+    }
+
+    pub(crate) fn npc_striking(&self, i: usize) -> bool {
+        self.actions.npcs.get(&i).and_then(|n| n.running).is_some_and(|r| matches!(r.effect, NpcEffect::Strike { .. }))
     }
 
     /// Sub-posture 10, from the fourth frame of the raised guard on: no normal blow does anything to him.
@@ -5860,7 +5932,8 @@ impl Scene {
     pub fn step_actions(&mut self, tick: u64) {
         self.actions.now = tick;
         let exhausted = std::mem::take(&mut self.actions.stimuli.exhausted);
-        self.actions.stimuli = Stimuli { exhausted, ..Stimuli::default() };
+        let recovered = std::mem::take(&mut self.actions.stimuli.recovered);
+        self.actions.stimuli = Stimuli { exhausted, recovered, ..Stimuli::default() };
         // BTreeMap already visits sprites in order. Collect only the non-idle
         // timers so waking a character can still mutate the rest of the scene.
         let mut timers = Vec::new();
@@ -6008,13 +6081,18 @@ impl Scene {
                     self.play(i, ids::NETTED, dir, false);
                     continue;
                 }
+                if matches!(cur_anim, ids::HIT_SWORD_STAGGER | ids::SWORD_DAZED | ids::HIT_SWORD) {
+                    self.actions.stimuli.recovered.push(i);
+                }
                 let was_stung = self.sprites.get(i).is_some_and(|s| s.anim == ids::STUNG);
                 if sword::is_get_up_anim(cur_anim) || cur_anim == ids::SWORD_DAZED {
                     // Up again after a fall: a knock-down strike cannot floor him straight back
                     // (the "falling loop" under auto-continue melee) **[inf]**.
                     self.actions.npc_knock_grace.insert(i, tick + KNOCK_GRACE_TICKS);
                 }
-                self.play(i, anim::ids::STAND, dir, false);
+                // A light hit leaves the bow up (order 111 ends in the bow stance) [bin].
+                let up = cur_anim == ids::HIT_BOW && self.npc_bow_up(i) && self.sprites[i].object().anim_table().has(ids::BOW_HOLD);
+                self.play(i, if up { ids::BOW_HOLD } else { anim::ids::STAND }, dir, false);
                 if !self.actions.npcs[&i].down() {
                     self.ai.set_lock(i, crate::ai::LockOwner::Combat, false);
                     if was_stung
@@ -6030,6 +6108,7 @@ impl Scene {
                 continue;
             }
         }
+        self.step_stances(tick);
     }
 }
 
@@ -6066,6 +6145,7 @@ impl Actions {
         w.since(54, |w| w.put(&self.dazed));
         w.since(57, |w| w.put(&self.hero_track));
         w.since(58, |w| w.put(&self.turning));
+        w.since(61, |w| w.put(&self.stances));
     }
 
     pub fn restore_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
@@ -6110,6 +6190,7 @@ impl Actions {
         self.dazed = r.since(54, |r| r.get())?.unwrap_or_default();
         self.hero_track = r.since(57, |r| r.get())?.unwrap_or_default();
         self.turning = r.since(58, |r| r.get())?.unwrap_or_default();
+        self.stances = r.since(61, |r| r.get())?.unwrap_or_default();
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims
@@ -6134,7 +6215,8 @@ part!(Hero {
 part!(Npc {
     health, max_health, ko_meter, ko_countdown, ko_period, ko_scale, state, tied, carried_by, dir, money, is_civilian,
     // Save version 6: net, apple mark, drunkenness.
-    netted, apple_until, drunk, last, vel, recover_at, sword, bent since 36 = false, unnoted since 58 = false, acts, running,
+    netted, apple_until, drunk, last, vel, recover_at, sword, bent since 36 = false, bow_up since 61 = false,
+    unnoted since 58 = false, acts, running,
 });
 record!(Approaching { goal, aimed_at, tries, aimed_tick since 36 = 0 });
 record!(Running<Effect> => Running { anim, start, key, len, effect, fired });
@@ -6144,6 +6226,7 @@ record!(Projectile { kind, sprite, shooter, target, from, to, start, ticks, peak
 record!(flight::Flight { vel, g, arc, free, steps });
 record!(Stimuli {
     noises, hits, heard, exhausted, arrow_hits, blows since 58 = Vec::new(), met since 58 = Vec::new(),
+    recovered since 61 = Vec::new(),
 });
 record!(StartedBlow { by, slot, victims });
 record!(Noise { pos, z, radius, source, game_type });
@@ -6192,6 +6275,7 @@ tagged!(ActionEvent, "ActionEvent" {
     18 => Exhausted { tick, sprite },
     19 => Splash { tick, pos },
     20 => Shaken { tick, target },
+    21 => Clash { tick, by, target },
 });
 
 impl Bin for stats::Experience {

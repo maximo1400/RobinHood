@@ -11,7 +11,7 @@ use super::*;
 
 /// Intel (`0x438600`) needed to check bushes [bin].
 pub const AMBUSH_INTEL_MIN: u16 = 31;
-const PASSED_AMBUSH_LEFT: u8 = 0x4c;
+pub const PASSED_AMBUSH_LEFT: u8 = 0x4c;
 const PASSED_AMBUSH_RIGHT: u8 = 0x4d;
 pub const CHECKING_AMBUSH_POINT: u8 = 0x4e;
 /// Height of a bush's eye point (`FUN_00413e40`) [bin].

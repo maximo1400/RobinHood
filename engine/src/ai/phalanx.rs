@@ -227,7 +227,7 @@ impl Ai {
     }
 
     /// `FUN_00447070`: shield up (alone or in a line) against archers. True when `i` took it.
-    fn try_shield(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
+    pub(super) fn try_shield(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
         if !self.can_bear_shield(scene, i) || self.npcs[i].main != ATTACKING {
             return false;
         }
@@ -278,8 +278,7 @@ impl Ai {
         self.phalanx.advanced.remove(&i);
         self.phalanx.bearer_of.retain(|_, b| *b != i);
         scene.npc_lower_shield(self.npcs[i].sprite);
-        self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
-        self.npcs[i].next_repath = 0;
+        self.look_for_another(i, scene.actions.now);
     }
 
     /// `FUN_00449940(1, 1)`: breaks the whole line through `i`; its members never join one again.

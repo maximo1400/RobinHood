@@ -50,8 +50,7 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// cancelled orders.
 /// 57 the heroes' last steps, for the lead of arrows, and the door outline. 56 was never used.
 /// 58 NPCs turning on the spot, the sight meter of objects.
-/// 59 belongs to another branch.
-/// 60 was never released; 62 and 63 belong to other branches.
+/// 61 places in a fight, the sword stance. 59 and 60 were never released; 62 and 63 belong to other branches.
 /// 64 reinforcements for fallen merry men, the weights of the music, the names of merry men.
 pub const SAVE_VERSION: u16 = 64;
 
@@ -544,7 +543,7 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
         bail!("AI references a missing sprite");
     }
     s.actions.restore_state(r)?;
-    if s.actions.turning.keys().any(|&k| k >= n_sprites) {
+    if s.actions.turning.keys().chain(s.actions.stances.keys()).any(|&k| k >= n_sprites) {
         bail!("Actions reference a missing sprite");
     }
     read_world_objects(r, &mut s.world)?;
@@ -578,7 +577,7 @@ record!(AiNpc {
     attentive since 47 = false, weapon_wanted since 47 = false, victims since 48 = Vec::new(),
     charly since 49 = Default::default(), alarmed_at since 49 = None, marker since 53 = Default::default(),
     object_meter since 58 = 0.0, object_input since 58 = 0.0,
-    blows since 58 = [0; 3],
+    blows since 58 = [0; 3], placing since 61 = 0, bodies since 61 = Vec::new(), loot since 61 = Vec::new(), rushes since 61 = false,
 });
 record!(crate::ai::marker::Marker { kind, until, state });
 record!(crate::ai::charly::Charly { npc, sync, acc, step, meter, score, route });

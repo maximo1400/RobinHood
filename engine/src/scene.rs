@@ -1099,7 +1099,8 @@ impl Scene {
             ai.step(self, tick);
             self.ai = ai;
         }
-        let shield_walkers = self.shield_walkers();
+        let mut shield_walkers = self.shield_walkers();
+        shield_walkers.extend(self.sword_walkers());
         // FUN_00468f40
         let gaits = self.gait_overrides();
         // Heroes with melee opponents (`+0x268`) hop with 97 / 99 / 98 (`FUN_0049dbc0`) [bin].
@@ -1765,7 +1766,7 @@ pub(crate) fn door_user(actions: &crate::actions::Actions, ai: &crate::ai::Ai, i
     if actions.npcs.get(&i).is_some_and(|n| n.rider) { DoorUser::Rider } else { DoorUser::Soldier }
 }
 
-fn sync_feet(s: &mut Sprite) {
+pub(crate) fn sync_feet(s: &mut Sprite) {
     let Some(m) = s.motion.as_deref() else { return };
     let a = s.rhs.objects[s.object].anchor;
     s.pos = m.feet();

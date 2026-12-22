@@ -397,8 +397,8 @@ pub struct GameplayAudio {
     /// Currently playing bark voice per sprite (for `BARK_FLAG_INTERRUPT` / overlap check).
     active_actor_voice: HashMap<usize, VoiceId>,
     /// Barks queued with [`BARK_FLAG_END_EVENT`]: speaker and the sim tick the bark ends (its start
-    /// tick plus the WAV length in 40 ms ticks; the start tick when it did not start, which is
-    /// reported as ended at once **[unk]**). Taken from the file length rather than the mixer so
+    /// tick plus the WAV length in 40 ms ticks, heard or not; the start tick when it was refused,
+    /// `0x4195f0` [bin]). Taken from the file length rather than the mixer so
     /// AI timing does not depend on frame pacing; drained every frame, so never saved **[eng]**.
     bark_end_watch: Vec<(usize, u64)>,
     pending: Vec<PendingTrigger>,
@@ -957,6 +957,17 @@ impl GameplayAudio {
                     self.hero_bark(by, sit, hpos, tick);
                 }
             }
+            // `0x5a8220(.., 4, 7)`: the same clash as a parried light blow.
+            ActionEvent::Clash { by, target, .. } => {
+                if let Some(pos) = sprite_pos(scene, by) {
+                    self.pending.push(PendingTrigger::WeaponClash {
+                        kind: 1,
+                        weapon_a: self.weapon_of(target),
+                        weapon_b: self.weapon_of(by),
+                        pos,
+                    });
+                }
+            }
             ActionEvent::Noise { pos, kind, source, .. } => match kind {
                 NoiseKind::Punch => {
                     self.action_sfx(Some(source), sfx_id::PUNCH, pos, 1.0, tick);
@@ -1152,20 +1163,13 @@ impl GameplayAudio {
                     if barked.contains(&(sprite, global_sit, tick)) {
                         continue;
                     }
-                    let ok = self.try_play_bark(audio, sprite, global_sit, pos, flags, is_hero, tick);
-                    if ok {
+                    let spoken = self.speak(audio, sprite, global_sit, pos, flags, is_hero, tick);
+                    if spoken.is_some_and(|s| s.0) {
                         barked.push((sprite, global_sit, tick));
                         played += 1;
                     }
                     if flags & BARK_FLAG_END_EVENT != 0 {
-                        let len = if ok {
-                            self.active_actor_voice
-                                .get(&sprite)
-                                .and_then(|&v| audio.voice_duration_secs(v))
-                                .map_or(BARK_END_FALLBACK_TICKS, |secs| (secs / 0.04).ceil() as u64)
-                        } else {
-                            0
-                        };
+                        let len = spoken.map_or(0, |s| s.1);
                         self.bark_end_watch.push((sprite, tick + len));
                     }
                 }
@@ -1223,6 +1227,8 @@ impl GameplayAudio {
         })
     }
 
+    /// Whether the bark is heard.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn try_play_bark(
         &mut self,
@@ -1234,16 +1240,31 @@ impl GameplayAudio {
         is_hero: bool,
         tick: u64,
     ) -> bool {
+        self.speak(audio, sprite, global_sit, pos, flags, is_hero, tick).is_some_and(|s| s.0)
+    }
+
+    /// Start a bark: whether it is heard, and its length in ticks. `None` when it is refused.
+    #[allow(clippy::too_many_arguments)]
+    fn speak(
+        &mut self,
+        audio: &mut Audio,
+        sprite: usize,
+        global_sit: usize,
+        pos: (f32, f32),
+        flags: u16,
+        is_hero: bool,
+        tick: u64,
+    ) -> Option<(bool, u64)> {
         if !is_hero
             && self
                 .forbidden_remarks
                 .get(&sprite)
                 .is_some_and(|list| list.contains(&(global_sit as i32)))
         {
-            return false;
+            return None;
         }
         let Some(code) = self.actor_code(sprite).map(str::to_string) else {
-            return false;
+            return None;
         };
 
         let bypass_cooldown = (flags & BARK_FLAG_BYPASS_COOLDOWN) != 0;
@@ -1253,31 +1274,27 @@ impl GameplayAudio {
             // `0x49c005..0x49c015`: check PC cooldown (`0x49c4b0`) unless `BARK_FLAG_BYPASS_COOLDOWN` (0x08).
             if !bypass_cooldown {
                 if tick < self.hero_global_cooldown_until {
-                    return false;
+                    return None;
                 }
                 if self
                     .hero_sit_cooldowns
                     .get(&(sprite, global_sit))
                     .is_some_and(|&until| tick < until)
                 {
-                    return false;
+                    return None;
                 }
             }
             // `0x49c029`: PC comments frequency tier filter (`RHSoundConfig+0x08`, 0..=9) [obs].
             if !pc_bark_allowed_at_frequency(global_sit, audio.comments_frequency()) {
-                return false;
+                return None;
             }
         } else {
-            // Non-hero barks must be within 2D bark range (`0x5b2f30`, 240..640 px at zoom 1.0).
-            if !audio.is_bark_audible(pos) {
-                return false;
-            }
             let is_soldier = matches!(BarkCategory::from_code(&code), Some(Soldier));
             // `0x418d51..0x418d60`: check NPC cooldown (`0x419b20`) unless `BARK_FLAG_BYPASS_COOLDOWN` (0x08).
             if !bypass_cooldown
                 && self.is_npc_on_cooldown(sprite, &code, is_soldier, global_sit, tick)
             {
-                return false;
+                return None;
             }
         }
 
@@ -1286,43 +1303,49 @@ impl GameplayAudio {
             && audio.is_voice_playing(prev_vid)
         {
             if !interrupt {
-                return false;
+                return None;
             }
             audio.stop_voice(prev_vid);
         }
 
-        match audio.play_bark_global(&code, global_sit, Some(pos)) {
-            Ok(Some(vid)) => {
-                if is_hero {
-                    // `0x49c141..0x49c1ae`: global 25 ticks; E11 -> 150 ticks, other PC sit -> 75 ticks [obs].
-                    let sit_cd = if global_sit == pc_sit::SELECTED {
-                        PER_HERO_SELECTED_COOLDOWN
-                    } else {
-                        PER_HERO_SIT_COOLDOWN
-                    };
-                    self.hero_global_cooldown_until = tick.saturating_add(GLOBAL_HERO_BARK_COOLDOWN);
-                    self.hero_sit_cooldowns
-                        .insert((sprite, global_sit), tick.saturating_add(sit_cd));
-                } else {
-                    // `0x4194eb..0x419534`: add scoped cooldown entries to `0x6c07b8` [obs].
-                    let is_soldier =
-                        matches!(BarkCategory::from_code(&code), Some(Soldier));
-                    for &(dur, scope) in npc_bark_cooldown_entries(global_sit) {
-                        self.npc_cooldowns.push(NpcBarkCooldown {
-                            global_sit,
-                            scope,
-                            actor_code: code.clone(),
-                            is_soldier,
-                            sprite,
-                            until_tick: tick.saturating_add(dur),
-                        });
-                    }
-                }
+        // Out of the 2D bark range (`0x5b2f30`, 240..640 px at zoom 1.0) an NPC speaks unheard: the bark still
+        // runs its length and sets its cooldowns (`0x5a8b70`, `0x5a9749..0x5a97ab`, no range test) [bin].
+        let voice = if is_hero || audio.is_bark_audible(pos) {
+            audio.play_bark_global(&code, global_sit, Some(pos)).ok().flatten().map(|vid| {
                 self.active_actor_voice.insert(sprite, vid);
-                true
+                (true, audio.voice_duration_secs(vid))
+            })
+        } else {
+            audio.bark_secs(&code, global_sit).map(|secs| (false, Some(secs)))
+        };
+        let (heard, secs) = voice?;
+        if is_hero {
+            // `0x49c141..0x49c1ae`: global 25 ticks; E11 -> 150 ticks, other PC sit -> 75 ticks [obs].
+            let sit_cd = if global_sit == pc_sit::SELECTED {
+                PER_HERO_SELECTED_COOLDOWN
+            } else {
+                PER_HERO_SIT_COOLDOWN
+            };
+            self.hero_global_cooldown_until = tick.saturating_add(GLOBAL_HERO_BARK_COOLDOWN);
+            self.hero_sit_cooldowns
+                .insert((sprite, global_sit), tick.saturating_add(sit_cd));
+        } else {
+            // `0x4194eb..0x419534`: add scoped cooldown entries to `0x6c07b8` [obs].
+            let is_soldier =
+                matches!(BarkCategory::from_code(&code), Some(Soldier));
+            for &(dur, scope) in npc_bark_cooldown_entries(global_sit) {
+                self.npc_cooldowns.push(NpcBarkCooldown {
+                    global_sit,
+                    scope,
+                    actor_code: code.clone(),
+                    is_soldier,
+                    sprite,
+                    until_tick: tick.saturating_add(dur),
+                });
             }
-            _ => false,
         }
+        let ticks = secs.map_or(BARK_END_FALLBACK_TICKS, |secs| (secs / 0.04).ceil() as u64);
+        Some((heard, ticks))
     }
 }
 

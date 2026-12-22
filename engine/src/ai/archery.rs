@@ -21,8 +21,7 @@ use super::main_state::{ATTACKING, FLEEING, NONE};
 use super::perception::{self, Y_STRETCH};
 use super::phalanx::{ground, offset};
 use super::{Ai, Role, dist, facing, layer_of, rides, sub::*};
-use crate::actions::ids;
-use crate::anim::{AnimTable, dir_from_vector, dir_vector, group_ticks};
+use crate::anim::{dir_from_vector, dir_vector};
 use crate::formats::mission::{ArcheryPath, ArcheryPoint, ExitPoint};
 use crate::formats::reader::Reader;
 use crate::nav::Vec2;
@@ -422,6 +421,18 @@ impl Ai {
         self.step_back_from_parapet(scene); // sent off between two steps, by a script
         for (i, n) in self.npcs.iter().enumerate() {
             let si = n.sprite;
+            if scene.npc_bow_up(si) {
+                let shooting = n.main == ATTACKING && matches!(n.sub, BOW_LOADING | BOW_AIMING | BOW_SHOOTING | BOW_OBSERVING);
+                if scene.npc_struck(si) && scene.sprites[si].anim == crate::actions::ids::HIT_BOW {
+                    continue;
+                }
+                if scene.npc_struck(si) || n.locked {
+                    scene.npc_bend_broken(si);
+                } else if self.moving(scene, i) || !shooting && !scene.npc_busy(si) {
+                    let _ = scene.npc_stow_bow(si);
+                }
+                continue;
+            }
             if !scene.npc_bent(si) || scene.npc_leaves_parapet(si) && !n.locked {
                 continue;
             }
@@ -490,7 +501,7 @@ impl Ai {
             if self.is_forest_merry_archer(scene, i) && self.start_leave_map(scene, i, tick) {
                 return true;
             }
-            let armed = !scene.strikes_against(si, h).is_empty();
+            let armed = !scene.usable_strikes(si).is_empty();
             if armed || drawn {
                 scene.npc_bend_broken(si);
             }
@@ -510,6 +521,9 @@ impl Ai {
         }
         if self.archery.quiver.get(&si) == Some(&0) {
             self.out_of_arrows(scene, i, tick);
+            return true;
+        }
+        if matches!(cur, BOW_SHOOTING | BOW_OBSERVING) && !drawn && self.archer_loses_heart(scene, i, tick) {
             return true;
         }
         let covered = self.phalanx.bearer_of.contains_key(&i);
@@ -533,19 +547,10 @@ impl Ai {
             return true;
         }
         let in_range = self.ground_gap(scene, si, h) <= range;
-        if in_range && !aimed {
-            let aim = Self::aim_ticks(scene, si);
-            // The shot's queue raises and lowers the bow every time, the game only once per fight: that time
-            // counts as aiming after the first shot [eng].
-            let handling = if cur == BOW_SHOOTING && !bent {
-                let obj = scene.sprites[si].object();
-                let t = AnimTable::new(obj);
-                let len = |id| t.group(obj, id, 0).map_or(0, |g| group_ticks(&obj.groups[g]));
-                (len(ids::BOW_DRAW) + len(ids::BOW_PUT_AWAY)).min(aim)
-            } else {
-                0
-            };
-            (self.npcs[i].sub, self.npcs[i].next_act) = (BOW_LOADING, tick + aim - handling);
+        if in_range && !aimed && !bent && !scene.npc_bow_up(si) && scene.npc_raise_bow(si, h) {
+            (self.npcs[i].sub, self.npcs[i].next_act) = (BOW_LOADING, 0);
+        } else if in_range && cur != BOW_AIMING {
+            (self.npcs[i].sub, self.npcs[i].next_act) = (BOW_AIMING, tick + Self::aim_ticks(scene, si));
         } else if in_range && scene.npc_shoot(si, h) {
             self.npcs[i].sub = BOW_SHOOTING;
             if role == Role::Guard || self.is_forest_merry_archer(scene, i) {

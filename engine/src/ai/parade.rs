@@ -43,7 +43,7 @@ impl Ai {
             if j != i
                 && n.role != Role::Civilian
                 && n.main == ATTACKING
-                && scene.sheriff_side(n.sprite) == scene.sheriff_side(me)
+                && self.side_of(scene, n.sprite) == self.side_of(scene, me)
                 && (p.0 - at.0).abs() <= TAUGHT.0
                 && (p.1 - at.1).abs() <= TAUGHT.0
                 && scene.soldier_skill(n.sprite) >= TAUGHT.1
@@ -58,13 +58,12 @@ impl Ai {
         for &v in &blow.victims {
             let Some(i) = self.npc_of(v) else { continue };
             let n = &self.npcs[i];
-            // [eng] Game.exe also breaks off an action of his own (`0x41a3e0`); here a busy man goes on with it.
             if n.main == ATTACKING
                 && n.sub == SWORDFIGHT
                 && !n.script_locked()
                 && n.blows.contains(&(blow.slot as u8 + 1))
                 && !scene.npc_disabled(v)
-                && !scene.npc_busy(v)
+                && (!scene.npc_busy(v) || scene.npc_striking(v))
             {
                 self.answer_blow(scene, i, blow, tick);
             }
@@ -77,20 +76,20 @@ impl Ai {
         let Some(h) = target else { return };
         let skill = scene.soldier_skill(si);
         let left = scene.blow_left(h).unwrap_or(NO_BLOW);
-        // `FUN_00485240(1)`: a blow of his own that is over first, else the guard, else nothing.
+        // `FUN_00485240(1)`: a blow of his own that is over first, else the guard (the second roll at `0x4852b0` is
+        // the heroes' only). Either breaks off the blow he is striking (`0x41a3e0`).
         let mut counter = None;
         if self.next_rand() % 100 < skill.max(50) {
-            let foe = Melee { h, d: scene.blow_dist(si, h), skill, drunk: drunkenness(scene, si) };
-            let mut strikes = scene.strikes_against(si, h);
+            let foe = Melee { h, skill, drunk: drunkenness(scene, si) };
+            let mut strikes = scene.usable_strikes(si);
             strikes.retain(|&k| {
                 let len = crate::actions::sword::anim_of_strike(k).and_then(|a| scene.ticks_of(si, a));
                 k < 9 && (left >= NO_BLOW || len.is_some_and(|l| l + 2 < left))
             });
             counter = self.pick_strike(scene, i, &foe, &strikes);
-        } else if self.next_rand() % 100 < skill {
-            return;
         }
         if let Some(k) = counter {
+            scene.break_off_acts(si);
             if scene.npc_strike(si, h, k) {
                 self.stop_step(i, scene);
                 self.npcs[i].next_act = AFTER_STRIKE;
@@ -100,9 +99,10 @@ impl Ai {
         if scene.ticks_of(si, crate::actions::ids::PARRY_RAISE).is_none_or(|l| l >= left) {
             return;
         }
+        scene.break_off_acts(si);
         if skill >= 50
             && let Some(reach) = scene.knock_reach(blow.by, blow.slot)
-            && let Some(to) = self.room_from(scene, i, blow.by, reach)
+            && let Some(to) = self.room_from(scene, i, scene.feet_of(blow.by), reach + ROOM.0, reach + ROOM.1)
         {
             self.set(i, ATTACKING, STEP_BACK, u64::MAX);
             self.go_direct(scene, i, to, true);
@@ -117,20 +117,20 @@ impl Ai {
 
     /// A walk up to the enemy (`(4, 0xad)`) ends with the answer.
     fn stop_step(&mut self, i: usize, scene: &mut Scene) {
+        self.npcs[i].placing = 0;
         if self.npcs[i].goal.take().is_some() && !scene.npc_busy(self.npcs[i].sprite) {
             self.halt(scene, i);
         }
     }
 
-    /// Where the blow of `by` does not reach him: straight away from it or up to three sectors aside
+    /// A place `most` px away from `from`, at least `least`: straight back or up to three sectors aside
     /// (`FUN_00445210`) [bin]. His own place if he is far enough already.
-    fn room_from(&self, scene: &Scene, i: usize, by: usize, reach: f32) -> Option<Vec2> {
+    pub(super) fn room_from(&self, scene: &Scene, i: usize, from: Vec2, most: f32, least: f32) -> Option<Vec2> {
         let (nav, m) = (scene.nav.as_ref()?, scene.sprites[self.npcs[i].sprite].motion.as_deref()?);
         let area = &nav.areas[m.area?];
-        let from = scene.feet_of(by);
         let v = (m.pos.0 - from.0, m.pos.1 - from.1);
         let d = v.0.hypot(v.1);
-        let (most, least) = (reach + ROOM.0 - d, reach + ROOM.1 - d);
+        let (most, least) = (most - d, least - d);
         if most <= 0.0 {
             return Some(m.pos);
         }
