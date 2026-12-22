@@ -2683,7 +2683,7 @@ fn sync_profiles(profile_store: &mut ProfileStore, menu: &mut Menu, flow: &GameF
             let _ = profile_store.save();
         }
     }
-    menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
+    menu.set_campaign(flow.campaign.as_ref());
     menu.set_profiles(profile_store.profiles.clone(), profile_store.active_id);
 }
 
@@ -3029,7 +3029,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         if let Some(c) = flow.campaign.as_ref() {
                             warn("saving campaign", save_campaign_progress(c));
                         }
-                        menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
+                        menu.set_campaign(flow.campaign.as_ref());
                     }
                     session = None;
                     let title = mission_title(&sys, name);
@@ -3105,7 +3105,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 }
                 Command::Unload => {
                     session = None;
-                    menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
+                    menu.set_campaign(flow.campaign.as_ref());
                     menu.open(MenuScreen::Main);
                     if let Some(a) = audio.as_mut() {
                         stop_level_audio(a);
@@ -3311,7 +3311,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         && let Some(c) = flow.campaign.as_ref()
                     {
                         warn("saving campaign", save_campaign_progress(c));
-                        menu.has_campaign_progress = c.has_progress();
+                        menu.set_campaign(Some(c));
                     }
                 }
             }

@@ -410,6 +410,8 @@ struct Run {
     party_down: bool,
     log: Vec<String>,
     objectives: Vec<(i32, bool)>,
+    /// Who joined the band.
+    joined: Vec<&'static str>,
     errors: Vec<String>,
 }
 
@@ -422,7 +424,7 @@ fn play(gd: &GameData, mission: &str, ticks: u64) -> Result<Run> {
     rt.start(&scene);
     rt.apply(&mut scene);
     rt.tick(&mut scene);
-    let mut run = Run { outcome: None, party_down: false, log: Vec::new(), objectives: Vec::new(), errors: Vec::new() };
+    let mut run = Run { outcome: None, party_down: false, log: Vec::new(), objectives: Vec::new(), joined: Vec::new(), errors: Vec::new() };
     let mut player = Player { plan: plan(mission), now: BTreeMap::new(), tried: BTreeMap::new(), held: BTreeMap::new() };
     for h in scene.heroes() {
         run.log.push(format!("hero {h} {} at {:?}", scene.sprites[h].label, scene.feet_of(h)));
@@ -466,6 +468,7 @@ fn play(gd: &GameData, mission: &str, ticks: u64) -> Result<Run> {
             player.step(&mut scene, &rt, t, &mut run.log);
         }
     }
+    run.joined = rt.host.hq.gang_added.iter().filter_map(|&p| rhviewer::campaign::PC_PROFILES.get(p as usize).copied()).collect();
     run.objectives = rt.host.objectives.iter().map(|o| (o.text, o.done)).collect();
     for h in scene.actions.heroes.keys().copied().collect::<Vec<_>>() {
         let hero = &scene.actions.heroes[&h];
@@ -501,7 +504,7 @@ pub fn run(gd: &GameData, missions: &[String], ticks: u64, verbose: bool) -> Res
             Some((t, o)) => format!("{o:?} @{t}"),
             None => "no end".into(),
         };
-        println!("[{}] {m}: {end}, objectives {:?}, errors {}", if won { "WON" } else { "LOST" }, r.objectives, r.errors.len());
+        println!("[{}] {m}: {end}, objectives {:?}, joined {:?}, errors {}", if won { "WON" } else { "LOST" }, r.objectives, r.joined, r.errors.len());
         for e in r.errors.iter().take(5) {
             println!("  SCRIPT ERROR: {e}");
         }

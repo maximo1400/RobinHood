@@ -392,7 +392,9 @@ pub struct Menu {
     pub settings: MenuSettings,
     saved_settings: MenuSettings,
     pub missions: Vec<MissionEntry>,
-    pub has_campaign_progress: bool,
+    has_campaign_progress: bool,
+    /// Won to the end: nothing left to continue.
+    campaign_over: bool,
     save_load_mode: SaveLoadMode,
     save_slots: Vec<SaveSlotInfo>,
     /// Never empty.
@@ -453,6 +455,11 @@ impl Menu {
     pub fn set_settings(&mut self, settings: MenuSettings) {
         self.settings = settings;
         self.saved_settings = settings;
+    }
+
+    pub fn set_campaign(&mut self, c: Option<&crate::campaign::Campaign>) {
+        self.has_campaign_progress = c.is_some_and(|c| c.has_progress());
+        self.campaign_over = c.is_some_and(|c| c.over());
     }
 
     pub fn set_profiles(&mut self, profiles: Vec<PlayerProfile>, active_id: u32) {
@@ -1109,7 +1116,7 @@ impl Menu {
                 let select = btn(p, text(297, "Select mission"), Open(MenuScreen::MissionSelect)).enabled(can_play);
                 let play = |label| btn(p, label, Do(UiAction::PlayCampaign)).enabled(can_play);
                 let mut left = if self.has_campaign_progress {
-                    vec![play(text(9, "Continue")), btn(p, "New game", Do(UiAction::NewCampaign)).enabled(can_play)]
+                    vec![play(text(9, "Continue")).enabled(can_play && !self.campaign_over), btn(p, "New game", Do(UiAction::NewCampaign)).enabled(can_play)]
                 } else {
                     vec![play(text(0, "Play!"))]
                 };
