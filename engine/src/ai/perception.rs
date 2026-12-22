@@ -508,6 +508,22 @@ impl View {
         (self.angle.sin(), -self.angle.cos())
     }
 
+    /// `FUN_0048a350` for a target `dx`, `dy` on the ground away: seen within 50 px, except straight ahead; else the
+    /// line of sight decides (`None`) in front of the body and within `reach` [bin].
+    pub(super) fn before_or_near(&self, dx: f32, dy: f32, reach: f32) -> Option<bool> {
+        let d2 = dx * dx + dy * dy;
+        if d2 > self.range * self.range {
+            return Some(false);
+        }
+        let a = f32::from(self.facing) * std::f32::consts::FRAC_PI_8;
+        let f = (a.sin(), -a.cos());
+        let dot = dx * f.0 + dy * f.1;
+        if d2 < 2500.0 && (dx - dot * f.0).powi(2) + (dy - dot * f.1).powi(2) >= dot {
+            return Some(true);
+        }
+        (dot < 0.0 || d2 > reach * reach).then_some(false)
+    }
+
     /// `FUN_00489680` (`0x489872..0x489962`) + `FUN_00489eb0`: the 3D distance of a target seen. Range and reach
     /// (of `FUN_0048db80`) bound the distance on the ground, the near tests take the 3D one [bin].
     pub fn sees_point(

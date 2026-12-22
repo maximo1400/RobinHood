@@ -10,7 +10,7 @@
 //! - A man sent to a body notices it himself (`0x42881b`); one who already examined it ([`Ai::examined`]) reports
 //!   at once (`0x428799`).
 //!
-//! [eng]: barks run on fixed times instead of their end events and sight of a man is tested each tick.
+//! [eng]: without audio barks run on fixed times; sight of a man is tested each tick.
 
 use super::radio::{BARK_FLAGS_PLAIN, GROUP_SEARCH_RADIUS, GROUP_WAIT_TICKS, REPORT_DIST, Radio};
 use super::*;
@@ -46,6 +46,8 @@ const BARK_INSTRUCT: u8 = 0x42;
 const BARK_AT_YOUR_ORDERS: u8 = 0x12;
 const BARK_NOTHING: u8 = 0x13;
 const BARK_FLAGS: u16 = 0x100;
+/// The officer's answer to a report (`0x4285f3`) [bin].
+const BARK_THANKS: u8 = 0x40;
 
 impl Ai {
     fn sees_comrade(&self, scene: &Scene, i: usize, j: usize) -> bool {
@@ -158,11 +160,12 @@ impl Ai {
     }
 
     /// A man back from his errand reports, his officer listens (event `0x29`, `0x4284a4`, `0x428ec9`).
-    fn give_report(&mut self, scene: &mut Scene, i: usize, o: usize, tick: u64) {
+    pub(super) fn give_report(&mut self, scene: &mut Scene, i: usize, o: usize, tick: u64) {
         self.turn_to(scene, i, self.pos(scene, o));
         self.face_point(scene, o, self.pos(scene, i));
         self.emit_radio_bark(self.npcs[i].sprite, BARK_NOTHING, BARK_FLAGS);
         self.set(i, SEEKING, GIVE_REPORT, tick + REPORT_TICKS);
+        self.npcs[i].next_act = if self.bark_end_feedback { radio::TALKING } else { 0 };
         let r = self.radio.get(&i).cloned().unwrap_or_default();
         if self.npcs[o].sub == WAIT_FOR_INSTRUCTED_SOLDIER {
             if !self.take_report(o, &r, tick) {
@@ -299,6 +302,15 @@ impl Ai {
                         let flags = SEEK_FLAG_LOOK_DIRECTED;
                         self.start_seek_search_with_flags(scene, i, me, GROUP_SEARCH_RADIUS, flags, tick);
                     }
+                }
+            }
+            // `0x428a6a..0x428aa3`: at the end of his words he waits 20 ticks more; the officer answers and goes at the
+            // end of that (`0x4285e4..0x4285f3`) [bin].
+            GIVE_REPORT if timed_out && self.npcs[i].next_act == radio::TALKING => {
+                let officer = partner_in(GET_REPORT..=GET_REPORT);
+                (self.npcs[i].next_act, self.npcs[i].until) = (0, tick + GROUP_WAIT_TICKS);
+                if let Some(o) = officer {
+                    self.emit_radio_bark(self.npcs[o].sprite, BARK_THANKS, BARK_FLAGS);
                 }
             }
             GET_REPORT | GIVE_REPORT if timed_out => self.drop_radio(scene, i),
