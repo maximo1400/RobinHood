@@ -1154,7 +1154,7 @@ impl EngineHost {
                 let pc = unhandle(h[0], tag::ACTOR).filter(|&e| w.entities[e].kind.is_pc());
                 i32::from(pc.is_some_and(|e| self.pc_has_action(e, i[1])))
             }
-            // Some PC (`game +0x493c`) with skill/item `action + 1` (`FUN_0049d4f0` / `FUN_0049d560`) [bin]:
+            // Some PC (`game +0x493c`) with the action's skill/item (`FUN_0049d4f0` / `FUN_0049d560`) [bin]:
             // #210 (`0x57a4c0`) in any state; #253 (`0x57b800`) not dead, or dead but replaceable by a
             // reinforcement (`FUN_004e2390`); #255 (`0x57a6d0`) alive (`+0x4e8`).
             // None looks at `CharacterAvailable` (#38): H10 relies on it.
@@ -1350,13 +1350,17 @@ impl EngineHost {
         self.camera.ramp = Some(0);
     }
 
-    /// PC entity `entity` has item `action + 1` in its profile slots (`FUN_0049d4f0`: profile `+0x5fc`, three
-    /// dwords at `+0x48`) or skills (`FUN_0049d560`: four at `+0x5c`) [bin]. Neither looks at the HUD
+    /// PC entity `entity` has the item of script action `action` in its profile slots (`FUN_0049d4f0`: profile
+    /// `+0x5fc`, three dwords at `+0x48`) or skills (`FUN_0049d560`: four at `+0x5c`) [bin]. The four functions share
+    /// the jump table (`0x57a448`, ..): 0..=21 is item 1..=22, 22 an error, 23..=29 the item itself. Neither looks at the HUD
     /// availability of #115 (`0x57a2b0`, `0x57a4c0`, `0x57b800`, `0x57a6d0`).
     pub fn pc_has_action(&self, entity: usize, action: i32) -> bool {
-        let want = (action + 1) as u32;
-        (0..=0x1d).contains(&action)
-            && self.pc_tables.get(&entity).is_some_and(|(slots, skills)| slots.contains(&want) || skills.contains(&want))
+        let want = match action {
+            0..=21 => action as u32 + 1,
+            23..=29 => action as u32,
+            _ => return false,
+        };
+        self.pc_tables.get(&entity).is_some_and(|(slots, skills)| slots.contains(&want) || skills.contains(&want))
     }
 
     /// #125 (`FUN_00575c80`) [bin]: humans only; 1 calm, 3 seek around (soldiers), 5 flee, 7 `DEFAULT` +

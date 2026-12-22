@@ -763,7 +763,7 @@ pub fn draw_team_select<T: RenderTarget>(
     } else if sending.is_some() {
         vec!["Click the Merry Men to swap for Coats of Arms.".to_string()]
     } else {
-        vec![team_status_line(c), "Click a portrait to add or remove a character. * = must take part.".to_string()]
+        vec![team_status_line(c), "Click a portrait to add or remove it. * = must take part.".to_string()]
     };
     let mut col = Column { x: text_x, y: msg_y, w: w - 104, bottom: msg_y + MSG_LINES * line_h };
     for l in lines {

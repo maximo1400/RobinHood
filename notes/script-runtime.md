@@ -301,7 +301,7 @@ patch on/off, door state and cart positions back, so the query natives see the s
   `DeclareAsCombatTrainer` (#214, `FUN_00579160`, soldiers only): `+0x496 = 1` (the human invulnerability byte: shared handlers `0x471e54` skip KO damage, `0x482203` keeps health 100, in the soldier vtable too) and `+0xa39 = 1` (`FUN_0047e1e0`, the sword-stance step towards an opponent, returns at `0x47e263`) **[bin]**. Engine: runtime adds the sprite to `Actions::invulnerable` (`Scene::on_npc_hit` honours it); the AI keeps a trainer in place in `SWORDFIGHT` within twice its reach. Only `sherwood.scb` calls it (actor 21, the camp sparring soldier). The sparring itself (`MakeRandomSwordTraining`, `RecordAction(pc, 5, trainer)`) is in `notes/campaign.md` (`EngineHost::spars`). `TransformHandleTargetToTakeTarget` (#247, toggles target+0x168
   bits 0x404): wired to `TargetSystem::toggle_take_target`. `LinkTargetToPatch` (#263, `0x57c500`): records
   linked anim/patch entities on the target. `HasPCAction` / `HasAnyPCAction` /
-  `TestPCActionTable253/255` (#209/#210/#253/#255) test item `action + 1` in the PC profile's slots
+  `TestPCActionTable253/255` (#209/#210/#253/#255) test the item of the action (0..=21 → 1..=22, 22 a script error, 23..=29 → the same number, jump tables `0x57a448` ..) in the PC profile's slots
   (`FUN_0049d4f0`: profile `+0x5fc`, 3 dwords at `+0x48`) or skills (`FUN_0049d560`: 4 at `+0x5c`) [bin]
   = `profile.cpf` `slots` / `skills` (`EngineHost::pc_tables`, `pc_has_action`). None reads the HUD
   availability of #115, and #209 (`0x57a2b0`) has no state test (valid PC element only) [bin].

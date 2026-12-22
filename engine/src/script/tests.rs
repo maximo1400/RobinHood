@@ -1312,6 +1312,39 @@ fn life_write_is_taken_as_given_and_zero_kills() {
     assert!(n.state == NpcState::Dead && n.health <= 0, "{:?} {}", n.state, n.health);
 }
 
+/// The least team the team screen lets go, merry men where they will do, does not lose a mission at once
+/// (H02 wants 27 tie up and 25 / 26 carry, `0x57b9d4`).
+#[test]
+fn least_team_does_not_lose_at_once() {
+    let Some(gd) = test_game_data() else { return };
+    let mut c = crate::campaign::Campaign::load(&gd, 1).unwrap();
+    c.band = (0..10).map(|p| c.new_member(p)).collect();
+    let missions: Vec<_> = c.missions.iter().filter(|m| m.playable() && !m.file.eq_ignore_ascii_case("Sherwood")).cloned().collect();
+    let mut men = 0;
+    for m in &missions {
+        let mut team: Vec<u32> = m.pcs.clone();
+        if team.is_empty() {
+            team.push(0);
+        }
+        for &skill in &m.required_skills {
+            if !team.iter().any(|&p| c.member_has_skill(p as usize, skill)) {
+                team.push((0..10).rev().find(|&p| c.member_has_skill(p as usize, skill)).expect("someone with the skill"));
+            }
+        }
+        men += team.iter().filter(|&&p| p >= crate::campaign::FIRST_MERRY_MAN).count();
+        let names: Vec<String> = team.iter().map(|&p| crate::campaign::PC_PROFILES[p as usize].to_string()).collect();
+        let scene = Scene::load_with_team(&gd, &m.file, Some(&names)).unwrap();
+        let Some(mut rt) = ScriptRuntime::load(&gd, &scene).unwrap() else { continue };
+        rt.popup_auto_close = Some(5);
+        let mut run = Run { scene, rt };
+        run.rt.start(&run.scene);
+        run.rt.apply(&mut run.scene);
+        run.run(100);
+        assert_ne!(run.rt.outcome(), Some(Outcome::Defeat), "{} with {names:?}", m.file);
+    }
+    assert!(men > 5, "merry men should fill places: {men}");
+}
+
 /// H10's `DuelZone.EnterZone` makes every PC but the main one unavailable (#38); `CheckVictoryCondition` then tests
 /// `#253(26) || #253(25)`. #253 (`0x57b800`) has no availability test: no defeat.
 #[test]

@@ -199,9 +199,9 @@ const PORTRAITS: [Portrait; 9] = {
     ]
 };
 
-/// The portrait of the character with sprite label `stem`.
-pub fn hero_portrait(stem: &str) -> &'static Portrait {
-    let lower = stem.to_ascii_lowercase();
+/// The portrait of the character with sprite label `label`: his `.rhs` stem, and in a mission more in brackets.
+pub fn hero_portrait(label: &str) -> &'static Portrait {
+    let lower = label.split(" (").next().unwrap_or(label).to_ascii_lowercase();
     let named = PORTRAITS.iter().find(|p| p.stems.iter().any(|s| lower.contains(s)));
     named.unwrap_or(match lower.chars().last() {
         Some('b') => &PORTRAITS[6],
@@ -1820,6 +1820,9 @@ mod tests {
         assert_eq!(name("Stuteley", None), "Stuteley");
         assert_eq!(name("MerryManB", Some([12, 21])), "Much Little");
         assert_eq!((hero_portrait("LittleJohn").bttn, hero_portrait("Stuteley").bttn), (0x2a, 0x4a));
+        // In a mission the label goes on after the stem.
+        let bttns = ["MerryManA (start)", "MerryManB (start)", "MerryManC (reinforcement)"].map(|l| hero_portrait(l).bttn);
+        assert_eq!(bttns, [0x71, 0x72, 0x73]);
     }
 
     #[test]
