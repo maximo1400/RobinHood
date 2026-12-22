@@ -441,6 +441,9 @@ pub struct Stimuli {
     pub arrow_hits: Vec<ArrowHit>,
     /// Sword blows begun (event 0x19, `0x476f8b..0x476fff`) [bin].
     pub blows: Vec<StartedBlow>,
+    /// Whose reaction to a blow, or exhaustion, is over (event 0x39, `0x477610`, `0x4779d2`, `0x481ea7`); kept like
+    /// [`Self::exhausted`] [bin].
+    pub recovered: Vec<usize>,
     /// (victim, strike slot) of the blows that came down.
     pub met: Vec<(usize, usize)>,
 }
@@ -925,7 +928,9 @@ pub struct Actions {
     /// Per-soldier base ranged skill (`profile.cpf` section 4 `+0x3c`, `vfunc +0x128` = `0x4a5ba0`).
     soldier_ranged_skills: BTreeMap<usize, u16>,
     /// Per-soldier base tactical/intel skill (`profile.cpf` section 4 `+0x32`, `0x438600`).
-    soldier_intel_skills: BTreeMap<usize, u16>,
+    pub(crate) soldier_intel_skills: BTreeMap<usize, u16>,
+    /// Guards, who form a battle line (profile `+0x3a`) [bin].
+    pub(crate) line_guards: std::collections::BTreeSet<usize>,
     /// FUN_00438cb0 0x438eb6 [bin]
     soldier_quick_skills: BTreeMap<usize, u16>,
     /// 0x43cd09 [bin]
@@ -1007,6 +1012,7 @@ impl Default for Actions {
             soldier_skills: BTreeMap::new(),
             soldier_ranged_skills: BTreeMap::new(),
             soldier_intel_skills: BTreeMap::new(),
+            line_guards: Default::default(),
             soldier_quick_skills: BTreeMap::new(),
             soldier_ai_roles: BTreeMap::new(),
             soldier_flags: BTreeMap::new(),
@@ -1212,6 +1218,9 @@ impl Actions {
 
     fn attach_soldier(&mut self, i: usize, p: &stats::SoldierStats) {
         self.soldier_intel_skills.insert(i, p.intel);
+        if p.line_guard {
+            self.line_guards.insert(i);
+        }
         self.soldier_quick_skills.insert(i, p.quick_skill);
         self.soldier_ai_roles.insert(i, p.tier);
         self.soldier_flags.insert(i, p.flags);
@@ -2139,6 +2148,7 @@ impl Scene {
                 .saturating_sub(sword::FATIGUE_PANT_DECAY);
             self.set_melee_fatigue(i, cur);
             if cur == 0 && tick >= end_tick {
+                self.actions.stimuli.recovered.push(i);
                 self.actions.exhausted.remove(&i);
                 if self.actions.heroes.contains_key(&i) {
                     if !self.hero_moving(i)
@@ -3186,9 +3196,13 @@ impl Scene {
             self.actions.stimuli.met.push((t, slot)); // `0x473395`
         }
         if self.npc_parries(t) && !sword::LOW_STRIKES.contains(&slot) {
+            // No damage (`0x47e954..0x47e984`), but a sweep floors him all the same (`0x473311..0x47332e`) [bin].
             self.actions.stimuli.hits.push((t, Some(a)));
             self.actions.push(ActionEvent::Strike { tick: now, by: a, target: t, slot, health: 0, ko: 0, parried: true });
-            return; // `0x47e954..0x47e984`
+            if sword::knocks_down(ap, slot) {
+                self.knock_flat(t, a, false);
+            }
+            return;
         }
         let attack_dir = dir_from_vector(pa.0 - pt.0, pa.1 - pt.1);
         // An idle standing hero attacked in melee by a hostile NPC automatically turns to face the
@@ -3617,6 +3631,7 @@ impl Scene {
             return None;
         }
         let len = self.play(i, ids::SWORD_DAZED, dir, true);
+        self.actions.stimuli.exhausted.push(i); // his opponents get event 0x38 too (`0x477934`)
         Some(tick + len.max(1))
     }
 
@@ -4144,6 +4159,10 @@ impl Scene {
             NpcAct { anim: ids::PARRY_HOLD, face: Some(against), effect: NpcEffect::Parry { until } },
             NpcAct { anim: ids::PARRY_LOWER, face: None, effect: NpcEffect::None },
         ])
+    }
+
+    pub(crate) fn npc_striking(&self, i: usize) -> bool {
+        self.actions.npcs.get(&i).and_then(|n| n.running).is_some_and(|r| matches!(r.effect, NpcEffect::Strike { .. }))
     }
 
     /// Sub-posture 10, from the fourth frame of the raised guard on: no normal blow does anything to him.
@@ -5847,7 +5866,8 @@ impl Scene {
     pub fn step_actions(&mut self, tick: u64) {
         self.actions.now = tick;
         let exhausted = std::mem::take(&mut self.actions.stimuli.exhausted);
-        self.actions.stimuli = Stimuli { exhausted, ..Stimuli::default() };
+        let recovered = std::mem::take(&mut self.actions.stimuli.recovered);
+        self.actions.stimuli = Stimuli { exhausted, recovered, ..Stimuli::default() };
         // BTreeMap already visits sprites in order. Collect only the non-idle
         // timers so waking a character can still mutate the rest of the scene.
         let mut timers = Vec::new();
@@ -5995,6 +6015,9 @@ impl Scene {
                     self.play(i, ids::NETTED, dir, false);
                     continue;
                 }
+                if matches!(cur_anim, ids::HIT_SWORD_STAGGER | ids::SWORD_DAZED | ids::HIT_SWORD) {
+                    self.actions.stimuli.recovered.push(i);
+                }
                 let was_stung = self.sprites.get(i).is_some_and(|s| s.anim == ids::STUNG);
                 if sword::is_get_up_anim(cur_anim) || cur_anim == ids::SWORD_DAZED {
                     // Up again after a fall: a knock-down strike cannot floor him straight back
@@ -6131,6 +6154,7 @@ record!(Projectile { kind, sprite, shooter, target, from, to, start, ticks, peak
 record!(flight::Flight { vel, g, arc, free, steps });
 record!(Stimuli {
     noises, hits, heard, exhausted, arrow_hits, blows since 58 = Vec::new(), met since 58 = Vec::new(),
+    recovered since 61 = Vec::new(),
 });
 record!(StartedBlow { by, slot, victims });
 record!(Noise { pos, z, radius, source, game_type });

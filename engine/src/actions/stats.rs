@@ -198,6 +198,7 @@ pub struct SoldierStats {
     pub sword: u32,
     pub ranged: u32,
     pub ko_period: u16,
+    pub line_guard: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -273,6 +274,7 @@ impl Stats {
             let skills = r.bytes(8 + 1)?; // Keep the record boundary for truncated-file diagnostics.
             let intel = u16::from_le_bytes([skills[0], skills[1]]); // +0x32 (0x438600)
             let quick_skill = u16::from_le_bytes([skills[4], skills[5]]); // +0x36 (FUN_00438cb0, 0x438eb6)
+            let line_guard = skills[8] == 1; // +0x3a (0x4404b0)
             let ranged_skill = r.u16()?; // +0x3c (vfunc +0x128 = 0x4a5ba0)
             let melee_skill = r.u16()?; // +0x3e (vfunc +0x124 = 0x4a1cc0)
             let endurance = r.u16()?; // +0x40 (vfunc +0x12c = 0x4a1cf0)
@@ -291,7 +293,7 @@ impl Stats {
             r.skip(4 + 4)?; // u32 +0x80, u32 +0x84
             soldiers.push(SoldierStats {
                 health, intel, quick_skill, ranged_skill, melee_skill, endurance, tier,
-                wasp_stings, flags, greed, ale_drunk, curiosity, sword, ranged, ko_period,
+                wasp_stings, flags, greed, ale_drunk, curiosity, sword, ranged, ko_period, line_guard,
             });
         }
         let civilian_kind = crate::formats::profile::Profiles::parse(d)
