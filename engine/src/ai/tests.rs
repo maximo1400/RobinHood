@@ -3186,7 +3186,7 @@ fn radio_barks_emit_and_play_through_gameplay_audio() {
     }
 }
 
-/// A report bark that never starts (speaker without a soldier voice, or dropped) ends the `0x60` wait
+/// A report bark that never starts (no soldier voice, or dropped) ends the `0x60` wait
 /// at once; one that plays ends at its start tick plus the WAV length in ticks (not the mixer's wall-clock
 /// playback), within the 150-tick timeout.
 #[test]
@@ -3214,6 +3214,14 @@ fn report_bark_end_is_a_sim_tick_deadline() {
     assert!(sprite == gs && (41..=40 + radio::REPORT_BARK_TIMEOUT).contains(&end), "end {end}");
     audio.render_frames(crate::audio::FRAMES_PER_TICK * 400);
     assert!(barks.drain_bark_ends().is_empty());
+
+    // Too far to be heard: he still speaks for as long (`0x5a9749..0x5a97ab`).
+    let mut barks = GameplayAudio::new(&gd, &s);
+    audio.set_camera_center((s.pos(g).0 + 5000.0, s.pos(g).1));
+    barks.observe_tick(&s, 40, &[]);
+    assert_eq!(barks.flush(&mut audio), 0);
+    let [(sprite, end)] = barks.drain_bark_ends()[..] else { panic!() };
+    assert!(sprite == gs && end > 41, "end {end}");
 }
 
 /// WP-3 / P2-1: the search for a missing comrade (kind 3) spreads the officer's group along the comrade's `RAIL`.
