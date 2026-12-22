@@ -2045,6 +2045,43 @@ fn guard_sees_body_on_raised_walkway_and_wakes_it() {
     assert!(s.until(400, |s| s.sub(g) == AWAKENING_SLEEPER), "sub {}", sub::name(s.sub(g)));
 }
 
+/// The sight of a merry man fills the meter like that of a hero, 16 x 20 a tick (`0x489082..0x489094`).
+#[test]
+fn guard_needs_a_moment_to_notice_a_merry_man() {
+    let Some(mut s) = load("EmbTut_FoC_EC") else { return };
+    let m = s.ai.npcs.iter().position(|n| n.role == Role::Friendly).unwrap();
+    let g = s.open_guard().unwrap();
+    let (ms, gs) = (s.sp(m), s.sp(g));
+    s.hide_heroes();
+    s.hold_others(&[g]);
+    s.sprites[ms].hidden = false;
+    s.free(m);
+    s.post(g);
+    let f = s.forward(g);
+    s.beside(ms, gs, 200.0, f);
+    assert!(s.until(100, |s| s.npc(g).meter > 0.0), "never seen");
+    assert!(s.main(g) < ATTACKING, "attacked at first sight");
+    assert!(s.until(200, |s| s.main(g) == ATTACKING));
+}
+
+/// Only a man felled by a hero is a body to the guards (`+0x4ee`, `0x48da14..0x48da29`).
+#[test]
+fn guard_ignores_a_body_felled_by_a_merry_man() {
+    for by_npc in [true, false] {
+        let Some(mut s) = load(H01) else { return };
+        let (bs, gs) = (109, 115);
+        let (g, h) = (s.ai.npc_of(gs).unwrap(), s.named("RobinHood"));
+        s.hold_others(&[g]);
+        let by = if by_npc { s.ai.npcs.iter().map(|n| n.sprite).find(|&x| x != bs && x != gs).unwrap() } else { h };
+        s.on_npc_hit(bs, Some(by), Hit { health: 0, ko: 1000 });
+        s.beside(gs, bs, 120.0, (-1.0, 0.0));
+        s.mover(gs).dir = 4;
+        s.post(g);
+        s.beside(h, bs, 400.0, (-1.0, 0.0));
+        assert_eq!(s.until(200, |s| s.npc(g).body == Some(bs)), !by_npc);
+    }
+}
+
 /// H07: `SetInvisible(Robin, 1)` in `InitializePCs` hides him from the AI's sight (`FUN_00488f60`).
 #[test]
 fn script_invisible_hero_is_not_seen() {

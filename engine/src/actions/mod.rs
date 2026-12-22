@@ -659,6 +659,8 @@ pub struct Npc {
     pub sword: Option<usize>,
     /// [bin]
     pub bent: bool,
+    /// Felled by an NPC: no guard takes note of the body (`+0x4ee` = 0, `0x48b577`, `0x48da29`) [bin].
+    pub unnoted: bool,
     acts: VecDeque<NpcAct>,
     running: Option<Running<NpcEffect>>,
 }
@@ -1323,6 +1325,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     recover_at: None,
                     sword,
                     bent: false,
+                    unnoted: false,
                     acts: VecDeque::new(),
                     running: None,
                 };
@@ -2908,8 +2911,15 @@ impl Scene {
             }
             self.drop_weapon(target);
         }
-        if was_down && state == Dead {
-            self.ai.forget_body(target);
+        if state != Active {
+            // Without a known culprit he is noted, as after a knock-out by script (`0x57652d`) [eng].
+            let by_npc = source.is_some_and(|s| self.actions.npcs.contains_key(&s));
+            if !was_down {
+                self.actions.npcs.get_mut(&target).unwrap().unnoted = by_npc;
+            } else if state == Dead && !by_npc {
+                self.actions.npcs.get_mut(&target).unwrap().unnoted = false;
+                self.ai.forget_body(target);
+            }
         }
         // FUN_004748f0 FUN_00474ad0 0x48ec70 [bin]
         if play.is_some() {
@@ -6107,7 +6117,7 @@ part!(Hero {
 part!(Npc {
     health, max_health, ko_meter, ko_countdown, ko_period, ko_scale, state, tied, carried_by, dir, money, is_civilian,
     // Save version 6: net, apple mark, drunkenness.
-    netted, apple_until, drunk, last, vel, recover_at, sword, bent since 36 = false, acts, running,
+    netted, apple_until, drunk, last, vel, recover_at, sword, bent since 36 = false, unnoted since 58 = false, acts, running,
 });
 record!(Approaching { goal, aimed_at, tries, aimed_tick since 36 = 0 });
 record!(Running<Effect> => Running { anim, start, key, len, effect, fired });

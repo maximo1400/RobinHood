@@ -568,7 +568,7 @@ Seeing a human, `FUN_00489680` **[C]**:
     - Engine: `Ai::hear_noise` implements the 1/2/9/7/8/0xb/0xc cases on `Stimuli::noises`, which
       now carry the Game.exe type (`actions::noise_type`, save v23); the rest of the chain is in
       `Ai::behave_noise`.
-- Engine chain after these **[eng]** (stand-ins; the 0x9b re-path timer and the 0xa0 hand-over are decoded under Melee):
+- After these (the 0x9b re-path timer and the 0xa0 hand-over: see Melee):
   - Reaction **[bin]** (`FUN_00432f80`): nearer than 50 px → `(4, 0x99)` and the decision at once (`0x4333be`), else
     `(4, 0x98)`, the turn, timer 20 as a limit (`0x433449..0x43349b`). Its DONE → 0x99 with 10 ticks, 1 within 30 px
     (`0x42a39e..0x42a448`); the branch with `FUN_00438620(30)` tests the main state after it was set to 4 and is dead.
@@ -612,8 +612,9 @@ Seeing a human, `FUN_00489680` **[C]**:
   the engine's H07 Robin is RobinHood, who lacks 272..=281.
 - **[bin]** Sword stance flags `+0x288/+0x289/+0x28a`: see melee turn-taking. Against a passive opponent, skip 90% of ticks (`0x47dedf..0x47deef`: `rand() % 100 >= 10`).
 
-- **Merry men vs guards** [C: kind 0 gives an enemy observer `s × 16` for a type-0x14 human of the other
-  side; eng: the engine attacks on any sighting, checked every 4 ticks]: `Ai::perceive_foes`. Free Friendly
+- **Merry men vs guards** **[bin]**: kind 0 gives `s × 16` for a type-0x14 human of the other side, looked at every 16
+  ticks (every tick on alert) and kept in between, x 20 into the same meter as heroes (`0x489057..0x489094`, `0x677dcc`);
+  VIEW at 1000. Engine: `Ai::perceive_foes` (the nearest in sight becomes the target **[eng]**). Free Friendly
   (SDMD) fighters attack visible free guards, and guards attack visible free merry men, through the normal
   `chase` (NPC targets supported; a downed NPC foe → resume). Script-locked or hidden characters are not
   targets.
@@ -623,9 +624,9 @@ Seeing a human, `FUN_00489680` **[C]**:
 - Knock-out (`0x48d990`) and death (`0x48b510`) both set `+0x4ee` when a hero did it. The victim's next tick
   (`FUN_0048a980`, dead men included) puts him on the body list of every NPC (`FUN_0048c4d0`). Nothing treats
   DEAD apart. A man killed after his knock-out is listed again, so he is noticed again (`Ai::forget_body`).
-- A man shot by his own side (`+0x748`) is noticed only from more than 700 px away. Game.exe does not list bodies
-  felled by other NPCs. Engine guards notice these bodies except for coin brawl victims, who go
-  on a separate loot list **[eng]**.
+- A man shot by his own side (`+0x748`) is noticed only from more than 700 px away. Bodies felled by
+  other NPCs (merry men, a brawl) are not listed: nobody takes note of them (`0x48b56e..0x48b57f`, `0x48da14..0x48da29`).
+  Engine: `actions::Npc::unnoted`; brawl victims go on a separate loot list. A hit without a culprit counts as a hero's **[eng]**.
 - A lying body is looked at 2 px above the ground.
 
 ## Engine integration
@@ -654,7 +655,7 @@ Seeing a human, `FUN_00489680` **[C]**:
 - Full substate and event name tables, read from `FUN_0041c130` / `FUN_0041f540`, are in
   `engine/src/ai/names.rs` **[C]**; `sub::name` falls back to them.
 - Main states 5 MENACING (`0x42ac7d` pushes `5, 0xd9`) and 6 FLEEING (`0x4132d0`, `0x44d1d0` push `6`) **[bin]**.
-- Engine chain (substate names **[C]**, transitions and timings **[eng]** stand-ins unless noted):
+- Engine chain (substate names **[C]**; transitions and timings **[bin]** unless noted):
   - **Stimuli** (`Actions::stimuli`, filled by `noise()` and hits, cleared each action step):
     - a hero hit on a surviving, conscious guard counts as a VIEW (disabled/KO/dead guards do not shout alerts);
     - [bin] Strike code emits no clash noise.
@@ -711,10 +712,19 @@ Seeing a human, `FUN_00489680` **[C]**:
   - **Melee** (RUNNING_TO_ENEMY → SWORDFIGHT 0xa0):
     - **Approach** (`FUN_0042ef80`) **[bin]**: runs to the enemy's present place with stop radius `sword.dist[1]` (`0x42f8cd`, `0x42fb0a`, `0x42fbe4`, `0x42fc80`), on a flat **10-tick** timer (`0x42fc61`, `0x42fcf2`, `0x42f967`). At a check with map distance (raw, no y stretch) `<= dist[1] + 10` (`0x42f69f..0x42f6bb`) he draws (element 0x32) and enters `(4, 0xa0)` with timer 20 (`FUN_0042fe00`, `0x42ff63`).
     - **Decision** (`FUN_0043db20`, every 20 ticks) **[bin]**, in this order: no opponent → QUIT-SWORDFIGHT; relieve a comrade (below); cheat PAM; one time in three a tactical position (`FUN_00441650`, not ported); farther than `dist[2]` of both → `(4, 0xad)`, walk up to `dist[1]` (`0x43e69b..0x43e769`; not a combat trainer) and decide again on arrival (`0x42aba0`); enemy in a hit reaction (orders 0x66, 0x68..0x6e) or not in a sword stance → nothing; else the strike, `(4, 0xa1)`. Its end sets `(4, 0xa0)`, timer 20 (`0x42a589`); a strike broken off by a blow reports DONE at that moment (`0x48d868..0x48d8b3`), so the timer runs while he reels.
+    - **Answer to a known blow** (event 0x19, `0x476f8b..0x476fff` → `FUN_00442190`) **[bin]**: at the start of a blow every man
+      it will reach gets the event (substates 0xa0, 0xa1, 0xac, 0xad). He knows the last blows he met (AI `+0x288..+0x290`, strikes
+      0..8, `FUN_0044d400` from `0x473395`): one, two with skill 50, three with 80; strikes 7 / 8 are also taught to fighting
+      comrades of skill 70 in a 400 x 400 box. Unknown → nothing. Known, `FUN_00485240(1)`: with chance max(skill, 50) the strike
+      chooser, limited to anims over 2 ticks before the opponent's; else nothing with chance skill. No strike and anim 76 is short
+      enough: against a knock-down blow with skill >= 50 a run to 20 px beyond its reach, `(4, 0xec)` (`FUN_00445210`: directions
+      0, +-1, +-2, +-3, 10 px shorter until free), then 0xa0 / 20; else the guard, element 0x34, `(4, 0xa2)`, anims 76 / 77 for the
+      blow's length + 10, then 78. On the raised guard (sub-posture 10) only strikes 0xc / 0xd count (`0x47e954..0x47e984`).
+      Engine: `ai/parade.rs`; a man busy with an action of his own does not break it off **[eng]**.
     - **Relief** (`0x43dfcc..0x43e2fe`) **[bin]**: when his opponent has two or more opponents, he looks for the nearest comrade within 500 px with two or more, takes that man's opponent nearest to himself, and changes over if he is the nearest to him among those around his present one. If that is his present one, this decision is spent.
     - **Leash** (`0x47dcc7..0x47dd7a`) **[bin]**: beyond the smaller `dist[3]` (150 everywhere), or with dz > 40 on different areas, the fight breaks; `(4, 0xa3)` sword away, two 3-tick timers (`0x42cec9`, `0x42abd0`), then the approach again.
     - Engine (`Ai::chase`): 0xa1 / 0xa3 / 0xad are not substates of their own but a running action, a delay and a goal within 0xa0 **[eng]**. The blocked line of `0x47dd7a` is covered by the LOST-VIEW rule. The step back at `d < dist[0]` (`FUN_0047e1e0`) and the harmless low-strike loop need a hero stance the engine does not have **[eng]**.
-    - `rhcombat --stats --seeds 8` (Robin against each sword soldier of H01, H02, H12, S01, a blow 30 ticks after each), before → after: Robin wins 517 of 591 → 550 of 581, loses 52 → 31, no end 22 → 0; mean fight 122 → 113 ticks; a soldier's blows per fight 2.0 → 0.9; Robin's health left 68 → 83. By skill 0-20 / 30-60 / 70-100, losses 0/18/34 → 0/3/28, length 116/119/134 → 77/123/161 ticks **[obs]**.
+    - `rhcombat --stats --seeds 8` (Robin against each sword soldier of H01, H02, H12, S01, a blow 30 ticks after each), before → after (with the answers): Robin wins 517 of 591 → 586 of 620, loses 52 → 30, no end 22 → 4; mean fight 122 → 104 ticks; a soldier's blows per fight 2.0 → 1.0; Robin's health left 68 → 83. By skill 0-20 / 30-60 / 70-100, losses 0/18/34 → 0/3/27, length 116/119/134 → 74/112/144 ticks **[obs]**.
     - he picks a strike via the weighted chooser `Ai::pick_strike` (`FUN_00485240`, `FUN_00485590`, `FUN_00482240` **[bin]**), plus low strikes 59 / 60 when the hero is crouched;
     - he uses the fixed **20-tick** (`0x14`) `SWORDFIGHT` (`0xa0`) decision interval (`0x42ff68`, `0x42e8b5`, `0x42a59a`, `0x42a62c`, `0x42a657`, `0x42aaee`, `0x42ab78`, `0x42abb6`, `0x43db83`) **[bin]**;
     - strikes are resolved by `actions::sword::resolve` (`FUN_0047e7d0` **[C]**). A type 2/4/6 strike knocks a
@@ -1055,7 +1065,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   - Missing comrade `0x43cec0` (end of `0x81`): bark `0x16`, report kind 3 from the guard's own spot;
     rank 0 runs, rank 1 calls the group (`0x40`), else a search around himself, radius 400 (200 with
     profile `+0x5c & 0x10`), flags `0x42`. Engine: SEEKING-CHARLY-WATCHING's DONE → `missing_comrade_search`
-    for the man checked (the engine's earlier `call_help` stays **[eng]**).
+    for the man checked.
   - Also `0x43a080` (kind 5) and combat tactic 0xc of `FUN_004303e0` **[not wired]**.
 - **`FUN_0043c960` runner**: no run if another rank-0 soldier is already in `0x5b..0x62`, `0x6a..0x6c`,
   `0x79`, `0x7a` and `FUN_0048a130` holds (both awake, `+0x12`, and outside buildings, area bit 13, then a
@@ -1658,4 +1668,5 @@ CALL-YOURTALK-2, 0x40 CALL-YOURTALK-3, GOOD-STRIKE, LETHAL-STRIKE, ENEMY-NEAR, M
 - How `sight_area` is stored for OILE/BORG: it would need the BOYZ header field in `formats/actors.rs`.
 
 - Reinforcements go through officers. There are no bells or horns.
-- Whether main states 5 / 6 are MENACING / FLEEING, and how the script `alert` values map.
+- Tactical positions in a melee of several (`FUN_00441650`), the step back at `d < dist[0]` (`FUN_0047e1e0`), the end-of-search
+  bark 0x2d withheld at AI `+0x27c > 1` (`0x43d6cc`): read, not ported.

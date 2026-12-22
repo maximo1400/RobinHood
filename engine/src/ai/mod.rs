@@ -305,6 +305,8 @@ pub const BODY_VALUE: f32 = 24.0;
 pub const OBJECT_VALUE: f32 = 4.0;
 /// Factor of a sight value before `_ftol` (`FUN_00487d00`: `[0x6774a0]`), and in the lookout posture 0x13 (`[0x677568]`).
 pub const PERCEPTION_MULT: f32 = 20.0;
+/// Sight value of a soldier of the other side (`0x677dcc`) [bin].
+const FOE_VALUE: f32 = 16.0;
 pub const PERCEPTION_LOOKOUT_MULT: f32 = 200.0;
 /// Closing-in re-path timer for `0x9b`/`0x9c`/`0x9d` (`FUN_0042ef80`: `0x42fc61`, `0x42fcf2`, `0x42f967`) [bin].
 pub const CHASE_REPATH_TICKS: u64 = 10;
@@ -2594,6 +2596,7 @@ impl Ai {
                 || bn.carried_by.is_some()
                 || scene.sprites[b].hidden
                 || self.npcs[i].known.contains(&b)
+                || bn.unnoted && bn.down()
                 || scene.placed_dead(b)
                 || self.brawl_victims.contains_key(&b)
             {
@@ -2639,14 +2642,13 @@ impl Ai {
 
     /// Merry men and guards fight each other (`FUN_00488f60` kind 0 soldier `0x489054..0x489082` and side 0
     /// `0x4895b9..0x489609`: every 16 ticks `(tick + id) & 0xf == 0`, or every tick for side 1 when tracking or
-    /// `+0x658 != 0`) [bin; immediate on first sighting is eng].
+    /// `+0x658 != 0`) [bin].
     fn perceive_foes(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let key = (tick as u16).wrapping_add(self.actor_id(scene, i));
         let n = &self.npcs[i];
         let force = self.sheriff_side(scene, i)
             && (n.tracking || (MONEY_REACTIONTIME..=TAKING_MONEY).contains(&n.sub) || Self::alert_level(n) != 0);
-        if (!force && key & 0xf != 0)
-            || n.main >= ATTACKING
+        if n.main >= ATTACKING
             || n.role == Role::Civilian
             || n.body.is_some()
             // Unarmed allies stay out of fights.
@@ -2656,18 +2658,54 @@ impl Ai {
         }
         let foe = if n.role == Role::Friendly { Role::Guard } else { Role::Friendly };
         let me = self.pos(scene, i);
-        let best = (0..self.npcs.len())
-            .filter(|&j| {
-                let o = &self.npcs[j];
-                o.role == foe
-                    && !o.locked
-                    && !scene.sprites[o.sprite].hidden
-                    && !scene.is_down(o.sprite)
-                    && !scene.npc_disabled(o.sprite)
-                    && self.visibility(scene, i, o.sprite) > 0.0
-            })
-            .min_by(|&a, &b| dist(self.pos(scene, a), me).total_cmp(&dist(self.pos(scene, b), me)));
-        let Some(j) = best else { return };
+        let observer = n.sprite;
+        let mult = if scene.npc_bent(observer) { PERCEPTION_LOOKOUT_MULT } else { PERCEPTION_MULT };
+        let (mut input, mut best) = (0.0, None);
+        for j in 0..self.npcs.len() {
+            let o = &self.npcs[j];
+            let t = o.sprite;
+            if o.role != foe
+                || o.locked
+                || scene.sprites[t].hidden
+                || scene.is_down(t)
+                || scene.npc_disabled(t)
+            {
+                continue;
+            }
+            // The score is kept between two looks, so it counts every tick (`0x489057..0x489094`) [bin].
+            let raw = if force || key & 0xf == 0 {
+                let m = scene.sprites[t].motion.as_deref();
+                let moving = m.is_some_and(|m| m.is_moving());
+                let running = moving && m.is_some_and(|m| m.running);
+                let gait = perception::movement_vis_mult(
+                    false, moving, running, scene.sprites[t].anim, self.has_opponents(scene, t),
+                );
+                let raw = FOE_VALUE * self.visibility(scene, i, t) * gait;
+                if raw > 0.0 {
+                    self.sight_cache.insert((observer, t), (raw, raw));
+                } else {
+                    self.sight_cache.remove(&(observer, t));
+                }
+                raw
+            } else {
+                self.sight_cache.get(&(observer, t)).map_or(0.0, |c| c.0)
+            };
+            if raw > 0.0 {
+                input += (raw * mult).floor();
+                let d = dist(self.pos(scene, j), me);
+                if best.is_none_or(|(b, _)| d < b) {
+                    best = Some((d, j));
+                }
+            }
+        }
+        let Some((_, j)) = best else { return };
+        let n = &mut self.npcs[i];
+        n.meter += input;
+        // Who searches already reacts at once (`FUN_004887a0`) [bin].
+        if n.meter < METER_VIEW && n.main <= WONDERING {
+            return;
+        }
+        n.meter = 0.0;
         let at = self.pos(scene, j);
         self.turn_to(scene, i, at);
         let t = self.npcs[j].sprite;
@@ -2827,8 +2865,7 @@ impl Ai {
     }
 
     /// `EVENT-STOP` (0x46) from the hero about to punch or strangle the NPC on `sprite` (`0x42ed93`, `0x40d37d`):
-    /// unless off duty or in a fight he stops for [`STOP_EVENT_TICKS`] and then looks around [bin]. Any fight
-    /// counts, Game.exe goes by seven melee substates [eng].
+    /// unless off duty or in a fight he stops for [`STOP_EVENT_TICKS`] and then looks around [bin].
     pub fn on_event_stop(&mut self, scene: &mut Scene, sprite: usize) {
         let Some(i) = self.npc_of(sprite) else { return };
         let ev = QueuedEvent::Stop;
