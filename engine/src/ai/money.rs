@@ -49,12 +49,9 @@ impl Ai {
         }
     }
 
+    /// `FUN_0048a350` [bin].
     pub(super) fn sees_collector(&self, scene: &Scene, i: usize, j: usize) -> bool {
-        let me = self.pos(scene, i);
-        let p = self.pos(scene, j);
-        let f = self.view(scene, i).forward();
-        let front = f.0 * (p.0 - me.0) + f.1 * (p.1 - me.1) * Y_STRETCH;
-        (front >= 0.0 || dist(me, p) < 50.0) && self.patrol_sees(scene, i, j)
+        i != j && self.outdoors(scene, j) && self.sees_before_or_near(scene, i, self.npcs[j].sprite)
     }
 
     /// Nearest rival with a 300 penalty for a different area (0x446400). Rebuild an

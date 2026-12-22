@@ -1384,31 +1384,30 @@ impl Ai {
         };
         let (enabled, carts) = self.sight_blockers(scene);
         let reach = self.sight_reach(scene, v, plane, plane.and(layer_of(sp)).unwrap_or(0), &carts);
-        // `0x4897aa..0x489809` → `FUN_0048a350`: in forest levels the heroes' side sees everything before it and,
-        // within 50 px, also behind, with a plain line of sight [bin].
+        // `0x4897aa..0x489809` → `FUN_0048a350`: in forest levels the heroes' side sees everything before it with a
+        // plain line of sight and, within 50 px, all around [bin].
         let Some(d) = cone else {
-            let d2 = dx * dx + dy * dy;
-            if d2 > v.range * v.range {
-                return 0.0;
-            }
-            let f = v.forward();
-            let dot = dx * f.0 + dy * f.1;
-            if d2 < 2500.0 {
-                let rx = dx - dot * f.0;
-                let ry = dy - dot * f.1;
-                if rx * rx + ry * ry >= dot {
-                    return 1.0;
-                }
-            }
-            let seen = dot >= 0.0
-                && d2 <= reach * reach
-                && perception::line_of_sight(&self.prisms, enabled, &carts, v.eye, target);
+            let seen = v.before_or_near(dx, dy, reach)
+                .unwrap_or_else(|| perception::line_of_sight(&self.prisms, enabled, &carts, v.eye, target));
             return f32::from(u8::from(seen));
         };
         if !d.visible(&v, reach, || perception::line_of_sight(&self.prisms, enabled, &carts, v.eye, target)) {
             return 0.0;
         }
         if d.ground_sq <= perception::NEAR2 { 1.0 } else { perception::distance_score(d.space_sq.sqrt(), v.range) }
+    }
+
+    /// `FUN_0048a350` for `h`, whatever the sides [bin].
+    pub(super) fn sees_before_or_near(&self, scene: &Scene, i: usize, h: usize) -> bool {
+        let v = self.view(scene, i);
+        let (t, plane) = self.ground_point(scene, h);
+        let plane = plane.map(|p| &self.prisms[p]);
+        let (enabled, carts) = self.sight_blockers(scene);
+        let layer = plane.and(layer_of(&scene.sprites[h])).unwrap_or(0);
+        let reach = self.sight_reach(scene, v, plane, layer, &carts);
+        v.before_or_near(t[0] - v.eye[0], (t[1] - v.eye[1]) * Y_STRETCH, reach).unwrap_or_else(|| {
+            perception::line_of_sight(&self.prisms, enabled, &carts, v.eye, Self::sight_target(scene, h, t))
+        })
     }
 
     fn sight_target(scene: &Scene, h: usize, t: [f32; 3]) -> [f32; 3] {
@@ -3379,8 +3378,7 @@ impl Ai {
         } else {
             n.lost += 1;
         }
-        let Npc { lost, last_seen, .. } = *n;
-        let at_last = !self.moving(scene, i) && dist(me, last_seen) < 20.0;
+        let lost = n.lost;
         if lost > 0 && !hidden && !scene.is_down(h) {
             // An archer on his shooting point keeps watching from there for a long while.
             if lost < archery::HOLD_LOST_TICKS && self.holds_shooting_point(i) {
@@ -3397,34 +3395,32 @@ impl Ai {
         }
         let hero = scene.actions.heroes.contains_key(&h);
         // 0x4883e7, 0x42ca66..0x42cc6b [bin]: LOST-VIEW is an edge. Ignore a
-        // cone exit with clear all-round sight, or a tracked point behind the soldier.
-        if lost == 1 && hero && !hidden && !scene.is_down(h)
+        // cone exit with clear all-round sight, or a tracked point behind the soldier, or while he sees another enemy.
+        let edge = lost == 1 && !hidden && !scene.is_down(h)
             && matches!(self.npcs[i].sub, RUNNING_TO_ENEMY | SWORDFIGHT)
-            && self.allow(i, Some(h), event::LOST_VIEW) && !self.sees_around(scene, i, h)
-        {
+            && self.allow(i, Some(h), event::LOST_VIEW) && !self.sees_around(scene, i, h);
+        let gone = hidden || edge && {
             let from = self.point3(scene, si);
             let to = self.point3(scene, h);
             let angle = f32::from(facing(&scene.sprites[si])) * std::f32::consts::FRAC_PI_8;
-            if (to[0] - from[0]) * angle.sin() >= (to[1] - from[1]) * Y_STRETCH * angle.cos() {
-                let n = &mut self.npcs[i];
-                (n.target, n.contact, n.tracking, n.head) = (None, false, false, 0.0);
-                self.start_lost_enemy_search(scene, i, hp, Some(facing(&scene.sprites[h])), tick);
-                return;
+            (to[0] - from[0]) * angle.sin() >= (to[1] - from[1]) * Y_STRETCH * angle.cos()
+                && !self.sees_other_enemy(scene, i, h)
+        };
+        if gone {
+            let at = if hidden { self.npcs[i].last_seen } else { hp };
+            let n = &mut self.npcs[i];
+            (n.target, n.contact, n.tracking, n.head) = (None, false, false, 0.0);
+            if hero {
+                self.start_lost_enemy_search(scene, i, at, Some(facing(&scene.sprites[h])), tick);
+            } else {
+                // `0x42cc75..0x42cd2c` [bin]: no search for anybody but a hero, he turns there and goes back to duty.
+                self.turn_to(scene, i, at);
+                self.resume(scene, i);
             }
-        }
-        if lost >= 75 || hidden || at_last && lost >= 12 {
-            // A lost hero is searched for in the way he faced (`FUN_0042c9c0`, `FUN_004303e0`) [bin].
-            let way = hero.then(|| facing(&scene.sprites[h]));
-            (self.npcs[i].target, self.npcs[i].contact) = (None, false);
-            if !at_last && !hidden {
-                self.set(i, SEEKING, SEEKPOINT, u64::MAX);
-                if self.go(scene, i, last_seen, true) {
-                    return;
-                }
-            }
-            self.start_lost_enemy_search(scene, i, last_seen, way, tick);
             return;
         }
+        // From here on he knows where his enemy is without seeing him (`0x42f90e`) [bin].
+        self.npcs[i].last_seen = hp;
         if !hero && scene.is_down(h) {
             // `0x42cef4`: after his last swordfight a merry man leaves a forest map (`FUN_0044d1d0`) [bin].
             let was_melee = self.npcs[i].sub == SWORDFIGHT;
@@ -3473,8 +3469,13 @@ impl Ai {
             if checks || (!moving && n.goal.is_some()) {
                 // `FUN_0042ef80` (`0x42fc61`, `0x42fcf2`, `0x42f967`) [bin]: flat 10-tick re-path timer.
                 n.next_repath = tick + CHASE_REPATH_TICKS;
-                if !self.go_to(scene, i, last_seen, h_layer.filter(|_| visible), true) {
+                if !self.go_to(scene, i, hp, h_layer, true) {
                     self.npcs[i].goal = None;
+                    // No way to an enemy out of sight: back to duty (`0x44d190` → `FUN_00430300(0)`) [bin].
+                    if !visible {
+                        (self.npcs[i].target, self.npcs[i].contact) = (None, false);
+                        self.resume(scene, i);
+                    }
                 }
             }
             return;
@@ -3532,6 +3533,16 @@ impl Ai {
             drunk: drunkenness(scene, si),
         };
         self.melee(scene, i, &foe, &strikes, tick);
+    }
+
+    /// An enemy other than `h` is in his sight (AI list `+0x2e4` after `FUN_00430020`) [bin].
+    fn sees_other_enemy(&self, scene: &Scene, i: usize, h: usize) -> bool {
+        let side = self.sheriff_side(scene, i);
+        let npcs = self.npcs.iter().filter(|o| o.role != Role::Civilian).map(|o| o.sprite);
+        scene.actions.heroes.keys().copied().chain(npcs).any(|o| {
+            o != h && scene.sheriff_side(o) != side && !scene.sprites[o].hidden && !scene.is_down(o)
+                && self.visibility(scene, i, o) > 0.0
+        })
     }
 
     /// `a` and `b` can fight with swords (`FUN_0047c600`, `0x47dcc7..0x47dd7a`) [bin]: within the last reach of both,

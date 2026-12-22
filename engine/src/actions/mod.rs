@@ -963,7 +963,7 @@ pub struct Actions {
     pub contest_posture: std::collections::BTreeSet<usize>,
     /// Knocked flat in the sword stance with a KO meter over 40: 103 follows the get-up 110. v54.
     dazed: std::collections::BTreeSet<usize>,
-    /// NPCs turning on the spot, with the direction to reach. v56.
+    /// NPCs turning on the spot, with the direction to reach. v58.
     pub(crate) turning: BTreeMap<usize, u8>,
     /// Blows whose blade still travels. v51.
     swings: Vec<swing::Swing>,
@@ -5950,7 +5950,7 @@ impl Actions {
         w.since(51, |w| w.put(&self.swings));
         w.since(51, |w| w.put(&self.legup_turns));
         w.since(54, |w| w.put(&self.dazed));
-        w.since(56, |w| w.put(&self.turning));
+        w.since(58, |w| w.put(&self.turning));
     }
 
     pub fn restore_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
@@ -5993,7 +5993,7 @@ impl Actions {
         self.swings = r.since(51, |r| r.get())?.unwrap_or_default();
         self.legup_turns = r.since(51, |r| r.get())?.unwrap_or_default();
         self.dazed = r.since(54, |r| r.get())?.unwrap_or_default();
-        self.turning = r.since(56, |r| r.get())?.unwrap_or_default();
+        self.turning = r.since(58, |r| r.get())?.unwrap_or_default();
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims

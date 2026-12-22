@@ -1135,13 +1135,55 @@ fn losing_a_hero_behind_a_wall_starts_the_directional_search_at_once() {
     assert_eq!(s.ai.seek_flags[&gs], SEEK_FLAG_LOST_ENEMY);
 }
 
+/// `0x42ca66..0x42cb8b`: he knows where an enemy behind him is; there is no time limit.
+#[test]
+fn soldier_runs_on_to_an_enemy_he_lost_behind_him() {
+    let Some((mut s, g, gs)) = guard_in(H01) else { return };
+    s.no_walls();
+    let h = s.hero();
+    s.stand(h);
+    s.beside(h, gs, 110., s.forward(g));
+    s.attack(g, h);
+    let back = (s.m(gs).dir + 8) & 15;
+    s.mover(gs).dir = back;
+    let mid = off(s.feet_of(h), s.forward(g), 30.);
+    s.ai.prisms.push(Prism::new(&wall(mid, (60., 0.), (0., 15.), 200.)));
+    s.step();
+    assert_eq!((s.main(g), s.npc(g).target), (ATTACKING, Some(h)));
+    assert!(s.until(200, |s| s.sub(g) == SWORDFIGHT));
+}
+
+/// `0x42cc75..0x42cd2c`: only a hero is searched for.
+#[test]
+fn soldier_who_loses_a_merry_man_goes_back_to_duty() {
+    let Some(mut s) = load(EMB01) else { return };
+    let (a, g) = (s.npcs(|n| n.role == Role::Friendly && !n.ranged)[0], s.guards()[0]);
+    let (fs, gs) = (s.sp(a), s.sp(g));
+    s.hold_others(&[g]);
+    s.no_walls();
+    s.beside(fs, gs, 110., s.forward(g));
+    s.attack(g, fs);
+    let mid = s.ahead(g, 55.);
+    s.ai.prisms.push(Prism::new(&wall(mid, (15., 0.), (0., 15.), 200.)));
+    s.step();
+    assert_eq!((s.main(g), s.npc(g).target), (DEFAULT, None));
+}
+
 #[test]
 fn alerted_guard_loses_hero_searches_then_returns() {
     let Some(mut s) = load(H01) else { return };
     let g = s.npcs(|n| n.role == Role::Guard && !n.ranged && n.path.is_some())[0];
-    let (gs, h, f) = (s.sp(g), s.hero(), s.forward(g));
+    let (gs, h) = (s.sp(g), s.hero());
     s.hold_others(&[g]);
-    s.beside(h, gs, 100.0, f);
+    // Straight ahead of him no path leads to the hero; he would go back to duty at once.
+    let reachable = |s: &Play| {
+        let user = crate::scene::door_user(&s.actions, &s.ai, gs);
+        plan(s.nav.as_ref().unwrap(), s.m(gs), s.feet_of(h), None, None, user).is_some()
+    };
+    assert!((0..16).any(|k| {
+        s.beside(h, gs, 100.0, dir_vector(k));
+        reachable(&s)
+    }));
     s.attack(g, h);
     s.run(20);
     s.sprites[h].hidden = true;

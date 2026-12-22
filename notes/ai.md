@@ -530,7 +530,7 @@ Seeing a human, `FUN_00489680` **[C]**:
   (`+0x64c` = lowest kind that has risen since `+0x648` was last 0, `0x4882d8`, `0x4884e0`).
 - Draw (titbit type 9, `0x5c4fff`): not while the man is hidden (`+0x12 == 0`), in a sector with bit 13, or
   still blipped (`+8`).
-- Engine: people = `Npc::meter`, bodies = `body_meter`, objects = `object_meter` (save v56). AI `+0x546` is not modelled. Saved since v53.
+- Engine: people = `Npc::meter`, bodies = `body_meter`, objects = `object_meter` (save v58). AI `+0x546` is not modelled. Saved since v53.
 
 ## Events and states
 
@@ -738,8 +738,9 @@ Seeing a human, `FUN_00489680` **[C]**:
       40-tick reload;
     - closer than 70: ARCHER_RETIRE 0xb5, which backs off once, then turns to face the target (`BOW_AIMING`) and shoots or engages in melee.
   - **Hero down (`MENACING_PC_IN_COMA` `0xd9`) [bin]**: entered in `(5 MENACING, 0xd9)` (`0x42ac7d`, setting `PC+0x5e8` via `0x447030` at `0x42adaf`) with a **20-tick** (`0x14`) timer (`0x42ad32`, `0x42adb7`); on each 20-tick TIMER (`0x42bd52..0x42bdb1`), checks `dist < 100.0` (`[0x67755c]`), target KO (`+0x1ce != 0`), and `0x49f510() != 0`, re-arming 20 ticks indefinitely until the target wakes, moves `>= 100` px away, dies, or another standing hero interrupts.
-  - **Search fallback [eng]** The engine retains a timeout for unresolved pursuits outside the
-    ordinary LOST-VIEW path (75 ticks, or 12 at the last seen position).
+  - **No time limit [bin]**: an ignored LOST-VIEW leaves the chase on, to the enemy's true place (`0x42f90e`). No way there →
+    `FUN_0044d0b0` (table `0x44d1a8`): main 3 searches around himself, main 4 with an opponent → 0xa0, else back to duty.
+    Engine: the last only for an enemy out of sight; before a visible one he waits (the walk graph differs) **[eng]**.
   - **Hit / combat lock [bin]**: substate `0xa9` (`GOT_HIT`) is **never entered** in `Game.exe` (`0x42c0d4` maps `0xa9..0xab` to no-op `0x42c0b6`); `EVENT-GOTHIT` (`0xe`, `0x42eacb`) either adds an attacker to melee opponents or chases (`FUN_00432f80`). AI pause lock `+0x174` bit 1 (`0x48aa91` via `0x46d710`) triggers only during postures `4, 5, 9` (climb / knockdown fall) or elements `0x13`/`0x2d` and FIFO-queues incoming AI events into `+0x178` (`0x410957`), draining them when the posture ends (`0x48aacf`, `0x48ad21`). Engine: `LockOwner::Combat` holds hit-reaction / knocked-out NPCs while keeping their state; busy NPCs skip behaviour.
 - **Script feed** (`Ai::script_state`, `ScriptRuntime::sync_ai`) **[bin]**: sets `e.alert` (`human+0x658`, `0x4351be..0x435309` & `0x413640..0x413795`: **0** for `NONE`/`DEFAULT`/`(WONDERING, UNDER_NET 0x3a)`, **1** for `WONDERING` other / `SEEKING` / `MENACING` / `FLEEING`, **2** for `ATTACKING`) and `e.ai_state` (main state). Natives 121–126
   read these. Script-locked or disabled NPCs are not overwritten. `SetAlwaysAttentive` (#177)
@@ -871,8 +872,10 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     moves over 3 px, accept within 33. Element 0x56 (0x2f) punches for 40 KO (`0x477a59`).
     A conscious victim goes through 0x30 and 0x31 and retaliates (`0x42ec9b`, `0x426834`,
     `0x4267bc`). Repeat after 30 ticks, or 10 on switching rivals. `0x4469e0` returns to a remaining
-    coin at a run. **[eng]** The engine uses the shared collector sight approximation, normal hit
-    recovery and a fresh scan for loot after each body.
+    coin at a run. Collectors see each other by `FUN_0048a350` (range, then within 50 px all around but straight ahead,
+    else before the body within the night reach and with a free line; also the forest rule of `0x4897aa`) **[bin]**.
+    The engine uses the normal hit recovery, and looks for loot anew after each body where the original keeps the
+    list made at the end of 0x32 (`0x425f18`): different only if somebody is knocked out meanwhile **[eng]**.
   - **Watching and looting** **[bin]**. No more money → 0x32, left then right
     (`0x425eae`, vfunc +4(2) → `0x43d988`). `0x473749..0x473793` marks a same-side knockout
     (+0x748, unclaimed +0x749). `0x446a70` sorts visible victims by distance. Claim before walking
@@ -1099,8 +1102,9 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   (`0x488299`, `0x488331`, `0x4883e7..0x488401`, dispatched at `0x4885e9`). In 0x9b/0xa0
   the soldier ignores loss of his target while all-round sight (`0x48a130`) still passes,
   or when the tracked point is behind him (`0x42ca66..0x42cb86`). Otherwise he gets the
-  loss position and facing (`0x485a40`) and refreshes opponents (`0x42cbc8`). With no other
-  enemy he goes directly to search. There is no 75-tick grace period on this path.
+  loss position and facing (`0x485a40`) and refreshes opponents (`0x42cbc8`). Another enemy in sight: nothing
+  (`0x42cbd5`). Else a lost hero is searched for at once; from anybody else he turns to the place and goes back to duty
+  (`0x42cc75..0x42cd2c`, `FUN_00430300(0)`).
   Substates 0x99 and 0xa3 go straight to the loss-position check at `0x42cba0`.
 - **Directional search** (`FUN_0042c9c0`, `FUN_004303e0`): when the enemy is a PC
   (`type & 0xf == 0xc`) and `FUN_00438cb0(2, 0)` passes — base-AI byte `+0x24` ≤ 1, AI `+0x351` clear and AI `+0x338` ≠ 100, all three only ever zeroed by the constructors, so it always passes **[bin]** (`ai::lost_enemy_search_allowed`), bark 4 and
