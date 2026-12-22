@@ -1515,7 +1515,7 @@ pub const NOTICE_FULL: &str = "The team is full.";
 /// Toasts on arriving in Sherwood **[eng]** (the camp itself is what Game.exe shows).
 pub const CAMP_NOTICE: &str = "Sherwood: click the map button (top right) or press M to choose the next mission.";
 pub const CAMP_NOTICE_REPORT: &str =
-    "Sherwood: the band has produced new supplies. Open the mission map (top right, or M) to read the production report.";
+    "Sherwood: new supplies! Read the production report on the map (top right, or M).";
 
 /// PC bark when a clover-saved hero recovers (`0x4a05c8`: `vfunc+0x104(0x13, 0, 0xff)`, `*_E19_V00.wav`) [bin].
 pub const PC_BARK_CLOVER_LUCKY: usize = 0x13;

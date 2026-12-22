@@ -222,6 +222,34 @@ fn button<T: RenderTarget>(ui: &mut Ui<T>, r: FRect, label: &str, mouse: (f32, f
     ui.box_button(r, label, font, fill, border)
 }
 
+/// Buttons side by side, each wide enough for its label, in as many rows as that takes; the last row ends at
+/// `(left, bottom)`.
+fn button_rows(font: &Font, labels: &[&str], (left, bottom): (i32, i32), width: i32) -> Vec<RectI> {
+    const GAP: i32 = 8;
+    const PAD: i32 = 20;
+    let mut rows: Vec<Vec<i32>> = Vec::new();
+    for l in labels {
+        let w = font.measure_line(l) + PAD;
+        match rows.last_mut() {
+            Some(row) if row.iter().map(|x| x + GAP).sum::<i32>() + w <= width => row.push(w),
+            _ => rows.push(vec![w]),
+        }
+    }
+    let h = if rows.len() > 1 { 26 } else { 30 };
+    let mut out = Vec::with_capacity(labels.len());
+    for (k, row) in rows.iter().enumerate() {
+        let y = bottom - h - (rows.len() - 1 - k) as i32 * (h + 5);
+        let n = row.len() as i32;
+        let spare = (width - row.iter().sum::<i32>() - (n - 1) * GAP).max(0) / n;
+        let mut x = left;
+        for w in row {
+            out.push(RectI::new(x, y, w + spare, h));
+            x += w + spare + GAP;
+        }
+    }
+    out
+}
+
 /// Title and text of mission `i`.
 fn mission_title(sys: &TextSystem, c: &Campaign, i: usize) -> (String, String) {
     let m = &c.missions[i];
@@ -366,6 +394,21 @@ pub fn draw_campaign_map<T: RenderTarget>(
         Some(i) if strategic => {
             let m = &c.missions[i];
             let st = m.strategy;
+            let mut row = vec![
+                (MapHit::Buy, menu_text(sys, 326), c.can_buy(i)),
+                (MapHit::SendMen, menu_text(sys, 325), c.can_send_men(i)),
+                (MapHit::Ambush, menu_text(sys, 327), c.can_ambush(i)),
+            ];
+            if m.kind == MissionType::Attack {
+                row.push((MapHit::SelectTeam, menu_text(sys, 323), true));
+            }
+            if can_camp {
+                row.push((MapHit::Camp, "Return to Sherwood", true));
+            }
+            let labels: Vec<&str> = row.iter().map(|b| b.1).collect();
+            let rects = button_rows(sys.font("MenuButtonEnabled"), &labels, (left, buttons_y + 30), full_w);
+            col.bottom = rects.iter().fold(col.bottom, |y, r| y.min(r.y - 6));
+            buttons.extend(rects.into_iter().zip(row).map(|(r, (hit, label, enabled))| (r.into(), hit, label, enabled)));
             let left_turns = m.lifetime.saturating_sub(c.age.get(&m.id).copied().unwrap_or(0));
             col.draw(ui, font, &format!("{line}  ({left_turns} turn(s) left)"), 1, 4)?;
             const COAT: i32 = 22;
@@ -383,20 +426,6 @@ pub fn draw_campaign_map<T: RenderTarget>(
             let per_coat = format_text(menu_text(sys, 242), &[&st.men_per_coat]);
             col.draw(ui, font, &format!("{per_coat}  ({}: {})", menu_text(sys, 99), c.merry_men()), 1, 1)?;
             status_lines(ui, font, c, &mut col)?;
-            let mut row = vec![
-                (MapHit::Buy, menu_text(sys, 326), c.can_buy(i)),
-                (MapHit::SendMen, menu_text(sys, 325), c.can_send_men(i)),
-                (MapHit::Ambush, menu_text(sys, 327), c.can_ambush(i)),
-            ];
-            if m.kind == MissionType::Attack {
-                row.push((MapHit::SelectTeam, menu_text(sys, 323), true));
-            }
-            if can_camp {
-                row.push((MapHit::Camp, "Return to Sherwood", true));
-            }
-            let w = (full_w as f32 - (row.len() - 1) as f32 * 8.0) / row.len() as f32;
-            let rects = (0..).map(|k| FRect::new(left as f32 + k as f32 * (w + 8.0), buttons_y as f32, w, 30.0));
-            buttons.extend(rects.zip(row).map(|(r, (hit, label, enabled))| (r, hit, label, enabled)));
         }
         Some(i) => {
             let m = &c.missions[i];
@@ -865,6 +894,23 @@ mod tests {
         assert!(has(&c, true, MapHit::Camp) && !has(&c, false, MapHit::Camp));
         to_level_4(&mut c);
         assert!(has(&c, true, MapHit::Camp) && has(&c, true, MapHit::SelectTeam));
+    }
+
+    #[test]
+    fn strategic_buttons_hold_their_labels() {
+        let Some((sys, _)) = level_3() else { return };
+        let font = sys.font("MenuButtonEnabled");
+        let labels = [326, 325, 327, 323].map(|t| menu_text(&sys, t)).into_iter().chain(["Return to Sherwood"]).collect::<Vec<_>>();
+        for view in [(800, 600), (1280, 720)] {
+            let panel = info_panel(view);
+            let rects = button_rows(font, &labels, (panel.x + 14, panel.y + panel.h - 8), panel.w - 28);
+            for (i, (r, l)) in rects.iter().zip(&labels).enumerate() {
+                assert!(r.w >= font.measure_line(l) + 8 && r.x + r.w <= panel.x + panel.w && r.y > panel.y, "{l}: {r:?}");
+                let clear = |o: &RectI| r.x + r.w <= o.x || r.y + r.h <= o.y;
+                assert!(rects[i + 1..].iter().all(clear), "{l} overlaps");
+            }
+            assert!(panel.y + panel.h - rects[0].y < 110, "{rects:?}");
+        }
     }
 
     #[test]
