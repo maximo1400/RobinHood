@@ -182,12 +182,37 @@ struct JumpZone {
     jumps: Vec<(usize, usize, bool)>,
 }
 
+/// A low jump: men on both sides of it can fight across (`FUN_00484870`) [bin].
+#[derive(Debug, Clone)]
+struct StrikeLine {
+    areas: [usize; 2],
+    /// Each end as it is stored; the two run in opposite directions.
+    ends: [(Vec2, Vec2); 2],
+    /// Height of the first point of each end (`+0x30`).
+    heights: [i16; 2],
+}
+
+/// Two men on one end keep this far apart (`0x484cee`) [bin].
+const LINE_PLACE_GAP: f32 = 15.0;
+
+/// The nearest point of `p`–`q` to `at`, as a share of the way and as a place (`FUN_0060ba80`).
+fn on_segment((p, q): (Vec2, Vec2), at: Vec2) -> (f32, Vec2) {
+    let v = (q.0 - p.0, q.1 - p.1);
+    let len2 = v.0 * v.0 + v.1 * v.1;
+    let t = if len2 == 0.0 { 0.0 } else { (((at.0 - p.0) * v.0 + (at.1 - p.1) * v.1) / len2).clamp(0.0, 1.0) };
+    (t, (p.0 + v.0 * t, p.1 + v.1 * t))
+}
+
+/// Highest step they fight across (`0x48491c`) [bin].
+const STRIKE_LINE_RISE: i32 = 40;
+
 #[derive(Debug, Clone)]
 pub struct NavMesh {
     pub areas: Vec<NavArea>,
     pub links: Vec<Link>,
     pub door_links: Vec<Option<usize>>,
     jump_zones: Vec<JumpZone>,
+    strike_lines: Vec<StrikeLine>,
     pub flat: Vec<Option<usize>>,
     pub size: Vec2,
     pub half: Vec2,
@@ -737,7 +762,7 @@ impl NavMesh {
             }
         }
         let mut mesh = NavMesh {
-            areas, links: Vec::new(), jump_zones: Vec::new(), door_links: Vec::new(), flat, size, half,
+            areas, links: Vec::new(), jump_zones: Vec::new(), strike_lines: Vec::new(), door_links: Vec::new(), flat, size, half,
             walks: WalkCache::default(), shortcuts: Vec::new(),
         };
         // A building record's doors all lead into the building itself (`FUN_0057e710` passes the building to
@@ -997,6 +1022,75 @@ impl NavMesh {
             .map(|(_, end, up)| (end, up))
     }
 
+    /// `FUN_00484870`: where a man in area `from` stands to fight one who is at `at` in area `to` across a low jump;
+    /// `reach` is his `dist[2]` [bin].
+    pub(crate) fn strike_line(&self, from: usize, to: usize, at: Vec2, reach: f32) -> Option<Vec2> {
+        if from == to {
+            return None;
+        }
+        let gap = |a: Vec2, b: Vec2| (a.0 - b.0).hypot(a.1 - b.1);
+        let lerp = |(p, q): (Vec2, Vec2), t: f32| (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
+        let (d, line, his) = self.strike_lines.iter()
+            .filter_map(|l| {
+                let his = (0..2).find(|&k| l.areas[k] == to && l.areas[1 - k] == from)?;
+                let e = l.ends[his];
+                Some((gap(on_segment(e, at).1, at), l, his))
+            })
+            .filter(|x| x.0 < reach)
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let (theirs, own) = (line.ends[his], line.ends[1 - his]);
+        let rise = (i32::from(line.heights[0]) - i32::from(line.heights[1])).abs();
+        if rise > STRIKE_LINE_RISE || d + gap(lerp(theirs, 0.5), lerp(own, 0.5)) > reach {
+            return None;
+        }
+        // As far from the end of his own as the other is from the start of theirs (`0x43edc1..0x43ee69`).
+        let len = gap(own.0, own.1).max(0.001);
+        Some(lerp((own.1, own.0), (on_segment(theirs, at).0 * gap(theirs.0, theirs.1) / len).min(1.0)))
+    }
+
+    /// `FUN_00484bb0`: the place on his end of a low jump for a man at `me`, 15 px from the others there. `me` and
+    /// `foe` are area and place [bin].
+    pub(crate) fn place_on_line(&self, me: (usize, Vec2), foe: (usize, Vec2), reach: f32, others: &[Vec2]) -> Option<Vec2> {
+        self.strike_line(me.0, foe.0, foe.1, reach)?;
+        let (line, own) = self.strike_lines.iter()
+            .filter_map(|l| {
+                let own = (0..2).find(|&k| l.areas[k] == me.0 && l.areas[1 - k] == foe.0)?;
+                Some((l, own))
+            })
+            .min_by(|a, b| {
+                let gap = |(l, own): &(&StrikeLine, usize)| {
+                    let q = on_segment(l.ends[1 - own], foe.1).1;
+                    (q.0 - foe.1.0).hypot(q.1 - foe.1.1)
+                };
+                gap(a).total_cmp(&gap(b))
+            })?;
+        let (p, q) = line.ends[own];
+        let len = (q.0 - p.0).hypot(q.1 - p.1).max(0.001);
+        let at = |t: f32| (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
+        let apart = LINE_PLACE_GAP / len;
+        let taken: Vec<f32> = others.iter().map(|&o| on_segment((p, q), o).0).collect();
+        let free = |t: f32| (0.0..=1.0).contains(&t) && taken.iter().all(|o| (t - o).abs() >= apart * 0.999);
+        let mine = on_segment((p, q), me.1).0;
+        std::iter::once(mine)
+            .chain(taken.iter().flat_map(|o| [o - apart, o + apart]))
+            .filter(|&t| free(t))
+            .min_by(|a, b| (a - mine).abs().total_cmp(&(b - mine).abs()))
+            .map(at)
+    }
+
+    /// `FUN_0044dd70`: the way `other` would take from `from` to him ends for `user` before the first door, lift or
+    /// jump that is not for `user` [bin]. `None` without any way, or if nothing on it holds `user` up.
+    pub(crate) fn last_reach(&self, from: (usize, Vec2), to: (usize, Vec2), other: Caps, user: Caps) -> Option<(usize, Vec2)> {
+        for p in self.find_path_caps(from.0, from.1, to.0, to.1, other)? {
+            let Some(l) = p.link.map(|l| &self.links[l]) else { continue };
+            let side = usize::from(l.a.area != p.area);
+            if !user.allows(l.kind) || !user.can_enter(l, side) || !p.link.is_some_and(|k| self.is_link_open(k, user.user)) {
+                return Some((p.area, if side == 0 { l.a.pos } else { l.b.pos }));
+            }
+        }
+        None
+    }
+
     fn add_jumps(&mut self, data: &[u8]) -> Result<()> {
         let mut r = Reader::new(data);
         self.jump_zones = r.list(|r| {
@@ -1005,19 +1099,19 @@ impl NavMesh {
             r.u16()?;
             Ok(JumpZone { poly, flat, restricted: r.u8()? != 0, jumps: Vec::new() })
         })?;
-        let end = |r: &mut Reader| -> Result<(Vec2, i16, i16, usize)> {
+        let end = |r: &mut Reader| -> Result<(Vec2, i16, i16, usize, (Vec2, Vec2))> {
             let (x0, y0, h0) = (r.s16()?, r.s16()?, r.s16()?);
             let (x1, y1, h1) = (r.s16()?, r.s16()?, r.s16()?);
             let zone = r.u16()? as usize;
             let pos = ((x0 as f32 + x1 as f32) / 2.0, (y0 as f32 + y1 as f32) / 2.0);
-            Ok((pos, ((h0 as i32 + h1 as i32) / 2) as i16, h0, zone))
+            Ok((pos, ((h0 as i32 + h1 as i32) / 2) as i16, h0, zone, ((x0.into(), y0.into()), (x1.into(), y1.into()))))
         };
         let mut jumps = r.list(|r| Ok((end(r)?, end(r)?, r.u8()?)))?;
         r.expect_end("PPPP")?;
         // [eng] Append previously omitted links so existing saved path indices stay stable.
         let near = |p| self.resolve(p, None, 12).map(|x| x.0);
         jumps.sort_by_cached_key(|(a, b, _)| !matches!((near(a.0), near(b.0)), (Some(x), Some(y)) if x != y));
-        for ((pa, ha, za, to_b), (pb, hb, zb, to_a), kind) in jumps {
+        for ((pa, ha, za, to_b, ea), (pb, hb, zb, to_a, eb), kind) in jumps {
             // 0x4fb69c..0x4fb6e6 [bin]: an end references the OTHER end's zone.
             // Screen coordinates alone put both ends of Nottingham jump 8 on flat 107.
             let a = self.jump_zones.get(to_a).context("bad jump zone A")?;
@@ -1028,6 +1122,7 @@ impl NavMesh {
             if aa == ba {
                 continue;
             }
+            self.strike_lines.push(StrikeLine { areas: [aa, ba], ends: [ea, eb], heights: [za, zb] });
             // 0x51e845..0x51e877 [bin] uses the first sample, not the midpoint.
             let restricted = a.restricted || b.restricted;
             let rise = i32::from(zb) - i32::from(za);
