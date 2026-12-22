@@ -2196,6 +2196,32 @@ fn sword_strikes_post_no_noise_only_victim_cries() {
     assert!(landed > 0 && cries > 0, "landed {landed}, cries {cries}");
 }
 
+/// `FUN_0044cf00`: a second body seen on the way to the first waits its turn; `0x434586`: a searching man goes to a
+/// body at once, without the 20 ticks of surprise.
+#[test]
+fn a_guard_goes_from_body_to_body() {
+    let Some(mut s) = load(H01) else { return };
+    let guards = s.npcs(|n| n.role == Role::Guard && !n.ranged);
+    let (g, a, b) = (guards[0], guards[1], guards[2]);
+    let (gs, sa, sb) = (s.sp(g), s.sp(a), s.sp(b));
+    s.hide_heroes();
+    s.hold_others(&[g]);
+    s.beside(sa, gs, 60.0, (1.0, 0.0));
+    s.beside(sb, gs, 60.0, (-1.0, 0.0));
+    for x in [sa, sb] {
+        s.hit(x, 9999, 0);
+    }
+    s.npc(g).known = vec![sa, sb];
+    let t = s.t;
+    s.set(g, SEEKING, SEEKPOINT);
+    s.ai(|ai, s| ai.on_body_seen(s, g, sa, t));
+    assert_eq!((s.sub(g), s.npc(g).body), (SEEKING_BODY, Some(sa)));
+    s.ai(|ai, s| ai.on_body_seen(s, g, sb, t));
+    assert_eq!((s.npc(g).body, s.npc(g).bodies.clone()), (Some(sa), vec![sb]));
+    assert!(s.until(300, |s| s.npc(g).body == Some(sb)));
+    assert!(s.until(300, |s| s.sub(g) == LOOKING_DEAD_BODY));
+}
+
 /// H01: a guard on the raised walkway sees a knocked-out comrade 120 px away, walks over and wakes him. The
 /// guard stands west of the body: due east, the sight line runs 0.8 px inside the corner of wall prism 289, and
 /// `FUN_004f0230` (no chord tolerance) blocks that graze too [bin].

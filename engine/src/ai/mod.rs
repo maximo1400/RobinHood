@@ -485,6 +485,10 @@ pub struct Npc {
     pub object_input: f32,
     /// The last blows he met, newest first: strike slot + 1, 0 = none (AI `+0x288..+0x290`) [bin].
     pub blows: [u8; 3],
+    /// Bodies he saw while he was at another, in that order (AI `+0x54`) [bin].
+    pub bodies: Vec<usize>,
+    /// Whom he will loot, nearest first (AI `+0x200`, made once at the end of 0x32) [bin].
+    pub loot: Vec<usize>,
     /// Walking to a place of his choice in the fight, see `ai::tactics`.
     pub placing: u8,
     /// His opponent falters (event 0x38): the next decision is `FUN_0043db20(1)`.
@@ -2258,6 +2262,22 @@ impl Ai {
         if !self.attends(i, attention::BODY) {
             return;
         }
+        let n = &mut self.npcs[i];
+        match n.sub {
+            // Table `0x4346c0`: one after the other; who searches goes there at once [bin].
+            BODY_REACTIONTIME | SEEKING_BODY | SEEKING_NET | LOOKING_DEAD_BODY | AWAKENING_SLEEPER if n.main == SEEKING => {
+                if n.body != Some(b) && !n.bodies.contains(&b) {
+                    n.bodies.push(b);
+                }
+                return;
+            }
+            SEEKPOINT | ambush::PASSED_AMBUSH_LEFT..=ambush::CHECKING_AMBUSH_POINT | SEEKING_CHARLY if n.main == SEEKING => {
+                self.attention.insert(i, attention::BODY);
+                self.go_to_body(scene, i, b, tick);
+                return;
+            }
+            _ => {}
+        }
         self.attention.insert(i, attention::BODY);
         self.npcs[i].body = Some(b);
         // Before he changes state himself (`0x4345c1..0x4345d8`): his patrol looks there through him.
@@ -3198,19 +3218,9 @@ impl Ai {
                 if self.delegate_body(scene, i, tick) {
                     return; // an officer deals with it
                 }
-                let Npc { body, last_seen: at, .. } = self.npcs[i];
-                if let Some(b) = body.filter(|&b| scene.net_of(b).is_some()) {
-                    self.set(i, SEEKING, SEEKING_NET, u64::MAX); // `FUN_0044a750` → `FUN_0044a830` [bin]
-                    self.go(scene, i, scene.feet_of(b), true);
-                    return;
-                }
-                self.set(i, SEEKING, SEEKING_BODY, u64::MAX);
-                if !self.go(scene, i, at, true) {
-                    if dist(self.pos(scene, i), at) <= CONTACT {
-                        self.at_body(scene, i, tick);
-                    } else {
-                        self.body_alarm(scene, i, tick);
-                    }
+                match self.npcs[i].body {
+                    Some(b) => self.go_to_body(scene, i, b, tick),
+                    None => self.body_alarm(scene, i, tick),
                 }
             }
             SEEKING_BODY => {
@@ -3772,7 +3782,43 @@ impl Ai {
         self.flee_from(scene, i, Some(self.npcs[i].last_seen), flee::RUNS, tick);
     }
 
-    /// The body cannot be reached: alarm and search from where he stands [inf].
+    /// `FUN_0044a760`: he runs to body `b`, or to a man in a net to free him (`FUN_0044a830`) [bin].
+    fn go_to_body(&mut self, scene: &mut Scene, i: usize, b: usize, tick: u64) {
+        let at = scene.feet_of(b);
+        self.release_seek_sprite(self.npcs[i].sprite);
+        let n = &mut self.npcs[i];
+        (n.body, n.last_seen, n.head) = (Some(b), at, 0.0);
+        if scene.net_of(b).is_some() {
+            self.set(i, SEEKING, SEEKING_NET, u64::MAX);
+            self.go(scene, i, at, true);
+            return;
+        }
+        self.set(i, SEEKING, SEEKING_BODY, u64::MAX);
+        if !self.go(scene, i, at, true) {
+            if dist(self.pos(scene, i), at) <= CONTACT {
+                self.at_body(scene, i, tick);
+            } else {
+                self.body_alarm(scene, i, tick);
+            }
+        }
+    }
+
+    /// `FUN_0044cf00`: on to the next body on his list that still lies there (`FUN_004860b0`) [bin].
+    fn next_body(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
+        while !self.npcs[i].bodies.is_empty() {
+            let b = self.npcs[i].bodies.remove(0);
+            let lies = !scene.sprites[b].hidden
+                && (scene.net_of(b).is_some()
+                    || scene.actions.npcs.get(&b).is_some_and(|n| n.down() && n.carried_by.is_none()));
+            if lies {
+                self.go_to_body(scene, i, b, tick);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The body cannot be reached (`0x42cdd4`): the next one, else a search [bin].
     fn body_alarm(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let at = self.npcs[i].last_seen;
         self.npcs[i].body = None;
@@ -3851,6 +3897,10 @@ impl Ai {
     /// officer (`FUN_0043c960`), an officer calls the soldiers around him (`FUN_0043b1b0`); if that fails, or for
     /// a knight, he searches himself.
     fn start_body_search(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
+        // `0x4277ba`, `0x42784b`: another body comes first.
+        if self.next_body(scene, i, tick) {
+            return;
+        }
         let si = self.npcs[i].sprite;
         let rank = scene.soldier_ai_role(si);
         // `0x43ce02`: a man sent by an officer always reports.
@@ -3950,6 +4000,9 @@ impl Ai {
             return;
         }
         self.attention.insert(i, attention::SEARCH); // `0x43a2bc`
+        if self.next_body(scene, i, tick) {
+            return; // `0x43a2c2`
+        }
         if scene.soldier_intel(si) >= SEEK_INTEL_BEGGAR_MIN {
             // `0x43a2cf..0x43a391`: he inspects the beggars he meets.
             self.npcs[i].known.retain(|&s| !scene.world.beggars.is_beggar(s) || scene.is_down(s));
