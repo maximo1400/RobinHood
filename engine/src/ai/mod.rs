@@ -9,6 +9,7 @@
 //! Marks: [bin]/[C] read in Game.exe, [inf] inferred, [eng] the engine's own choice.
 
 pub mod ambush;
+mod approach;
 pub mod archery;
 mod charge;
 pub mod charly;
@@ -139,6 +140,11 @@ pub mod sub {
     pub const APPROACH_TO_OBSERVE: u8 = 0xa6;
     pub const OBSERVE: u8 = 0xa7;
     pub const OBSERVE_AND_MOVE: u8 = 0xa8;
+    /// His enemy is on a ladder; there is no way to his enemy (0xfa and 0xfb have no name), see `ai::approach`.
+    pub const RUNNING_TO_LADDER: u8 = 0xf6;
+    pub const WAITING_AT_LADDER: u8 = 0xf7;
+    pub const RUNNING_TO_LIMIT: u8 = 0xfa;
+    pub const WAITING_AT_LIMIT: u8 = 0xfb;
     /// Main 4: out of the reach of a blow.
     pub const STEP_BACK: u8 = 0xec;
     /// The mounted knights' charge, see `ai::charge`.
@@ -506,6 +512,8 @@ pub struct Npc {
     pub placing: u8,
     /// His opponent falters (event 0x38): the next decision is `FUN_0043db20(1)`.
     pub rushes: bool,
+    /// His neighbours in the battle line, left and right (`+0x33c`, `+0x340`).
+    pub beside: [Option<usize>; 2],
     /// Next tick a strike / shot may start.
     pub next_act: u64,
     /// Purse before a search of a brawl victim (0x42611c).
@@ -3098,6 +3106,9 @@ impl Ai {
             (true, false) => _ = self.allow(i, target, event::QUIT_SWORDFIGHT),
             _ => {}
         }
+        if (old == SWORDFIGHT) != (s == SWORDFIGHT) && old != STEP_BACK && s != STEP_BACK {
+            self.leave_line(i);
+        }
         self.notify_state(i, main);
         if main == DEFAULT {
             self.attention.remove(&i); // the duty function, `0x4356d4`
@@ -3426,6 +3437,9 @@ impl Ai {
             OVERVIEW | APPROACH_TO_OBSERVE | OBSERVE | OBSERVE_AND_MOVE | PROUD..=PROUD_APPROACH => {
                 self.behave_aside(scene, i, heroes, tick)
             }
+            RUNNING_TO_LADDER | WAITING_AT_LADDER | RUNNING_TO_LIMIT | WAITING_AT_LIMIT => {
+                self.behave_held_up(scene, i, tick)
+            }
             RUNNING_TO_ENEMY
             | SWORDFIGHT
             | BOW_AIMING
@@ -3544,9 +3558,22 @@ impl Ai {
         let approach = reach(scene, si, 1);
         if self.npcs[i].sub != SWORDFIGHT {
             let checks = tick >= self.npcs[i].next_repath;
+            if checks {
+                self.swap_enemies(scene, i);
+                if self.npcs[i].target != Some(h) {
+                    return; // the next tick takes him up
+                }
+                if self.run_to_ladder(scene, i, h, tick) {
+                    return;
+                }
+            }
             // `0x42f69f..0x42f6bb` [bin]: within `dist[1] + 10` at a 10-tick check, or arrived `dist[1]` before him.
             let near = flat <= if checks { approach + APPROACH_SLACK } else { approach };
-            if near && self.can_cross_swords(scene, si, h) {
+            // Across a low jump he fights from his end of it (`0x42f978..0x42fad2`) [bin].
+            let line = self.strike_line(scene, si, h);
+            let moving = self.moving(scene, i);
+            let at_line = line.is_some() && !moving && self.npcs[i].goal.is_some();
+            if (near || at_line) && self.can_cross_swords(scene, si, h) {
                 self.npcs[i].contact = true;
                 self.events.push(AiEvent::ReachedHero { npc: i, hero: h });
                 self.turn_to(scene, i, hp);
@@ -3555,13 +3582,17 @@ impl Ai {
                 self.npcs[i].next_act = tick + SWORDFIGHT_INTERVAL_TICKS;
                 return;
             }
-            let moving = self.moving(scene, i);
             let n = &mut self.npcs[i];
             (n.contact, n.sub) = (false, RUNNING_TO_ENEMY);
             if checks || (!moving && n.goal.is_some()) {
                 // `FUN_0042ef80` (`0x42fc61`, `0x42fcf2`, `0x42f967`) [bin]: flat 10-tick re-path timer.
                 n.next_repath = tick + CHASE_REPATH_TICKS;
-                if !self.go_to(scene, i, hp, h_layer, true) {
+                let area = scene.sprites[si].motion.as_deref().and_then(|m| m.area);
+                let (at, area) = line.map_or((hp, None), |p| (p, area));
+                if !self.go_into(scene, i, at, h_layer, area, true) {
+                    if self.run_to_limit(scene, i, h) {
+                        return;
+                    }
                     self.npcs[i].goal = None;
                     // No way to an enemy out of sight: back to duty (`0x44d190` → `FUN_00430300(0)`) [bin].
                     if !visible {

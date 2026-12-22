@@ -113,7 +113,13 @@ impl Ai {
         scene.actions.heroes.keys().copied().chain(npcs)
     }
 
-    /// `FUN_0043d780`: the nearest enemy, every comrade at him counting for `spread` px [bin].
+    /// `FUN_0043d780` with flag 4: the nearest enemy [bin].
+    fn nearest_of_all(&self, scene: &Scene, i: usize, enemies: &[usize]) -> Option<usize> {
+        let cost = |e: usize| dist(self.pos(scene, i), scene.feet_of(e));
+        enemies.iter().copied().min_by(|&a, &b| cost(a).total_cmp(&cost(b)))
+    }
+
+    /// `FUN_0043d780`: the nearest enemy he may attack, every comrade at him counting for `spread` px [bin].
     fn nearest_enemy(
         &self,
         scene: &Scene,
@@ -124,7 +130,7 @@ impl Ai {
     ) -> Option<usize> {
         let me = self.pos(scene, i);
         let cost = |e: usize| dist(me, scene.feet_of(e)) + spread * f32::from(attackers.get(&e).copied().unwrap_or(0));
-        enemies.iter().copied().min_by(|&a, &b| cost(a).total_cmp(&cost(b)))
+        enemies.iter().copied().filter(|&e| self.may_attack(scene, i, e)).min_by(|&a, &b| cost(a).total_cmp(&cost(b)))
     }
 
     /// `FUN_00432d30`: he has not the courage for this fight [bin]. Numbers, his wounds and, for an ordinary
@@ -179,7 +185,7 @@ impl Ai {
     /// `FUN_004303e0` without the tactics nobody ever sets (`+0x32c`, `+0x338`, `+0x350`, `+0x351` stay zero) [bin].
     pub(super) fn decide(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], tick: u64) {
         let s = self.situation(scene, i);
-        let Some(near) = self.nearest_enemy(scene, i, &s.enemies, &s.attackers, 0.0) else {
+        let Some(near) = self.nearest_of_all(scene, i, &s.enemies) else {
             // Nobody left: the chase takes up the search (`0x432455`).
             self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
             self.npcs[i].next_repath = 0;
@@ -208,17 +214,24 @@ impl Ai {
                 && !s.friends.iter().any(|&j| scene.soldier_worth(self.npcs[j].sprite) < worth)
                 && enough <= f32::from(s.closer)
             {
-                self.take_target(scene, i, near);
-                let at = scene.feet_of(near);
-                self.set(i, ATTACKING, APPROACH_TO_OBSERVE, tick + OBSERVE_TICKS);
-                if !self.go_to(scene, i, at, layer_of(&scene.sprites[near]), false) {
-                    self.turn_to(scene, i, at);
-                }
+                self.hang_back(scene, i, near, tick);
                 return;
             }
         }
-        let t = self.nearest_enemy(scene, i, &s.enemies, &s.attackers, SPREAD).unwrap_or(near);
-        self.go_for(scene, i, t, heroes, tick);
+        match self.nearest_enemy(scene, i, &s.enemies, &s.attackers, SPREAD) {
+            Some(t) => self.go_for(scene, i, t, heroes, tick),
+            None => self.hang_back(scene, i, near, tick), // `0x4310b6`
+        }
+    }
+
+    /// Code 5 (`0x431b5d..0x431c8c`, `0x432358`) [bin].
+    fn hang_back(&mut self, scene: &mut Scene, i: usize, t: usize, tick: u64) {
+        self.take_target(scene, i, t);
+        let at = scene.feet_of(t);
+        self.set(i, ATTACKING, APPROACH_TO_OBSERVE, tick + OBSERVE_TICKS);
+        if !self.go_to(scene, i, at, layer_of(&scene.sprites[t]), false) && !self.run_to_limit(scene, i, t) {
+            self.turn_to(scene, i, at);
+        }
     }
 
     /// `FUN_00432f80`: a charge, else on foot [bin].
@@ -263,7 +276,7 @@ impl Ai {
     /// [bin]. True when he gives way.
     pub(super) fn archer_loses_heart(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
         let s = self.situation(scene, i);
-        let Some(near) = self.nearest_enemy(scene, i, &s.enemies, &s.attackers, 0.0) else { return false };
+        let Some(near) = self.nearest_of_all(scene, i, &s.enemies) else { return false };
         let lost = self.loses_heart(scene, i, &s);
         if lost {
             self.give_way(scene, i, near, &s, tick);

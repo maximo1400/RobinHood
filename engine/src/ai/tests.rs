@@ -2173,6 +2173,15 @@ fn guards_form_a_line() {
     assert!(dist(place, pb) < 1.0, "midway: {place:?}, not {pb:?}");
     let place = s.ai(|ai, scene| ai.line_place(scene, c, &[sa, sb])).unwrap().0;
     assert!(dist(place, off(pa, (1.0, 0.0), 70.0)) < 1.0, "30 px beside the nearest: {place:?}");
+    // `0x43f74e`: the neighbour he has stays his, also when another comes nearer; a fight's end parts them.
+    s.ai.stand_beside(c, 0, Some(sa));
+    assert_eq!(s.npc(a).beside, [None, Some(sc)]);
+    let place = s.ai(|ai, scene| ai.line_place(scene, c, &[sa, sb])).unwrap().0;
+    assert!(dist(place, off(pa, (1.0, 0.0), 30.0)) < 1.0, "beside his neighbour: {place:?}");
+    s.ai.stand_beside(b, 0, Some(sa));
+    assert_eq!((s.npc(a).beside[1], s.npc(c).beside[0]), (Some(sb), None));
+    s.ai.leave_line(b);
+    assert_eq!(s.npc(a).beside, [None; 2]);
 }
 
 /// A sword order has continuous noise. A landed blow posts only the victim's cry.
@@ -5771,4 +5780,174 @@ fn observer_keeps_his_ring_and_waits_for_a_chance() {
     for (back, fought) in [(true, true), (false, false)] {
         assert_eq!(run(150.0, back, fought).unwrap().0, RUNNING_TO_ENEMY, "{back} {fought}");
     }
+}
+
+/// A guard and Robin with open sight; the others stand still.
+fn chaser(mission: &str) -> Option<(Play, usize, usize, usize)> {
+    let mut s = load(mission)?;
+    let h = s.named("RobinHood");
+    let g = s.npcs(|n| n.role == Role::Guard && !n.ranged)[0];
+    let gs = s.sp(g);
+    s.no_walls();
+    s.hold_others(&[g]);
+    s.stand(h);
+    s.heal(h);
+    Some((s, g, gs, h))
+}
+
+/// `FUN_00484870`, `0x42f978..0x42fad2` [bin]: an enemy across a low jump is fought from the own end of it.
+#[test]
+fn soldier_fights_across_a_low_jump() {
+    let Some((s, _, gs, _)) = chaser(H07) else { return };
+    let reach = f32::from(s.sword_of(gs).unwrap().dist[2]);
+    let nav = s.nav.clone().unwrap();
+    let spots: Vec<(usize, Vec2, usize, Vec2)> = nav.links.iter()
+        .filter(|l| matches!(l.kind, crate::nav::LinkKind::Jump { .. }))
+        .flat_map(|l| [(l.a, l.b), (l.b, l.a)])
+        .filter_map(|(a, b)| {
+            let his = nav.areas[b.area].nearest_free(b.pos, nav.half, 16)?;
+            let line = nav.strike_line(a.area, b.area, his, reach)?;
+            let mine = nav.areas[a.area].nearest_free(line, nav.half, 16)?;
+            let from = (0..16).map(|d| off(mine, crate::anim::dir_vector(d), 90.0))
+                .find(|&p| nav.areas[a.area].point_free(p, nav.half) && nav.areas[a.area].segment_free(p, mine, nav.half))?;
+            Some((a.area, from, b.area, his))
+        })
+        .take(6)
+        .collect();
+    assert!(!spots.is_empty());
+    let mut struck = 0;
+    for (area, from, his_area, his) in spots {
+        let (mut s, g, gs, h) = chaser(H07).unwrap();
+        s.actions.auto_continue_melee = false;
+        s.put(gs, from, Some(area), nav.areas[area].layer);
+        s.put(h, his, Some(his_area), nav.areas[his_area].layer);
+        s.attack(g, h);
+        s.npc(g).next_repath = 0;
+        let fights = s.until(200, |s| s.sub(g) == SWORDFIGHT);
+        assert!(fights, "from {from:?} to {his:?}: {:x?}", s.state(g));
+        assert_eq!(s.m(gs).area, Some(area));
+        s.drain_action_events();
+        struck += usize::from(s.until(200, |s| s.strikes(gs, h) > 0));
+    }
+    assert!(struck > 0);
+}
+
+/// `0x42f4ca..0x42f588`, `0x42bb88..0x42bc4c` [bin]: a man on a ladder is waited for at its foot, and chased again
+/// once he is off it.
+#[test]
+fn soldier_waits_at_the_foot_of_the_ladder() {
+    let Some((mut s, g, gs, h)) = chaser(S02) else { return };
+    let nav = s.nav.clone().unwrap();
+    let (shaft, foot, from) = nav.areas.iter().enumerate().filter(|(_, a)| a.lift > 1)
+        .flat_map(|(k, a)| a.links.iter().map(move |&l| (k, l)))
+        .find_map(|(k, l)| {
+            let l = &nav.links[l];
+            let foot = if l.a.area == k { l.b } else { l.a };
+            let free = |p: &Vec2| nav.areas[foot.area].point_free(*p, nav.half);
+            Some((k, foot, (0..16).map(|d| off(foot.pos, crate::anim::dir_vector(d), 120.0)).find(free)?))
+        })
+        .unwrap();
+    let layer = nav.areas[foot.area].layer;
+    s.put(gs, from, Some(foot.area), layer);
+    s.put(h, nav.areas[shaft].outline[0], Some(shaft), nav.areas[shaft].layer);
+    s.attack(g, h);
+    s.npc(g).next_repath = 0;
+    s.run(2);
+    assert_eq!(s.sub(g), RUNNING_TO_LADDER);
+    assert!(s.until(400, |s| s.sub(g) == WAITING_AT_LADDER), "{:x?}", s.state(g));
+    assert!(dist(s.pos(g), foot.pos) < 60.0);
+    s.run(100);
+    assert_eq!(s.sub(g), WAITING_AT_LADDER);
+    s.put(h, from, Some(foot.area), layer);
+    assert!(s.until(30, |s| matches!(s.sub(g), RUNNING_TO_ENEMY | SWORDFIGHT)), "{:x?}", s.state(g));
+}
+
+/// `FUN_0044dd70`, `0x42bc51..0x42bd4d` [bin]: a soldier follows the way of a climber as far as he can, watches him
+/// from there, and searches once he has lost sight of him.
+#[test]
+fn soldier_follows_a_climber_as_far_as_he_can() {
+    let Some((mut s, g, gs, h)) = chaser(H07) else { return };
+    let nav = s.nav.clone().unwrap();
+    let npc = crate::nav::Caps::npc(s.door_user_of(gs));
+    let start = s.m(gs).plan_from();
+    let start = (start.0.unwrap(), start.1);
+    let (area, at) = nav.areas.iter().enumerate().filter(|(_, a)| !a.interior && a.lift == 0)
+        .find_map(|(k, a)| {
+            let l = &nav.links[*a.links.first()?];
+            let e = if l.a.area == k { l.a.pos } else { l.b.pos };
+            let p = a.nearest_free(e, nav.half, 16)?;
+            let limit = nav.last_reach(start, (k, p), s.caps_of(h), npc)?;
+            (nav.find_path_caps(start.0, start.1, k, p, npc).is_none() && dist(limit.1, start.1) > 100.0).then_some((k, p))
+        })
+        .unwrap();
+    s.put(h, at, Some(area), nav.areas[area].layer);
+    s.attack(g, h);
+    (s.npc(g).next_repath, s.npc(g).lost) = (0, 2);
+    s.run(2);
+    assert_eq!(s.sub(g), RUNNING_TO_LIMIT);
+    assert!(s.until(4000, |s| s.sub(g) == WAITING_AT_LIMIT), "{:x?}", s.state(g));
+    let limit = nav.last_reach(start, (area, at), s.caps_of(h), npc).unwrap().1;
+    assert!(dist(s.pos(g), limit) < 80.0);
+    s.sprites[h].hidden = true;
+    s.beside(h, gs, 3000.0, (1.0, 0.0));
+    assert!(s.until(200, |s| s.main(g) == SEEKING), "{:x?}", s.state(g));
+}
+
+/// `FUN_0044afa0`, `0x4310b6` [bin]: a boss in full armour attacks nobody but Robin and keeps his distance from others;
+/// `0x42f1c8..0x42f4c0`: two runners swap enemies when that makes their ways shorter.
+#[test]
+fn a_boss_fights_only_robin_and_runners_swap_enemies() {
+    let Some((mut s, g, gs, h)) = facing_robin(150.0) else { return };
+    s.actions.npcs.get_mut(&gs).unwrap().armoured = true;
+    s.actions.soldier_spirit.insert(gs, (100, 0));
+    s.ai(|ai, s| ai.decide(s, g, &[], 1));
+    assert_eq!(s.sub(g), RUNNING_TO_ENEMY);
+    assert!(s.ai.may_attack(&s, g, h));
+    // Any man who is not Robin will do.
+    let o = s.other_guard(&[g]);
+    let os = s.sp(o);
+    assert!(!s.ai.may_attack(&s, g, os) && !s.ai.may_attack(&s, o, gs));
+
+    let mut n = [g, o].map(|i| s.npc(i).clone());
+    let f = s.forward(g);
+    s.sprites[os].hidden = false;
+    s.beside(os, gs, 60.0, f);
+    s.beside(h, gs, 90.0, f);
+    let back = s.guards().into_iter().find(|&k| k != g && k != o).unwrap();
+    let bs = s.sp(back);
+    s.beside(bs, gs, 30.0, (-f.0, -f.1));
+    (n[0].target, n[1].target) = (Some(h), Some(bs));
+    for (k, i) in [g, o].into_iter().enumerate() {
+        (n[k].main, n[k].sub) = (ATTACKING, RUNNING_TO_ENEMY);
+        *s.npc(i) = n[k].clone();
+    }
+    s.ai(|ai, s| ai.swap_enemies(s, g));
+    assert_eq!((s.npc(g).target, s.npc(o).target), (Some(bs), Some(h)));
+}
+
+/// `0x47e660..0x47e712` [bin]: with a wall behind him he steps back beside it.
+#[test]
+fn no_room_to_step_back_sends_him_along_the_wall() {
+    let Some((mut s, g, gs, h)) = chaser(H01) else { return };
+    let nav = s.nav.clone().unwrap();
+    let a = s.m(gs).area.unwrap();
+    let area = &nav.areas[a];
+    // A wall that runs askew, he with his back to it.
+    let (at, back) = area.outline.iter().zip(area.outline.iter().cycle().skip(1))
+        .filter(|(p, q)| dist(**p, **q) > 80.0)
+        .flat_map(|(p, q)| (0..16).map(move |d| (((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0), crate::anim::dir_vector(d))))
+        .find_map(|(m, v)| {
+            let at = area.nearest_free(m, nav.half, 20)?;
+            let front = (at.0 - 12.0 * v.0, at.1 - 12.0 * v.1);
+            let behind = (at.0 + 25.0 * v.0, at.1 + 25.0 * v.1);
+            let blocked = !area.segment_free(at, behind, nav.half) && area.point_free(front, nav.half);
+            let spot = crate::actions::legup::PushOut::new(&nav, area.layer, at).spot(behind, nav.half)?;
+            (blocked && dist(spot, at) > 8.0 && area.point_free(spot, nav.half)).then_some((at, v))
+        })
+        .unwrap();
+    s.put(gs, at, Some(a), area.layer);
+    s.put(h, (at.0 - 12.0 * back.0, at.1 - 12.0 * back.1), Some(a), area.layer);
+    s.fight(g, h, u64::MAX - 1);
+    s.ai.fights.insert((h, gs));
+    assert!(s.until(300, |s| dist(s.feet_of(gs), at) > 5.0), "still at {:?}", s.feet_of(gs));
 }
