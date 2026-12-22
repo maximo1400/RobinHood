@@ -134,6 +134,8 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - v57 appends `hero_track` to the actions (each hero's last feet and step, the lead of an arrow shot at him). Older saves read it empty; the climb state appends `glow` (door outline: ticks left, length), a running sequence `held` (steps waiting for a mover's last leg), a scripted move `protected`.
    - v56 was never used.
    - v58 appends `turning` to the actions: NPCs turning on the spot → the direction to reach. Older saves read it empty (the turn is over). An `AiNpc` gets `object_meter`, `object_input` and `blows` (the last blows he met; 0 in older saves), an action `Npc` `unnoted` (false), `Stimuli` `blows` and `met` (empty); `NpcEffect` tag 10 = `Parry { until }`.
+   - v60: a hero has his `name` (two list indices, none before); a world operation may be House (11), Unlocked (12) or Tenant (13).
+   - A band member in the campaign file may end in `:nFIRST.LAST`, his name; members without one get one on loading.
    - v60 appends `music_weights` to the session state (0 in older saves).
    - v47 stores the soldier’s actual weapon stance in `Mover` and the requested stance and AlwaysAttentive flag in `AiNpc`. Older layouts default these to false. The current animation and its clock preserve an unfinished raise or lower.
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).

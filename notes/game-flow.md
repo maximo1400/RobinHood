@@ -92,7 +92,7 @@ There is no separate "battle mode". `game+0x4a50` is the **victory reached** fla
   `FUN_0050eb80(0)` (abort button off). Its confirm posts game message `(kind 0, code 0x2a)`: handler
   `0x4dc2c0`, second jump table (`0x4dcdac` / index `0x4dcde8`), case `0x2a` → `0x4dcd07` →
   `FUN_004e3260` (`0x4dcd0a`) **[bin]**. While `+0x4a50` is set and a PC is held, each held PC's
-  portrait blinks (`FUN_005d9160` → `0x5c9430`) **[bin]**.
+  captor button (`BTTN 0xd1`) on his portrait blinks, 25 ticks each way (`FUN_005d9160` → `0x5c9430`) **[bin]**.
 - **"No"** **[bin]**: `FUN_0050ea80` binds the popup (class `FUN_00535a30`, `0x478` bytes) to the
   leave button when its third argument is 1 (`popup+0xc0 = 1`, `+0xc4 = HUD+0x27d0`), else to the
   abort button. Opening it disables that button (`0x536475` → `FUN_0050eca0(0)`); closing it

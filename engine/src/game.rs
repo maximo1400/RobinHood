@@ -745,6 +745,33 @@ impl GameFlow {
         }
     }
 
+    /// Every merry man of the mission bears the name of his band member (`member+0x2c`), one from outside the band
+    /// a free one (`0x4a0f10` → `0x55bf00`) [bin].
+    pub fn name_heroes(&self, scene: &mut Scene) {
+        let campaign = self.campaign.as_ref().filter(|_| self.in_campaign);
+        let mut taken = campaign.map_or_else(Vec::new, Campaign::names);
+        if let Some(c) = campaign {
+            for (h, b) in member_pairs(c, scene, self.in_hq(), |_| true) {
+                if let Some(hero) = scene.actions.heroes.get_mut(&h) {
+                    hero.name = c.band[b].name;
+                }
+            }
+        }
+        taken.extend(scene.actions.heroes.values().filter_map(|h| h.name));
+        let seed = campaign.map_or_else(|| std::process::id(), Campaign::rng_state);
+        let mut heroes: Vec<usize> = scene.actions.heroes.keys().copied().collect();
+        heroes.sort_unstable();
+        for h in heroes {
+            if !scene.named_hero(h)
+                && let Some(hero) = scene.actions.heroes.get_mut(&h).filter(|x| x.name.is_none())
+            {
+                let name = crate::campaign::random_name(seed.wrapping_add(h as u32 * 7919), &taken);
+                taken.push(name);
+                hero.name = Some(name);
+            }
+        }
+    }
+
     /// Named TOTO PCs (profile flag `+0x35`) whose profile already has a band member are built on that member and
     /// heal it to 100 (`FUN_004a0f10`, `0x4a1053` / `0x4a1079`) [bin]. `(sprite, band index)`. Members paired with
     /// a deployed SCOT hero are skipped [eng], lost members (`+0x128`) are not looked up.
@@ -791,6 +818,7 @@ impl GameFlow {
             let m = &c.band[b];
             scene.actions.experience.insert(h, m.experience());
             if let Some(hero) = scene.actions.heroes.get_mut(&h) {
+                hero.name = m.name;
                 hero.health = i32::from(m.health).clamp(1, i32::from(hero.max_health));
                 if let Some(ammo) = m.ammo.or_else(|| hero.stats.as_ref().map(|st| st.ammo.map(|a| crate::campaign::max_slot_ammo(a, c.difficulty)))) {
                     hero.ammo = ammo;
@@ -867,7 +895,7 @@ impl GameFlow {
         // A shared TOTO PC leaves its end state on the member; before `absorb`, which may add members.
         for (h, b) in shared {
             if let Some(hero) = scene.actions.heroes.get(&h) {
-                c.absorb_joined_pc(b, hero.health.clamp(0, 100) as u8, hero.ammo, scene.actions.experience.get(&h).copied());
+                c.absorb_joined_pc(b, hero, scene.actions.experience.get(&h).copied());
             }
         }
         // Only deployed SCOT heroes pair with band members; TOTO PCs join through `AddPCToGang` below.
@@ -928,7 +956,7 @@ impl GameFlow {
                 let Some(&(_, b)) = created.iter().find(|&&(cp, b)| cp == p && !used.contains(&b)) else { continue };
                 let Some(hero) = scene.actions.heroes.get(&h) else { continue };
                 used.push(b);
-                c.absorb_joined_pc(b, hero.health.clamp(0, 100) as u8, hero.ammo, scene.actions.experience.get(&h).copied());
+                c.absorb_joined_pc(b, hero, scene.actions.experience.get(&h).copied());
             }
         }
         if link.in_hq {

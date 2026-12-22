@@ -741,6 +741,8 @@ struct Approaching {
 #[derive(Debug, Clone, Default)]
 pub struct Hero {
     pub stats: Option<PcStats>,
+    /// A merry man's own name (member `+0x2c`).
+    pub name: Option<crate::campaign::ManName>,
     pub ammo: [u16; 3],
     pub carrying: Option<usize>,
     pub health: i32,
@@ -6127,7 +6129,7 @@ part!(Hero {
     ammo, carrying, health, max_health, ko_meter, ko_countdown, ko_period, state, sword, recover_at, next_strike, steps,
     running, approaching,
     // Knock-down / hit-reaction state (save version 4).
-    flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock, netted,
+    flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock, netted, name since 60 = None,
 });
 part!(Npc {
     health, max_health, ko_meter, ko_countdown, ko_period, ko_scale, state, tied, carried_by, dir, money, is_civilian,

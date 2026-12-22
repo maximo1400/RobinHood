@@ -9,7 +9,7 @@
 //! table's renown (+0x40/+0x44). Missing BlazonBar drawn locally [eng].
 
 use super::assets::{PICC_ACTION_ICONS, RectI, WidgetState, bttn_size, format_text, menu_text};
-use super::hud::{Portrait, hero_portrait};
+use super::hud::{hero_portrait, pc_name};
 use super::paint::{Rgba, Ui};
 use crate::campaign::{
     Campaign, LOCATION_NAMES, MapMark, MemberState, MissionType, pc_display_name, required_portrait_frame, skill_icon_frame,
@@ -520,7 +520,7 @@ fn team_requirements(c: &Campaign) -> Vec<(Requirement, bool)> {
     pcs.chain(c.required_skills().into_iter().map(|s| (Requirement::Skill(s), !missing_skills.contains(&s)))).collect()
 }
 
-fn requirement_text(c: &Campaign, r: Requirement, met: bool) -> String {
+fn requirement_text(sys: &TextSystem, c: &Campaign, r: Requirement, met: bool) -> String {
     let s = match r {
         Requirement::Pc(p) => {
             let state = if met { "in the team" } else { "not selected yet" };
@@ -528,8 +528,8 @@ fn requirement_text(c: &Campaign, r: Requirement, met: bool) -> String {
         }
         Requirement::Skill(s) => s,
     };
-    let names = |band: &mut dyn Iterator<Item = usize>| -> Vec<&str> {
-        band.filter(|&b| c.member_has_skill(b, s)).map(|b| hero_portrait(c.band[b].rhs()).name).collect()
+    let names = |band: &mut dyn Iterator<Item = usize>| -> Vec<String> {
+        band.filter(|&b| c.member_has_skill(b, s)).map(|b| member_name(sys, c, b)).collect()
     };
     let (who, can) = (names(&mut c.team.iter().copied()), names(&mut (0..c.band.len())));
     let answer = match (&who[..], &can[..]) {
@@ -555,14 +555,19 @@ fn team_status_line(c: &Campaign) -> String {
     }
 }
 
+/// The name of band member `b`.
+fn member_name(sys: &TextSystem, c: &Campaign, b: usize) -> String {
+    pc_name(sys, c.band[b].rhs(), c.band[b].name)
+}
+
 /// Hover description of band member `b` **[eng]**: health, experience levels, actions.
-pub fn member_details(c: &Campaign, b: usize) -> Vec<String> {
+pub fn member_details(sys: &TextSystem, c: &Campaign, b: usize) -> Vec<String> {
     let Some(m) = c.band.get(b) else { return Vec::new() };
     let must = if c.member_required(b) { " (must take part)" } else { "" };
     let wounded = if m.state == MemberState::Wounded { " (wounded, can still go)" } else { "" };
     let archery = if c.member_can_archery(b) { format!(", archery {}/100", m.exp[1]) } else { String::new() };
     let mut out = vec![
-        format!("{}{must}: health {}%{wounded}", hero_portrait(m.rhs()).name, m.health),
+        format!("{}{must}: health {}%{wounded}", member_name(sys, c, b), m.health),
         format!("Fighting {}/100{archery} - raised by Sherwood training", m.exp[0]),
     ];
     let mut acts: Vec<&str> = Vec::new();
@@ -651,7 +656,7 @@ pub fn draw_team_select<T: RenderTarget>(
             }
             ui.picc(0x8e, usize::from(!met), r.x + 28, r.y + 38)?;
             if r.contains(mouse.0, mouse.1) {
-                hover_lines = vec![requirement_text(c, req, met), menu_text(sys, hint).to_string()];
+                hover_lines = vec![requirement_text(ui.sys, c, req, met), menu_text(sys, hint).to_string()];
             }
         }
         cy += 50 + 6;
@@ -705,8 +710,8 @@ pub fn draw_team_select<T: RenderTarget>(
         let r = RectI::new(cell.x + (cw - PORTRAIT.0) / 2, cell.y, PORTRAIT.0, PORTRAIT.1);
         let in_team = c.team.contains(&b);
         let wounded = m.state == MemberState::Wounded;
-        let Portrait { bttn, name, .. } = *hero_portrait(m.rhs());
-        ui.bttn(bttn, WidgetState::of(in_team || r.contains(mouse.0, mouse.1), in_team), r.x, r.y)?;
+        let name = member_name(ui.sys, c, b);
+        ui.bttn(hero_portrait(m.rhs()).bttn, WidgetState::of(in_team || r.contains(mouse.0, mouse.1), in_team), r.x, r.y)?;
         if wounded {
             ui.fill(r, (160, 0, 0, 70))?;
         }
@@ -726,7 +731,7 @@ pub fn draw_team_select<T: RenderTarget>(
         let bow = if c.member_can_archery(b) { format!("  Bow {}", m.exp[1]) } else { String::new() };
         ui.centered_at(small, &format!("{health}Fight {}{bow}", m.exp[0]), r, r.y + r.h + 7 + line_h)?;
         if cell.contains(mouse.0, mouse.1) {
-            hover_lines = member_details(c, b);
+            hover_lines = member_details(ui.sys, c, b);
         }
         hits.push(Hit { rect: cell.into(), action: TeamHit::Member(b) });
     }

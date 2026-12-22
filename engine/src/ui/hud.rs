@@ -7,6 +7,7 @@ use super::UiAction;
 use super::assets::*;
 use super::paint::{Rgba, Ui};
 use crate::actions::{ITEM_PURSE, Order, PURSE_COST, quick};
+use crate::campaign::ManName;
 use crate::formats::actors::ActorKind;
 use crate::formats::backdrop::{Image565, read_images};
 use crate::formats::bfn::BitmapFont;
@@ -154,31 +155,35 @@ pub fn item_cursor(order: Order) -> Option<u32> {
 pub struct Portrait {
     /// Parts of the sprite label that name him.
     stems: &'static [&'static str],
-    /// 112x50 button and picture when knocked out.
+    /// 112x50 button (`0x492280`) and the crossed swords over it in a fight (`0x492730`) [bin].
     pub bttn: u32,
-    pub ko: u32,
-    pub name: &'static str,
+    fight: u32,
+    /// His name in `TEXT 0xf443b` (`0x55bf00`) [bin].
+    name: usize,
     /// RDO ids by character and slot (0 for a missing third slot), FUN_00492f50.
     slots: [u32; 3],
 }
 
+/// `Merry Man` in the table of names.
+const NAME_MERRY_MAN: usize = 98;
+
 /// The last three are the peasants A, B and C, by the last letter of the label; A stands for any other.
 const PORTRAITS: [Portrait; 9] = {
     const fn row(
-        stems: &'static [&'static str], bttn: u32, ko: u32, name: &'static str, slots: [u32; 3],
+        stems: &'static [&'static str], bttn: u32, fight: u32, name: usize, slots: [u32; 3],
     ) -> Portrait {
-        Portrait { stems, bttn, ko, name, slots }
+        Portrait { stems, bttn, fight, name, slots }
     }
     [
-        row(&["robin"], 0x47, 0x12b, "Robin Hood", [0x4c, 0x4d, 0x4e]),
-        row(&["tuck"], 0x48, 0x12f, "Friar Tuck", [0x4f, 0x50, 0x51]),
-        row(&["marian"], 0x49, 0x130, "Lady Marian", [0x52, 0x53, 0x54]),
-        row(&["john"], 0x4a, 0x12c, "Little John", [0x2b, 0x2c, 0x2d]),
-        row(&["scarlet", "will"], 0x4b, 0x12d, "Will Scarlet", [0x58, 0x59, 0x5a]),
-        row(&["stute"], 0x2a, 0x12e, "Stuteley", [0x55, 0x56, 0x57]),
-        row(&[], 0x72, 0x132, "Merry Man", [0x74, 0x75, 0]),
-        row(&[], 0x73, 0x133, "Merry Man", [0xc2, 0xc3, 0]),
-        row(&[], 0x71, 0x131, "Merry Man", [0xc0, 0xc1, 0]),
+        row(&["robin"], 0x47, 0x12b, 144, [0x4c, 0x4d, 0x4e]),
+        row(&["tuck"], 0x48, 0x12f, 148, [0x4f, 0x50, 0x51]),
+        row(&["marian"], 0x49, 0x130, 149, [0x52, 0x53, 0x54]),
+        row(&["john"], 0x2a, 0x12e, 147, [0x2b, 0x2c, 0x2d]),
+        row(&["scarlet", "will"], 0x4b, 0x12d, 146, [0x58, 0x59, 0x5a]),
+        row(&["stute"], 0x4a, 0x12c, 150, [0x55, 0x56, 0x57]),
+        row(&[], 0x72, 0x132, NAME_MERRY_MAN, [0x74, 0x75, 0]),
+        row(&[], 0x73, 0x133, NAME_MERRY_MAN, [0xc2, 0xc3, 0]),
+        row(&[], 0x71, 0x131, NAME_MERRY_MAN, [0xc0, 0xc1, 0]),
     ]
 };
 
@@ -193,6 +198,22 @@ pub fn hero_portrait(stem: &str) -> &'static Portrait {
     })
 }
 
+/// The name of the character with sprite label `stem`; `man` is a merry man's own (`0x55bf00`) [bin].
+pub fn pc_name(sys: &TextSystem, stem: &str, man: Option<ManName>) -> String {
+    let text = hero_portrait(stem).name;
+    match man {
+        Some([first, last]) if text == NAME_MERRY_MAN => {
+            format!("{} {}", menu_text(sys, 100 + usize::from(first)), menu_text(sys, 122 + usize::from(last)))
+        }
+        _ => menu_text(sys, if stem.to_ascii_lowercase().contains("robintown") { 145 } else { text }).to_string(),
+    }
+}
+
+/// The off half of a blink of `period` ticks each (`0x5c9320`) [bin].
+fn blink_off(tick: u64, period: u64) -> bool {
+    (tick / period) & 1 == 1
+}
+
 impl Portrait {
     fn slot_button(&self, slot: usize) -> Option<u32> {
         self.slots.get(slot).copied().filter(|&id| id != 0)
@@ -202,6 +223,10 @@ impl Portrait {
 #[derive(Debug, Clone)]
 pub struct HudHero {
     pub sprite_idx: usize,
+    label: String,
+    man: Option<ManName>,
+    /// He has melee opponents (`+0x268`).
+    fighting: bool,
     pub portrait: &'static Portrait,
     pub hp: f32,
     pub max_hp: f32,
@@ -219,6 +244,12 @@ pub struct HudHero {
     /// Experience levels in combat and, for a hero with a bow, archery (`0x51d4e0`, member object
     /// `+0x1c4`), for the tooltip **[eng: Game.exe displays no level]**.
     pub levels: Option<(i32, Option<i32>)>,
+}
+
+impl HudHero {
+    fn name(&self, sys: &TextSystem) -> String {
+        pc_name(sys, &self.label, self.man)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -505,6 +536,8 @@ pub struct Hud {
     /// campaign map: `0x510cc8` → `FUN_0050e880` → `FUN_00525de0`), both in one place (`0x50d0ae` /
     /// `0x50d259`) [bin].
     pub hq_campaign: Option<bool>,
+    /// The victory flag is set (`game+0x4a50`).
+    pub victory_reached: bool,
     pub quick_action_ready: bool,
     pub quick_action_playing: bool,
     quick_planning: Option<usize>,
@@ -640,6 +673,9 @@ impl Hud {
             let bow = stats.is_some_and(|st| st.slots.contains(&1));
             self.heroes.push(HudHero {
                 sprite_idx: i,
+                label: scene.sprites[i].label.to_string(),
+                man: scene.actions.heroes.get(&i).and_then(|h| h.name),
+                fighting: scene.ai.has_opponents(scene, i),
                 portrait: hero_portrait(&scene.sprites[i].label),
                 hp,
                 max_hp,
@@ -1214,7 +1250,7 @@ impl Hud {
     pub fn draw<T: RenderTarget>(&mut self, ui: &mut Ui<T>, cam: &Camera, tick: u64) -> Result<()> {
         self.last_view = ui.view();
         self.draw_frame(ui)?;
-        self.draw_portraits(ui)?;
+        self.draw_portraits(ui, cam, tick)?;
         self.draw_action_slots(ui)?;
         let shown = self.show_minimap;
         match self.minimap_seen {
@@ -1232,7 +1268,9 @@ impl Hud {
             let state = if self.pressed == target || b.on {
                 WidgetState::Pressed
             } else {
-                WidgetState::of(self.hovered == target, false)
+                // "Select mission" blinks (`0x50d337`) [bin].
+                let blink = b.id == HudBtnId::Campaign && self.hq_campaign == Some(false) && blink_off(tick, 25);
+                WidgetState::of(self.hovered == target || blink, false)
             };
             if b.art == 0 {
                 draw_walk_overlay_button(ui, b.rect, state, b.on)?;
@@ -1295,35 +1333,46 @@ impl Hud {
         Ok(())
     }
 
-    fn draw_portraits<T: RenderTarget>(&self, ui: &mut Ui<T>) -> Result<()> {
+    fn draw_portraits<T: RenderTarget>(&self, ui: &mut Ui<T>, cam: &Camera, tick: u64) -> Result<()> {
+        let font = ui.sys.font("PCPortrait");
+        let view = RectI::new(0, 0, self.last_view.0, self.last_view.1).shrink(-20);
         for (slot, card) in self.portrait_rects() {
             let hero = &self.heroes[slot];
             let hovered_here = |t| matches!(t, Target::Hero(i) | Target::Clover(i) | Target::Quick(i, _) if i == slot);
-            if hero.hp <= 0.0 {
-                ui.pic(hero.portrait.ko, card.x, card.y)?;
+            let state = if self.pressed == Some(Target::Hero(slot)) || hero.selected {
+                WidgetState::Pressed
             } else {
-                let state = if self.pressed == Some(Target::Hero(slot)) || hero.selected {
-                    WidgetState::Pressed
-                } else {
-                    WidgetState::of(self.hovered.is_some_and(hovered_here), false)
-                };
-                ui.bttn(hero.portrait.bttn, state, card.x, card.y)?;
-                // Darken the lost health on the green plate (56 px from x + 50).
-                let frac = (hero.hp / hero.max_hp.max(1.0)).clamp(0.0, 1.0);
-                let missing = 56 - (frac * 56.0).round() as i32;
-                if frac < 0.999
-                    && missing > 0
-                    && let Some(dark) = ui.sys.pic(0x46)
-                {
-                    ui.image(0x46, 0, dark, RectI::new(card.x + 106 - missing, card.y + 11, missing, 29))?;
-                }
+                WidgetState::of(self.hovered.is_some_and(hovered_here), false)
+            };
+            ui.bttn(hero.portrait.bttn, state, card.x, card.y)?;
+            // Darken the lost health on the green plate (56 px from x + 50), all of it when dead.
+            let frac = (hero.hp / hero.max_hp.max(1.0)).clamp(0.0, 1.0);
+            let missing = 56 - (frac * 56.0).round() as i32;
+            if frac < 0.999
+                && missing > 0
+                && let Some(dark) = ui.sys.pic(0x46)
+            {
+                ui.image(0x46, 0, dark, RectI::new(card.x + 106 - missing, card.y + 11, missing, 29))?;
+            }
+            // His name on the plate, first and last name on lines of their own (`0x5d85a2`, `0x5da340`) [bin].
+            let name = hero.name(ui.sys);
+            let plate = RectI::new(card.x + 52, card.y + 10, 56, 40);
+            for (k, line) in name.splitn(2, ' ').enumerate() {
+                ui.centered_at(font, line, plate, plate.y + k as i32 * font.height as i32)?;
+            }
+            // Crossed swords in a fight, blinking while he is off the screen (`0x5d8cfe`) [bin].
+            let at = cam.to_screen(hero.world_pos.0, hero.world_pos.1);
+            if hero.fighting && (view.contains(at.x, at.y) || !blink_off(tick, 10)) {
+                ui.pic(hero.portrait.fight, card.x, card.y)?;
             }
             if let Some((id, r)) = Self::card_button(hero, card) {
                 let target = Some(Target::Clover(slot));
                 let state = if self.pressed == target {
                     WidgetState::Pressed
                 } else {
-                    WidgetState::of(self.hovered == target, false)
+                    // The mission is won but for him: the captor blinks (`0x4c6f6f`, `0x5d9160`) [bin].
+                    let blink = self.victory_reached && id == BTN_CAPTOR && blink_off(tick, 25);
+                    WidgetState::of(self.hovered == target || blink, false)
                 };
                 ui.bttn(id, state, r.x, r.y)?;
             }
@@ -1484,7 +1533,7 @@ impl Hud {
                 }
                 let who = self.heroes.iter().find(|h| h.sprite_idx == hero);
                 let who = who.filter(|_| self.action_slots.iter().any(|x| x.hero != hero));
-                let who = who.map_or(String::new(), |h| format!("{}: ", h.portrait.name));
+                let who = who.map_or(String::new(), |h| format!("{}: ", h.name(sys)));
                 let count = s.count.map_or(String::new(), |(n, max)| format!(" ({n}/{max})"));
                 format!("{who}{name}{count}")
             }
@@ -1499,7 +1548,7 @@ impl Hud {
                     Some((fight, None)) => format!("  Fighting {fight}"),
                     None => String::new(),
                 };
-                format!("{} ({:.0}/{:.0}){levels}", h.portrait.name, h.hp.ceil(), h.max_hp.ceil())
+                format!("{} ({:.0}/{:.0}){levels}", h.name(sys), h.hp.ceil(), h.max_hp.ceil())
             }
             Target::Button(id) => self.buttons(sys).into_iter().find(|b| b.id == id)?.tip.into(),
         })
@@ -1727,6 +1776,33 @@ mod tests {
     }
 
     #[test]
+    fn a_fight_shows_swords_that_blink_for_a_hero_off_the_screen() {
+        let Some((sys, _, mut hud)) = load("H01_Lin_VL", (1024, 768)) else { return };
+        let (_, card) = hud.portrait_rects()[0];
+        let centre = (hud.map_size.0 as f32 / 2.0, hud.map_size.1 as f32 / 2.0);
+        let mut shot = |fighting: bool, on_screen: bool, tick: u64| {
+            hud.heroes[0].fighting = fighting;
+            hud.heroes[0].world_pos = if on_screen { centre } else { (-5000.0, 300.0) };
+            pixels_at(&mut hud, &sys, card, tick)
+        };
+        let calm = shot(false, true, 0);
+        let swords = shot(true, true, 0);
+        assert!(calm != swords && shot(true, true, 10) == swords);
+        assert!(shot(true, false, 9) == swords && shot(true, false, 10) == calm && shot(true, false, 20) == swords);
+    }
+
+    #[test]
+    fn portraits_name_every_hero_and_man() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let name = |stem, man| pc_name(&sys, stem, man);
+        assert_eq!(name("LittleJohn", None), "Little John");
+        assert_eq!(name("Stuteley", None), "Stuteley");
+        assert_eq!(name("MerryManB", Some([12, 21])), "Much Little");
+        assert_eq!((hero_portrait("LittleJohn").bttn, hero_portrait("Stuteley").bttn), (0x2a, 0x4a));
+    }
+
+    #[test]
     fn plan_quick_action_button_is_bttn_1_at_decoded_spot() {
         let Some((sys, _, mut hud)) = load("H01_Lin_VL", (1280, 720)) else { return };
         let plan = button(&hud, &sys, HudBtnId::PlanQuickAction);
@@ -1876,9 +1952,13 @@ mod tests {
 
     /// The pixels of `r` after drawing the HUD at 1024x768.
     fn pixels(hud: &mut Hud, sys: &TextSystem, r: RectI) -> Vec<u8> {
+        pixels_at(hud, sys, r, 0)
+    }
+
+    fn pixels_at(hud: &mut Hud, sys: &TextSystem, r: RectI, tick: u64) -> Vec<u8> {
         let cam = Camera::centered_on((hud.map_size.0 as f32 / 2.0, hud.map_size.1 as f32 / 2.0), (1024, 768), 1.0);
         hud.draw_cursor = false;
-        let (_, px) = headless(sys, (1024, 768), |ui| hud.draw(ui, &cam, 0));
+        let (_, px) = headless(sys, (1024, 768), |ui| hud.draw(ui, &cam, tick));
         (r.y..r.y + r.h).flat_map(|y| px[((y * 1024 + r.x) * 4) as usize..][..r.w as usize * 4].to_vec()).collect()
     }
 
@@ -1985,7 +2065,7 @@ mod tests {
                                     assert!(own.is_empty(), "{m}: slots of a hidden portrait");
                                     continue;
                                 };
-                                assert_eq!(own.len(), stats.slots.iter().filter(|&&i| i != 0).count(), "{m}: {}", hero.portrait.name);
+                                assert_eq!(own.len(), stats.slots.iter().filter(|&&i| i != 0).count(), "{m}: {}", hero.label);
                                 for (s, r) in own {
                                     assert!(s.icon.is_some_and(|id| sys.default_res.get(id).is_some()), "{m}: no icon for item {}", s.item);
                                     assert!(r.y == card.y + card.h && r.x >= card.x && r.x + r.w <= card.x + card.w, "{m}: {r:?}");

@@ -304,7 +304,7 @@ pub fn pc_display_name(i: u32) -> &'static str {
         3 => "Friar Tuck",
         4 => "Stuteley",
         5 => "Will Scarlet",
-        6 => "Lady Marian",
+        6 => "Maid Marian",
         _ => "Merry Man",
     }
 }
@@ -399,11 +399,31 @@ pub struct Member {
     pub exp_progress: [u8; 2],
     /// Carried slot charges across missions (`None` = use difficulty-adjusted profile defaults).
     pub ammo: Option<[u16; 3]>,
+    /// A merry man's own name (`+0x2c`).
+    pub name: Option<ManName>,
+}
+
+/// First and last name of a merry man: entries of the two lists of 22 in `TEXT 0xf443b` (from 100 and 122) [bin].
+pub type ManName = [u8; 2];
+const NAMES_PER_LIST: u32 = 22;
+
+/// Draw a name, again up to 10 times while somebody in `taken` has it (`0x55c055`) [bin].
+pub fn random_name(seed: u32, taken: &[ManName]) -> ManName {
+    let mut rng = Rand(seed);
+    let mut draw = || [0; 2].map(|_| (rng.next() % NAMES_PER_LIST) as u8);
+    let mut name = draw();
+    for _ in 1..10 {
+        if !taken.contains(&name) {
+            break;
+        }
+        name = draw();
+    }
+    name
 }
 
 impl Member {
     pub fn new(profile: u32) -> Member {
-        Member { profile, health: 100, state: MemberState::Ready, exp: [0, 0], exp_progress: [0, 0], ammo: None }
+        Member { profile, health: 100, state: MemberState::Ready, exp: [0, 0], exp_progress: [0, 0], ammo: None, name: None }
     }
     pub fn rhs(&self) -> &'static str {
         pc_profile(self.profile).unwrap_or("MerryManA")
@@ -1552,10 +1572,11 @@ impl Campaign {
     }
 
     /// End state of a rescued TOTO PC onto its new member (`0x4a0f10`, `0x49f6a0`) [bin: same object; eng: 0-HP floor].
-    pub fn absorb_joined_pc(&mut self, b: usize, health: u8, ammo: [u16; 3], exp: Option<crate::actions::stats::Experience>) {
+    pub fn absorb_joined_pc(&mut self, b: usize, hero: &crate::actions::Hero, exp: Option<crate::actions::stats::Experience>) {
         let Some(m) = self.band.get_mut(b) else { return };
-        m.ammo = Some(ammo);
-        m.health = if health == 0 { 50 } else { health.min(100) };
+        m.ammo = Some(hero.ammo);
+        m.health = if hero.health <= 0 { 50 } else { hero.health.min(100) as u8 };
+        m.name = hero.name.or(m.name);
         m.state = if m.health < 100 { MemberState::Wounded } else { MemberState::Ready };
         if let Some(e) = exp {
             m.set_experience(e);
@@ -1578,7 +1599,34 @@ impl Campaign {
         if let Some(&e) = self.pc_base_exp.get(&p) {
             m.exp = e;
         }
+        if !m.is_hero() {
+            m.name = Some(self.free_name(self.band.len() + self.lost.len()));
+        }
         m
+    }
+
+    /// A name nobody of the band has. It leaves the campaign's random numbers alone; `salt` varies it [eng].
+    fn free_name(&self, salt: usize) -> ManName {
+        random_name(self.rng.0 ^ (salt as u32).wrapping_mul(0x9e37_79b9), &self.names())
+    }
+
+    /// The names in use in the band and among the lost.
+    pub fn names(&self) -> Vec<ManName> {
+        self.band.iter().chain(&self.lost).filter_map(|m| m.name).collect()
+    }
+
+    /// Name the merry men of a save from before they had names.
+    pub fn name_members(&mut self) {
+        for i in 0..self.band.len() + self.lost.len() {
+            let name = self.free_name(i);
+            let m = match i.checked_sub(self.band.len()) {
+                None => &mut self.band[i],
+                Some(k) => &mut self.lost[k],
+            };
+            if !m.is_hero() && m.name.is_none() {
+                m.name = Some(name);
+            }
+        }
     }
 
     /// Starting experience of PC profile `p` (`[0, 0]` without `profile.cpf`).
@@ -2904,8 +2952,29 @@ mod tests {
         assert_eq!(created, vec![(9, 2)]);
         assert_eq!(c.band.len(), 3);
         assert_eq!(c.band[1].exp, [40, 60]);
-        c.absorb_joined_pc(2, 27, [1, 2, 3], None);
+        let mut hero = crate::actions::Hero::default();
+        (hero.health, hero.ammo, hero.name) = (27, [1, 2, 3], Some([4, 5]));
+        c.absorb_joined_pc(2, &hero, None);
         assert_eq!((c.band[2].health, c.band[2].state), (27, MemberState::Wounded));
-        assert_eq!(c.band[2].ammo, Some([1, 2, 3]));
+        assert_eq!((c.band[2].ammo, c.band[2].name), (Some([1, 2, 3]), Some([4, 5])));
+    }
+
+    /// `0x55bf00`: the merry men get names of their own, the heroes none; old saves are filled in.
+    #[test]
+    fn every_merry_man_has_his_own_name() {
+        let mut c = Campaign::new(Vec::new(), 3);
+        for _ in 0..30 {
+            c.recruit_member(0x10000);
+        }
+        let check = |c: &Campaign| {
+            let names = c.names();
+            let distinct: HashSet<_> = names.iter().collect();
+            assert_eq!((names.len(), distinct.len()), (30, 30));
+            assert!(c.band[0].name.is_none() && names.iter().flatten().all(|&n| n < 22));
+        };
+        check(&c);
+        c.band.iter_mut().for_each(|m| m.name = None);
+        c.name_members();
+        check(&c);
     }
 }

@@ -80,11 +80,18 @@ fn fmt_member(m: &Member) -> String {
     if let Some([a0, a1, a2]) = m.ammo {
         s.push_str(&format!(":{a0}:{a1}:{a2}"));
     }
+    if let Some([first, last]) = m.name {
+        s.push_str(&format!(":n{first}.{last}"));
+    }
     s
 }
 
 fn parse_member(s: &str) -> Option<Member> {
-    let f: Vec<&str> = s.split(':').collect();
+    let mut f: Vec<&str> = s.split(':').collect();
+    let name = f.last().and_then(|l| l.strip_prefix('n')).and_then(|n| n.split_once('.'));
+    if name.is_some() {
+        f.pop();
+    }
     if f.len() < 5 {
         return None;
     }
@@ -98,6 +105,7 @@ fn parse_member(s: &str) -> Option<Member> {
     if f.len() >= 10 {
         m.ammo = Some([f[7].parse().ok()?, f[8].parse().ok()?, f[9].parse().ok()?]);
     }
+    m.name = name.and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?]));
     Some(m)
 }
 
@@ -210,6 +218,7 @@ impl CampaignProgress {
                 c.band = band;
             }
             c.lost = self.lost.iter().filter_map(|s| parse_member(s)).collect();
+            c.name_members();
             if self.version < 5 {
                 // Before v5 only heroes counted from 0 (Merry Men got #241's levels) [eng].
                 let base: Vec<[i32; 2]> = c.band.iter().chain(&c.lost).map(|m| c.base_experience(m.profile)).collect();
@@ -667,6 +676,7 @@ mod tests {
         let mut c = Campaign::load(&gd, 17).unwrap();
         c.band.push(Member::new(7)); // MerryManA (bow-capable)
         c.band.push(Member::new(8)); // MerryManB
+        c.name_members();
         c.band[0].ammo = Some([9, 0, 4]);
         c.band[1].exp = [15, 22];
         c.band[1].exp_progress = [40, 75];

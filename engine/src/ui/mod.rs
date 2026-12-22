@@ -16,7 +16,7 @@ pub mod stats;
 pub mod workplaces;
 
 pub use assets::{RectI, WidgetState};
-pub use hud::{CursorKind, Hud, hero_portrait};
+pub use hud::{CursorKind, Hud, hero_portrait, pc_name};
 pub use loading::LoadingScreen;
 pub use menu::{Difficulty, KeySet, Menu, MenuScreen, MenuSettings, SaveLoadMode, UiScale};
 pub use paint::{Ui, UiTextures};

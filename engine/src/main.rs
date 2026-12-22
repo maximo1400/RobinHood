@@ -357,7 +357,7 @@ struct Session<'tc, C> {
     /// Campaign purse at mission start when `in_campaign`, or `None` for standalone missions.
     campaign_money: Option<i32>,
     known_lucky: std::collections::BTreeSet<usize>,
-    pending_lucky_notices: VecDeque<String>,
+    pending_lucky_notices: VecDeque<usize>,
     /// `(hero_sprite, pos)` queued for PC bark `E19` (`0x13`, `FUN_004a05a0` `0x4a05c8`).
     pending_clover_barks: Vec<(usize, (f32, f32))>,
     /// To play this frame (`jingle`).
@@ -425,6 +425,7 @@ impl<'tc, C> Session<'tc, C> {
         scene.set_difficulty(diff);
         if let Some(f) = flow {
             f.apply_campaign_to_scene(&mut scene);
+            f.name_heroes(&mut scene);
         }
         on_step(sys, 0.50, loading::STEP_SCRIPTS);
         let script = load_script(args, gd, &scene, flow)?;
@@ -776,13 +777,7 @@ impl<'tc, C> Session<'tc, C> {
             .collect();
         self.known_lucky = self.scene.world.bonuses.lucky.clone();
         for h in newly_saved {
-            let name = self
-                .scene
-                .sprites
-                .get(h)
-                .map(|sp| rhviewer::ui::hero_portrait(&sp.label).name)
-                .unwrap_or("");
-            self.pending_lucky_notices.push_back(game::clover_saved_message(name));
+            self.pending_lucky_notices.push_back(h);
             self.queue_clover_bark(h);
             // The clover button comes up (`0x5d9e28`).
             self.jingles.push(jingle::CLOVER);
@@ -817,8 +812,10 @@ impl<'tc, C> Session<'tc, C> {
         self.pending_clover_barks.push((hero, pos));
     }
 
-    fn take_lucky_notice(&mut self) -> Option<String> {
-        self.pending_lucky_notices.pop_front()
+    fn take_lucky_notice(&mut self, sys: &TextSystem) -> Option<String> {
+        let h = self.pending_lucky_notices.pop_front()?;
+        let man = self.scene.actions.heroes.get(&h).and_then(|x| x.name);
+        Some(game::clover_saved_message(&rhviewer::ui::pc_name(sys, &self.scene.sprites[h].label, man)))
     }
 
     fn sync_script_selection(&mut self) {
@@ -1113,6 +1110,7 @@ impl<'tc, C> Session<'tc, C> {
         if gained && self.sim_tick > 0 {
             self.jingles.push(jingle::MONEY);
         }
+        self.hud.victory_reached = self.script.as_ref().is_some_and(|rt| rt.host.victory.reached);
         self.hud.leave_mission = self.script.as_ref().is_some_and(|rt| rt.host.victory.leave_button);
         if self.armed == Some(Order::ThrowPurse) && !purse_ok {
             self.armed = None;
@@ -3038,6 +3036,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         Ok((hdr, snapshot, mut s, st)) => {
                             flow.save_loaded(hdr.mission_name.clone(), hdr.in_campaign, snapshot);
                             s.set_campaign_money(&flow);
+                            flow.name_heroes(&mut s.scene);
                             s.sync_hud(&sys);
                             if let Some(a) = audio.as_mut() {
                                 resume_level_audio(a, &s.scene, s.music.initial_track(), st.music_track.as_deref(), st.music_pos_secs);
@@ -3227,7 +3226,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 flow.check_blazon_victory(rt, &s.scene);
             }
             s.sync_hud(&sys);
-            if let Some(msg) = s.take_lucky_notice() {
+            if let Some(msg) = s.take_lucky_notice(&sys) {
                 toast = Some((msg, Instant::now()));
             }
             // Arrival in Sherwood: where the mission map and the production report are [eng].

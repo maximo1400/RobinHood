@@ -26,20 +26,22 @@ In `Game.exe` (`0x50c000..0x50e000`), the top-level UI partitions screen height 
 
 Mapped in `Game.exe` (`0x492300..0x492b00`) and verified pixel-by-pixel against `BTTN` + `PIC` (`112×50` each):
 
-| Character / `SCOT` label | Portrait `BTTN` | KO `PIC` |
+| Character / `SCOT` label | Portrait `BTTN` | Fight `PIC` |
 | --- | --- | --- |
 | `RobinHood`, `RobinTown` | `0x47` | `0x12b` |
 | `Friar Tuck` | `0x48` | `0x12f` |
 | `LadyMarian` | `0x49` | `0x130` |
-| `LittleJohn` | `0x4a` | `0x12c` |
+| `LittleJohn` | `0x2a` | `0x12e` |
 | `WillScarlet` | `0x4b` | `0x12d` |
-| `Stuteley` | `0x2a` | `0x12e` |
+| `Stuteley` | `0x4a` | `0x12c` |
 | `MerryManA` | `0x71` | `0x131` |
 | `MerryManB` | `0x72` | `0x132` |
 | `MerryManC` | `0x73` | `0x133` |
 
 - Portraits start at `H − 111` (`0x5d69b2`) **[bin]**. The engine centres the row horizontally with a 2–8 px gap and reserves the first 144 px for the bottom-left buttons **[eng]**. See Hero slot strip and Portrait carousel.
-- Health bar depletion (`BTTN 0x47 s1` pixel bounds + `PIC 0x46` `1×18`): the right-hand green plate spans `x = 50..106` (`w = 56`), `y = 11..40` (`h = 29`). When `0 < hp < max_hp`, `PIC 0x46` is stretched over the missing right sub-rect `[x + 50 + filled_w .. x + 106]`, `y = 11..40`. When `hp <= 0`, the KO `PIC` is drawn instead.
+- Health bar depletion (`BTTN 0x47 s1` pixel bounds + `PIC 0x46` `1×18`): the right-hand green plate spans `x = 50..106` (`w = 56`), `y = 11..40` (`h = 29`). When `0 < hp < max_hp`, `PIC 0x46` is stretched over the missing right sub-rect `[x + 50 + filled_w .. x + 106]`, `y = 11..40`. A dead hero keeps his card with the whole plate dark. **[bin]**
+- Fight `PIC` (crossed swords on red, widget "Sword" `portrait+0x888`): over the card while the hero has melee opponents (`pc+0x268`, `0x5d8cfe`), steady when he was drawn on the screen (`pc+0x605`), else 10 ticks on, 10 off (`0x5c9430`, `0x5c9320`) **[bin]**.
+- Name: `member+0x2c` in font `PCPortrait`, centred at `x + 52, y + 10`, 56 px wide; a merry man's first space becomes a line break (`0x5d85a2`, `0x5da340`). The shadow font `PCPortraitBackground` is not in `manager.cfg`: no shadow (`0x502270` → 0). `0x55bf00`: heroes `TEXT 0xf443b[144..150]`, merry men `[100 + r % 22] + " " + [122 + r % 22]`, drawn again up to 10 times when taken in the campaign **[bin]**.
 
 ## 3. Minimap & HUD Action Buttons
 
@@ -262,7 +264,7 @@ description is kept as a record of the original **[eng]**.
 | `MERRYMAN` | `KOLKOZ` `0x4600b0` | `FUN_004524b0(0xffff)` on the campaign: a lost member returns (odd `rand`) or a random merry man joins (`Campaign::recruit`). Only the campaign band changes; nobody appears in the mission | `New member !` |
 | `PAM` | `PAMELA ANDERSON` `0x45dce0` | Toggles `DAT_006c07de`, saved by the AI serializer (`0x4148b0`). The soldier swordfight decision `FUN_0043db20` returns at `0x43e329`: no back-off and no strike choice. Engine: guards in `SWORDFIGHT` never pick a strike (`Ai::stupid_melee`). Being a process global it lasts across missions until toggled again; the engine keeps it in `ui::cheats::pam()` and seeds each new mission's `Ai::stupid_melee` from it, and a loaded mission save sets it (R35, review R33 L3) | `Pamela Anderson`, then `Soldiers are stupid !` / `smart !` |
 | `UNBLIP` | `UBIQUITY` `0x4600e0` | Every blipped (`+8`) human NPC (`type & 0xf == 4`: soldiers and civilians) gets vfunc `+0x34` (UnBlip): their full sprites show, not the blip silhouettes (`notes/world-objects.md`) | `Unblip !` |
-| `WINNER` | `WIN` `0x45cda0` | Does nothing in Sherwood (mission location `+0x3c == 8`). Otherwise: `+0x684 = 1` (closes the console). Money: `+= (stat+0x0c on characters − stat+0x04 raised) + stat+0x08 coffers`, i.e. all the money still in the level. Story missions also get their rescue: S01 Stuteley + "Paysan A/B/C", S02 Will, S03 Little John, S04 Tuck, S05 Marian, H07 "Paysan A/B/C". The three names (`0x45ceed..0x45cfa2`) map to KO portraits `0x131..0x133` (`0x492b07..0x492cd3`) and the corresponding MerryMan A/B/C slot pairs (`0x493402..0x493644`, `profile.cpf`) **[bin + data]**. Each live (`+0x12 != 0`) element of `game+0x48dc` with `type & 0xf == 3` and subtype `0x12` (`BONUS_Shield`, the coats of arms) adds its `+0xae` value to campaign value 3 (`0x45d4eb..0x45d538`, `FUN_00450b60(3, sum)`) **[bin]**; engine: the uncollected static shield bonuses not already won by `WinBlazon` add to `Campaign::blazons`. Ends with `FUN_004e3220(1)` = victory | `Mission won !` |
+| `WINNER` | `WIN` `0x45cda0` | Does nothing in Sherwood (mission location `+0x3c == 8`). Otherwise: `+0x684 = 1` (closes the console). Money: `+= (stat+0x0c on characters − stat+0x04 raised) + stat+0x08 coffers`, i.e. all the money still in the level. Story missions also get their rescue: S01 Stuteley + "Paysan A/B/C", S02 Will, S03 Little John, S04 Tuck, S05 Marian, H07 "Paysan A/B/C". The three names (`0x45ceed..0x45cfa2`) map to fight plates `0x131..0x133` (`0x492b07..0x492cd3`) and the corresponding MerryMan A/B/C slot pairs (`0x493402..0x493644`, `profile.cpf`) **[bin + data]**. Each live (`+0x12 != 0`) element of `game+0x48dc` with `type & 0xf == 3` and subtype `0x12` (`BONUS_Shield`, the coats of arms) adds its `+0xae` value to campaign value 3 (`0x45d4eb..0x45d538`, `FUN_00450b60(3, sum)`) **[bin]**; engine: the uncollected static shield bonuses not already won by `WinBlazon` add to `Campaign::blazons`. Ends with `FUN_004e3220(1)` = victory | `Mission won !` |
 | `BINGO` | `FULLHOUSE` `0x45f050` | Every PC (`FUN_0057aa20`): all 3 action slots set to **999** (`FUN_0049f640`) | `Ammunition !` |
 
 - **The printed guide's `timeless` ("Stop time") does not exist** in Game.exe 1.1 (build 80557): no such string, in any
