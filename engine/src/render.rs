@@ -78,6 +78,14 @@ impl Camera {
         }
     }
 
+    /// Where the game itself puts the view (mission start, script camera): no black border past the map, as in the
+    /// original, but the lowest strip may go up from under the hero bar, `tray` pixels high **[eng]**.
+    pub fn keep_inside(&mut self, map: (u32, u32), view: (u32, u32), tray: f32) {
+        let fit = |pos: f32, map: f32, v: f32, spare: f32| if map > v { pos.clamp(0.0, map - v + spare) } else { pos };
+        self.x = fit(self.x, map.0 as f32, view.0 as f32 / self.zoom, 0.0);
+        self.y = fit(self.y, map.1 as f32, view.1 as f32 / self.zoom, tray / self.zoom);
+    }
+
     pub fn to_screen(&self, x: f32, y: f32) -> FPoint {
         FPoint::new(((x - self.x) * self.zoom).round(), ((y - self.y) * self.zoom).round())
     }
@@ -1952,6 +1960,17 @@ mod tests {
         let of = |s: &Scene, tick| state_icons(s, tick).iter().map(|i| (i.0, i.1)).collect::<Vec<_>>();
         assert_eq!(of(&s, 9), [(guard, FLIES_PICC), (guard, SCROLL_PICC)]);
         assert_eq!(of(&s, 10), [(guard, SCROLL_PICC)]);
+    }
+
+    #[test]
+    fn views_set_by_the_game_stay_inside_the_map() {
+        let mut cam = Camera { x: -300.0, y: 1900.0, zoom: 0.5 };
+        cam.keep_inside((3000, 2000), (1000, 800), 80.0);
+        assert_eq!((cam.x, cam.y), (0.0, 560.0));
+        // A map smaller than the window stays centred.
+        let mut cam = Camera { x: -100.0, y: 10.0, zoom: 1.0 };
+        cam.keep_inside((800, 1000), (1000, 800), 80.0);
+        assert_eq!((cam.x, cam.y), (-100.0, 10.0));
     }
 
     #[test]

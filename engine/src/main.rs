@@ -521,7 +521,8 @@ impl<'tc, C> Session<'tc, C> {
                 let f = scene.default_focus();
                 (f.0 as f32, f.1 as f32)
             });
-            let cam = game::camera_on(&scene, view, args.zoom.clamp(lo, hi), focus);
+            let mut cam = game::camera_on(&scene, view, args.zoom.clamp(lo, hi), focus);
+            cam.keep_inside(map, view, HUD_TRAY_H * settings.ui_scale.factor(view));
             (cam, scene.start_hero().into_iter().collect())
         };
         let sel = Selection { heroes, ..Default::default() };
@@ -712,6 +713,8 @@ impl<'tc, C> Session<'tc, C> {
             && focus != self.script_focus
         {
             self.cam = game::camera_on(&self.scene, view, self.cam.zoom, f);
+            let map = (self.scene.backdrop.width, self.scene.backdrop.height);
+            self.cam.keep_inside(map, view, HUD_TRAY_H * self.ui_scale);
         }
         self.script_focus = focus;
     }

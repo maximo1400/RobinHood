@@ -194,6 +194,8 @@ Engine extra, not original parity: the player can play from higher up.
   overscroll padding below.
   the camera on a point (`camera_on`: mission start, jump to hero) also centres any axis on which the
   level is smaller than the window (`Camera::centre_small_axes`).
+  Views the game sets (mission start, script camera) stay inside the map (`Camera::keep_inside`), apart from the
+  height of the hero bar at the bottom **[eng]**; only the player scrolls past the edge.
   `Camera::clamp`: the overscroll
   padding is `OVERSCROLL_SHARE = 0.35` of the window on each axis, in screen pixels, at every zoom
   (R42 had shrunk it to `0.35 · min(zoom, 1)`, which made edge play cramped — the map edge could
