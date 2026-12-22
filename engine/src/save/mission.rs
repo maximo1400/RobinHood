@@ -50,7 +50,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// cancelled orders.
 /// 57 the heroes' last steps, for the lead of arrows, and the door outline. 56 was never used.
 /// 58 NPCs turning on the spot, the sight meter of objects.
-/// 61 places in a fight, the sword stance. 59 and 60 were never released; 62 and 63 belong to other branches.
+/// 61 places in a fight, the sword stance. 59, 60 and 62 were never released.
+/// 63 the drop off a ladder, walkers' detours round each other.
 /// 64 reinforcements for fallen merry men, the weights of the music, the names of merry men.
 pub const SAVE_VERSION: u16 = 64;
 
@@ -496,7 +497,19 @@ record!(PathPoint { pos, area, layer, link });
 record!(Mover {
     pos, area, layer, dir, path, next, running, anim, group, frame, frame_tick, anim_start, ticks, crouched, climb,
     speed since 35 = crate::orders::SPEED, weapon_ready since 47 = false,
+    avoid since 63 = Default::default(),
 });
+
+impl Bin for crate::avoid::Avoid {
+    fn write(&self, w: &mut BinWriter) {
+        w.put(&(self.on, self.tries));
+        w.put(&(self.seen, self.heading));
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        let ((on, tries), (seen, heading)) = (r.get()?, r.get()?);
+        Ok(Self { on, tries, seen, heading, ..Default::default() })
+    }
+}
 
 /// Per nav link: enabled, door active, door lock flags.
 type NavLinks = Vec<(bool, bool, [bool; 4])>;

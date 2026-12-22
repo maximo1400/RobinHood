@@ -104,9 +104,8 @@ Dumps: `extracted/ui/text_Level_en.txt`, `text_DEFAULT.txt`, `waves_actors.txt`,
   action-icon strip of the mission "Required action" screen (`FUN_005db920`); `FUN_005dcb10` picks the
   frame: item 1 → 1 (arrow + dagger), 2/3 → 7 (fist), 9 → 5, 13/14 → 9 (meat), skill 0x15 → 3 (climb),
   0x16 → 4 (jump), 0x17 → 10, 0x19/0x1a → 2 (hand), 0x1b → 8 (rope), 0x1c → 6 (keys), else 0 ("?") [bin].
-  `PIC 0x11c..0x127` (30x38, item over a green pointer: arrow, purse, stone, apple, wasps' nest, leg of meat,
-  herb, net, ...) are registered as world overlays 0x1a..0x25 (0x5c2abd), i.e. markers over items lying in
-  the level [bin]. The actual HUD buttons are per-character RDOs picked by slot (`0x492f50`),
+  `PIC 0x11c..0x127` (30x38, item over a green pointer) show over a hero in a Sherwood workplace what he makes
+  → [rendering](rendering.md), marks of `RHtitbit.cpp` [bin]. The actual HUD buttons are per-character RDOs picked by slot (`0x492f50`),
   with frames 0–4 selected by `0x5da970` [bin].
 
 ## `.red` level briefing records (Data/Text/RHLevelXX.red) [data]

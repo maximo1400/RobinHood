@@ -64,10 +64,15 @@ sprite bound (`FUN_00608f10`) **and** `FUN_005243a0(sprite+0x24)` is true:
 
 The point at `sprite+0x24` is the character's feet **[bin]**: the walk moves it along the path's ground points and `FUN_005b86b0` compares it with the target point (`0x5b888b..0x5b8892`) (the 3D variant uses `+0x10`).
 
-Modes 1/2 (`FUN_004ee120`, used when `*(sprite+0x8c) == 9`, a special actor state **[unk]**) use the masks
-with flag bit 1 registered on layer `+0x3e9c`, the `back` polyline (`FUN_00524530`), and additionally the
-mask's sight obstacles with a height test (`FUN_005246c0`, mode 2 = strict, mode 1 = +0.1 tolerance). Not
-implemented in the engine (no actor states yet).
+Mode 2 (`FUN_004ee120`) is for somebody **in the air**: posture `sprite+0x8c` = 9, picked at `0x491c4c`. It uses the masks
+with flag bit 1 registered on layer `+0x3e9c`, whatever his own layer, the `back` polyline (`FUN_00524530`), and
+the mask's sight obstacles with a height test (`FUN_005246c0`). Mode 1 (the same with 0.1 tolerance) has no caller **[bin]**.
+- Posture 9 is set at the end of the take-offs 25, 28, 31, 97 (`0x4970dc`, `0x497424`, `0x4976f0`), from the first tick of 131 / 132
+  (`0x496dad`) and in the flights 26, 29, 32, 99 (`0x496c1d..0x496c36`). It ends on the first tick of the landings 27, 30
+  (`0x497227`, `0x497575`), 33 and 98 (`0x497835`).
+- Also: falls after a blow (`0x483c4f`, `0x48432f`), the fall off Little John's hands (`0x4990c1`), the drop off a ladder
+  (`0x47734d`), the whole vault 255 (`0x466838`) and 256 until its key frame (`0x4669eb`, `0x466a45`).
+- Engine: `ClimbState::airborne`, `occlusion.rs`.
 
 ### Applying a mask (`FUN_005bbf20`) [obs]
 Offset = mask (x, y) − frame top-left; the overlap with the frame is clipped. For each covered pixel whose
@@ -82,7 +87,7 @@ Outline colours (`+0x94`): soldiers red RGB(255,0,0), or purple (0x73,0x28,0xcb)
 red, blue (0,0xbe,0xff). Constructors [bin]: civilians blue (0,0xbe,0xff) (`FUN_0046ffe0` `0x4700f7`), VIP
 civilians purple (OILE read `0x470574` when `FUN_00470ce0`), PCs green (0xa5,0xff,0x52) (`FUN_0048f280`
 `0x48f62a`, from the PC factory `0x4a109f`); soldiers also set `+0x9a` yellow and `+0x9c` (0,0x78,0xff)
-**[unk: use]**. Engine `render::sprite_infos`; allied soldiers are red like the others **[bin]**: `FUN_004a5c30` (soldier constructors `0x4a1c9f`, `0x4a2082`) picks only between red and the armoured purple. The engine exposes the
+(`0x4a5cf4..0x4a5d19`), used by the flashes below **[bin]**. Engine `render::sprite_infos`; allied soldiers are red like the others **[bin]**: `FUN_004a5c30` (soldier constructors `0x4a1c9f`, `0x4a2082`) picks only between red and the armoured purple. The engine exposes the
 option as `SceneRenderer::outlines` (default off, like the game's default).
 
 ## Shadows [obs]
@@ -95,14 +100,16 @@ option as `SceneRenderer::outlines` (default off, like the game's default).
   `a = (100 − pct) * 256 / 100`; inner loops `FUN_00622028` / `FUN_00622550` (MMX, flags&1 = also skip
   0x07C0): `src == shadow colour` → each RGB565 channel of the destination becomes `c * a >> 8`
   (`pmulhw` with `a << 6` on channels pre-shifted by 10; verified bit by bit); other pixels are copied.
-- `pct = *(DAT_006c0b1c + 0x48)` = **40** (`FUN_00503ba0`; no other writer found) → `a = 153`, i.e. the
+- **Strength [bin]** (`0x4c1807..0x4c1845`): 40 %, in fog 10 %; blipped figures 60 %, in fog 40 %. Engine: `render.rs`.
+- `pct = *(DAT_006c0b1c + 0x48)` = **40** (`FUN_00503ba0`) → `a = 153`, i.e. the
   ground under a shadow keeps 153/256 ≈ 60 % of its brightness. The shadow colour itself is never mixed in.
 - Characters always use this blit (`+0x8e == 1`). Map elements (`FUN_004a9990`) use it only when their
   FLIM flag byte 0 (`+0xa8`, read in `0x4a9ec0`) is 1; otherwise a plain colour-keyed blit
   (`FUN_005e6440`, DDBLT_KEYSRC) draws the shadow key opaque in the shadow colour. In the shipped data the
   flag-0 elements are effects (butterflies, candles, torches, fires, smoke, chickens) and their frames have
   no shadow pixels, so this has no visible effect.
-- `FUN_005eaa40(..., 0x32, 1)` (used when `DAT_006c0714` is set) draws the whole sprite at 50 % **[unk: when]**.
+- `FUN_005eaa40(..., 0x32, 1)` (used when `DAT_006c0714` is set) draws the whole sprite at 50 %: the cheat "Invisibility" of the debug menu (`0x45cc20`), out of a player's reach **[bin]**. `DAT_006c069b`, which would
+  switch the tint off, is only ever set to 0 (`0x40a3e5`).
 
 Engine: two passes per frame (colour texture with `Blend`, shadow texture with `Mod` holding 152/255 grey
 on shadow pixels, white elsewhere). Pixels are disjoint, so this equals the single original blit up to the
@@ -164,7 +171,7 @@ polygons sit on lantern-lit ground and lit gateways and alleys (H05, H02) [data]
     `Caps::allows`, including PC locks and picking skill (`0x51abe0` **[bin]**). Search also checks
     `Caps::can_enter` in each direction. Door links are green when usable, red when blocked. H01
     gate 20 stays red after the west tower opens because StartUp locks it with #186. The floor in
-    front stays green. #191 only affects mouse picking. Lifts/ladders are cyan and jumps gold **[eng]**.
+    front stays green. #191 only affects mouse picking. Lifts/ladders are cyan and jumps gold. (The whole overlay is the engine's own.)
     A boost blocked from the selected side is red with an arrow in the open direction.
     Mounting Little John's hands enables the ascent. A reachable wall can be green while
     the direct ascent is red if there is a detour.
@@ -186,7 +193,7 @@ Engine extra, not original parity: the player can play from higher up.
   the last zoom step), since the wheel zooms about the cursor; panning afterwards still has the
   overscroll padding below.
   the camera on a point (`camera_on`: mission start, jump to hero) also centres any axis on which the
-  level is smaller than the window (`Camera::centre_small_axes`) **[eng]**.
+  level is smaller than the window (`Camera::centre_small_axes`).
   `Camera::clamp`: the overscroll
   padding is `OVERSCROLL_SHARE = 0.35` of the window on each axis, in screen pixels, at every zoom
   (R42 had shrunk it to `0.35 · min(zoom, 1)`, which made edge play cramped — the map edge could
@@ -203,7 +210,7 @@ Engine extra, not original parity: the player can play from higher up.
 - **Filtering**: backdrop tiles and sprite frames use ScaleMode::Linear. Zoom < 1 uses bilinear minification. SDL3’s 2D renderer has no
 
   mipmaps; at 0.4 bilinear skips texels, which reads fine in stills but can shimmer slightly while
-  scrolling **[open]**. FACE masks and outlines are baked into the frame textures, so they stay
+  scrolling; only below 1:1, which the original does not have. FACE masks and outlines are baked into the frame textures, so they stay
   aligned at fractional zooms. Tiles share rounded corners to avoid seams.
 
 - **Screen-space markers**: `Camera::marker_scale() = max(zoom, MARKER_MIN_SCALE = 0.8)` sizes the
@@ -218,7 +225,7 @@ Engine extra, not original parity: the player can play from higher up.
   50 % checker) **[obs: data]**, y-sorted over characters behind them like any element, and FACE
   masks additionally clear the hidden part; Game.exe draws the same ghost (its only aid is the
   sparse horizontal-edge outline of FACE-hidden pixels, `FUN_005bc3c0`). Bilinear minification at
-  far zoom blends the checker into the leaves, so the engine adds **[eng]**: an enemy soldier
+  far zoom blends the checker into the leaves, so the engine adds, for its own far zoom: an enemy soldier
   (`ActorKind::Soldier`, not ally, not blipped, not dead) whose body is ≥ `OCCLUDED_SHARE = 40 %`
   hidden — by his FACE masks or by opaque pixels of elements / patches / carts drawn after him; a
   sample counts as hidden when it or its right neighbour is covered, so a full canopy checker counts
@@ -280,12 +287,32 @@ Engine: `render::ko_star_picc`, `ko_star_targets` (NPCs and heroes in `KnockedOu
 hidden), `draw_ko_stars` (called after the scene in `main.rs`, and in `rhui`). Titbits are centred
 `TITBIT_ABOVE_HEAD` = 10 px above `Scene::head_point` (`Sprite::head_point_at`): lying (KO, dead, tied)
 → canvas origin + group point; the engine holds the fall anim 44 (its last frame is the 48 pose), whose
-groups have no point, so the point of anim 48 (else 0x6c) with the same facing is used **[eng]**. **[bin]**:
+groups have no point, so the point of anim 48 (else 0x6c) with the same facing is used, where the original's stars are too. **[bin]**:
 the type-1 titbit is drawn only while the current action is 0x30 / 0x6c / 0x73 (`FUN_0047ac60`) = KO_LIE 48 /
 KO_LIE_SWORD 108 / KO_LIE_BOW 115, not during the fall (`render::ko_lying_pose`); no
 authored point → feet − 5; crouched mover → feet − 25; else feet − 45 (exhaustion titbit) [bin]. Frame
-step every 3 ticks [bin], phase offset by sprite index instead of `rand()` **[eng]**. Tied bodies have no stars **[bin]**: a tied body's
+step every 3 ticks [bin], phase offset by sprite index instead of `rand()` (just as arbitrary to the eye). Tied bodies have no stars **[bin]**: a tied body's
 action is the tie pose 219, which `FUN_0047ac60` does not accept (`render::ko_star_targets` skips `tied`).
+
+### The other marks of `RHtitbit.cpp` [bin]
+Every caller of `FUN_005c2ec0`, by type (jump table `0x5c7168`):
+
+| Type | Art | What |
+|---|---|---|
+| 1, 2, 4 | above | knock-out stars, exhaustion, sleeping Z |
+| 3, 0x11 | `PICC 0x10` | orders of a QuickAction → [actions](actions.md) |
+| 7, 11 | `PICC 0x21` | splashes → Options animation toggles |
+| 9 | | soldiers' `!` and `?` → [ai](ai.md) |
+| 10 | `PICC 0xf9` | red cross on the point a shield bearer was told to hold (`0x495680`), while he is selected and the shield is up (`0x499cad`) |
+| 12 | `PICC 0xd0` frame 7 | ghost of Little John at the take-off of a jump up that needs his hands, while the pointer is on it and the jumper is not on them (`0x4cc753..0x4cc849`); 70 %, ten ticks on, ten off (`0x5c68c8`) |
+| 13 | `PICC 0xdc` | flies round a soldier hit by an apple, 1500 ticks (`0x4a5810`) |
+| 14 | `PICC 0xdd` | parchment with `!` over whoever holds a scroll (`0x48ec59`, #233) |
+| 15 | `PICC 0xfa` | portrait of a hero nobody can see: ambush postures 0x15 / 0x16 (`0x4a1505`, `0x4a155a`), posture 0x17 (`0x576618`); frame by name, centred 74 px over the feet in 0x15, else 35 (`0x5c40f7`) |
+| 16 | `PIC 0x11c` + kind | Sherwood: what a hero standing in a workplace will make (`PC+0x5f0`), centred 24 px over the head; not while the team is picked (`0x5c47bf`) |
+
+13 and 14 are centred 10 px over the head and hidden with the dead, stunned and netted (`0x4860b0`). Engine: `render::state_icons`,
+`Highlights::{held_spots, boost}`, `Scene::boost_spot`, `ui::workplaces::draw_work_icons`. The original draws marks over heads
+right after their character (depth + 0.01, `0x5c33a5`); the engine draws them on top of everything, readable from afar **[eng]**.
 
 ### Outlines and building highlight [bin]
 - The image `0x5bb850` (2 px left and right of each run, colour `actor+0x94`) comes from the frame before the FACE masks
@@ -301,14 +328,26 @@ action is the tie pose 219, which `FUN_0047ac60` does not accept (`render::ko_st
   `0x486bb6`); the living never do.
 - **House with a selected hero in it** (`0x4d0cf5..0x4d0d57` → `0x57eb80`): every active door polygon filled
   RGB(0, 0x60, 0xd0) at 0x60 / 256, once per hero, over the ground scenery and under all sorted sprites.
-- Engine: `highlight.rs`, `SceneRenderer::{highlights, draw_outline, draw_house_doors}`. The hover ring when zoomed out stays **[eng]**.
-- Not done: the door zone (all doors of a house) under the cursor is filled the same blue, a usable jump zone RGB(0xa5, 0xff, 0x50)
-  at 0x40 (`0x4d0df8..0x4d0f37`); holding "Go behind house" fills all of them (mode `+0x14`, `0x4da7a0`). Bonuses and targets
-  have the hover outline too (`0x4b2a11`).
+- **Soldiers**: blue (`+0x9c`) at 100 % while on guard, action 0x4d (`0x476891`); a yellow flash (`+0x9a`), the same fade, when he
+  starts a blow at a hero (`0x43e8f5..0x43e900`), not for a counter-blow (`0x442190`).
+- **Targets**: red (`0x4bad32`), drawn at `0x4a8703`, only under an armed bow that can shoot them (`0x4dd7ee`).
+- **Captor**: the portrait of a captive hero, while the pointer is on it, outlines who holds them (`0x5d83ce..0x5d83fc`).
+- **Never**: bonuses, scrolls and objects on the ground. The cursor sets their `+0x92` (`0x4b2a11`), but their draws (`0x4b2b60`,
+  `0x4b7040`, `0x4ba580`) never read it.
+- Engine: `highlight.rs`, `SceneRenderer::{highlights, draw_outline}`. The hover ring when zoomed out belongs to the far zoom.
 
-### Climbers and the ledge masks [data + inf]
-- Mask mode 2 (`FUN_004ee120`) is **not** the climbing state: posture 9 (`sprite+0x8c`) is being in the air (see
-  Open questions); the climbs set 4, 5, 1 and 10 (`0x465ae2`, `0x465a4d`, `0x46661f`) [bin]. Climbers use mode 0 like
+### Zones filled under the cursor [bin]
+`0x4d0d5d..0x4d0fd1`, on the ground under all sorted sprites; `0x57d260` needs more than two points.
+- **Door**: an open door's zone (`0x57eb80`) RGB(0, 0x60, 0xd0) at 0x60 / 256; a house door fills all doors of the house.
+- **Jump zone** the selected jumper can use: RGB(0xa5, 0xff, 0x50) at 0x40 / 256.
+- **Patch** with a zone of its own (H01's 10; Leicester 0, 5, 6, 13; York 6, 7, 8) and its doors: the same blue, right after its element
+  (`0x4a8670..0x4a8701`, `0x4d1226..0x4d123d`), not while it plays. Pick `0x4debf0`; cursor `0x4cc3d3` / `0x4cc970`; click → its point
+  `+0x140` (`0x4ccd8c..0x4ccdb4`).
+- **"Go behind house" held** (`0x4da7a0`): all of them at once.
+- Engine: `Highlights::{pointed, fills}`; what is pointed at is what the cursor and the click mean (`tests/clicks.rs`).
+
+### Climbers and the ledge masks [data + bin]
+- Mask mode 2 (`FUN_004ee120`) is **not** the climbing state: posture 9 (`sprite+0x8c`) is being in the air; the climbs set 4, 5, 1 and 10 (`0x465ae2`, `0x465a4d`, `0x46661f`) [bin]. Climbers use mode 0 like
   everybody else.
 - Game.exe changes area/layer (element 0x127) only *after* the get-off / mount anims (22 / 24 / 36 / 37,
   pull-up 27) [bin: element order in `FUN_0046a000`, `FUN_00469770`, `FUN_0049dbc0`]. On lincoln the
@@ -320,7 +359,7 @@ action is the tie pose 219, which `FUN_0047ac60` does not accept (`render::ko_st
   point (`0x466633`) **[bin]**.
 - Engine: a mount from the top (24 / 37) does just that, so the battlements hide him until the anim ends. A get-off
   (22 / 36) is tested from its lower end, the hang point, and takes the ledge's layer with the key frame
-  (`ClimbState::occlusion_feet`) **[eng]**: with the positions above the ledge masks swallow him for ~10 ticks.
+  (`ClimbState::occlusion_feet`) **[eng, on purpose]**: with the positions above the ledge masks swallow him for ~10 ticks.
   No layer, depth or mask mode in Game.exe spares him, so by its code the original hides him too **[bin + data; not
   seen running]**; the engine keeps him visible on purpose.
 
@@ -354,7 +393,7 @@ reversed:
     is hidden, but patches with `flags[1]` (`patch+7`) first paint 149's last frame into the
     backdrop (`FUN_0054fc40(1)`), so a lowered drawbridge stays. The engine keeps that frame and
     draws such "baked" patches before every sorted sprite (`PatchSystem::baked_sprites`), so
-    characters always pass over them. The delayed `active` flag is not modelled **[eng]**. See
+    characters always pass over them. The delayed `active` flag is `PatchState::opening`. See
     notes/world-objects.md §4.
 - Probe, lincoln, every walk area (hero frame at 12 px steps, enabled masks only):
   - Before the fix, area 19 (the tower room) was 100 % hidden, with the patch active as well as
@@ -371,7 +410,7 @@ reversed:
   Fog 13691/13692 (H09), and Night 16973/16974 (H02). H07 has a Custom1 backdrop and
   falls back to Day patches. The night cell door is warm in the torch-lit interior.
   Its lighting is in the art. Applying the character tint again would darken it twice.
-  **[eng]** Reproduce the cutaway with `rhshots OUT H02_Not_EC@592,2185 --patch 7`.
+  Reproduce the cutaway with `rhshots OUT H02_Not_EC@592,2185 --patch 7`.
   For the castle overlay use `rhshots OUT S01_Not_VL@720,1440 --walk-from 671,1520 --cursor 655,1398`
   with and without `--unlock`.
 - **[bin]** Neither prison patch has a depth polyline, so both are movers of the draw order (below): element world y
@@ -390,8 +429,8 @@ reversed:
   `+0x24`). The layer plays no part: only the FACE masks use it.
 - Depth = **world** y = screen y + height (`0x55f290`), so a man on a wall counts from the ground below him. A carried
   or attached body takes its bearer's ± epsilon (`0x5bd560`).
-- BOOM targets with a polyline belong to the line list too; the engine sorts them by min y as movers **[eng]**. Only four
-  shipped elements have clearly sloped lines (archer blinds in Croisement01 / 02).
+- BOOM targets with a polyline (`0x4bb97c`) belong to the line list too (`0x4d8535`), the others are movers. Only four
+  shipped ones have clearly sloped lines (archer blinds in Croisement01 / 02, up to 165 px).
 
 ### Masks cut the view cones [bin]
 Flag `0x04` (2,870 of the 3,027 masks; 259 have it without a `front` line) is what a mask needs to hide the
@@ -405,18 +444,8 @@ counts.
 
 Engine: `ai/overlay/cones.rs` (`masked_rows`, `unmasked`) does the same on its strips, sampling the pixel row under
 each 2-px strip, with "reaches" taken as the layers of the sight-clipped strips and overlapping masks keeping the
-highest layer (the original keeps the last one written) **[eng]**. `rhshots --cones` shows it. A guard inside a
+highest layer, which is the last one the original writes (floors sorted by layer, `0x58e52f..0x58e6fc`). `rhshots --cones` shows it. A guard inside a
 closed building has no visible cone: the walls and roof are painted over its floor.
-
-## Open questions
-- Mask mode 2 is unmodelled. `0x491c4c` picks it for posture 9 (`sprite+0x8c`): in the air. `FUN_0046bcf0(9, ..)` runs at the
-  end of the jump take-offs and in the flights (`0x496c1d..0x496c3c`: 99 against the others, `0x4970de`, `0x497426`,
-  `0x4976ea`: 97), and in throws and falls (`0x483c4f`, `0x48432f`, action 0x12c `0x477349`, issued at `0x4753c2`) [bin].
-  Such a jumper is hidden by the `back` lines and the masks' obstacles, whatever his layer; the engine uses mode 0.
-- TUPO/POUF toggle mask `+0` (`FUN_0054fe50`, see Cutaway patches).
-- Is `sprite+0x24` exactly the feet for every actor (the frame offsets of some walking frames are large)?
-- BOOM targets: which draw path (tint/mask) they use; the engine gives them a translucent shadow only.
-- `DAT_006c069b` (disables tint) and `DAT_006c0714` (50 % alpha characters).
 
 ## Head point of riders [bin]
 `FUN_00478c20`: standing postures (1, 4, 5, 6, 9, 0xb, 0xe, 0xf, 0x15, 0x17, 0x18) add `z + 60` when
@@ -435,16 +464,20 @@ get-off 129 keeps it until `FUN_005b8050` returns 3, the animation's end, `0x498
 | Row | `TEXT` | Byte | Read by |
 |---|---|---|---|
 | 0 | 47 alpha field of vision | `+2`, inverted | view cones (`0x4c02e7`, `0x4c16e3`) |
-| 1 | 48 transparent shadows | `+1` | not traced |
+| 1 | 48 transparent shadows | `+1` | element `+0x8e` (`0x462a90`): off, shadows are solid in the shadow colour |
 | 2 | 49 effect animations | `+3` | `FUN_005c2ec0` (`0x5c2ef0`) posts no titbit 5, 6 or 7 |
 | 3 | 50 background animations | `+0` | `FUN_004aa930` |
 
 - **Background animations** off: an element is not drawn at all when it has no patch (`+0xac`), z = 0 and no `+0xd0` flag. `+0xd0`
   marks what the level needs: torches, candles, fires, flags, trees. So rivers, bubbles, smoke go; animals and butterflies
   (z > 0) stay and move [data]. Engine: `Scene::scenery_off`.
-- **Effect animations**: titbit 7 = ripples behind a walker in water (surface 5, every third step, `0x5b8c7c..0x5b8cc3`,
-  `DEFAULT.RES PICC 0x21`), 5 = posted by `0x4ab685` (group 7, `PICC 0x0d`), 6 = group 8, `PICC 0x20`, poster not found. The engine draws none of
-  them; its toggle freezes the `*fx.rhs` elements on their first frame **[eng]** (`Scene::ambient_frozen`).
+- **Effect animations** off: walkers make no splashes, nothing else changes.
+  - Titbit 7, the splash (`0x5b8c7c..0x5b8cc3`): on water (surface 5) every third stride longer than 2 px puts `DEFAULT.RES PICC 0x21`
+    at the feet, one frame a tick (`0x5c7cdc`), frames 1–6 seen, depth y + 0.01, never masked. The blit `0x623f10` takes each
+    pixel's own blue as its opacity.
+  - Titbits 5 and 6 never appear: 5's condition cannot hold (`0x4ab28d`), 6 has no poster.
+  - Titbit 11, an arrow or stone falling into water (`0x4b871e`), has the same art and ignores the option.
+  - Engine: `Scene::{effect_animations, splashes}`.
 
 ## HD backgrounds (optional AI-upscaled backdrops) [eng]
 Not in Game.exe. Options → *HD backgrounds* (`MenuSettings::hd_backgrounds`, `settings.toml` v7, default
@@ -535,4 +568,4 @@ Findings (i5-1235U / Iris Xe, Hyprland, 1280x720, Dec 2026):
 The engine's optional **Stronger shadows** setting uses a 115/255 (~45 % brightness, 55 % shadow)
 modulation for translucent sprite shadows instead of the default 152/255 approximation of 153/256
 (~60 % brightness, 40 % shadow). It applies to both character (including blipped silhouettes) and
-translucent map-element/target shadow pixels and is part of the texture cache key [eng].
+translucent map-element/target shadow pixels and is part of the texture cache key. It is an extra of the engine, off by default.

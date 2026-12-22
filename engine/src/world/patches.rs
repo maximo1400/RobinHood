@@ -19,7 +19,7 @@ pub struct PatchState {
     /// `IsPatchActive` (#144): changes only when an activation completes (`0x550070`) or on `DeactivatePatch`.
     pub active: bool,
     pub anim_active: bool,
-    /// `patch+0xc`, set only by `SetPatchFlagC` (#254) and saved; no reader found [bin; indirect reads unk].
+    /// `patch+0xc`, set by `SetPatchFlagC` (#254) and saved: the pointer shows the barred door over the zone [bin].
     pub flag_c: bool,
     /// True when the patch's `.rhs` object has distinct inactive (`g0`) and active (`g1`) groups.
     pub multi_group: bool,
@@ -125,7 +125,7 @@ impl PatchSystem {
                 doors: p.doors.clone(),
                 by_door: p.by_door,
                 hole: p.hole.map(|(area, _, n)| (area, n)),
-                zone: (p.layer, p.polys[4].iter().map(|q| (q.0 as f32, q.1 as f32)).collect()),
+                zone: (p.zone_to.1, p.polys[4].iter().map(|q| (q.0 as f32, q.1 as f32)).collect()),
             });
         }
         sys.rebind_sprites(sprites);

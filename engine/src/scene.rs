@@ -318,6 +318,30 @@ fn open_sprite_frames(
 
 pub type Crossing = (usize, (f32, f32), bool);
 
+/// A character as an obstacle ([`Scene::body`]).
+struct Body {
+    at: (f32, f32),
+    area: usize,
+    size: (f32, f32),
+    down: bool,
+}
+
+/// The circles walker `i` has to mind on his way.
+/// **[eng]** Not those his path ends in: whoever goes to somebody walks up to him.
+fn others_around(m: &Mover, i: usize, bodies: &[Option<Body>], melee: bool, load: Option<usize>) -> Vec<crate::avoid::Circle> {
+    if m.climb.transit.is_some() || m.climb.at_link.is_some() || m.climb.shaft.is_some() {
+        return Vec::new();
+    }
+    let Some(goal) = m.path.last().map(|p| p.pos) else { return Vec::new() };
+    bodies.iter().enumerate()
+        .filter(|&(j, _)| j != i && Some(j) != load)
+        .filter_map(|(_, b)| b.as_ref())
+        .filter(|b| Some(b.area) == m.area && b.at != m.pos && !(melee && b.down))
+        .map(|b| crate::avoid::Circle::new(b.at, b.size))
+        .filter(|c| (c.at.0 - goal.0).hypot(c.at.1 - goal.1) > c.rim)
+        .collect()
+}
+
 fn element_sort_y(e: &Element, obj: &RhsObject) -> i32 {
     if e.poly.is_empty() && e.flags[2] == 0 && e.z == 0 {
         i32::MIN + 1
@@ -357,12 +381,16 @@ pub struct Scene {
     sprite_actor: Vec<Option<usize>>,
     /// `(sprite, SCOT start point)` of the heroes placed on one.
     starts: Vec<(usize, u16)>,
-    /// Of the map elements (`FLIM`); `None` for every other sprite.
-    ambient: Vec<Option<Ambient>>,
+    /// Map elements (`FLIM`) not marked as needed.
+    optional_scenery: Vec<bool>,
     /// Options row 50, see [`Self::scenery_off`].
     pub background_animations: bool,
-    /// Options row 49, see [`Self::ambient_frozen`].
+    /// Options row 49, config `+0x53`: with it off walkers make no splashes (`0x5c2ef0`) [bin].
     pub effect_animations: bool,
+    /// Splashes on water still playing (not saved: they last [`SPLASH_FRAMES`] ticks).
+    pub splashes: Vec<Splash>,
+    /// Tick at which a soldier last chose a blow at a hero: he flashes yellow (not saved).
+    pub strike_flash: std::collections::BTreeMap<usize, u64>,
     /// [eng]
     pub pick_slack: PickSlack,
     pub script_absent: std::collections::BTreeSet<usize>,
@@ -422,7 +450,7 @@ impl Scene {
         let mut sprites = Vec::new();
         let mut blipped = Vec::new();
         let mut sprite_actor: Vec<Option<usize>> = Vec::new();
-        let mut ambient: Vec<Option<Ambient>> = Vec::new();
+        let mut optional_scenery = Vec::new();
         let elements = level
             .elements
             .iter()
@@ -470,10 +498,7 @@ impl Scene {
             });
             blipped.push(false);
             sprite_actor.push(None);
-            ambient.push((kind == SpriteKind::Element).then(|| Ambient {
-                fx: is_fx_rhs(&e.rhs),
-                optional: e.z == 0 && e.flags[2] == 0,
-            }));
+            optional_scenery.push(kind == SpriteKind::Element && e.z == 0 && e.flags[2] == 0);
         }
         let actors = match Profiles::open_game(gd).and_then(|p| parse_actors(&mission, &p)) {
             Ok(a) => a,
@@ -607,15 +632,15 @@ impl Scene {
         );
         blipped.resize(sprites.len(), false);
         sprite_actor.resize(sprites.len(), None);
-        ambient.resize(sprites.len(), None);
+        optional_scenery.resize(sprites.len(), false);
         let mut start_point: Vec<Option<u16>> = vec![None; sprites.len()];
         for (i, point) in starts {
             start_point[i] = Some(point);
         }
-        let ambient = ambient.into_iter().zip(start_point);
-        let mut rows: Vec<_> = sprites.into_iter().zip(blipped.into_iter().zip(sprite_actor).zip(ambient)).collect();
+        let scenery = optional_scenery.into_iter().zip(start_point);
+        let mut rows: Vec<_> = sprites.into_iter().zip(blipped.into_iter().zip(sprite_actor).zip(scenery)).collect();
         rows.sort_by_key(|(s, _)| s.sort_y);
-        let (sprites, ((blipped, sprite_actor), (ambient, start_point))): (Vec<Sprite>, ((Vec<_>, Vec<_>), (Vec<_>, Vec<_>))) =
+        let (sprites, ((blipped, sprite_actor), (optional_scenery, start_point))): (Vec<Sprite>, ((Vec<_>, Vec<_>), (Vec<_>, Vec<_>))) =
             rows.into_iter().unzip();
         let starts = start_point.into_iter().enumerate().filter_map(|(i, p)| Some((i, p?))).collect();
         world.rebind_sprites(&sprites);
@@ -644,9 +669,11 @@ impl Scene {
             blipped,
             sprite_actor,
             starts,
-            ambient,
+            optional_scenery,
             background_animations: true,
             effect_animations: true,
+            splashes: Vec::new(),
+            strike_flash: Default::default(),
             pick_slack: PickSlack::default(),
             script_absent: Default::default(),
             campaign_money: None,
@@ -778,23 +805,21 @@ impl Scene {
         if let Some(&h) = selected.iter().find(|&&h| self.caps_of(h).jump)
             && let Some(m) = self.sprites.get(h)?.motion.as_deref()
             && let Some(area) = m.area
-            && let Some((end, up)) = nav.jump_at(area, m.pos, p)
         {
-            return Some((end.area, end.pos, up));
+            return nav.jump_at(area, m.pos, p).map(|(end, up)| (end.area, end.pos, up));
         }
+        None
+    }
 
-        // [eng] Only ladders and climbing walls retain the 40 px stop snap.
-        let h = *selected.first()?;
+    /// Where Little John has to give a boost for the jump under the pointer: the take-off of a jump onto a high end,
+    /// unless the jumper is on his hands already (`0x4cc753..0x4cc849`) [bin].
+    pub fn boost_spot(&self, selected: &[usize], p: (f32, f32)) -> Option<(f32, f32)> {
+        let nav = self.nav.as_ref()?;
+        let &h = selected.iter().find(|&&h| self.caps_of(h).jump)?;
         let m = self.sprites.get(h)?.motion.as_deref()?;
-        let cur = m.area.or_else(|| nav.resolve(m.pos, Some(m.layer), 32).map(|r| r.0));
-        let caps = self.caps_of(h);
-        nav.links.iter()
-            .filter(|l| matches!(l.kind, crate::nav::LinkKind::Lift { kind: 2 | 3 })
-                && l.enabled && caps.allows(l.kind) && Some(l.a.area) != cur)
-            .map(|l| ((l.a.pos.0 - p.0).hypot(l.a.pos.1 - p.1), l))
-            .filter(|&(d, _)| d <= 40.)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, l)| (l.a.area, l.a.pos, l.stop == 4))
+        let (li, side, up) = nav.jump_pick(m.area?, m.pos, p)?;
+        let l = &nav.links[li];
+        (up && l.legup[side] && !self.on_legup_hands(h)).then(|| if side == 0 { l.a.pos } else { l.b.pos })
     }
 
     /// FUN_0051b2a0 FUN_00610f30 [obs data; cursor hit test inf] FUN_004e89d0 FUN_004debf0 [obs]
@@ -805,7 +830,7 @@ impl Scene {
         })
     }
 
-    fn door_polygons(&self) -> impl Iterator<Item = (usize, &crate::formats::level::Door)> {
+    pub(crate) fn door_polygons(&self) -> impl Iterator<Item = (usize, &crate::formats::level::Door)> {
         self.level.buildings.iter().flat_map(|b| &b.doors).enumerate().filter(|(_, d)| d.poly.len() >= 3)
     }
 
@@ -832,6 +857,60 @@ impl Scene {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
+    }
+
+    /// World point of a character in the air (`sprite+0x8c` = 9), whom other masks hide: a jumper
+    /// ([`crate::climb::ClimbState::airborne`]) or somebody knocked over, until he lies
+    /// (`0x483c4f`, `0x48432f`, anims of `0x477c51..0x477d50`) [bin].
+    pub fn airborne(&self, i: usize, tick: u64) -> Option<(f32, f32, f32)> {
+        use crate::actions::ids::{FALL_KO, FALL_KO_BOW, FALL_KO_SWORD, KNOCKED_FLAT};
+        let s = self.sprites.get(i)?;
+        if let (Some(m), Some(nav)) = (s.motion.as_deref(), &self.nav)
+            && m.climb.transit.is_some()
+        {
+            return if m.climb.vaulting() { Some(self.foot3(i)) } else { m.climb.airborne(nav, m.pos) };
+        }
+        if !matches!(s.anim, FALL_KO | FALL_KO_SWORD | FALL_KO_BOW | KNOCKED_FLAT) {
+            return None;
+        }
+        let g = s.group();
+        let since = tick.checked_sub(s.anim_start)?;
+        let whole: u64 = g.frames.iter().map(crate::anim::frame_ticks).sum();
+        (since < whole).then(|| self.foot3(i))
+    }
+
+    pub(crate) fn patch_data(&self) -> impl Iterator<Item = &crate::formats::level::Patch> {
+        self.level.patches.iter().chain(&self.mission.patches)
+    }
+
+    /// The zone standing for patch `k` as it is now: `+0x150` while inactive, `+0x154` while active (`0x4a868d`) [bin].
+    pub(crate) fn patch_zone(&self, k: usize) -> Option<&[crate::formats::level::Point]> {
+        let active = self.world.patches.patches.get(k)?.active;
+        self.patch_data().nth(k)?.polys.get(if active { 2 } else { 0 }).map(Vec::as_slice)
+    }
+
+    /// The patch whose zone lies at `p`: the pointer means the patch, a click its point `+0x140` in the area `+0x13e`
+    /// (`0x4e90a4`, `0x4decdb`). A floor above the zone hides it (`0x4e9760`) [bin].
+    pub fn patch_at(&self, p: (f32, f32)) -> Option<usize> {
+        use crate::formats::level::point_in_poly;
+        let k = (0..self.world.patches.patches.len()).find(|&k| {
+            self.patch_zone(k).is_some_and(|z| point_in_poly(z, p.0, p.1))
+                || self.patch_data().nth(k).and_then(|d| d.polys.get(4)).is_some_and(|z| point_in_poly(z, p.0, p.1))
+        })?;
+        let nav = self.nav.as_ref()?;
+        let layer = self.patch_data().nth(k)?.zone_to.1;
+        nav.locate(p, None).is_none_or(|a| nav.areas[a].layer <= layer).then_some(k)
+    }
+
+    /// Where a click on the zone of patch `k` sends the heroes; `None`: refused, remark 0xe (`0x4ccd9a`, `0x4cd36b`,
+    /// [`Self::set_patch_flag_c`]) [bin].
+    pub fn patch_goal(&self, k: usize) -> Option<(usize, (f32, f32))> {
+        let d = self.patch_data().nth(k)?;
+        if self.world.patches.patches[k].flag_c {
+            return None;
+        }
+        let area = self.nav.as_ref()?.flat.get(usize::from(d.zone_to.0)).copied().flatten()?;
+        Some((area, (f32::from(d.pos.0), f32::from(d.pos.1))))
     }
 
     /// FUN_004e89d0 FUN_004debf0 [obs pick; padlock choice inf]
@@ -1086,6 +1165,34 @@ impl Scene {
         true
     }
 
+    /// What sprite `i` is to those who walk past (`0x5612c0..0x561497`, `0x47a520`) [bin].
+    fn body(&self, i: usize) -> Option<Body> {
+        use crate::avoid::{LYING, RIDER, STANDING};
+        let s = &self.sprites[i];
+        let m = s.motion.as_deref()?;
+        let npc = self.actions.npcs.get(&i);
+        if s.hidden || m.climb.inside || m.climb.transit.is_some() || npc.is_some_and(|n| n.carried_by.is_some()) {
+            return None;
+        }
+        let area = m.area?;
+        // Nobody stands in the way on a ladder or wall (postures 4, 5).
+        if self.nav.as_ref().is_some_and(|n| matches!(n.areas[area].lift, 2 | 3)) {
+            return None;
+        }
+        let down = npc.map_or_else(|| self.hero_down(i), |n| n.down());
+        let size = if npc.is_some_and(|n| n.rider) {
+            RIDER
+        } else if down {
+            LYING
+        } else if self.ai.has_opponents(self, i) {
+            // Half the third distance of his weapon (`0x5c1b50(2)`).
+            (STANDING.0, self.sword_of(i).map_or(STANDING.1, |w| f32::from(w.dist[2]) * 0.5))
+        } else {
+            STANDING
+        };
+        Some(Body { at: m.pos, area, size, down })
+    }
+
     /// Advance ordered movement by one 40 ms tick (`tick` = the clock after this step).
     pub fn step(&mut self, tick: u64) {
         if self.timeless {
@@ -1107,10 +1214,12 @@ impl Scene {
         let melee: Vec<bool> = (0..self.sprites.len())
             .map(|i| self.sprites[i].kind == SpriteKind::Hero && self.ai.has_opponents(self, i))
             .collect();
+        let mut bodies: Vec<_> = (0..self.sprites.len()).map(|i| self.body(i)).collect();
         let mut unlocked = Vec::new();
         let mut passed = Vec::new();
         let mut stepped_on = Vec::new();
         let mut landed = Vec::new();
+        let mut waded = Vec::new();
         for (i, s) in self.sprites.iter_mut().enumerate() {
             let Some(m) = s.motion.as_deref_mut() else {
                 continue;
@@ -1142,10 +1251,11 @@ impl Scene {
                 // FUN_00467a50 case 0x13 [bin]
                 if crossing {
                     m.climb.vis_change = None;
+                    let dropped = m.climb.falls.is_some();
                     crate::climb::step(m, obj, table);
                     passed.extend(m.climb.passed.take());
                     if m.climb.transit.is_none() {
-                        landed.extend(m.climb.fall.take().map(|anim| (i, anim, m.dir)));
+                        landed.extend(m.climb.fall.take().map(|anim| (i, anim, m.dir, dropped)));
                     }
                     sync_motion(s);
                 }
@@ -1154,13 +1264,15 @@ impl Scene {
             m.ticks = tick.saturating_sub(1);
             if let Some(nav) = self.nav.as_ref() {
                 let user = door_user(&self.actions, &self.ai, i);
-                if !crate::climb::prepare(m, nav, table, user, melee[i]) {
+                if !crate::climb::prepare(m, nav, obj, table, user, melee[i]) {
                     m.stop(obj, table);
                     sync_motion(s);
                     continue;
                 }
             }
             let from = m.pos;
+            let own_gait = shield_walkers.contains_key(&i) || gaits.contains_key(&i) && m.climb.pick.is_none();
+            m.avoid.around = others_around(m, i, &bodies, melee[i], hero.and_then(|h| h.carrying));
             match shield_walkers.get(&i) {
                 // 0x496510
                 Some(&w) => crate::actions::shield::step_mover(m, obj, table, w),
@@ -1169,15 +1281,40 @@ impl Scene {
                     None => m.step(obj, table),
                 },
             }
+            if let Some(d) = m.avoid.due.take()
+                && let Some((nav, area)) = self.nav.as_ref().zip(m.area)
+            {
+                let goes_on = m.step_around(d, &nav.areas[area], nav.half);
+                if !goes_on || !m.is_moving() {
+                    m.path.clear();
+                    m.next = 0;
+                    if own_gait { m.go_idle(obj, table) } else { m.end_gait(obj, table) }
+                }
+            }
+            m.avoid.around.clear();
+            if let Some(b) = bodies[i].as_mut() {
+                b.at = m.pos;
+            }
             unlocked.extend(m.climb.unlocked.take());
             passed.extend(m.climb.passed.take());
             if hero.is_some() && m.pos != from {
                 stepped_on.extend(self.world.patches.stepped_on(m.layer, from, m.pos));
             }
+            // The walk step on ground material 5, `0x5b8c7c..0x5b8cc3` [bin].
+            if std::mem::take(&mut m.climb.stride) > SPLASH_STRIDE && self.ai.materials.at(m.pos) == 5 {
+                m.climb.wading = (m.climb.wading + 1) % SPLASH_EVERY;
+                if m.climb.wading == 0 {
+                    waded.push(i);
+                }
+            }
             sync_motion(s);
         }
-        for (i, anim, dir) in landed {
-            self.play(i, anim, dir, true);
+        for (i, anim, dir, dropped) in landed {
+            if dropped {
+                self.lie_after_drop(i, dir);
+            } else {
+                self.play(i, anim, dir, true);
+            }
         }
         // FUN_00496510 [bin]
         for li in unlocked {
@@ -1212,6 +1349,15 @@ impl Scene {
         self.world = world;
         self.crush_in_closed_holes();
         self.apply_collected_bonuses();
+        self.splashes.retain(|s| s.frame(tick).is_some());
+        if self.effect_animations {
+            for i in waded {
+                let p = self.foot3(i);
+                self.splashes.push(Splash::new(tick, self.feet_of(i), p.2));
+            }
+        }
+        // A missile lost in water (type 11, `0x4b871e`) splashes with the option off, too.
+        self.splashes.extend(self.actions.splashes_at(tick).map(|p| Splash::new(tick, p, 0.0)));
     }
 
     /// Rocks, logs and traps kill whoever stands where they come to lie: 1000 health, 1000 KO
@@ -1856,24 +2002,13 @@ impl Scene {
         {
             return Some(p);
         }
-        if self.ambient_frozen(sprite_idx) {
-            return s.placement_at(0);
-        }
         s.placement_at(tick)
-    }
-
-    /// With "Effect animations" off the `*fx.rhs` elements stand still **[eng]**. The original drops ripples and
-    /// splashes the engine does not draw (titbits 5..=7, `0x5c2ef0`).
-    pub fn ambient_frozen(&self, sprite_idx: usize) -> bool {
-        !self.effect_animations
-            && self.ambient.get(sprite_idx).copied().flatten().is_some_and(|a| a.fx)
-            && self.sprites[sprite_idx].anim_start == 0
     }
 
     /// With "Background animations" off (config byte 0) the ground scenery not marked as needed (`FLIM` flag
     /// `+0xd0`: torches, candles, fires, flags) is not drawn: rivers, bubbles, smoke. `0x4aa930` [bin]
     pub fn scenery_off(&self, sprite_idx: usize) -> bool {
-        !self.background_animations && self.ambient.get(sprite_idx).copied().flatten().is_some_and(|a| a.optional)
+        !self.background_animations && self.optional_scenery.get(sprite_idx) == Some(&true)
     }
 
     /// FUN_00478e50
@@ -1936,18 +2071,34 @@ impl Scene {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Ambient {
-    /// From an `*fx.rhs` file **[eng]**.
-    fx: bool,
-    /// On the ground (z = 0) and not marked as needed.
-    optional: bool,
+/// A splash on water (titbit types 7 and 11, group 9 = `DEFAULT.RES` [`SPLASH_PICC`]) [bin].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Splash {
+    pub born: u64,
+    /// Screen point it is centred on (`0x5c64f5`).
+    pub at: (f32, f32),
+    /// World y plus 0.01 (`0x5c327f`), in the draw order of the characters.
+    pub depth: f32,
 }
 
-fn is_fx_rhs(rhs: &str) -> bool {
-    let stem = rhs.rsplit(['/', '\\']).next().unwrap_or(rhs);
-    let stem = stem.strip_suffix(".rhs").or_else(|| stem.strip_suffix(".RHS")).unwrap_or(stem);
-    stem.to_ascii_lowercase().ends_with("fx")
+pub const SPLASH_PICC: u32 = 0x21;
+pub const SPLASH_FRAMES: u64 = 7;
+/// A stride longer than this splashes (`0x6774f4`) [bin].
+const SPLASH_STRIDE: f32 = 2.0;
+/// Every third such stride does (`sprite+0x228`, `0x5b8c96`) [bin].
+const SPLASH_EVERY: u8 = 3;
+
+impl Splash {
+    fn new(born: u64, at: (f32, f32), height: f32) -> Splash {
+        Splash { born, at, depth: at.1 + height + 0.01 }
+    }
+
+    /// One frame a tick (`0x5c7cdc`). The titbits step after the characters of the same tick, so the first
+    /// frame drawn is 1 [bin].
+    pub fn frame(&self, tick: u64) -> Option<usize> {
+        let f = tick.checked_sub(self.born)? + 1;
+        (f < SPLASH_FRAMES).then_some(f as usize)
+    }
 }
 
 /// Resolve a blipped sprite's current frame from `Blip00.rhs` (`"Blip 00"`, `sprite+0x158/+0x160`),
@@ -2575,30 +2726,44 @@ mod tests {
     }
 
     #[test]
-    fn fx_rhs_names_classify_effect_elements() {
-        assert!(is_fx_rhs("Linfx") && is_fx_rhs("Cr01fx") && is_fx_rhs("yorkFX.rhs") && is_fx_rhs("Day/notfx"));
-        assert!(!is_fx_rhs("Linriver") && !is_fx_rhs("Lin_pigs") && !is_fx_rhs("Linpatch"));
-    }
-
-    #[test]
-    fn animation_toggles_drop_ground_scenery_and_freeze_effects() {
+    fn background_toggle_drops_ground_scenery() {
         let Some(mut s) = Scene::test_load("H01_Lin_VL") else { return };
         let named = |s: &Scene, n: &str| s.sprites.iter().position(|x| x.label.starts_with(n)).unwrap();
         let [river, smoke, candle, pig] =
             ["Lincoln - Riviere_b", "Lincoln - fumee", "Lincoln - bougie", "Lincoln - cochon"].map(|n| named(&s, n));
-        let moves = |s: &Scene, i: usize| {
-            let frame = |t| s.sprite_placement_at(i, t).map(|p| p.bank_frame);
-            (1..400u64).any(|t| frame(t) != frame(0))
-        };
-        assert!([river, smoke, candle, pig].iter().all(|&i| !s.scenery_off(i) && moves(&s, i)));
+        assert!([river, smoke, candle, pig].iter().all(|&i| !s.scenery_off(i)));
         s.background_animations = false;
         assert!(s.scenery_off(river) && s.scenery_off(smoke));
-        assert!([candle, pig].iter().all(|&i| !s.scenery_off(i) && moves(&s, i)));
+        assert!([candle, pig].iter().all(|&i| !s.scenery_off(i)));
         assert!(!s.scenery_off(s.heroes()[0]));
-        s.background_animations = true;
+    }
+
+    /// Walking through water splashes every third stride; the effects toggle stops that, but not a missile's.
+    #[test]
+    fn splashes_follow_strides_through_water() {
+        let Some(mut s) = Scene::test_load("H01_Lin_VL") else { return };
+        let h = s.heroes()[0];
+        let walk = |s: &mut Scene, from: u64| -> Vec<Splash> {
+            let p = s.feet_of(h);
+            let goal = [(60.0, 0.0), (-60.0, 0.0), (0.0, 60.0), (0.0, -60.0)].into_iter().any(|d| s.order_move(&[h], (p.0 + d.0, p.1 + d.1), true) > 0);
+            assert!(goal);
+            let mut seen: Vec<Splash> = Vec::new();
+            for t in from..from + 40 {
+                s.step(t);
+                seen.extend(s.splashes.iter().filter(|x| x.born == t));
+                assert!(s.splashes.iter().all(|x| x.frame(t).is_some_and(|f| (1..7).contains(&f))));
+            }
+            seen
+        };
+        assert!(walk(&mut s, 1).is_empty(), "dry ground");
+        s.ai.materials.push_front(5, vec![(-1e4, -1e4), (1e4, -1e4), (1e4, 1e4), (-1e4, 1e4)]);
+        let wet = walk(&mut s, 100);
+        assert!((2..=5).contains(&wet.len()), "{wet:?}");
         s.effect_animations = false;
-        assert!(moves(&s, river) && !moves(&s, candle));
-        assert!(!s.ambient_frozen(s.heroes()[0]));
+        assert!(walk(&mut s, 200).is_empty());
+        s.actions.push(crate::actions::ActionEvent::Splash { tick: 300, pos: (10.0, 20.0) });
+        s.step(300);
+        assert_eq!(s.splashes, [Splash::new(300, (10.0, 20.0), 0.0)]);
     }
 
     /// WP-4 / P3-2: a rider's standing head point is `z + 60` instead of `z + 45` (`0x478c20`).

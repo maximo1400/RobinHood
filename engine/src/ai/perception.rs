@@ -172,7 +172,7 @@ impl Prism {
     }
 
     /// `FUN_00608400` + `FUN_0060c660`: the ground point lies in the footprint.
-    fn contains(&self, x: f32, y: f32) -> bool {
+    pub(crate) fn contains(&self, x: f32, y: f32) -> bool {
         let b = self.bbox;
         x >= b.0 && x <= b.2 && y >= b.1 && y <= b.3 && point_in_poly((x, y), &self.ground)
     }
@@ -276,6 +276,11 @@ impl Materials {
     #[cfg(test)]
     pub(crate) fn push(&mut self, material: u8, zone: Vec<P2>) {
         self.zones.push((material, zone));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_front(&mut self, material: u8, zone: Vec<P2>) {
+        self.zones.insert(0, (material, zone));
     }
 
     /// Material of the first zone under `p` that `keep(index, material)` accepts (0 if none).

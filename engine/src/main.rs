@@ -14,6 +14,7 @@ use rhviewer::formats::bank::SpriteBank;
 use rhviewer::game::{self, Command, GameFlow, OutcomeChoice, OutcomePage, State};
 use rhviewer::gamedata::GameData;
 use rhviewer::gamedata::GameData as Gd;
+use rhviewer::highlight::Pointed;
 use rhviewer::input::{BindAction, InputBindings, KeyBindingSet};
 use rhviewer::orders::ClickTracker;
 use rhviewer::render::profile::{self, Stage};
@@ -492,6 +493,7 @@ impl<'tc, C> Session<'tc, C> {
         sys.set_mission(&scene.mission_name);
         on_step(sys, if saved.is_some() { 0.75 } else { 0.72 }, loading::STEP_ELEMENTS);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
+        renderer.set_mark_art(&sys.default_res)?;
         renderer.outlines = settings.display_outlines;
         renderer.occluded_outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
@@ -1155,6 +1157,10 @@ impl<'tc, C> Session<'tc, C> {
             self.shift_held,
             self.ctrl_held,
         );
+        if self.go_behind_house_held && !self.hud.hits_ui(self.hud.mouse_pos.0, self.hud.mouse_pos.1) {
+            let p = self.to_map(self.hud.mouse_pos.0 * self.ui_scale, self.hud.mouse_pos.1 * self.ui_scale);
+            self.hud.cursor = game::behind_cursor(&self.scene, &self.sel.heroes, p, self.hud.cursor);
+        }
     }
 
     /// The script holds the player's input (`RecordLockUser`, dispatcher `+0x23`, `0x546ba4`).
@@ -2095,6 +2101,16 @@ impl<'tc, C> Session<'tc, C> {
                                             eprintln!("no path to {landing:?}");
                                         }
                                     }
+                                    game::MovePick::Patch(k) => {
+                                        if let Some((area, target)) = self.scene.patch_goal(k) {
+                                            let who = self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target, run })?;
+                                            if !self.move_group(&who, tick, |scene| scene.order_move_into(&who, area, target, run)) {
+                                                eprintln!("no path to {target:?}");
+                                            }
+                                        } else {
+                                            self.scene.no_room.extend(who.first());
+                                        }
+                                    }
                                     game::MovePick::Door(link) => {
                                         let who = self.plan_each(&who, |hero| QuickCommand::Door { hero, link, run })?;
                                         if !self.move_group(&who, tick, |scene| scene.order_through_door(&who, link, run)) {
@@ -2438,17 +2454,35 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
-    fn draw<T: RenderTarget<Context = C>>(&mut self, ui: &mut Ui<'_, 'tc, T>, dbg: &Debug, hud: bool, ui_tick: u64) -> Result<()> {
+    /// Marks what the mouse means on the map. Its place in the window and on the map, and whether nothing covers that.
+    fn point_out(&mut self, hud: bool) -> ((f32, f32), (f32, f32), bool) {
         let tick = self.tick();
-        let view = ui.canvas.output_size()?;
-        self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
         let (x, y) = self.hud.mouse_pos;
         let (mx, my) = (x * self.ui_scale, y * self.ui_scale);
         let at = self.to_map(mx, my);
         let on_map = !self.popup_open() && !self.hud.hits_ui(x, y);
         let hover = (hud && on_map).then(|| rhviewer::highlight::hovered(&self.scene, self.hud.cursor, at, tick)).flatten();
-        self.renderer.highlights.hover = hover;
+        self.renderer.highlights.hover = hover.or_else(|| self.scene.lucky_captor(self.hud.captor_button().filter(|_| hud)?));
+        self.renderer.highlights.pointed = if !hud || self.popup_open() || self.input_locked() {
+            Pointed::Nothing
+        } else if self.go_behind_house_held {
+            Pointed::Everything
+        } else if on_map && self.armed.is_none_or(|o| self.sel.heroes.first().is_some_and(|&h| self.scene.item_stance(h) == Some(o))) {
+            rhviewer::highlight::pointed(&self.scene, &self.sel.heroes, self.hud.cursor, at)
+        } else {
+            Pointed::Nothing
+        };
+        let up = hud && on_map && self.hud.cursor == rhviewer::ui::CursorKind::JumpUp;
+        self.renderer.highlights.boost = up.then(|| self.scene.boost_spot(&self.sel.heroes, at)).flatten();
         self.renderer.highlights.select(&self.sel.heroes, tick);
+        ((mx, my), at, on_map)
+    }
+
+    fn draw<T: RenderTarget<Context = C>>(&mut self, ui: &mut Ui<'_, 'tc, T>, dbg: &Debug, hud: bool, ui_tick: u64) -> Result<()> {
+        let tick = self.tick();
+        let view = ui.canvas.output_size()?;
+        self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
+        let ((mx, my), at, on_map) = self.point_out(hud);
         profile::time(Stage::Scene, || -> Result<()> {
             for _ in 0..profile::scene_repeat() {
                 self.renderer.draw(ui.canvas, &self.scene, &self.cam, tick, dbg.opts)?;
@@ -2456,6 +2490,9 @@ impl<'tc, C> Session<'tc, C> {
             Ok(())
         })?;
         rhviewer::render::draw_ko_stars(ui, &self.scene, &self.cam, tick)?;
+        if let Some(rt) = &self.script {
+            rhviewer::ui::workplaces::draw_work_icons(ui, &self.cam, &self.scene, rt, tick)?;
+        }
         if hud {
             rhviewer::render::draw_informer_marks(ui.canvas, &self.scene, &self.cam, tick)?;
             self.hud.draw_quick_markers(ui, &self.scene, &self.quick_actions, &self.sel.heroes, &self.cam, ui_tick)?;

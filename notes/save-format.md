@@ -135,6 +135,7 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - v56 was never used.
    - v58 appends `turning` to the actions: NPCs turning on the spot → the direction to reach. Older saves read it empty (the turn is over). An `AiNpc` gets `object_meter`, `object_input` and `blows` (the last blows he met; 0 in older saves), an action `Npc` `unnoted` (false), `Stimuli` `blows` and `met` (empty); `NpcEffect` tag 10 = `Parry { until }`.
    - v61 appends `stances` to the actions (fighters in the sword stance: enemy, turn, duck, the act under way), to an `AiNpc` `placing`, `rushes`, `bodies` and `loot`, to an action `Npc` `bow_up`, to `Stimuli` `recovered`; action event tag 21 = `Clash`. Older saves read them empty: a fighter takes the stance anew on the first tick, an archer raises his bow again. The substates 0x9f, 0xa6..0xa8 and 0xbf..0xc3 are new, without fields of their own.
+   - v63: a mover appends `avoid` (the detour of the current leg round others); the climb state gets the drop off a ladder or wall and the vault over a parapet. Older saves read none of them.
    - v64: a hero has his `name` (two list indices, none before); a world operation may be House (11), Unlocked (12) or Tenant (13).
    - A band member in the campaign file may end in `:pSPOT` (his start point in Sherwood) and `:nFIRST.LAST` (his name); members without a name get one on loading, a band without places stands in its own order.
    - v64 appends `music_weights` to the session state (0 in older saves).

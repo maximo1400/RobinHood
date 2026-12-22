@@ -308,7 +308,7 @@ impl Scene {
     }
 
     /// FUN_004bb820 [bin]
-    fn target_foot(&self, t: usize) -> P3 {
+    pub(crate) fn target_foot(&self, t: usize) -> P3 {
         let p = self.sprites[t].pos;
         let p = (p.0 as f32, p.1 as f32);
         let Some(x) = self.world.targets.target_of_sprite(t).map(|k| &self.world.targets.targets[k]) else {

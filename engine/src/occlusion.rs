@@ -1,7 +1,8 @@
 //! RGB565 tint, FACE occlusion and shadows in draw order. See notes/rendering.md.
 //! Game.exe FUN_005bba00 FUN_00504cd0 FUN_005046e0 FUN_005bbf20 FUN_005bc3c0 FUN_005ec5f0 FUN_00622550
 
-use crate::formats::level::{FaceMask, Level, point_in_poly};
+use crate::ai::perception::Prism;
+use crate::formats::level::{FaceMask, Level, point_in_poly, polyline_above};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
 
 /// FUN_005ef320
@@ -12,6 +13,7 @@ pub const fn rgb565(r: u8, g: u8, b: u8) -> u16 {
 /// FUN_004c7d50
 pub const MODE_FOG: u32 = 2;
 pub const MODE_NIGHT: u32 = 4;
+const MODE_DAY: u32 = 0;
 
 /// Per-pixel blend toward a colour (`FUN_005046e0` / palette version `FUN_00504830`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,10 +58,22 @@ pub fn shadow_color(mode: u32) -> u16 {
     }
 }
 
-/// DAT_006c0b1c FUN_00503ba0
-pub const SHADOW_PERCENT: u32 = 40;
-/// FUN_005ec5f0
-pub const SHADOW_FACTOR: u32 = (100 - SHADOW_PERCENT) * 256 / 100;
+/// Opacity of a translucent shadow in percent: 40, 10 in fog; of a silhouetted NPC 60, 40 in fog (`+0x48`, `+0x4a`,
+/// `0x4c1807..0x4c1845`; read `0x486d3f`, `0x4a862b`) [bin].
+pub const fn shadow_percent(mode: u32, blipped: bool) -> u32 {
+    match (mode == MODE_FOG, blipped) {
+        (false, false) | (true, true) => 40,
+        (true, false) => 10,
+        (false, true) => 60,
+    }
+}
+
+/// Brightness the ground keeps under a shadow, in 1/256 (`FUN_005ec5f0`).
+pub const fn shadow_factor(mode: u32, blipped: bool) -> u32 {
+    (100 - shadow_percent(mode, blipped)) * 256 / 100
+}
+
+const SHADOW_FACTOR: u32 = shadow_factor(MODE_DAY, false);
 
 /// FUN_00622028 FUN_00622550
 pub fn darken(dst: u16) -> u16 {
@@ -118,6 +132,23 @@ pub fn masks_hiding(level: &Level, layer: u16, frame: (i32, i32, i32, i32), feet
         })
         .map(|(i, _)| i)
         .collect()
+}
+
+/// [`masks_hiding`] of a character in the air at the world point `p` (x, y on the ground plane, z): the masks of every
+/// layer whose `back` line he is behind, or with a sight obstacle he is under (`FUN_004ee120` mode 2, `0x5246c0`) [bin].
+pub fn masks_hiding_airborne(level: &Level, prisms: &[Prism], frame: (i32, i32, i32, i32), p: (f32, f32, f32), out: &mut Vec<usize>) {
+    let (fx, fy, fw, fh) = frame;
+    let under = |&o: &u16| prisms.get(usize::from(o)).is_some_and(|q| q.contains(p.0, p.1) && q.bottom.at(p.0, p.1) > p.2);
+    out.clear();
+    out.extend(level.masks.iter().enumerate().filter_map(|(i, m)| {
+        (m.flags & 2 != 0
+            && i32::from(m.x) < fx + fw
+            && fx < i32::from(m.x) + i32::from(m.w)
+            && i32::from(m.y) < fy + fh
+            && fy < i32::from(m.y) + i32::from(m.h)
+            && (polyline_above(&m.back, p.0, p.1) || m.obstacles.iter().any(under)))
+        .then_some(i)
+    }));
 }
 
 /// Uniform grid over the level's drawable FACE masks (`flags & 1`) **[eng]**: [`MaskIndex::hiding`]
@@ -245,7 +276,9 @@ mod tests {
         assert_eq!(rgb565(0, 30, 60), 0x00E7);
         assert_eq!(rgb565(0xff, 0xff, 0xff), 0xFFFF);
         assert_eq!(shadow_color(0), (0x28 << 8) | (0x2c << 3) | 4);
-        assert_eq!(SHADOW_FACTOR, 153);
+        let f = |mode, blip| shadow_factor(mode, blip);
+        assert_eq!((f(MODE_DAY, false), f(MODE_NIGHT, false), f(MODE_FOG, false)), (153, 153, 230));
+        assert_eq!((f(MODE_DAY, true), f(MODE_NIGHT, true), f(MODE_FOG, true)), (102, 102, 153));
     }
 
     #[test]

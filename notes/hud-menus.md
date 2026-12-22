@@ -100,7 +100,8 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - `Default`: `0x11` (`hot = (0, 0)`)
 - `HoverUi`: `0x5d` (`hot = (1, 1)`)
 - `SelectHero(0..=4)`: `0xca..=0xce` (`hot = (17, 40)`)
-- `Walk` / `Blocked`: `0x3a` / `0x3b` (both `hot = (10, 31)`); no separate run cursor in the engine (`0x112` is the boot of a kick target)
+- `Walk`: `0x3a` (`hot = (10, 31)`); no separate run cursor in the engine (`0x112` is the boot of a kick target)
+- `Blocked` `0x23`, `Climb` `0x24`, `Melee` `0x40`, `Behind` `0x1c` / `0x1d` **[bin]**: when, see movement.md §1
 - `GiveMoney` / `GiveMoneyShort`: `0x67` / `0x68` (`24×22`, hand holding out a purse; pay a beggar / purse under 50,
   `FUN_00470f70`) **[obs]**
 - `Attack` / `AttackRed` / `Knockout` / `Bow`: `0xc4` / `0xc5` / `0x5e` / `0x60`

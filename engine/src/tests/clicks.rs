@@ -676,18 +676,9 @@ impl<'a> Mouse<'a> {
                 for l in &nav.links {
                     if matches!(l.kind, LinkKind::Lift { kind: 2 })
                         && l.enabled
-                        && sc.sprites[hero].motion.as_ref().unwrap().area != Some(l.a.area)
+                        && nav.locate(l.b.pos, None) == Some(l.b.area)
                     {
-                        samples.push((
-                            l.a.pos,
-                            if l.stop == 4 { Cursor::JumpUp } else { Cursor::JumpDown },
-                            QuickCommand::MoveInto {
-                                hero,
-                                area: l.a.area,
-                                target: l.a.pos,
-                                run: false,
-                            },
-                        ))
+                        samples.push((l.b.pos, Cursor::Climb, QuickCommand::Move { hero, target: l.b.pos, run: false }))
                     }
                 }
             }
@@ -696,19 +687,24 @@ impl<'a> Mouse<'a> {
         if samples.is_empty() {
             return Err("no eligible level element");
         }
-        for (at, cursor, cmd) in samples {
+        for (at, cursor, mut cmd) in samples {
             let p = self.focus(s, at);
             if !self.visible(s, p) {
                 continue;
             }
             let q = s.to_map(p.0, p.1);
+            if let QuickCommand::Move { target, .. } = &mut cmd {
+                *target = q;
+                if s.scene.nav.as_ref().is_none_or(|n| n.areas[n.locate(q, None).unwrap_or(0)].lift != 2) {
+                    continue;
+                }
+            }
             let sc = &s.scene;
             if game::pick_character(sc, q, s.tick()).is_some() {
                 continue;
             }
-            // York has a bonus inside the ladder stop's 40-pixel circle. At
-            // distant zoom its pickup cursor and command must take precedence.
-            if matches!(cmd, QuickCommand::MoveInto { .. })
+            // A bonus by the ladder takes precedence at distant zoom.
+            if matches!(cmd, QuickCommand::Move { .. })
                 && let Some(bonus) = sc.bonus_at_tick(q, s.tick())
             {
                 let hand = if sc.can_collect_bonus(hero, bonus) {
@@ -724,7 +720,7 @@ impl<'a> Mouse<'a> {
                 QuickCommand::Bonus { bonus, .. } => ink(sc, sc.world.bonuses.bonuses[bonus].sprite.unwrap(), q, s.tick()),
                 QuickCommand::Interact { target, .. } => ink(sc, sc.world.targets.targets[target].sprite.unwrap(), q, s.tick()),
                 QuickCommand::Door { .. } => sc.crossing_at(hero, q).is_none(),
-                QuickCommand::MoveInto { .. } => true,
+                QuickCommand::Move { .. } => sc.door_at(q).is_none(),
                 _ => unreachable!(),
             };
             if exposed {
@@ -1427,4 +1423,37 @@ fn quick_action_keys_reach_everyone() {
     m.send(&mut s, key(Scancode::Space, Keycode::Space), Mod::LSHIFTMOD);
     assert!(!heroes.iter().any(|&h| s.quick_actions.has(h, 0)));
     assert!(s.quick_actions.is_playing());
+}
+
+/// From the mouse to the outline or fill, and to the click (`0x4d0d5d..0x4d0fd1`, `0x4ccd8c`).
+#[test]
+fn the_mouse_marks_what_a_click_would_act_on() {
+    use rhviewer::highlight::Pointed;
+    let Some((game, mut sys)) = TestGame::new() else { return };
+    let (mut s, robin, guard, at) = shooting_session(&game, &mut sys);
+    unlock_input(&mut s);
+    let mut mouse = Mouse::new(&sys, (1280, 720));
+    let marks = |s: &Session<_>| (s.renderer.highlights.hover, s.renderer.highlights.pointed);
+    mouse.hover(&mut s, at);
+    s.point_out(true);
+    assert_eq!(marks(&s), (Some(guard), Pointed::Nothing));
+    s.point_out(false);
+    assert_eq!(marks(&s), (None, Pointed::Nothing), "no marks in a cutscene");
+
+    // The tower door that belongs to patch 10 is drawn far above its zone.
+    let p = mouse.focus(&mut s, (1458., 1079.));
+    assert_eq!(mouse.hover(&mut s, p), Cursor::Door);
+    s.point_out(true);
+    assert_eq!(marks(&s), (None, Pointed::Patch(10)));
+    assert_eq!(s.renderer.highlights.fills(&s.scene).len(), 1);
+    mouse.click(&mut s, Right, p, Mod::empty());
+    let goal = s.scene.patch_goal(10).unwrap();
+    let last = s.scene.sprites[robin].motion.as_ref().unwrap().path.last().unwrap().clone();
+    assert_eq!((last.area, last.pos), goal);
+
+    let shift = key(Scancode::LShift, Keycode::LShift);
+    mouse.send(&mut s, shift, Mod::empty());
+    s.point_out(true);
+    assert_eq!(marks(&s).1, Pointed::Everything);
+    assert!(s.renderer.highlights.fills(&s.scene).len() > 20);
 }

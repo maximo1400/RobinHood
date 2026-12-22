@@ -3362,6 +3362,7 @@ fn pam_cheat_stops_guard_strikes() {
         s.ai.stupid_melee = stupid;
         s.fight(g, h, 0);
         assert_eq!(s.until(200, |s| s.strikes(gs, h) > 0), !stupid);
+        assert_eq!(s.strike_flash.contains_key(&gs), !stupid, "he flashes when he decides to strike");
     }
 }
 
@@ -4207,6 +4208,8 @@ fn patrol_men_follow_their_chief_in_files() {
                 assert!(men.len() >= 4, "{m}: patrol of {c}");
                 let (start, mut far, mut worst) = (s.pos(c), 0.0f32, 0.0f32);
                 s.until(3000, |s| {
+                    // Blind men would miss their relief and raise the alarm.
+                    s.ai.npcs.iter_mut().for_each(|n| n.charly.acc = 0);
                     let cp = s.pos(c);
                     far = far.max(dist(cp, start));
                     if s.t >= 300 && s.t % 10 == 0 {
@@ -5230,12 +5233,11 @@ fn forest_archers(gd: &GameData) -> impl Iterator<Item = (Play, usize, usize)> {
         let mut s = play(gd, &m).filter(|s| s.ai.forest)?;
         let i = s.npcs(|_| true).into_iter().find(|&i| s.ai.is_forest_merry_archer(&s, i))?;
         // The scripts open the blinds the archers wait behind (`ActivatePatch`, no script here).
-        let blinds: Vec<_> = s.world.patches.patches.iter().filter_map(|p| p.hole).collect();
-        let nav = s.nav.as_mut().unwrap();
-        for (area, n) in blinds {
-            let closed = nav.areas[nav.flat[area as usize].unwrap()].switch_holes.iter().any(|h| h.0 == 1 << (2 * n));
-            if closed {
-                nav.switch_hole(area, n, true);
+        let blinds: Vec<_> = s.world.patches.patches.iter().filter_map(|p| Some((p.index, p.hole?))).collect();
+        for (patch, (area, n)) in blinds {
+            let nav = s.nav.as_ref().unwrap();
+            if nav.areas[nav.flat[area as usize].unwrap()].switch_holes.iter().any(|h| h.0 == 1 << (2 * n)) {
+                s.activate_patch(patch, 0);
             }
         }
         s.hold_others(&[i]);
