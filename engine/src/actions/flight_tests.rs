@@ -1,4 +1,4 @@
-use super::super::tests::{hero, place_near, run, soldier};
+use super::super::tests::{hero, place_near, run, scene, soldier};
 use super::*;
 use crate::gamedata::test_game_data;
 
@@ -618,4 +618,21 @@ fn teammate_beside_the_shooter_lets_the_arrow_pass() {
         let (pos, _) = landed(&shoot(&mut s, h, v).0);
         assert_eq!(pos, s.feet_of(if passes { v } else { mate }), "{d} px ahead");
     }
+}
+
+/// An arrow shot on the first tick after a load leads a walking hero as without the load.
+#[test]
+fn the_lead_of_arrows_survives_a_save() {
+    let Some((mut s, mut t)) = scene() else { return };
+    let h = hero(&s, "RobinHood");
+    let f = s.feet_of(h);
+    let ways = [(80.0, 0.0), (-80.0, 0.0), (0.0, 80.0), (0.0, -80.0)];
+    assert!(ways.iter().any(|d| s.order_move(&[h], (f.0 + d.0, f.1 + d.1), true) > 0));
+    run(&mut s, &mut t, 6, &[h], &mut [vec![]]);
+    assert_ne!(s.velocity(h), (0.0, 0.0));
+    let mut w = crate::save::codec::BinWriter::new();
+    s.actions.serialize_state(&mut w);
+    let mut back = scene().unwrap().0;
+    back.actions.restore_state(&mut crate::save::codec::BinReader::new(&w.into_bytes())).unwrap();
+    assert_eq!(back.velocity(h), s.velocity(h));
 }

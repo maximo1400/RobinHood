@@ -347,6 +347,8 @@ pub struct Scene {
     pub actions: crate::actions::Actions,
     pub world: crate::world::WorldObjects,
     pub repulsive_points: Vec<((f32, f32), f32, f32, i32)>,
+    /// Heroes of the last group order whose spot had no room (not saved).
+    pub no_room: Vec<usize>,
     /// FUN_005bd050 FUN_005b5de0 [obs]
     pub blip_rhs: Option<Arc<Rhs>>,
     blip_table: Option<AnimTable>,
@@ -621,6 +623,7 @@ impl Scene {
             actions: Default::default(),
             world,
             repulsive_points: Vec::new(),
+            no_room: Vec::new(),
             blip_rhs,
             blip_table,
             blipped,
@@ -901,8 +904,12 @@ impl Scene {
         let area = ta;
         let mut n = 0;
         let mut moved = Vec::new();
+        let mut no_room = Vec::new();
         for (&i, &goal) in who.iter().zip(&targets) {
-            let Some(goal) = goal else { continue };
+            let Some(goal) = goal else {
+                no_room.push(i);
+                continue;
+            };
             let s = &self.sprites[i];
             let Some(m) = s.motion.as_deref() else {
                 continue;
@@ -933,6 +940,7 @@ impl Scene {
                 sync_motion(s);
             }
         }
+        self.no_room = no_room;
         for (i, bowed) in moved {
             if bowed {
                 self.npc_straighten(i);
@@ -1034,6 +1042,7 @@ impl Scene {
             let Some(m) = s.motion.as_deref_mut() else {
                 continue;
             };
+            m.climb.glow.0 = m.climb.glow.0.saturating_sub(1);
             let hero = self.actions.heroes.get(&i);
             let down = hero.is_some_and(|h| h.down());
             let crossing = m.climb.transit.is_some() && (down || self.actions.npcs.get(&i).is_some_and(|n| n.down()));

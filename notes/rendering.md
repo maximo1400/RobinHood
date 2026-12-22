@@ -296,9 +296,12 @@ action is the tie pose 219, which `FUN_0047ac60` does not accept (`render::ko_st
   wall get-off 22 frames 4..8 are drawn at the doorway; tested from the doorway, the ledge masks of
   *both* layers (196 / 206 for wall link 40, 198 for link 42) cover 60–83 % of the frame (the hero
   vanished for ~10 ticks); tested from the hang point 60 px below, none do [data].
-- Engine: during a key-frame `Play` (`from != to`) and the tick its last frame stays on screen, the masks
-  are tested from its lower end, the hang point (`ClimbState::occlusion_feet`, used by
-  `SceneRenderer::draw`) **[inf: Game.exe's `sprite+0x24` during these anims not traced; the executor of a sequence element with a point is still open, `notes/movement.md` get-off positions]**.
+- The mask test takes `sprite+0x24`, the position the executors set, and the actor's layer `+0xde` (`0x5bbc55..0x5bbc7d`):
+  22 key frame → doorway, 24 key frame → shaft point (`0x465b06`), 36 first tick → doorway (`0x46655a`), 37 end → shaft
+  point (`0x466633`) **[bin]**.
+- Engine: a mount from the top (24 / 37) does just that, so the battlements hide him until the anim ends. A get-off
+  (22 / 36) is tested from its lower end, the hang point, and takes the ledge's layer with the key frame
+  (`ClimbState::occlusion_feet`) **[eng]**: with the positions above the ledge masks swallow him for ~10 ticks.
 
 ### Cutaway patches (H01 drawbridge tower) [bin + data]
 Bug: on lincoln a hero entering the gate tower's room vanished, and the room was only visible
@@ -350,23 +353,24 @@ reversed:
   **[eng]** Reproduce the cutaway with `rhshots OUT H02_Not_EC@592,2185 --patch 7`.
   For the castle overlay use `rhshots OUT S01_Not_VL@720,1440 --walk-from 671,1520 --cursor 655,1398`
   with and without `--unlock`.
-- **[bin]** `0x4a9f4c..0x4aa00c` initializes element depth +0xf8 to a large sentinel and takes
-  the minimum y of the supplied polyline. Neither prison patch has such a line. The original
-  fallback order for these elements is unresolved.
-- **[eng]** The engine used the RHS anchor for the exterior (y=2012), placing it behind the
-  cell door (2180) and even the interior torch. For a single-group facade owning doors without
-  an element depth line, `sprite_infos` uses the TUPO/POUF point y as a minimum draw depth.
-  This puts the wall at 2203, between the cell door and the street-side approach at 2241.
-  Sprite indices and save ordering stay unchanged.
+- **[bin]** Neither prison patch has a depth polyline, so both are movers of the draw order (below): element world y
+  = y + anchor.y + z (`0x5b6838..0x5b685e`; the exterior: 1912 + 100 + 180 = 2192), between the cell door (2180) and
+  the street-side approach (2241).
 
 ### Sherwood treehouse draw order
 - [obs] Feet-y order plus per-layer FACE masks hide ground actors (area 2) under the deck (area 3, layer 2). Deck actors draw above trunk and ground. Rope bridge: area 6, layer 4. Ladder: area 1.
 
-- **[bin]** In Game.exe, the comparator `0x4d1810` compares the float depth at `+0xf8`. The inlined `std::sort`
-  `FUN_004d1f50` is called once at mission start (`0x4c37bd`) and sorts the FLIM elements. A PC draws through
-  vtable `0x677dfc` slot `+0x24` (`FUN_00491570`). **[unk]** How Game.exe orders characters each frame (and so
-  whether layer takes precedence over y) remains open: the render draws the vector at engine `+0x49bc` in its
-  order (`0x4d0c7a..0x4d0cad`, vtable `+0x24`); where that order is made is not traced.
+### Draw order each frame [bin] (`draw_order.rs`)
+- `FUN_004d8460` sorts the elements into lists: type 1 at z = 0 → flat list `+0x49b8`, painted first in load order
+  (`0x4d0c7a`); with a depth polyline → line list `+0x4998`, sorted once at start by the line's min y `+0xf8`
+  (`0x4c37bd`, `0x4a9f4c..0x4aa00c`); everything else, characters included → movers `+0x49d8`.
+- `FUN_004d1d00` (`0x4d113b`, every frame) sorts the movers by depth `sprite+0x1c4` (`0x462a30`, ties by id) and puts
+  each before the first line element it is behind (`0x4aa980`: feet above the polyline). Drawn at `0x4d116d` (vtable
+  `+0x24`). The layer plays no part: only the FACE masks use it.
+- Depth = **world** y = screen y + height (`0x55f290`), so a man on a wall counts from the ground below him. A carried
+  or attached body takes its bearer's ± epsilon (`0x5bd560`).
+- BOOM targets with a polyline belong to the line list too; the engine sorts them by min y as movers **[eng]**. Only four
+  shipped elements have clearly sloped lines (archer blinds in Croisement01 / 02).
 
 ### Masks cut the view cones [bin]
 Flag `0x04` (2,870 of the 3,027 masks; 259 have it without a `front` line) is what a mask needs to hide the

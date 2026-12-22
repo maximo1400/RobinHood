@@ -941,7 +941,7 @@ pub struct Actions {
     /// Characters currently panting in order `0x65` (anim `101`, `FUN_00481d40`): maps sprite index
     /// to minimum animation end tick; drains `-5/tick` and holds until `melee_fatigue == 0` [bin].
     exhausted: BTreeMap<usize, u64>,
-    /// Last feet and velocity (px per tick) of each hero, for the lead of arrows (transient).
+    /// Last feet and velocity (px per tick) of each hero, for the lead of arrows. v57.
     hero_track: BTreeMap<usize, ((f32, f32), (f32, f32))>,
     rng: u32,
     pub items: items::Items,
@@ -5910,6 +5910,7 @@ impl Actions {
         w.since(51, |w| w.put(&self.swings));
         w.since(51, |w| w.put(&self.legup_turns));
         w.since(54, |w| w.put(&self.dazed));
+        w.since(57, |w| w.put(&self.hero_track));
     }
 
     pub fn restore_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
@@ -5952,6 +5953,7 @@ impl Actions {
         self.swings = r.since(51, |r| r.get())?.unwrap_or_default();
         self.legup_turns = r.since(51, |r| r.get())?.unwrap_or_default();
         self.dazed = r.since(54, |r| r.get())?.unwrap_or_default();
+        self.hero_track = r.since(57, |r| r.get())?.unwrap_or_default();
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims

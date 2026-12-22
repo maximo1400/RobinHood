@@ -139,6 +139,41 @@ fn solid_walls(edges: &[(usize, (Vec2, Vec2))]) -> Vec<(Vec2, Vec2)> {
     edges.iter().filter(|&&(ai, e)| !on_other(ai, e)).map(|&(_, e)| e).collect()
 }
 
+/// `FUN_004f5e50` on the walls of one layer: moves a feet box out of the walls, to the side of `from`.
+pub struct PushOut {
+    walls: Vec<(Vec2, Vec2)>,
+    from: Vec2,
+}
+
+impl PushOut {
+    /// Walls farther than this from `from` are left out **[eng]**.
+    const REACH: f32 = 400.0;
+
+    pub fn new(nav: &crate::nav::NavMesh, layer: u16, from: Vec2) -> PushOut {
+        let near = |a: Vec2, b: Vec2| {
+            a.0.min(b.0) < from.0 + Self::REACH
+                && a.0.max(b.0) > from.0 - Self::REACH
+                && a.1.min(b.1) < from.1 + Self::REACH
+                && a.1.max(b.1) > from.1 - Self::REACH
+        };
+        let edges: Vec<(usize, (Vec2, Vec2))> = nav
+            .areas
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.layer == layer)
+            .flat_map(|(ai, a)| std::iter::once(&a.outline).chain(a.holes.iter()).map(move |p| (ai, p)))
+            .flat_map(|(ai, poly)| (0..poly.len()).map(move |i| (ai, (poly[i], poly[(i + 1) % poly.len()]))))
+            .filter(|&(_, (a, b))| near(a, b))
+            .collect();
+        PushOut { walls: solid_walls(&edges), from }
+    }
+
+    /// Where the box of half size `half` around `at` comes to rest; `None`: no room.
+    pub fn spot(&self, at: Vec2, half: Vec2) -> Option<Vec2> {
+        get_off_spot(&self.walls, (at.0 - half.0, at.1 - half.1), (at.0 + half.0, at.1 + half.1), self.from)
+    }
+}
+
 fn cross(o: Vec2, a: Vec2, b: Vec2) -> f32 {
     (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
 }
@@ -389,20 +424,8 @@ impl Scene {
                 .unwrap_or((0.0, 0.0))
         };
         let dest = self.nav.as_ref().and_then(|nav| {
-            let edges: Vec<(usize, (Vec2, Vec2))> = nav
-                .areas
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| a.layer == layer)
-                .flat_map(|(ai, a)| std::iter::once(&a.outline).chain(a.holes.iter()).map(move |p| (ai, p)))
-                .flat_map(|(ai, poly)| (0..poly.len()).map(move |i| (ai, (poly[i], poly[(i + 1) % poly.len()]))))
-                .collect();
-            let walls = solid_walls(&edges);
             let target = (bp.0 + offset.0, bp.1 + offset.1);
-            let h = nav.size;
-            let lo = (target.0 - h.0, target.1 - h.1);
-            let hi = (target.0 + h.0, target.1 + h.1);
-            let spot = get_off_spot(&walls, lo, hi, bp)?;
+            let spot = PushOut::new(nav, layer, bp).spot(target, nav.size)?;
             nav.resolve(spot, Some(layer), 0)
                 .filter(|(a, _)| nav.areas[*a].layer == layer)
                 .map(|(a, _)| (Some(a), spot))

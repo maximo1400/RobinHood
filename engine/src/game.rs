@@ -1685,7 +1685,11 @@ fn pickable_characters(scene: &Scene) -> impl Iterator<Item = usize> + '_ {
 fn character_hit(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> {
     pickable_characters(scene)
         .filter(|&i| on_body(scene, i, p, tick))
-        .max_by_key(|&i| (pick_tier(scene, i), scene.sprites[i].sort_y_at(tick), i))
+        .max_by(|&a, &b| {
+            let key = |i| (pick_tier(scene, i), scene.depth_at(i, tick));
+            let ((ta, da), (tb, db)) = (key(a), key(b));
+            ta.cmp(&tb).then(da.total_cmp(&db)).then(a.cmp(&b))
+        })
 }
 
 /// Character under `p`: [`character_hit`], else zoomed out the nearest within [`near_pick`].

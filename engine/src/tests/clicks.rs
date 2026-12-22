@@ -1034,7 +1034,7 @@ fn paused_formation_ground_click_queue_and_shield() {
     drag(&mut m, &mut s, Right);
     assert_eq!((s.cam.x, s.cam.y), cam, "a formation drag does not pan");
     assert_eq!(s.quick_actions.launch_all(0, |_| true), 2);
-    let commands = s.quick_actions.next(&s.scene);
+    let commands = s.quick_actions.next(&s.scene, |_| false);
     for (hero, area, target) in spots {
         assert!(commands.iter().any(|c| *c
             == QuickCommand::MoveInto {

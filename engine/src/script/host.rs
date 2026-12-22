@@ -878,7 +878,7 @@ impl EngineHost {
                 1
             }
             21 => {
-                self.camera.zoom = Some(f32::from_bits(h[0]));
+                self.set_zoom(f32::from_bits(h[0]));
                 1
             }
             // Sequences: the VM builds them.
@@ -1282,6 +1282,16 @@ impl EngineHost {
         self.camera.serial += 1;
     }
 
+    /// Zooms to 0.5, 1 or 2 (`0x4ce79e..0x4ce8bf`, table `+0x489c`), one level after the other, 8 ticks each
+    /// (`0x4c9119`); any other value is dropped. Returns the ticks it takes [bin].
+    pub fn set_zoom(&mut self, zoom: f32) -> u64 {
+        let level = |z: f32| [0.5, 1.0, 2.0].iter().position(|&l| l == z);
+        let Some(to) = level(zoom) else { return 0 };
+        let from = self.camera.zoom.and_then(level).unwrap_or(1);
+        self.camera.zoom = Some(zoom);
+        8 * from.abs_diff(to) as u64
+    }
+
     /// Start a scroll at `speed` that then follows [`scroll_ramp`].
     pub fn scroll_camera(&mut self, p: (f32, f32), speed: f32) {
         self.camera_to(p, Some(speed));
@@ -1407,8 +1417,8 @@ const RUN_SPEED: f32 = 7.0;
 impl Movement {
     pub fn new(target: (f32, f32), style: i32, arrival: Arrival) -> Movement {
         let (speed, anim) =
-            if style == 1 { (RUN_SPEED, crate::anim::ids::RUN) } else { (WALK_SPEED, crate::anim::ids::WALK) };
-        Movement { target, near: 0.0, speed, anim, arrival, delegated: false, direct: false }
+            if style & 1 != 0 { (RUN_SPEED, crate::anim::ids::RUN) } else { (WALK_SPEED, crate::anim::ids::WALK) };
+        Movement { target, near: 0.0, speed, anim, arrival, delegated: false, direct: false, protected: style & 2 != 0 }
     }
 }
 

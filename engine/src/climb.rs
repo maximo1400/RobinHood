@@ -121,6 +121,8 @@ pub struct ClimbState {
     pub unlocked: Option<usize>,
     /// Fall of a character struck down on a crossing: a crossing is never broken off, he falls once across.
     pub fall: Option<u16>,
+    /// Ticks left and length of the outline around a hero passing a building door (action 0x132).
+    pub glow: (u16, u16),
 }
 
 /// 0x582640 0x583630 [bin]
@@ -130,14 +132,27 @@ pub struct Pick {
     pub elapsed: u32,
 }
 
+/// The anims that take a climber from a ledge into the shaft below it.
+fn is_top_mount(anim: u16) -> bool {
+    anim == anims::WALL[3] || anim == anims::LADDER[3]
+}
+
 impl ClimbState {
     /// FUN_005243a0 [inf] FUN_0046a000 FUN_0049dbc0 [bin] [data]
     pub fn occlusion_feet(&self) -> Option<Vec2> {
         let t = self.transit.as_ref()?;
         match t.phases.front() {
-            Some(&Phase::Play { from, to, .. }) if t.started && from != to => Some(if from.1 >= to.1 { from } else { to }),
+            Some(&Phase::Play { anim, from, to, .. }) if t.started && from != to && !is_top_mount(anim) => {
+                Some(if from.1 >= to.1 { from } else { to })
+            }
             _ => t.hang,
         }
+    }
+
+    /// Opacity of the door outline: 1 falling to 0.4 (`0x47a8a0`) [bin].
+    pub fn glow_opacity(&self) -> Option<f32> {
+        let (left, total) = self.glow;
+        (left > 0).then(|| 0.4 + 0.6 * f32::from(left) / f32::from(total.max(1)))
     }
 
     pub fn serialize_state(&self, w: &mut BinWriter) {
@@ -468,8 +483,11 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
                 m.path.iter().position(|p| dist(p.pos, end.pos) > 0.5 || p.link.is_some()).unwrap_or(m.path.len())
             };
             m.climb.lift = 0.0;
-            let mv = m.move_anim(table);
-            m.set_anim(mv, obj, table);
+            // Still on the ladder or wall: the climb goes on without a frame of the walk between.
+            if !anims::LADDER.contains(&m.anim) && !anims::WALL.contains(&m.anim) {
+                let mv = m.move_anim(table);
+                m.set_anim(mv, obj, table);
+            }
             return true;
         };
         if !t.started {
@@ -500,6 +518,11 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
                         m.climb.vis_change = Some(!i);
                     }
                     t.phases.pop_front();
+                    // FUN_00469300, 0x4965cb: 0.03 s per px from the doorway to the point, 20 ticks each [bin].
+                    if let (Some(_), Some(&Phase::Walk { to, .. })) = (inside, t.phases.front()) {
+                        let ticks = (dist(m.pos, to) * 0.6) as u16;
+                        m.climb.glow = (ticks, ticks);
+                    }
                     t.started = false;
                     continue;
                 }
@@ -507,7 +530,7 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
         }
         let done = match phase {
             Phase::Walk { to, twice, dir, .. } => walk_tick(m, obj, table, to, twice, dir),
-            Phase::Play { from, to, .. } => {
+            Phase::Play { anim, from, to, .. } => {
                 let total = m.group_ticks(obj).max(1);
                 t.elapsed += 1;
                 m.play_tick(obj, true);
@@ -515,10 +538,12 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
                 let done = t.elapsed as u64 >= total;
                 let moved = done || m.frame >= key;
                 m.pos = if moved { to } else { from };
-                // Moved onto the ledge (or off it): the layer change that follows takes effect now, so the
-                // wall in front of the shaft does not hide the rest of the anim **[inf]**.
+                // Pulled up onto the ledge: the layer change that follows takes effect now, so the wall in
+                // front of the shaft does not hide the rest of the anim **[inf]**. Going down, the ledge's
+                // own layer, whose battlements hide him, stays until the anim ends [bin].
                 if moved
                     && from != to
+                    && !is_top_mount(anim)
                     && let Some(&Phase::Switch { area, layer, .. }) = t.phases.get(1)
                 {
                     m.area = Some(area);
@@ -539,8 +564,9 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
         if done {
             t.phases.pop_front();
             t.started = false;
-            if let Phase::Play { from, to, .. } = phase
+            if let Phase::Play { anim, from, to, .. } = phase
                 && from != to
+                && !is_top_mount(anim)
             {
                 t.hang = Some(if from.1 >= to.1 { from } else { to });
             }
@@ -616,6 +642,7 @@ part!(ClimbState {
     // Lock being picked (save version 27).
     pick,
     fall since 55 = None,
+    glow since 57 = (0, 0),
 });
 record!(Shaft { kind, up_dir });
 record!(Pick { link, elapsed });
@@ -802,6 +829,11 @@ mod tests {
         assert!(dist(mount[0].pos, door) < 0.5);
         let hang = mount.last().unwrap().pos;
         assert!(dist(hang, t.b.pos) < 0.5, "24 ends on the inside point");
+        let ledge = nav.areas[t.a.area].layer;
+        assert!(mount[..mount.len() - 1].iter().all(|x| x.layer == ledge), "the battlements hide him until 24 ends");
+        let steps = &down[down.iter().position(|x| x.anim == anims::WALL[3]).unwrap()..];
+        let left = steps.iter().position(|x| !anims::WALL.contains(&x.anim)).unwrap();
+        assert!(steps[left..].iter().all(|x| !anims::WALL.contains(&x.anim)), "no walking frame between mount and climb");
         // Climbing down never goes back up toward the ledge.
         let first_down = down.iter().position(|x| x.anim == anims::WALL[4]).unwrap();
         let mut last = dist(hang, door);

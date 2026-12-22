@@ -803,3 +803,23 @@ fn officer_calls_from_inside_then_comes_out_to_instruct() {
     }
     panic!("officer and man ended in {:x} {:x}", s.ai.npcs[o].sub, s.ai.npcs[j].sub);
 }
+
+/// Action 0x132: `0x485940` `0x47a8a0` [bin]
+#[test]
+fn an_outline_fades_with_the_hero_passing_a_house_door() {
+    let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+    let h = s.heroes()[0];
+    let li = house_door(&s);
+    let l = s.nav.as_ref().unwrap().links[li].clone();
+    for (side, to) in [(0, l.b), (1, l.a)] {
+        put(&mut s, h, li, side);
+        assert_eq!(s.order_move_into(&[h], to.area, to.pos, false), 1);
+        let mut seen: Vec<f32> = Vec::new();
+        for tk in 1..=400 {
+            s.step(tk);
+            seen.extend(s.sprites[h].motion.as_deref().unwrap().climb.glow_opacity());
+        }
+        assert!(seen.len() > 3 && seen[0] > 0.9, "side {side}: {seen:?}");
+        assert!(seen.windows(2).all(|w| w[1] < w[0]) && *seen.last().unwrap() >= 0.4, "side {side}: {seen:?}");
+    }
+}

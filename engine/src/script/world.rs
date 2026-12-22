@@ -198,6 +198,8 @@ pub struct Movement {
     pub delegated: bool,
     /// Straight line, never handed to the pathfinding (`RecordEnterGame`).
     pub direct: bool,
+    /// Styles 2 / 3: a player's order waits for the arrival (class 6, `0x57430e`).
+    pub protected: bool,
 }
 
 impl Entity {

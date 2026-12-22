@@ -362,6 +362,8 @@ struct Session<'tc, C> {
     pending_clover_barks: Vec<(usize, (f32, f32))>,
     /// Smooth zoom in progress **[eng]**: the zoom eases toward this goal ([`Session::step_zoom`]).
     zoom_goal: Option<ZoomGoal>,
+    /// Zoom of the running cutscene (`SetZoom`) and the player's own, which he gets back **[eng]**.
+    scene_zoom: Option<(f32, f32)>,
     wide_zoom: bool,
     /// HUD / popup magnification this frame (`MenuSettings::ui_scale` for the window size).
     ui_scale: f32,
@@ -574,6 +576,7 @@ impl<'tc, C> Session<'tc, C> {
             pending_lucky_notices: VecDeque::new(),
             pending_clover_barks: Vec::new(),
             zoom_goal: None,
+            scene_zoom: None,
             wide_zoom: settings.wide_zoom,
             ui_scale: settings.ui_scale.factor(view),
             stance_watch: None,
@@ -985,6 +988,17 @@ impl<'tc, C> Session<'tc, C> {
     fn zoom_to(&mut self, view: (u32, u32), anchor: Option<(f32, f32)>, zoom: f32) {
         let (lo, hi) = self.zoom_range(view);
         self.zoom_goal = Some(ZoomGoal { zoom: zoom.clamp(lo, hi), anchor });
+    }
+
+    /// Shows the script's zoom while it holds the player's input; the player's own zoom comes back after.
+    fn follow_script_zoom(&mut self, view: (u32, u32)) {
+        let want = self.script.as_ref().filter(|rt| rt.host.user_locked).and_then(|rt| rt.host.camera.zoom);
+        if want == self.scene_zoom.map(|(z, _)| z) {
+            return;
+        }
+        let own = self.scene_zoom.map_or_else(|| self.zoom_goal.map_or(self.cam.zoom, |g| g.zoom), |(_, own)| own);
+        self.scene_zoom = want.map(|z| (z, own));
+        self.zoom_to(view, None, want.unwrap_or(own));
     }
 
     fn step_zoom(&mut self, view: (u32, u32), dt: f32) {
@@ -2043,34 +2057,27 @@ impl<'tc, C> Session<'tc, C> {
                                 None
                             };
                             if let Some((area, target)) = behind {
-                                if self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target, run }) {
-                                    return None;
-                                }
+                                let who = self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target, run })?;
                                 if !self.move_group(&who, tick, |scene| scene.order_move_into(&who, area, target, run)) {
                                     eprintln!("no path to {target:?}");
                                 }
                             } else {
                                 match game::movement_pick(&self.scene, &who, p) {
                                     game::MovePick::Landing((area, landing, _)) => {
-                                        if self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target: landing, run }) {
-                                            return None;
-                                        }
+                                        let who = self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target: landing, run })?;
                                         if !self.move_group(&who, tick, |scene| scene.order_move_into(&who, area, landing, run)) {
                                             eprintln!("no path to {landing:?}");
                                         }
                                     }
                                     game::MovePick::Door(link) => {
-                                        if self.plan_each(&who, |hero| QuickCommand::Door { hero, link, run }) {
-                                            return None;
-                                        }
+                                        let who = self.plan_each(&who, |hero| QuickCommand::Door { hero, link, run })?;
                                         if !self.move_group(&who, tick, |scene| scene.order_through_door(&who, link, run)) {
                                             eprintln!("door {link}: locked or no path");
                                         }
                                     }
                                     game::MovePick::Ground => {
-                                        if !self.plan_moves(&who, p, run)
-                                            && !self.move_group(&who, tick, |scene| scene.order_move(&who, p, run))
-                                        {
+                                        let who = self.plan_each(&who, |hero| QuickCommand::Move { hero, target: p, run })?;
+                                        if !self.move_group(&who, tick, |scene| scene.order_move(&who, p, run)) {
                                             eprintln!("no path to {p:?}");
                                         }
                                     }
@@ -2126,38 +2133,41 @@ impl<'tc, C> Session<'tc, C> {
         self.scene.order_context(h, v, modifier)
     }
 
-    fn plan_moves(&mut self, who: &[usize], target: (f32, f32), run: bool) -> bool {
-        self.plan_each(who, |hero| QuickCommand::Move { hero, target, run })
-    }
-
     /// Planning captures the click first. V + right click appends to playback [eng].
-    /// Only a direct order replaces playback and stops the hero’s scripted work.
-    fn plan_each(&mut self, who: &[usize], command: impl Fn(usize) -> QuickCommand) -> bool {
+    /// Only a direct order replaces playback and stops the hero’s scripted work; on a protected scripted walk
+    /// it waits for the arrival. Returns the heroes to order now, `None` when there are none.
+    fn plan_each(&mut self, who: &[usize], command: impl Fn(usize) -> QuickCommand) -> Option<Vec<usize>> {
         if self.quick_actions.planning().is_some() && !who.is_empty() {
             for &h in who {
                 self.quick_actions.plan(command(h));
             }
-            return true;
+            return None;
         }
         if self.sel.append {
             for &h in who {
                 self.quick_actions.append(command(h));
             }
-            return true;
+            return None;
         }
+        let mut now = Vec::new();
         for &h in who {
             self.quick_actions.abort(h);
+            if self.script.as_ref().is_some_and(|rt| rt.walk_protected(h)) {
+                self.quick_actions.append(command(h));
+                continue;
+            }
             // ... and whatever a script sequence had him do (the Sherwood work routines).
             if let Some(rt) = self.script.as_mut() {
                 rt.player_ordered(h);
             }
+            now.push(h);
         }
-        false
+        (!now.is_empty() || who.is_empty()).then_some(now)
     }
 
     fn plan_or_direct(&mut self, command: QuickCommand) -> bool {
         let hero = command.hero();
-        self.plan_each(&[hero], |_| command.clone())
+        self.plan_each(&[hero], |_| command.clone()).is_none()
     }
 
     /// Plans `command`, or carries it out now: `None` when planned, else whether it worked.
@@ -2260,7 +2270,8 @@ impl<'tc, C> Session<'tc, C> {
         {
             self.launch_quick_actions(Some(h), 0);
         }
-        for command in self.quick_actions.next(&self.scene) {
+        let script = self.script.as_ref();
+        for command in self.quick_actions.next(&self.scene, |h| script.is_some_and(|rt| rt.walk_protected(h))) {
             let hero = command.hero();
             if let Some(rt) = self.script.as_mut() {
                 rt.player_ordered(hero);
@@ -2295,7 +2306,14 @@ impl<'tc, C> Session<'tc, C> {
             .filter(|&h| self.scene.shield_raised(h))
             .map(|h| (h, path(&self.scene, h).unwrap_or((0, None))))
             .collect();
+        self.scene.no_room.clear();
         let moved = order(&mut self.scene) > 0;
+        // Remark 0xe of each hero whose spot has no room (`0x4cb276`) [bin].
+        for h in std::mem::take(&mut self.scene.no_room) {
+            if moved || who.first() != Some(&h) {
+                self.gameplay_audio.on_hero_move(&self.scene, h, false, tick);
+            }
+        }
         if moved {
             for (h, old) in before {
                 let Some(m) = self.scene.sprites[h].motion.as_deref() else { continue };
@@ -3134,6 +3152,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             s.fov_held = active_bindings.is_pressed(&ks, BindAction::DisplayFov);
             s.shift_held = ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift);
             s.ctrl_held = ks.is_scancode_pressed(Scancode::LCtrl) || ks.is_scancode_pressed(Scancode::RCtrl);
+            s.follow_script_zoom(view);
             s.step_zoom(view, dt as f32);
             if !s.popup_open() {
                 let fast = if s.shift_held { 3.0 } else { 1.0 };
@@ -4176,6 +4195,23 @@ mod tests {
     }
 
     #[test]
+    fn a_cutscene_zooms_and_gives_the_players_zoom_back() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let (mut s, ..) = shooting_session(&game, &mut sys);
+        let view = (640, 480);
+        s.zoom_goal = None;
+        s.cam.zoom = 0.8;
+        for (locked, zoom, shown) in [(false, 2.0, 0.8), (true, 2.0, 2.0), (true, 1.0, 1.0), (false, 1.0, 0.8)] {
+            let host = &mut s.script.as_mut().unwrap().host;
+            host.user_locked = locked;
+            host.set_zoom(zoom);
+            s.follow_script_zoom(view);
+            s.step_zoom(view, 10.0);
+            assert_eq!(s.cam.zoom, shown, "locked {locked}, script {zoom}");
+        }
+    }
+
+    #[test]
     fn selecting_a_portrait_again_centres_the_camera() {
         let Some((game, mut sys)) = TestGame::new() else { return };
         let (mut s, robin, _, _) = shooting_session(&game, &mut sys);
@@ -5134,6 +5170,45 @@ mod tests {
         let beggar = s.scene.world.beggars.beggars.iter().map(|b| b.sprite).find(|&b| s.scene.beggar_for(hero, b)).expect("H12 beggar");
         assert_eq!(s.scene.beggar_cursor(hero, beggar), Some(true));
         assert!(s.scene.order_give_money(hero, beggar).is_ok());
+    }
+
+    /// `RecordMove` style 2 (class 6, `0x57430e`; York's guarded exits): the player's click waits for the arrival.
+    #[test]
+    fn a_protected_script_walk_queues_the_players_order() {
+        use rhviewer::script::world::{handle, tag};
+        use rhvm::{RecordedAction as A, Sequence, SequenceStep};
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let flow = in_sherwood(Campaign::load(&game.gd, 1).unwrap());
+        let mut s = game.load(&mut sys, rhviewer::campaign::HQ_FILE, &MenuSettings::default(), Some(&flow));
+        play(&mut s, 1.0);
+        let robin = *s.scene.heroes().iter().find(|&&h| !s.scene.sprites[h].hidden && s.scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+        let start = s.scene.feet_of(robin);
+        let nav = s.scene.nav.as_ref().unwrap();
+        let area = nav.resolve(start, None, 32).unwrap().0;
+        let mut spots = [(-120.0, 0.0), (120.0, 0.0), (0.0, 90.0), (0.0, -90.0)]
+            .map(|(dx, dy)| (start.0 + dx, start.1 + dy))
+            .into_iter()
+            .filter(|&p| nav.resolve(p, None, 0).is_some_and(|(a, _)| a == area));
+        let (back, wanted) = (spots.next().unwrap(), spots.next().unwrap());
+        let rt = s.script.as_mut().unwrap();
+        rt.player.running.clear();
+        let actor = handle(tag::ACTOR, rt.host.world.entity_of_sprite(robin).unwrap());
+        let location = rt.host.world.temp_location(back, 0) as u32;
+        rt.player.launch(Sequence { steps: vec![SequenceStep { level: 0, action: A::Move { actor, location, style: 2 } }] });
+        play(&mut s, 0.2);
+        assert_eq!(s.plan_each(&[robin], |hero| QuickCommand::Move { hero, target: wanted, run: false }), None);
+        let near = |s: &Session<'_, _>, p: (f32, f32)| (s.scene.feet_of(robin).0 - p.0).hypot(s.scene.feet_of(robin).1 - p.1) < 24.0;
+        let mut arrived = [None; 2];
+        for k in 0..500 {
+            s.step_quick_action(0);
+            play(&mut s, 0.04);
+            for (a, p) in arrived.iter_mut().zip([back, wanted]) {
+                if near(&s, p) {
+                    a.get_or_insert(k);
+                }
+            }
+        }
+        assert!(arrived[0].is_some() && arrived[0] < arrived[1], "{arrived:?}");
     }
 
     /// Playtest (round 41): in a crowded Sherwood some walk orders were undone. The camp's work

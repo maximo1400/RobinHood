@@ -230,7 +230,7 @@ impl Scene {
         (q[0], q[1], q[2])
     }
 
-    pub(super) fn foot3(&self, i: usize) -> P3 {
+    pub fn foot3(&self, i: usize) -> P3 {
         let p = self.feet_of(i);
         let area = self.sprites.get(i).and_then(|s| s.motion.as_deref()).and_then(|m| {
             m.area.or_else(|| self.nav.as_ref()?.locate(p, Some(m.layer)))

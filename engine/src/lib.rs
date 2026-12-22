@@ -22,6 +22,7 @@ pub mod campaign;
 pub mod climb;
 #[cfg(test)]
 mod door_tests;
+pub mod draw_order;
 pub mod formats;
 pub mod game;
 pub mod gamedata;

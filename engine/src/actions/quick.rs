@@ -476,9 +476,10 @@ impl QuickActions {
         false
     }
 
-    pub fn next(&mut self, scene: &Scene) -> Vec<QuickCommand> {
+    pub fn next(&mut self, scene: &Scene, held: impl Fn(usize) -> bool) -> Vec<QuickCommand> {
         self.next_when(|hero| {
-            scene.actions.heroes.get(&hero).is_some_and(|h| h.busy())
+            held(hero)
+                || scene.actions.heroes.get(&hero).is_some_and(|h| h.busy())
                 || scene.sprites.get(hero).and_then(|s| s.motion.as_deref()).is_some_and(|m| m.is_moving())
                 || scene.hero_transitioning(hero)
         })
