@@ -532,7 +532,16 @@ impl EngineHost {
                 let post = self.world.location_pos(h[1]).map(|p| (p, (i[2] & 15) as u8));
                 self.edit(h[0], |e| e.post = post);
             }
-            134 => _ = self.edit(h[0], |e| (e.ai_locked, e.ai_lock_queues) = (true, i[1] != 0)),
+            // `0x418b80` also cancels his order, like #103 [bin].
+            134 => {
+                if self.edit(h[0], |e| {
+                    (e.ai_locked, e.ai_lock_queues) = (true, i[1] != 0);
+                    (e.moving, e.turn_to) = (None, None);
+                }) {
+                    self.stopped.extend(unhandle(h[0], tag::ACTOR));
+                    self.world_ops.extend(unhandle(h[0], tag::ACTOR).map(|entity| WorldOp::AbortOrder { entity }));
+                }
+            }
             135 => {
                 self.edit(h[0], |e| {
                     e.ai_locked = false;
@@ -1007,8 +1016,12 @@ impl EngineHost {
             101 => unhandle(h[0], tag::ACTOR).map_or(0, |e| self.current_action(e)),
             // Cancels his order (`0x571b30` → `FUN_0046bcb0`).
             103 => {
-                self.stopped.extend(unhandle(h[0], tag::ACTOR));
-                i32::from(self.edit(h[0], |e| (e.moving, e.turn_to) = (None, None)))
+                let known = self.edit(h[0], |e| (e.moving, e.turn_to) = (None, None));
+                if let Some(entity) = unhandle(h[0], tag::ACTOR).filter(|_| known) {
+                    self.stopped.push(entity);
+                    self.world_ops.push(WorldOp::AbortOrder { entity });
+                }
+                i32::from(known)
             }
             112 => {
                 self.selected_mask = i[0];
@@ -1151,7 +1164,12 @@ impl EngineHost {
                 let there = there || index == 210 || index == 253 && self.replaceable.contains(&e);
                 there && self.pc_has_action(e, i[0])
             })),
-            211 => actor(self.living_pcs().next().or_else(|| w.pcs.first().copied())),
+            // `0x57a8e0`: the first PC who is Robin (`+0x5f5`, set for these two profiles at `0x48f3a6`, `0x48f4c0`),
+            // in any state; null without him [bin].
+            211 => actor(w.pcs.iter().copied().find(|&e| {
+                let profile = w.entities[e].profile.as_deref().unwrap_or_default();
+                matches!(profile.split(" (").next(), Some("RobinHood" | "RobinTown"))
+            })),
             213 => match (w.location_pos_area_layer(h[0]), w.location_pos(h[1])) {
                 (Some((p, _, layer)), Some(q)) => {
                     let t = f32::from_bits(h[2]);

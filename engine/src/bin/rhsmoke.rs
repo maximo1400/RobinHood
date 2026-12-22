@@ -22,6 +22,8 @@ mod soak;
 mod hunt;
 #[path = "support/abilities.rs"]
 mod abilities;
+#[path = "support/win.rs"]
+mod win;
 
 use anyhow::{Context, Result, bail};
 use rhviewer::actions::Order;
@@ -169,6 +171,7 @@ struct Args {
     campaign: bool,
     hunt: bool,
     abilities: bool,
+    win: bool,
     no_load: bool,
     ticks_set: bool,
     soak: bool,
@@ -186,6 +189,7 @@ fn parse_args() -> Result<Args> {
         campaign: false,
         hunt: false,
         abilities: false,
+        win: false,
         no_load: false,
         ticks_set: false,
         soak: false,
@@ -197,7 +201,7 @@ fn parse_args() -> Result<Args> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "usage: rhsmoke [--abilities | --hunt | --soak] [--data DIR] [--mission M]... [--seeds S1,S2,...] [--ticks N] [--no-script] [-v]\n       rhsmoke --campaign [--no-load] [--seeds S1,S2,...] [--ticks N] [-v]"
+                    "usage: rhsmoke [--abilities | --hunt | --soak | --win] [--data DIR] [--mission M]... [--seeds S1,S2,...] [--ticks N] [--no-script] [-v]\n       rhsmoke --campaign [--no-load] [--seeds S1,S2,...] [--ticks N] [-v]"
                 );
                 std::process::exit(0);
             }
@@ -221,6 +225,7 @@ fn parse_args() -> Result<Args> {
             "--soak" => a.soak = true,
             "--trace" => a.trace = true,
             "--hunt" => a.hunt = true,
+            "--win" => a.win = true,
             "--abilities" => a.abilities = true,
             "--no-load" => a.no_load = true,
             "--no-script" => a.no_script = true,
@@ -1227,6 +1232,14 @@ fn main() -> Result<()> {
 
     if args.abilities {
         if abilities::run(&args.data, &missions, args.verbose)? > 0 {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    if args.win {
+        let ticks = if args.ticks_set { args.ticks } else { win::TICKS };
+        if win::run(&gd, &missions, ticks, args.verbose)? > 0 {
             std::process::exit(1);
         }
         return Ok(());

@@ -11,14 +11,8 @@ use crate::formats::bank::SpriteBank;
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT};
 use crate::scene::{PICK_TOLERANCE, Sprite, SpriteKind, sprite_contains_point};
 
-/// Walk reach at a `BOOM` target (`0x4bb3a0`): 6 px standing, 16 crouched; flag 8 uses 10 [bin].
+/// A hero this near the walk point has arrived [eng]; Game.exe walks onto the point itself (`0x4bb3a0`).
 pub const TARGET_REACH: f32 = 6.0;
-pub const TARGET_REACH_CROUCHED: f32 = 16.0;
-
-/// [`TARGET_REACH`] or [`TARGET_REACH_CROUCHED`].
-pub fn target_reach(crouched: bool) -> f32 {
-    if crouched { TARGET_REACH_CROUCHED } else { TARGET_REACH }
-}
 
 pub const TARGET_FLAG_ARROW: u32 = 0x0001;
 pub const TARGET_FLAG_LEVER: u32 = 0x0002;
@@ -116,6 +110,8 @@ pub struct TargetItem {
     pub flags: u32,
     pub x: i16,
     pub y: i16,
+    /// Where a hero stands to use it: the last write of `+0x24` in the reader (`0x4bbdc3`) [bin].
+    pub stand: (i16, i16),
     /// Height of its point; below 0 it is taken from obstacle `sight_area` (`FUN_004bb820`) [bin].
     pub z: i16,
     /// Index of the obstacle it stands on, -1 = the ground [bin].
@@ -203,7 +199,8 @@ impl TargetSystem {
                 let rhs = r.str16()?;
                 let object = r.str16()?;
                 let flags = r.u32()?;
-                r.skip(8)?; // 4 × u16
+                let stand = (r.s16()?, r.s16()?);
+                r.skip(4)?; // two more `s16`, read and dropped
                 let poly = read_poly(&mut r)?;
                 let _b = r.u8()?;
                 let script = if r.u8()? != 0 { Some(r.str16()?) } else { None };
@@ -215,6 +212,7 @@ impl TargetSystem {
                     x,
                     y,
                     z,
+                    stand,
                     sight_area,
                     facing,
                     anim,
@@ -405,11 +403,11 @@ impl TargetSystem {
                 return false;
             }
             let Some(hs) = sprites.get(hero) else { return false };
-            let (hx, hy, moving, crouched) = hs
+            let (hx, hy, moving) = hs
                 .motion
                 .as_deref()
-                .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false, false), |m| {
-                    (m.pos.0, m.pos.1, m.is_moving(), m.crouched)
+                .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false), |m| {
+                    (m.pos.0, m.pos.1, m.is_moving())
                 });
             // Hidden inside a building door on the way: keep the order while he still walks [eng].
             if hs.hidden {
@@ -419,7 +417,7 @@ impl TargetSystem {
                 Some((_, q)) => (q.0 - hx).hypot(q.1 - hy),
                 None => target_distance(t, (hx, hy)),
             };
-            if dist <= target_reach(crouched) {
+            if dist <= TARGET_REACH {
                 self.events.push(TargetEvent::Interact { target: target_idx, hero, kind });
                 return false;
             }
@@ -543,6 +541,7 @@ mod tests {
                 flags,
                 x: 100,
                 y: 200,
+                stand: (100, 200),
                 z: 0,
                 sight_area: -1,
                 facing: 0,

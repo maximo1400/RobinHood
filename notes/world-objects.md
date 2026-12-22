@@ -265,9 +265,13 @@ Tags: **[obs]** / **[bin]** observed in Game.exe or game files, **[data]** count
     (layer 0). The Lever order then walked Robin downstairs, or failed from inside the room, because the
     room's closest floor is 48.2 px from the rope, beyond `TARGET_INTERACT_REACH` (48).
   - **[bin]**: the PC accept `FUN_004bb3a0` → `FUN_00582640` walks to the target's own point
-    (`+0x24`), area (`+0xe0`) and layer (`+0xde`); reach 6 standing, 16 crouched (posture 10), 10 with flag 8.
-    The rope's area (flat 51) is nav area 19, layer 2, so the hero walks into the room to the nearest free point
-    (1241, 1756). Engine: `TargetSystem::approach`, `TARGET_REACH` / `TARGET_REACH_CROUCHED`.
+    (`+0x24`), area (`+0xe0`) and layer (`+0xde`), turns to the target (order 0x1a) and plays the use. The 6 / 16 / 10
+    in it are the move orders walk / crouched walk / run, not a reach.
+  - **Stand point [bin]**: the reader `0x4bb820` first sets `+0x24` from `x, y`, takes the 3D point `+0x10` from it and
+    at `0x4bbdc3` overwrites `+0x24` with the first two of the four `s16` after `target_flags`. So shots and throws aim at
+    `x, y, z` and users walk to the stand point. All 63 usable targets have it on free ground [data]. Walking to the
+    nearest free ground instead put Little John under his own logs (Emb01, Emb08, Tac04).
+    Engine: `TargetItem::stand`, `TargetSystem::approach`, `TARGET_REACH` [eng].
 
 - **BOOM map-file targets** **[obs]**: anchored at `pos − anchor` like characters (Emb `chariot05` wreck lands on
   the road at origin (0,378); drawbridge rope/mechanism targets hang from their frames).
@@ -348,9 +352,11 @@ Tags: **[obs]** / **[bin]** observed in Game.exe or game files, **[data]** count
     at once within 30 px, else he walks up to 30 px (`0x4a046b`; 0x32 is the plan icon) [bin]. Level dispatcher `FUN_004ca410` case `0xaf` calls `FUN_004ba4e0(hero)` on the scroll — the
     ground-pickup "taken" routine (`+0x164 = 3`, sound `0xc0`, script `IsTaken`, `+0x164 = 2` when it returns
     non-zero). So it is "talk", not pickpocket; a knocked-out carrier drops it (engine only, **[eng]**: Game.exe never clears `+0x500` when he goes down, see [script runtime](script-runtime.md)).
+    **The NPC keeps it**: only `AttachScrollToNPC` writes `+0x500` (`0x48ec2a`), and `0x4ba4e0` doesn't look at the
+    status, so he can be asked again [bin]. 37 `IsTaken` handlers detach it or put another in its place; H05's
+    `Godwin_Liberation` does so only with Robin within 75 px, whoever else asked first gets popup 6.
     Engine: `Scene::{npc_scroll_for, order_take_npc_scroll}`, `BeggarSystem::{held, take_pending, step_take,
-    take_now, detached}` (reach `NPC_SCROLL_REACH` = 50), `ScriptRuntime::sync_beggars` clears the
-    entity's `carried_scroll`; main.rs `context_order` runs it before `order_context`. During `take_pending`
+    take_now}` (reach `NPC_SCROLL_REACH` = 50); main.rs `context_order` runs it before `order_context`. During `take_pending`
     and immediate hand-over, `Ai::step` / `Ai::halt_and_face` stop the NPC (when `< ATTACKING`) and turn it
     to face the hero (`0x7f` / `0x1b` / `0x80`) **[C]**.
   - **Soldiers holding scrolls (`RHElementActorSoldier` vtable `0x677ff4`)** **[C]**:

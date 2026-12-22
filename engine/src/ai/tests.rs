@@ -486,7 +486,7 @@ fn napper_stays_asleep_in_sight_but_hears_a_sword_behind_him() {
 
     let behind = s.ahead(g, -160.);
     s.put(h, behind, area, layer);
-    assert!(s.play_hero_action(h, 67));
+    assert!(s.play_hero_action(h, 67, None));
     for _ in 0..3 {
         s.step();
         if !s.npc(g).napping() {
@@ -541,7 +541,7 @@ fn hearing_uses_creation_id_and_the_low_word_of_the_sum() {
     let (area, layer) = (s.m(gs).area, s.m(gs).layer);
     let pos = s.ahead(g, -100.);
     s.put(h, pos, area, layer);
-    assert!(s.play_hero_action(h, 67));
+    assert!(s.play_hero_action(h, 67, None));
     s.pose(h, STAND); // the order, not the displayed frame, supplies the sound
     s.ai(|ai, scene| {
         let hero = ai.hero_stimulus(scene, h, 0);
@@ -567,7 +567,7 @@ fn second_hero_can_be_heard_while_the_first_is_still_audible() {
     for (&h, d) in heroes.iter().zip([100., 170.]) {
         let pos = s.ahead(g, -d);
         s.put(h, pos, area, layer);
-        assert!(s.play_hero_action(h, 67));
+        assert!(s.play_hero_action(h, 67, None));
     }
     let sample = |s: &mut Play, count: usize| {
         s.ai(|ai, scene| {
@@ -2830,7 +2830,7 @@ fn scroll_handover_stops_and_faces_npc() {
     assert!(!s.m(cs).is_moving());
     assert!(s.until(9, |s| s.m(cs).dir == dir));
     assert!(s.until(119, |s| s.world.beggars.take_pending.is_none()));
-    assert!(s.world.beggars.held_scroll(cs).is_none());
+    assert!(s.world.scrolls.scrolls[0].collected);
 }
 
 /// Soldiers holding a scroll (vfuncs `0x4a4aa0` / `0x4a4c30`) can be talked to once made out (`0x48b1ba`,

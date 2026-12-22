@@ -43,6 +43,13 @@ impl BinWriter {
         }
     }
 
+    /// A field that version `dropped` no longer has.
+    pub fn until(&mut self, dropped: u16, write: impl FnOnce(&mut Self)) {
+        if self.layout.is_some_and(|v| v < dropped) {
+            write(self);
+        }
+    }
+
     pub fn into_bytes(self) -> Vec<u8> {
         self.buf
     }

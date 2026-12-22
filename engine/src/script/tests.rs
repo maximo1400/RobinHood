@@ -768,6 +768,123 @@ fn h01_drawbridge_mechanism_after_tower_zone() {
     assert!(m.scene.is_patch_active(4) && m.scene.is_patch_active(3));
 }
 
+/// Emb08: a merry man who leaves his hiding place on an attack is stopped by the zone's script (`StopActor`), so he
+/// turns as told and its sequence goes on to bring the collector (actor 37) and his escort.
+#[test]
+fn emb08_ambush_starts_when_an_attacker_leaves_his_hiding_place() {
+    let Some(mut m) = running("Emb08_FoA_JMS", 410) else { return };
+    let (john, guard) = (m.sprite(65), m.sprite(54));
+    assert!(!m.entity(37).present() && !m.rt.host.user_locked);
+    m.scene.order_action(john, crate::actions::Order::Punch, guard).unwrap();
+    assert!(m.run_until(60, |m| m.rt.host.user_locked), "he left the zone");
+    m.run(2);
+    assert!(!m.scene.actions.heroes[&john].busy(), "his attack is off");
+    assert!(m.run_until(200, |m| m.entity(37).present()), "the collector comes");
+}
+
+/// Little John kicks the logs from the level's own `stand` point, clear of the crush zone below them. The nearest
+/// free ground to the pile lies inside it.
+#[test]
+fn emb08_log_kick_spares_the_kicker() {
+    let Some(mut m) = running("Emb08_FoA_JMS", 410) else { return };
+    let logs = m.scene.world.targets.targets.iter().position(|t| t.script.as_deref() == Some("buches_b1_80000050")).unwrap();
+    let john = *m.scene.actions.heroes.keys().find(|&&h| m.scene.hero_has_skill(h, 9)).expect("Little John");
+    // Past the ambush that leaving the hiding place sets off.
+    m.rt.host.globals[3] = 1;
+    m.place(john, (440.0, 390.0), 0);
+    let kind = m.scene.target_interact_kind(john, logs).unwrap();
+    assert!(m.scene.order_interact_target(john, logs, kind));
+    m.run(200);
+    assert!(m.entity(59).active, "the logs roll");
+    assert!(dist(m.scene.feet_of(john), (457.0, 401.0)) <= crate::world::TARGET_REACH);
+    assert!(!m.scene.hero_down(john));
+}
+
+/// `GetMainPC` (`0x57a8e0`) is Robin wherever he stands in the list, and nobody in a mission without him.
+#[test]
+fn main_pc_is_robin() {
+    for (name, first) in [("S03_FoB_MP", "LittleJohn"), ("H05_Lin_EC", "LittleJohn"), ("H10_Yor_VL", "RobinHood")] {
+        let Some(mut m) = running(name, 2) else { return };
+        let profile = |m: &Run, e: usize| m.entity(e).profile.clone().unwrap_or_default();
+        assert!(profile(&m, m.rt.host.world.pcs[0]).starts_with(first), "{name}");
+        let main = unhandle(m.call(211, &[]) as u32, tag::ACTOR).expect("GetMainPC");
+        assert!(profile(&m, main).starts_with("RobinHood"), "{name}");
+        for e in &mut m.rt.host.world.entities {
+            e.profile = e.profile.take().filter(|p| !p.starts_with("Robin"));
+        }
+        assert_eq!(m.call(211, &[]), 0, "{name}");
+    }
+}
+
+/// S03: Robin, third in the list, cuts Little John loose. Its script turns anybody but `GetMainPC` away.
+#[test]
+fn s03_robin_frees_little_john() {
+    let Some(mut m) = running("S03_FoB_MP", 2) else { return };
+    let (robin, slot) = (m.robin(), m.entity(100).slot);
+    m.rt.host.globals[7777] = 1;
+    let kind = m.scene.target_interact_kind(robin, slot).unwrap();
+    m.place(robin, (1567.0, 322.0), 0);
+    assert!(m.scene.order_interact_target(robin, slot, kind));
+    assert!(m.run_until(100, |m| m.rt.host.objectives.iter().any(|o| o.text == 0 && o.done)));
+}
+
+/// H05: Godwin sends whoever comes without Robin away (popup 6) but keeps his scroll, so Robin can free him later.
+#[test]
+fn h05_godwin_still_talks_to_robin_after_another_hero() {
+    let Some(mut m) = running("H05_Lin_EC", 2) else { return };
+    let (godwin, robin) = (m.sprite(52), m.robin());
+    let other = m.scene.heroes().into_iter().find(|&h| h != robin).unwrap();
+    // The zone of the gaol shows him, its door gives him the scroll.
+    m.entity_mut(52).active = true;
+    m.run(2);
+    m.entity_mut(52).carried_scroll = Some(176);
+    m.run(2);
+    for (h, free) in [(other, 0), (robin, 1)] {
+        m.place_near(h, godwin, (20.0, 0.0));
+        m.scene.order_take_npc_scroll(h, godwin).unwrap();
+        m.run(5);
+        assert_eq!(m.rt.host.globals[0], free);
+        assert!(m.entity(52).carried_scroll.is_some());
+    }
+}
+
+/// `LockAI` (`0x418b80`) ends the walk an NPC is on, like `StopActor`.
+#[test]
+fn lock_ai_stops_a_walking_npc() {
+    let Some(mut m) = running("Tac21_FoB_EC", 2) else { return };
+    let rich = m.sprite(40);
+    assert!(m.run_until(1500, |m| m.moving(rich)), "he rides along his path");
+    let actor = m.call(3, &[40]);
+    m.call(134, &[actor, 0]);
+    m.run(3);
+    let at = m.scene.feet_of(rich);
+    m.run(50);
+    assert!(!m.moving(rich) && dist(at, m.scene.feet_of(rich)) < 1.0);
+}
+
+/// The steps over the threshold of a building cross zone lines like any other; a jump to its door doesn't.
+/// S04's `Robin_Libere_Tuck` begins right behind a stair door.
+#[test]
+fn zone_line_on_a_doorstep_counts() {
+    for (outside, enters) in [((1823.0, 931.0), true), ((1900.0, 850.0), false)] {
+        let Some(mut m) = running("S04_Der_EC", 2) else { return };
+        let robin = m.robin();
+        let e = m.rt.host.world.entity_of_sprite(robin).unwrap();
+        let set = |m: &mut Run, pos, building| {
+            let en = m.entity_mut(e);
+            (en.pos, en.layer, en.area_building) = (pos, 6, building);
+        };
+        set(&mut m, outside, Some(0));
+        m.rt.update_zones(true);
+        set(&mut m, (1809.0, 945.0), None);
+        m.rt.update_zones(true);
+        let locations = &m.rt.host.world.locations;
+        let is_cell = |l: usize| locations[l].name().is_some_and(|n| n.starts_with("Robin_Libere_Tuck"));
+        let cell = m.rt.zones.iter().position(|z| is_cell(z.0)).unwrap();
+        assert_eq!(m.rt.occupancy[cell].contains(&e), enters);
+    }
+}
+
 /// Cutting a `0x0002` (Lever) target plays order 139 (the accept element 0x8b, `0x495b51`) and runs `ActivatedBySword`.
 #[test]
 fn h04_mechanism_cut_plays_robin_action() {

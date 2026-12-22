@@ -31,6 +31,8 @@ use std::mem::take;
 const HANDLER_BUDGET: usize = 2_000_000;
 /// Guards against message ping-pong.
 const MAX_MESSAGES_PER_TICK: usize = 4096;
+/// The longest step over the threshold of a building; anything longer is a jump to its door [eng].
+const DOOR_STEP: f32 = 30.0;
 
 /// Mission statistics, `RHMissionStat` (`0x54cf60..0x54e45b`) **[bin]**.
 #[derive(Debug, Clone, Default)]
@@ -111,6 +113,7 @@ pub struct ScriptRuntime {
     pub(super) occupancy: Vec<BTreeSet<usize>>,
     /// Where each character on the map stood at the last zone pass.
     zone_pos: Vec<Option<(f32, f32)>>,
+    zone_indoors: Vec<bool>,
     /// Carrier → the body in his arms, this tick.
     carried: HashMap<usize, usize>,
     /// (path, waypoint) → class of the RAIL waypoints with a script name (`<path>__<wp>___<id>`).
@@ -287,6 +290,7 @@ impl ScriptRuntime {
             occupancy: vec![BTreeSet::new(); zones.len()],
             zones,
             zone_pos: Vec::new(),
+            zone_indoors: Vec::new(),
             carried: HashMap::new(),
             waypoints,
             popup_shown: None,
@@ -419,16 +423,23 @@ impl ScriptRuntime {
 
     /// Fires EnterZone / ExitZone for the characters that walked over the outline of a script zone this tick, on the
     /// zone's own layer; a carried body follows its carrier (`0x57fd7d`, `0x57fecb`). A character set down elsewhere by
-    /// a script or a building fires nothing. The first pass (`notify` false) lists who stands in each zone.
+    /// a script fires nothing. The first pass (`notify` false) lists who stands in each zone.
     /// 0x46c8f0 0x46cda8 0x4fc7ab [bin]
     pub(super) fn update_zones(&mut self, notify: bool) {
         let placed = take(&mut self.host.placed);
-        let now: Vec<Option<(f32, f32)>> = self.host.world.entities.iter()
-            .map(|e| (e.kind.is_character() && e.present() && e.area_building.is_none()).then_some(e.pos))
-            .collect();
+        let now: Vec<Option<(f32, f32)>> =
+            self.host.world.entities.iter().map(|e| (e.kind.is_character() && e.present()).then_some(e.pos)).collect();
+        let indoors: Vec<bool> = self.host.world.entities.iter().map(|e| e.area_building.is_some()).collect();
+        let was_indoors = std::mem::replace(&mut self.zone_indoors, indoors.clone());
         let before = std::mem::replace(&mut self.zone_pos, now.clone());
         let walked = |i: usize| {
             let (from, to) = (before.get(i).copied().flatten()?, now[i]?);
+            let (was_in, is_in) = (was_indoors.get(i).copied().unwrap_or(false), indoors[i]);
+            // The steps over a threshold count like any other; indoors he is carried from door to door [eng].
+            let door = was_in != is_in && (to.0 - from.0).hypot(to.1 - from.1) > DOOR_STEP;
+            if door || was_in && is_in {
+                return None;
+            }
             if self.carried.values().any(|&body| body == i) {
                 return None;
             }
@@ -778,7 +789,9 @@ impl ScriptRuntime {
                 TargetEvent::Heal { target, hero } => (target, hero, "ActivatedByHeal"),
                 TargetEvent::Listen { target, hero } => (target, hero, "ActivatedByListenable"),
                 TargetEvent::Interact { target, hero, kind } => {
-                    scene.play_hero_action(hero, kind.hero_action());
+                    // He turns to it first (`0x4bb4c9`) [bin].
+                    let face = scene.world.targets.targets.get(target).and_then(|t| t.sprite);
+                    scene.play_hero_action(hero, kind.hero_action(), face);
                     if kind == crate::world::TargetInteractKind::Search {
                         fallback = Some("ActivatedBySearch");
                     }
@@ -846,7 +859,11 @@ impl ScriptRuntime {
                     }
                 }
                 WorldOp::AbortOrder { entity } => {
-                    if let Some(s) = sprite(entity) {
+                    // A walk a sequence gave him since stays.
+                    if let Some(s) = sprite(entity).filter(|_| self.host.world.entities[entity].moving.is_none()) {
+                        // A hero's attack or pick-up on the way ends too (`0x46bcb0`) [bin].
+                        scene.cancel_actions(&[s]);
+                        scene.world.targets.cancel_pending(Some(s));
                         scene.order_stop(&[s]);
                     }
                 }
@@ -966,12 +983,6 @@ impl ScriptRuntime {
         for (scroll, status) in take(&mut beggars.script_sync) {
             if let Some(e) = w.slot_entity(EntityKind::Scroll, scroll) {
                 w.entities[e].scroll_status = status as i32;
-            }
-        }
-        // A hero took the scroll an NPC was holding (element `0xaf`).
-        for npc in take(&mut beggars.detached) {
-            if let Some(e) = w.entity_of_sprite(npc) {
-                w.entities[e].carried_scroll = None;
             }
         }
         let carriers: Vec<_> =
@@ -1592,7 +1603,7 @@ impl ScriptRuntime {
 
 part!(ScriptRuntime {
     tick, popup_auto_close, handler_calls, occupancy, popup_shown, started, actions, finalized,
-    zone_pos since 55 = Vec::new(),
+    zone_pos since 55 = Vec::new(), zone_indoors since 70 = Vec::new(),
 });
 
 /// Sword-stance order / animation (54) of a fighter waiting for his turn (`FUN_0047dc00`) [bin].

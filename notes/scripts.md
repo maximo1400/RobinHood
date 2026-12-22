@@ -424,7 +424,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 208 | BitXor | I | O | int, int | int | 0 | 0x57a2a0 |  |
 | 209 | HasPCAction | E | O | pc, action | bool | 2 | 0x57a2b0 | Returns 1 if the PC has action+1 in its profile slots or skills (no state or #115 test) |
 | 210 | HasAnyPCAction | E | O | action | bool | 11 | 0x57a4c0 | Returns 1 if any PC has action+1 in its profile slots or skills (no state test) |
-| 211 | GetMainPC | I | I |  | pc | 82 | 0x57a8e0 | First PC whose vfunc+0x168 is true |
+| 211 | GetMainPC | I | I |  | pc | 82 | 0x57a8e0 | First PC whose vfunc+0x168 is true: Robin (`PC+0x5f5`), 0 without him |
 | 212 | RecordMoveNear | I | I | actor, location, style, int | bool | 7 | 0x5743a0 | Sequence: move to within distance of location |
 | 213 | ComputeLocationBetween | E | O | location, location, float | location | 14 | 0x571c60 | Interpolated location (t) |
 | 214 | DeclareAsCombatTrainer | E | O | npc | void | 1 | 0x579160 |  |

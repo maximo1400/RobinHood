@@ -114,6 +114,9 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
     Engine: `Movement::protected`; the order waits in the QuickAction playback (`plan_each`).
   - A dead, knocked out or tied actor ignores steps without ending them (`0x475810`): the sequence stops there.
     `StopActor` (`0x571b30`) and `SetActorLocation(NULL)` cancel (`0x46bcb0`).
+    So does `LockAI` (#134 and the sequence step, `0x418b80`). What ends is any order: a walk, a hero's attack or his way
+    to a target. Emb08's ambush and Tac21's messenger, who has to stop short of the logs, need it. Engine:
+    `WorldOp::AbortOrder`; a move that a sequence has given since goes on [eng].
   - Ends: Timer n ticks (`0x4c7964`), popup when closed, Speak / SpeakPC at once (`0x48da80`, `0x49d400`), moves on
     arrival, TurnTo when the facing is reached at 1/16 per tick (`0x4657fc`, `0x55f0f0`), PlayAnim / PlayAnimFreeze after one
     pass, PlayAnimLoop on a character never (`0x466dd7`: `0x5b8050` mode 1 has no end; later levels wait until an order
@@ -155,7 +158,9 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
   `ZP06Sud_80000170`) **[bin]**: `0x46c8f0` takes each actor's step of the tick (previous position `+0x40`, set at
   `0x464351`), finds the zone lines it crosses on the actor's layer, and enters (`0x57fcc0`) or leaves (`0x57fdb0`)
   by point in polygon (`0x46cda8`). Who stands inside at load is listed without an event (`0x4fc7a6`).
-  `SetActorLocation` (`0x5718d0`) and building doors fire nothing; #97, #204, #205, #230, #231 (`0x57ff00`) need the
+  `SetActorLocation` (`0x5718d0`) fires nothing. Nothing in it looks at buildings, so the steps over a threshold count:
+  S04's stairs come out in the room of Tuck's cage, with the line of `Robin_Libere_Tuck` between door and landing. Jumps
+  from door to door indoors do not count [eng]. #97, #204, #205, #230, #231 (`0x57ff00`) need the
   zone's layer, area and outline. Engine: `ScriptRuntime::update_zones`, `EngineHost::in_zone`; the area id `+0xc8`
   is not compared (its numbering is not mapped to the engine's areas) [eng].
 - `SendMessage` (#109/#110) and recorded messages are queued and dispatched after the running handler

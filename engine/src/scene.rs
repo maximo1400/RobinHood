@@ -1608,8 +1608,7 @@ impl Scene {
                 return false;
             }
         }
-        // FUN_004bb3a0 FUN_00582640 [bin]
-        let reach = crate::world::target_reach(self.sprites[hero].motion.as_deref().is_some_and(|m| m.crouched));
+        let reach = crate::world::TARGET_REACH;
         let interact_now = |s: &mut Scene| {
             s.cancel_actions(&[hero]);
             s.world.targets.cancel_pending(Some(hero));
@@ -1639,7 +1638,8 @@ impl Scene {
         }
     }
 
-    /// `FUN_004bb3a0` asks for a path to the target's own point (`0x582640`) [bin]; off the walk area the nearest free spot [eng].
+    /// `FUN_004bb3a0` asks for a path to the target's `stand` point (`0x582640`) [bin]. All 63 usable targets of the
+    /// missions have it on free ground [data]; otherwise the nearest free spot [eng].
     fn target_approaches(&self) -> Vec<Option<(usize, (f32, f32))>> {
         let Some(nav) = self.nav.as_ref() else { return Vec::new() };
         self.world
@@ -1648,7 +1648,7 @@ impl Scene {
             .iter()
             .map(|t| {
                 let a = nav.flat.get(usize::try_from(t.area).ok()?).copied().flatten()?;
-                let p = (t.x as f32, t.y as f32);
+                let p = (t.stand.0 as f32, t.stand.1 as f32);
                 let q = nav.areas[a].nearest_free(p, nav.half, 96)?;
                 Some((a, q))
             })
@@ -1731,7 +1731,7 @@ impl Scene {
             && !(npc_st.armoured && !hero_is_robin)
             && !(self.is_hostile_npc(npc) && self.is_blipped(npc))
             && !self.sprites.get(npc).is_none_or(|s| s.hidden)
-            && self.world.scrolls.scrolls.get(scroll).is_some_and(|s| !(s.collected && s.consumable));
+            && scroll < self.world.scrolls.scrolls.len();
         ok.then_some(scroll)
     }
 
@@ -1750,7 +1750,7 @@ impl Scene {
                 ai.halt_and_face(self, npc, hero_pos);
                 self.ai = ai;
                 let w = &mut self.world;
-                w.beggars.take_now(hero, npc, scroll, &mut w.scrolls, &mut self.sprites);
+                w.beggars.take_now(hero, scroll, &mut w.scrolls, &mut self.sprites);
                 Ok(())
             }
             Some(false) => {

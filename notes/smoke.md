@@ -6,6 +6,14 @@ For each mission, the tool loads the scene, script, AI and actions as `main.rs` 
 with scripted player orders: move, act, pick up and crouch. It saves and reloads mid-run, and reports panics,
 script errors, stuck heroes and save/load mismatches.
 
+## Can every mission be won? (`--win`)
+
+`rhsmoke --win [--mission M]... [--ticks N] [-v]` plays with player orders until the script ends the mission
+(at most 60000 ticks), and fails if one isn't won. The heroes cannot be hurt, so it shows that a mission can be
+completed, not that it is balanced. They fight whom they can reach, pick up what lies about, read scrolls, pay beggars,
+work levers and walk into every script zone; missions that need more have a plan in `engine/src/bin/support/win.rs`.
+`-v` logs each order and popup. All 38 are won (2026-12; the camp has no victory); a change that loses one is worth a look.
+
 ## Interpreting outcomes
 
 - Sweeps suspend movement (`FUN_0046ad00` code 2). Wait for get-up or hit reaction 40 before diagnosing a stall. The detector skips `Scene::hero_walk_pending`.

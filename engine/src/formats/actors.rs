@@ -195,7 +195,7 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
                     a.rhs = Some(r.str16()?);
                     a.object = Some(r.str16()?);
                     a.target_flags = r.u32()?;
-                    r.skip(8)?; // 4 × u16 target offsets/bounds (`0x4bb913..0x4bb94a`)
+                    r.skip(8)?; // stand point and two dropped `s16` (`0x4bb913..0x4bb94a`)
                     a.poly = read_poly(&mut r)?;
                     r.u8()?;
                     a.script = script(&mut r)?;

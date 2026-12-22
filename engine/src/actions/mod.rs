@@ -2737,7 +2737,7 @@ impl Scene {
     }
 
     /// Plays the order `anim` on a hero (the orders the accept function `0x494920` queues, dispatched by `0x496510`) [bin]
-    pub fn play_hero_action(&mut self, h: usize, anim: u16) -> bool {
+    pub fn play_hero_action(&mut self, h: usize, anim: u16, face: Option<usize>) -> bool {
         if !self.actions.heroes.contains_key(&h)
             || self.hero_down(h)
             || !AnimTable::new(self.sprites[h].object()).has(anim)
@@ -2745,11 +2745,7 @@ impl Scene {
             return false;
         }
         let mut steps = VecDeque::new();
-        steps.push_back(Step::Play {
-            anim,
-            face: None,
-            effect: Effect::None,
-        });
+        steps.push_back(Step::Play { anim, face, effect: Effect::None });
         self.start_steps(h, steps);
         true
     }

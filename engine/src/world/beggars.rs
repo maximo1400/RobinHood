@@ -89,8 +89,6 @@ pub struct BeggarSystem {
     pub held: Vec<(usize, usize)>,
     /// Walk-up take-scroll order `(hero, npc)` (`FUN_0048be40` `+0x500` branch).
     pub take_pending: Option<(usize, usize)>,
-    /// NPC sprites that handed their scroll over; `crate::script` clears `carried_scroll`.
-    pub detached: Vec<usize>,
     pub events: Vec<BeggarEvent>,
     /// Scroll status changes for the script mirror (`GetScrollStatus`), drained by `crate::script`.
     pub script_sync: Vec<(usize, u8)>,
@@ -195,29 +193,25 @@ impl BeggarSystem {
         let d = crate::actions::ground_dist((hx, hy), (nx, ny));
         if d <= NPC_SCROLL_REACH || (!moving && d <= NPC_SCROLL_SLACK) {
             self.take_pending = None;
-            self.take_now(hero, npc, scroll, scrolls, sprites);
+            self.take_now(hero, scroll, scrolls, sprites);
         } else if !moving {
             self.take_pending = None;
         }
     }
 
-    /// `hero` takes `npc`'s scroll at once (element `0xaf`).
+    /// `hero` hears `npc`'s scroll (element `0xaf`). The NPC keeps it and can be asked again until the script takes
+    /// it from him (`AttachScrollToNPC`): `0x4ba4e0` leaves his `+0x500` alone and doesn't look at the status [bin].
     pub fn take_now(
         &mut self,
         hero: usize,
-        npc: usize,
         scroll: usize,
         scrolls: &mut super::ScrollSystem,
         sprites: &mut [crate::scene::Sprite],
-    ) -> bool {
-        if scrolls.collect_now(hero, scroll, sprites).is_none() {
-            return false;
+    ) {
+        if let Some(s) = scrolls.scrolls.get_mut(scroll) {
+            s.collected = false;
         }
-        self.held.retain(|&(n, _)| n != npc);
-        self.holding.retain(|&n| n != npc);
-        self.carried_scrolls.retain(|&s| s != scroll);
-        self.detached.push(npc);
-        true
+        scrolls.collect_now(hero, scroll, sprites);
     }
 
     pub fn drain_events(&mut self) -> Vec<BeggarEvent> {
@@ -282,7 +276,7 @@ mod tests {
         assert_eq!(b.sell_info(8, avail), None);
     }
 
-    /// A scroll held by an NPC is taken by talking to it, and the script detaches it.
+    /// A scroll held by an NPC is taken by talking to it, as often as one likes until the script detaches it.
     #[test]
     fn hero_takes_scroll_held_by_npc() {
         use crate::scene::Scene;
@@ -333,9 +327,11 @@ mod tests {
         t += 1;
         scene.step(t);
         rt.tick(&mut scene);
-        assert_eq!(scene.world.beggars.held_scroll(npc), None);
-        let e = rt.host.world.entity_of_sprite(npc).unwrap();
-        assert_eq!(rt.host.world.entities[e].carried_scroll, None);
+        assert_eq!(scene.npc_scroll_for(h, npc), Some(scroll));
+        rt.host.world.entities[ne].carried_scroll = None;
+        t += 1;
+        scene.step(t);
+        rt.tick(&mut scene);
         assert_eq!(scene.npc_scroll_for(h, npc), None);
     }
 
@@ -453,7 +449,6 @@ mod tests {
             }
         }
         assert!(scene.world.scrolls.scrolls[scroll].collected, "the beggar hands his scroll over");
-        assert_eq!(scene.world.beggars.held_scroll(b), None);
         assert_eq!(scene.band_money(), 0);
     }
 }

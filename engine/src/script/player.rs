@@ -376,8 +376,13 @@ impl Player {
                 return host.world.entities[e].kind.is_character().then_some(Wait::Loop(e));
             }
             A::LockAI { actor } => {
-                let en = host.world.entity_mut(actor)?;
+                let e = Self::ent(host, actor)?;
+                let en = &mut host.world.entities[e];
                 (en.ai_locked, en.ai_lock_queues) = (true, false);
+                // His own walk ends (`0x418bb0`); a move of a sequence goes on [eng].
+                if en.moving.is_none() {
+                    host.world_ops.push(WorldOp::AbortOrder { entity: e });
+                }
             }
             A::UnlockAI { actor } => {
                 let en = host.world.entity_mut(actor)?;

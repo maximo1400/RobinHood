@@ -55,7 +55,7 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 65 neighbours in the battle line, a patrol chief's last report. 64 and 66 were never released.
 /// 67 reinforcements for fallen merry men, the weights of the music, the names of merry men, the speed of carts.
 /// 69 whether a walk is to a place only. 68 is taken by another branch.
-pub const SAVE_VERSION: u16 = 69;
+pub const SAVE_VERSION: u16 = 70;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -726,7 +726,28 @@ impl Bin for Dropped {
 
 part!(crate::world::patches::PatchSystem { mask_enabled, obstacle_enabled, door_enabled, door_flags });
 part!(crate::world::bonuses::BonusSystem { clovers, lucky });
-part!(crate::world::beggars::BeggarSystem { holding, carried_scrolls, held, take_pending, detached, script_sync });
+impl Part for crate::world::beggars::BeggarSystem {
+    fn save(&self, w: &mut BinWriter) {
+        w.put(&self.holding);
+        w.put(&self.carried_scrolls);
+        w.put(&self.held);
+        w.put(&self.take_pending);
+        // The NPCs who had just handed theirs over.
+        w.until(70, |w| w.put(&Vec::<usize>::new()));
+        w.put(&self.script_sync);
+    }
+    fn load(&mut self, r: &mut BinReader<'_>) -> Result<()> {
+        self.holding = r.get()?;
+        self.carried_scrolls = r.get()?;
+        self.held = r.get()?;
+        self.take_pending = r.get()?;
+        if r.version() < 70 {
+            let _: Vec<usize> = r.get()?;
+        }
+        self.script_sync = r.get()?;
+        Ok(())
+    }
+}
 
 fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
     w.vec(&wo.scrolls.scrolls, |w, s| s.save(w));

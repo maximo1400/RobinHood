@@ -341,14 +341,14 @@ impl ScrollSystem {
     /// scroll's layer [eng].
     pub fn in_reach(&self, scroll_idx: usize, hs: &Sprite) -> bool {
         let Some(s) = self.scrolls.get(scroll_idx) else { return false };
-        let (pos, layer, crouched) = hs
+        let (pos, layer) = hs
             .motion
             .as_deref()
-            .map_or(((hs.pos.0 as f32, hs.pos.1 as f32), None, false), |m| (m.pos, Some(m.layer), m.crouched));
+            .map_or(((hs.pos.0 as f32, hs.pos.1 as f32), None), |m| (m.pos, Some(m.layer)));
         match self.approach_of(scroll_idx) {
             // On the scroll's layer: the ground under a treehouse deck shares its map coordinates [bin].
             Some((_, q)) => {
-                layer.is_none_or(|l| l == s.layer) && (q.0 - pos.0).hypot(q.1 - pos.1) <= super::target_reach(crouched)
+                layer.is_none_or(|l| l == s.layer) && (q.0 - pos.0).hypot(q.1 - pos.1) <= super::TARGET_REACH
             }
             None => {
                 layer.is_none_or(|l| l == s.layer)

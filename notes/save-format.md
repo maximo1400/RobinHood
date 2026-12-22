@@ -142,6 +142,7 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - v67 appends `music_weights` to the session state (0 in older saves).
    - v67 appends `accel` and `target_speed` to a cart (0: even speed). Walking holes switched by patches follow the patches' states and are not saved.
    - v69: `avoid` appends whether the walk is to a place only (whoever stands there is in the way); older saves read `false`.
+   - v70: the script runtime appends who was inside a building at the last zone pass; older saves read nobody. The beggars part loses the list of NPCs who had just handed a scroll over (they keep it).
    - v47 stores the soldier’s actual weapon stance in `Mover` and the requested stance and AlwaysAttentive flag in `AiNpc`. Older layouts default these to false. The current animation and its clock preserve an unfinished raise or lower.
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
    - `nav`: `links[i].enabled` flags (`NavMesh`).
