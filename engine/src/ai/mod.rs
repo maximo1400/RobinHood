@@ -510,7 +510,7 @@ impl Npc {
         matches!(self.sub, SEEKING_COMBAT_ALERT | SEEKING_COMBAT_ALERT_REACTIONTIME)
     }
 
-    fn script_locked(&self) -> bool {
+    pub(crate) fn script_locked(&self) -> bool {
         self.locks & LockOwner::Script as u8 != 0
     }
 

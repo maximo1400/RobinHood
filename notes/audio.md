@@ -108,7 +108,15 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
   on, around a movie and while the window is in the background. The debriefing text (`0x529ab0`) comes before the switch,
   so the jingle is heard there. Engine: `Audio::set_scene`; in the background it plays on **[eng]**, as the game does.
 - `triggers::GameplayAudio`: observes animation frame `flags`, AI state transitions, hero orders, and `ActionEvent`s to drive footsteps, combat/item SFX, and rate-limited voice barks.
-- `music::MissionMusic` (`engine/src/audio/music.rs`): resolves `CampaignMission::music` `[ambient, alarm, fight]` from `profile.cpf` (falling back per-slot via `level_music_tracks(level, mode)`) and drives dynamic mission crossfades between `Ambient` (`music[0]`), `Alarm` (`music[1]`, when active guards are `SEEKING` or an NPC is in `RUN_TO_ALERT_SOLDIERS`), and `Fight` (`music[2]`, when a hero is in swordfight or an active guard is `ATTACKING` / `MENACING`). Uses asymmetric hysteresis (`5` ticks / 0.2 s escalate, `125` ticks / 5.0 s de-escalate) and switch cooldowns (`25` ticks escalate, `75` ticks de-escalate) with `0.8 s` / `2.0 s` crossfades, avoids restarting identical tracks (e.g. `Sherwood`), and respects saved/restored tracks on mission load **[eng]**.
+- **Mission music** **[bin]** (`music::MissionMusic`): the mission's three tracks (`CampaignMission::music`: calm, alarm,
+  fight; without a profile record `level_music_tracks`). Every soldier has an alert level (AI `+0x18`, set by the state
+  setter `0x4352fd`, #123 and the knock-out `0x41088a` / `0x48b510`): 0 none / default / under a net, 2 attacking, else 1.
+  `0x413640` counts them (`0x6c07e4`, `0x6c07e6`); the mood is 2 or 1 if anybody is there, else 0. When it changes the new
+  mood is asked for (`0x5a7ef0`): its weight (`+0x288..+0x290`) grows by 0x80 up to 0x100, and a worse mood than the
+  track's own picks a track at once. Calm after a knock-out clears the other weights and picks at once (`0x5a7fb0`).
+  When a track ends, the present mood is asked for and picked (`0x5a7750`). Weights lose 1 a tick; the pick (`0x5a953f`) is
+  the heaviest, calm before alarm before fight on a tie. The old track is cut, the new one starts from its beginning, no fade. In
+  the forest calm counts as alarm (`+0x213` = `game+0x4aa8`), so the calm track is heard once. The weights are saved (v60).
 
 ## 5. Decoded combat, projectile, and frame-flag SFX (`Game.exe`) [obs]
 

@@ -11,8 +11,7 @@ pub mod spatial;
 pub mod triggers;
 
 pub use music::{
-    MissionMusic, MusicMood, MusicTransition, classify_mission_mood, level_music_tracks,
-    resolve_mission_music,
+    MissionMusic, MusicMood, level_music_tracks, resolve_mission_music,
 };
 
 use crate::anim::TICK_MS;
@@ -718,31 +717,26 @@ impl Audio {
         Ok(vid)
     }
 
+    /// The track played out (it was not stopped).
+    pub fn music_ended(&self) -> bool {
+        self.current_music.is_some() && self.mixer.lock().is_ok_and(|m| !m.is_music_playing())
+    }
+
     pub fn current_music(&self) -> Option<(&str, f64)> {
         let name = self.current_music.as_deref()?;
         let pos = self.mixer.lock().ok().and_then(|m| m.music_position_secs())?;
         Some((name, pos))
     }
 
-    /// Resume `name` at `saved_secs` after loading a save, or avoid restarting it if already
-    /// playing when `saved_secs` is `None` or `0.0`.
-    pub fn resume_music(&mut self, name: &str, saved_secs: Option<f64>) -> Result<()> {
-        let same_track = self.current_music.as_deref() == Some(name);
-        if let Some(pos) = saved_secs.filter(|&p| p > 0.0) {
-            if same_track
-                && let Ok(m) = self.mixer.lock()
-                && m.music_position_secs().is_some_and(|cur| (cur - pos).abs() < 0.35)
-            {
-                return Ok(());
-            }
-            self.play_music_at(name, pos, if same_track { 0.15 } else { 0.5 }, true)?;
+    /// The music of a mission that starts, or goes on `at` seconds into a save's track; `MissionMusic` picks what
+    /// follows it. A track that already plays there is left alone.
+    pub fn resume_music(&mut self, name: &str, at: Option<f64>) -> Result<()> {
+        let now = self.current_music().and_then(|(n, pos)| (n == name).then_some(pos));
+        let at = at.filter(|&p| p > 0.0);
+        if now.is_some_and(|now| at.is_none_or(|at| (now - at).abs() < 0.35)) {
             return Ok(());
         }
-        if same_track && self.mixer.lock().is_ok_and(|m| m.is_music_playing()) {
-            return Ok(());
-        }
-        self.play_music(name)?;
-        Ok(())
+        self.play_music_at(name, at.unwrap_or(0.0), 0.0, false).map(drop)
     }
 
     pub fn stop_music(&mut self, fade_secs: f32) {

@@ -96,6 +96,8 @@ pub struct SessionState {
     pub minimap_reveal: crate::ui::hud::MinimapReveal,
     pub music_track: Option<String>,
     pub music_pos_secs: f64,
+    /// `MissionMusic::weights`.
+    pub music_weights: [u16; 3],
     /// Every hero's three QuickAction slots, plan mode and running sequences (v13).
     pub quick_actions: crate::actions::quick::QuickActions,
 }
@@ -118,6 +120,7 @@ impl Default for SessionState {
             minimap_reveal: crate::ui::hud::MinimapReveal::default(),
             music_track: None,
             music_pos_secs: 0.0,
+            music_weights: [0; 3],
             quick_actions: Default::default(),
         }
     }
@@ -450,6 +453,7 @@ record!(MinimapReveal { entries, timer, popped });
 record!(SessionState {
     time_bits, sim_tick, cam_x, cam_y, cam_zoom, selected_heroes, armed, script_focus, show_minimap, show_objectives,
     show_enemy_fov, minimap_reveal, music_track, music_pos_secs, quick_actions, shield_aim since 50 = None,
+    music_weights since 60 = [0; 3],
 });
 
 // ------ Scene ------

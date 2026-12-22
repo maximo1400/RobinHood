@@ -573,7 +573,7 @@ impl<'tc, C> Session<'tc, C> {
             alpha_fov: settings.alpha_fov,
             paused: false,
             music: match saved {
-                Some(st) => MissionMusic::from_restored(music_tracks, st.music_track.as_deref(), st.sim_tick),
+                Some(st) => MissionMusic::from_restored(music_tracks, st.music_track.as_deref(), st.music_weights, st.sim_tick),
                 None => MissionMusic::new(music_tracks),
             },
             campaign_money,
@@ -630,6 +630,7 @@ impl<'tc, C> Session<'tc, C> {
             minimap_reveal: self.hud.reveal.clone(),
             music_track: music.map(|(t, _)| t.to_string()),
             music_pos_secs: music.map_or(0.0, |(_, p)| p),
+            music_weights: self.music.weights(),
             quick_actions: self.quick_actions.clone(),
         };
         let path = slot_path(slot).context("cannot determine save directory")?;
@@ -1095,7 +1096,7 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     fn update_music(&mut self, audio: &mut Audio) {
-        self.music.update(&self.scene, self.sim_tick, audio);
+        self.music.update(&self.scene, self.script.as_ref(), self.sim_tick, audio);
     }
 
     fn sync_hud(&mut self, sys: &TextSystem) {
@@ -4743,6 +4744,7 @@ mod tests {
             minimap_reveal: s.hud.reveal.clone(),
             music_track: None,
             music_pos_secs: 0.0,
+            music_weights: [0; 3],
             quick_actions: s.quick_actions.clone(),
         };
         let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
@@ -4941,6 +4943,7 @@ mod tests {
             minimap_reveal: Default::default(),
             music_track: Some("Cast_Fight".to_string()),
             music_pos_secs: 3.5,
+            music_weights: [0; 3],
             quick_actions: Default::default(),
         };
         let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
@@ -4965,8 +4968,6 @@ mod tests {
         assert_eq!(audio.current_music().map(|(n, _)| n), Some("Lincoln_D"));
         s.scene.ai.npcs[guard].main = rhviewer::ai::main_state::SEEKING;
         s.sim_tick = 1;
-        s.update_music(&mut audio);
-        s.sim_tick = 1 + rhviewer::audio::music::ESCALATE_HOLD_TICKS;
         s.update_music(&mut audio);
         assert_eq!(audio.current_music().map(|(n, _)| n), Some("Cast_Alarm"));
     }
