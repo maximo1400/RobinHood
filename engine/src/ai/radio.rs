@@ -176,7 +176,7 @@ impl Ai {
     }
 
     /// [`Ai::able`], also while inside a house, where he is not drawn: a man searching a house is still at work.
-    fn able_indoors(&self, scene: &Scene, j: usize) -> bool {
+    pub(super) fn able_indoors(&self, scene: &Scene, j: usize) -> bool {
         let si = self.npcs[j].sprite;
         let indoors = scene.sprites[si].motion.as_deref().is_some_and(|m| m.climb.inside)
             && !scene.script_absent.contains(&si)
@@ -315,7 +315,7 @@ impl Ai {
                 || n.main == SEEKING && (dispatch::GIVE_REPORT..=GIVE_ALERTING_REPORT_END).contains(&n.sub)
         };
         let mut cands: Vec<(f32, usize)> = (0..self.npcs.len())
-            .filter(|&j| j != o && Some(j) != missing && self.able(scene, j) && self.same_side(scene, o, j)
+            .filter(|&j| j != o && Some(j) != missing && self.able_indoors(scene, j) && self.same_side(scene, o, j)
                 && self.rank(scene, j) == 0 && free(&self.npcs[j]))
             .map(|j| (dist(self.pos(scene, j), op), j))
             .filter(|&(d, _)| d < GROUP_RADIUS)
@@ -375,7 +375,7 @@ impl Ai {
     fn group_left(&self, scene: &Scene, i: usize, group: &[usize]) -> Vec<usize> {
         let mut group = group.to_vec();
         group.retain(|&j| {
-            self.able(scene, j)
+            self.able_indoors(scene, j)
                 && self.npcs[j].main == SEEKING
                 && (GROUP_CALLED_BY_OFFICER..=GROUP_GET_INSTRUCTED).contains(&self.npcs[j].sub)
                 && self.radio.get(&j).and_then(|x| x.link) == Some(i)
@@ -390,7 +390,9 @@ impl Ai {
             if self.seek_flags.get(&si).is_some_and(|f| f & SEEK_FLAG_QUIET != 0) {
                 return self.found_missing_man(scene, i, tick);
             }
-            self.radio.remove(&i);
+            if self.radio.remove(&i).is_some_and(|r| r.kind > 1) {
+                self.keep_report(i);
+            }
             return false;
         }
         let Some(r) = self.radio.get(&i).cloned() else {
@@ -399,7 +401,7 @@ impl Ai {
         };
         let timed_out = tick >= until;
         let me = self.pos(scene, i);
-        let partner = r.link.filter(|&o| o != i && self.able(scene, o));
+        let partner = r.link.filter(|&o| o != i && self.able_indoors(scene, o));
         let listens = partner.filter(|&o| self.npcs[o].sub == OFFICER_WAIT_FOR_ALERTING_SOLDIER);
         match cur {
             RUNNING_TO_OFFICER => {
@@ -593,7 +595,7 @@ impl Ai {
     fn found_missing_man(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
         let Some(r) = self.radio.get(&i) else { return false };
         let Some(j) = r.missing.filter(|&j| j < self.npcs.len()) else { return false };
-        if !self.perception || self.rank(scene, j) != 0 || !self.able(scene, j)
+        if !self.perception || self.rank(scene, j) != 0 || !self.able_indoors(scene, j)
             || self.visibility(scene, i, self.npcs[j].sprite) <= 0.0
         {
             return false;
@@ -614,7 +616,7 @@ impl Ai {
     /// [`Self::speech`]; calls and timers at 0x42d66f, 0x429d60..0x42a278 [bin].
     fn behave_charly(&mut self, scene: &mut Scene, i: usize, r: &Radio, tick: u64) {
         let Npc { sub, sprite: si, until, .. } = self.npcs[i];
-        let Some(j) = r.link.filter(|&j| j < self.npcs.len() && self.able(scene, j)) else {
+        let Some(j) = r.link.filter(|&j| j < self.npcs.len() && self.able_indoors(scene, j)) else {
             self.drop_radio(scene, i);
             return;
         };
@@ -623,7 +625,7 @@ impl Ai {
         let due = tick >= until;
         match sub {
             SEND_CHARLY if due => {
-                if let Some(m) = r.missing.filter(|&m| self.able(scene, m) && self.npcs[m].main == DEFAULT)
+                if let Some(m) = r.missing.filter(|&m| self.able_indoors(scene, m) && self.npcs[m].main == DEFAULT)
                     && self.allow(m, Some(self.npcs[j].sprite), 0x2a)
                 {
                     self.drop_task(scene, m, self.pos(scene, i));

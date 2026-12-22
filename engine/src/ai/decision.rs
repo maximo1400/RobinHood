@@ -246,8 +246,8 @@ impl Ai {
         }
     }
 
-    /// Codes 3 and 0xc (`0x43210b`, `0x431586`) [bin]: an ordinary soldier runs once for an officer, if there is
-    /// one and nobody else is on his way; the rest flee.
+    /// Codes 3, 8 and 0xc (`0x43210b`, `0x431682`, `0x431586`) [bin]: an ordinary soldier runs once for an officer, if
+    /// there is one and nobody else is on his way, an officer to a house full of soldiers; the rest flee.
     fn give_way(&mut self, scene: &mut Scene, i: usize, from: usize, s: &Situation, tick: u64) {
         let (si, at) = (self.npcs[i].sprite, scene.feet_of(from));
         self.take_target(scene, i, from);
@@ -261,6 +261,13 @@ impl Ai {
                 && self.report_to_officer(scene, i, at, radio::REPORT_ENEMY, None, tick)
             {
                 self.npcs[i].target = None;
+                self.emit_radio_bark(si, bark, 0);
+                return;
+            }
+        }
+        if self.rank(scene, i) == 1 && hero_there && self.npcs[i].idle_ticks & GAVE_ORDERS == 0 {
+            self.npcs[i].idle_ticks |= GAVE_ORDERS;
+            if self.run_for_house_guards(scene, i) {
                 self.emit_radio_bark(si, bark, 0);
                 return;
             }

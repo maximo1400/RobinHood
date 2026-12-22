@@ -52,7 +52,7 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 58 NPCs turning on the spot, the sight meter of objects.
 /// 61 places in a fight, the sword stance.
 /// 63 the drop off a ladder, walkers' detours round each other.
-/// 65 neighbours in the battle line. 64 belongs to other branches.
+/// 65 neighbours in the battle line, a patrol chief's last report. 64 belongs to other branches.
 pub const SAVE_VERSION: u16 = 65;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
@@ -596,7 +596,7 @@ record!(crate::ai::radio::Radio {
 });
 record!(crate::ai::house::Exit { door, at, place, opponent });
 record!(crate::ai::patrol::TrailPoint { pos, area, layer, dir, dist });
-record!(crate::ai::patrol::Group { men, absent, stopped, trail, back });
+record!(crate::ai::patrol::Group { men, absent, stopped, trail, back, reported since 65 = false });
 record!(crate::ai::patrol::Patrols { groups, chief, facing, last_event, formed });
 record!(crate::ai::phalanx::Phalanx { prev, next, slot, bearer_of, retired, advanced });
 record!(crate::ai::archery::Archery { posts, barred, quiver });

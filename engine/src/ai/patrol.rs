@@ -56,6 +56,18 @@ pub struct Group {
     pub trail: VecDeque<TrailPoint>,
     /// Where he left his patrol for ale or money (soldier AI `+0x294`).
     pub back: Option<Vec2>,
+    /// He has dealt with a report (AI `+0x27c` > 1) since he left them.
+    pub reported: bool,
+}
+
+impl super::Ai {
+    /// The chief who left his patrol for ale or money keeps the kind of his last report until he is back on duty
+    /// (`0x4358ce..0x435924` returns before `0x411a7c`) [bin].
+    pub(super) fn keep_report(&mut self, i: usize) {
+        if let Some(g) = self.patrols.groups.get_mut(&i) {
+            g.reported |= g.back.is_some();
+        }
+    }
 }
 
 /// By NPC index.
@@ -292,6 +304,9 @@ impl Ai {
         {
             self.npcs[i].sub = RETURN_TO_PATROL;
             return true;
+        }
+        if let Some(g) = self.patrols.groups.get_mut(&i) {
+            g.reported = false; // `0x411a7c`
         }
         self.regroup(scene, i);
         let sees = |c| self.chief_able(scene, c) && self.patrol_sees(scene, i, c);

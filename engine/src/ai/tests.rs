@@ -5954,3 +5954,71 @@ fn no_room_to_step_back_sends_him_along_the_wall() {
     s.ai.fights.insert((h, gs));
     assert!(s.until(300, |s| dist(s.feet_of(gs), at) > 5.0), "still at {:?}", s.feet_of(gs));
 }
+
+/// `FUN_00449af0`, `0x42bde6`: an officer who loses heart runs once to a house with three ordinary soldiers inside; those
+/// on duty come out with him, with frightened ones he hides.
+#[test]
+fn an_officer_fetches_the_soldiers_in_a_house() {
+    for (men, state, end) in [
+        (3, (DEFAULT, ONPOST), radio::OFFICER_WAIT_INSIDE),
+        (3, (FLEEING, HIDING), HIDING),
+        (2, (DEFAULT, ONPOST), RUN_TO_DOOR),
+    ] {
+        let Some((mut s, o, os, h)) = facing_robin(150.0) else { return };
+        s.rank(o, 1);
+        let door = s.ai.house_door(&s, o, None, false).unwrap();
+        let inside = s.guards().into_iter().filter(|&i| i != o && !s.npc(i).ranged).take(men).collect::<Vec<_>>();
+        assert_eq!(inside.len(), men);
+        let layer = s.nav.as_ref().unwrap().areas[door.house].layer;
+        for &j in &inside {
+            let js = s.sp(j);
+            s.rank(j, 0);
+            s.free(j);
+            s.place(js, door.inside, layer);
+            let m = s.mover(js);
+            (m.area, m.climb.inside) = (Some(door.house), true);
+            s.sprites[js].hidden = true;
+        }
+        s.actions.soldier_spirit.insert(os, (1, 0));
+        s.actions.npcs.get_mut(&os).unwrap().health = 1;
+        s.npc(o).idle_ticks = 0;
+        s.ai(|ai, s| ai.decide(s, o, &[], 1));
+        if men < 3 {
+            assert_eq!(s.state(o), (FLEEING, end));
+            continue;
+        }
+        assert_eq!(s.state(o), (FLEEING, RUN_TO_ALERT_SOLDIERS));
+        s.hold_others(&[o]);
+        s.sprites[h].hidden = true;
+        assert!(s.until(3000, |s| s.m(os).climb.inside && !s.ai.moving(s, o) || s.sub(o) != RUN_TO_ALERT_SOLDIERS));
+        for &j in &inside {
+            s.free(j);
+            s.set(j, state.0, state.1);
+        }
+        s.set(o, FLEEING, RUN_TO_ALERT_SOLDIERS);
+        s.ai(|ai, s| ai.alert_the_house(s, o, 5000));
+        assert_eq!(s.sub(o), end, "{:#x}", s.sub(o));
+    }
+}
+
+/// `0x43d6cc`: a patrol chief who left his men for ale and dealt with a report meanwhile ends his search in silence.
+#[test]
+fn a_chief_away_from_his_patrol_ends_a_reported_search_silently() {
+    for (away, quiet) in [(true, true), (false, false)] {
+        let Some((mut s, men)) = patrol_scene(S02, 30, 400) else { return };
+        assert!(!men.is_empty());
+        let (c, cs) = (30, s.sp(30));
+        let at = s.feet_of(s.sp(men[0]));
+        s.ai.patrols.groups.get_mut(&c).unwrap().back = away.then_some(at);
+        s.ai.keep_report(c);
+        s.set(c, SEEKING, SEEKPOINT_WATCHING);
+        s.ai.seek_flags.insert(cs, SEEK_FLAG_DEFAULT);
+        s.ai.events.clear();
+        s.ai(|ai, s| ai.advance_seek(s, c, 500));
+        assert_eq!(s.sub(c) == patrol::RETURN_TO_PATROL, away);
+        let said = s.ai.events.iter().any(|e| matches!(e, AiEvent::SearchNothingFound { npc } if *npc == cs));
+        assert_eq!(said, !quiet);
+        s.ai(|ai, s| ai.resume(s, c));
+        assert!(!s.ai.patrols.groups[&c].reported);
+    }
+}

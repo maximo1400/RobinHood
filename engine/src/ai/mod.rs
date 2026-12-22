@@ -3274,7 +3274,8 @@ impl Ai {
                 self.events.push(AiEvent::Alert { npc: i, pos: at });
                 self.start_body_search(scene, i, at, tick);
             }
-            RUN_TO_ALERT_SOLDIERS => self.flee(scene, i, tick),
+            RUN_TO_ALERT_SOLDIERS if arrived => self.alert_the_house(scene, i, tick),
+            RUN_TO_ALERT_SOLDIERS => {}
             RUN_FOR_ARROWS => self.run_for_arrows(scene, i, arrived, tick),
             MERRY_MAN_RUN_TO_LEAVE_MAP => self.run_to_leave_map(scene, i, arrived, timed_out, tick),
             MERRY_MAN_LEAVE_MAP => self.leave_map_offscreen(scene, i, arrived),
@@ -3946,6 +3947,7 @@ impl Ai {
         if self.next_body(scene, i, tick) {
             return;
         }
+        self.keep_report(i);
         let si = self.npcs[i].sprite;
         let rank = scene.soldier_ai_role(si);
         // `0x43ce02`: a man sent by an officer always reports.
@@ -3987,6 +3989,7 @@ impl Ai {
         // The man of his `CheckFor` (`+0x1fc` → `+0x2a4`, `0x43cf55..0x43cf62`), and the time (`+0x2a8`, `0x43cf72`).
         let missing = self.npcs[i].charly.npc.or_else(|| self.missing_comrade(scene, i));
         self.npcs[i].alarmed_at = Some(tick);
+        self.keep_report(i);
         let reported = self.npcs[i].role == Role::Guard
             && match scene.soldier_ai_role(si) {
                 0 => self.report_to_officer(scene, i, me, radio::REPORT_MISSING, missing, tick),
@@ -4313,7 +4316,9 @@ impl Ai {
         if flags & SEEK_FLAG_QUIET == 0 || !self.return_to_officer(scene, i, tick) {
             self.resume(scene, i);
         }
-        if flags & (SEEK_FLAG_QUICK | SEEK_FLAG_QUIET) == 0 {
+        // `0x43d6cc`: not while a report of kind > 1 is on his mind.
+        let reported = self.patrols.groups.get(&i).is_some_and(|g| g.reported);
+        if flags & (SEEK_FLAG_QUICK | SEEK_FLAG_QUIET) == 0 && !reported {
             self.events.push(AiEvent::SearchNothingFound { npc: si });
         }
     }
