@@ -166,7 +166,7 @@ impl Ai {
             || matches!(self.npcs[i].sub, ATTACKING_REACTIONTIME | OFFICER_GIVING_ORDERS_WAITING)
             || s.friends.iter().filter(lesser).any(|&j| match self.npcs[j].sub {
                 x if at_enemy(x) => self.npcs[j].target == Some(t),
-                APPROACH_TO_OBSERVE | OBSERVE | OBSERVE_AND_MOVE => self.sees_around(scene, j, t),
+                APPROACH_TO_OBSERVE | OBSERVE | OBSERVE_AND_MOVE => self.sees_before_or_near(scene, j, t),
                 _ => false,
             })
     }
@@ -302,7 +302,7 @@ impl Ai {
 
     /// Decides at once if he sees his enemy (`0x42beb5..0x42bec8`) [bin].
     fn decide_in_sight(&mut self, scene: &mut Scene, i: usize, heroes: &[HeroStimulus], tick: u64) {
-        if self.npcs[i].target.is_some_and(|t| self.sees_around(scene, i, t)) {
+        if self.npcs[i].target.is_some_and(|t| self.sees_before_or_near(scene, i, t)) {
             self.decide(scene, i, heroes, tick);
         } else {
             self.look_for_another(i, tick);
@@ -361,7 +361,7 @@ impl Ai {
         let enemies: Vec<usize> = self.people(scene)
             .filter(|&o| {
                 self.side_of(scene, o) != side && !scene.is_down(o) && !scene.npc_disabled(o)
-                    && dist(me, scene.feet_of(o)) < OBSERVER_SIGHT && self.sees_around(scene, i, o)
+                    && dist(me, scene.feet_of(o)) < OBSERVER_SIGHT && self.sees_before_or_near(scene, i, o)
             })
             .collect();
         let mates: Vec<&Npc> = self.npcs.iter()

@@ -2936,7 +2936,7 @@ impl Scene {
             self.drop_weapon(target);
         }
         if state != Active {
-            // Without a known culprit he is noted, as after a knock-out by script (`0x57652d`) [eng].
+            // Only scripts hit without a culprit, and theirs is noted (`0x57652d`) [bin].
             let by_npc = source.is_some_and(|s| self.actions.npcs.contains_key(&s));
             if !was_down {
                 self.actions.npcs.get_mut(&target).unwrap().unnoted = by_npc;
