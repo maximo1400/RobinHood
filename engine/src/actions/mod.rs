@@ -5251,11 +5251,13 @@ impl Scene {
             return;
         };
         let p = hs.pos;
-        let hm = hs.motion.as_deref().map(|m| (m.pos, m.area, m.layer, m.climb.inside));
+        let hm = hs.motion.as_deref().map(|m| (m.pos, m.area, m.layer, m.climb.inside, m.climb.glow));
         let Some(s) = self.sprites.get_mut(t) else {
             return;
         };
-        if let (Some(m), Some((pos, area, layer, inside))) = (s.motion.as_deref_mut(), hm) {
+        if let (Some(m), Some((pos, area, layer, inside, glow))) = (s.motion.as_deref_mut(), hm) {
+            // The body fades along with him (`0x4965dd..0x4965f4`) [bin].
+            m.climb.glow = glow;
             (m.pos, m.area, m.layer) = (pos, area, layer);
             if m.climb.inside != inside {
                 m.climb.inside = inside;
