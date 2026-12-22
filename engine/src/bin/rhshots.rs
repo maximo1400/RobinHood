@@ -12,7 +12,8 @@
 //! zoom. `--time A-B/N` = N stills from A to B; `--log` prints feet, animation and height of the ordered heroes.
 //! `--select WHO[+WHO...]@T` selects heroes (as in the game, they flash), `--carry HERO:BODY@T` puts a body on a hero's
 //! shoulder, `--drop HERO@T` lays it down, `--hover WHO` outlines a character as if under the cursor,
-//! `--no-background` turns "Background animations" off.
+//! `--pointer X,Y` puts the mouse there (`--bow`: with the bow armed; `--behind`: with "Go behind house" held),
+//! `--kill HERO@T` strikes a hero dead, `--no-background` turns "Background animations" off.
 //! `--walk-from X,Y` runs the mission to --time, places Robin (or the starting hero) and draws the Tab
 //! overlay. Add `--cursor X,Y` to show the context cursor or `--unlock` to clear door locks.
 //! `--cones` draws the enemy view cones on every still.
@@ -37,6 +38,8 @@ use sdl3::pixels::PixelFormat;
 use sdl3::render::Canvas;
 use sdl3::surface::Surface;
 use png::write_png;
+use rhviewer::actions::Order;
+use rhviewer::highlight::Pointed;
 use rhviewer::script::ScriptRuntime;
 use rhviewer::text::TextSystem;
 use rhviewer::ui::{Ui, UiTextures};
@@ -51,6 +54,7 @@ enum Event {
     Select { who: String },
     Carry { hero: String, body: String },
     Drop { hero: String },
+    Kill { hero: String },
 }
 
 /// How `--script` draws its stills.
@@ -59,6 +63,10 @@ struct Stills {
     size: (u32, u32),
     log: bool,
     hover: Option<String>,
+    /// The mouse on the map, the action armed and "Go behind house" held.
+    pointer: Option<(f32, f32)>,
+    armed: Option<Order>,
+    behind: bool,
     background: bool,
 }
 
@@ -67,6 +75,7 @@ fn parse_event(kind: &str, v: &str) -> Result<(f64, Event)> {
     let time = || t.parse::<f64>().context("event time");
     match kind {
         "--select" => return Ok((time()?, Event::Select { who: what.into() })),
+        "--kill" => return Ok((time()?, Event::Kill { hero: what.into() })),
         "--drop" => return Ok((time()?, Event::Drop { hero: what.into() })),
         _ => {}
     }
@@ -109,6 +118,7 @@ fn main() -> Result<()> {
     let mut cones = false;
     let mut hd: Option<PathBuf> = None;
     let (mut hover, mut background) = (None, true);
+    let (mut pointer, mut armed, mut behind) = (None, None, false);
     let (mut script, mut log, mut times, mut events) = (false, false, Vec::new(), Vec::new());
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
@@ -127,8 +137,11 @@ fn main() -> Result<()> {
             "--script" => script = true,
             "--log" => log = true,
             "--hover" => hover = Some(val()?),
+            "--pointer" => pointer = Some(coords(&val()?)?),
+            "--bow" => armed = Some(Order::Shoot),
+            "--behind" => behind = true,
             "--no-background" => background = false,
-            "--use" | "--put" | "--walk" | "--order" | "--order-run" | "--select" | "--carry" | "--drop" => {
+            "--use" | "--put" | "--walk" | "--order" | "--order-run" | "--select" | "--carry" | "--drop" | "--kill" => {
                 let v = val()?;
                 events.push(parse_event(&a, &v)?);
             }
@@ -149,7 +162,7 @@ fn main() -> Result<()> {
     let gd = GameData::new(data)?;
     let bank = SpriteBank::open_game(&gd)?;
     if script {
-        return scripted(&gd, &bank, &out, &pos, &times, &events, &Stills { zoom, size, log, hover, background });
+        return scripted(&gd, &bank, &out, &pos, &times, &events, &Stills { zoom, size, log, hover, pointer, armed, behind, background });
     }
     let sys = cursor.map(|_| rhviewer::text::TextSystem::load(&gd)).transpose()?;
     let tick = (time / TICK_SECONDS) as u64;
@@ -310,7 +323,7 @@ fn scripted(
     missions: &[String],
     times: &[f64],
     events: &[(f64, Event)],
-    &Stills { zoom, size, log, ref hover, background }: &Stills,
+    &Stills { zoom, size, log, ref hover, pointer, armed, behind, background }: &Stills,
 ) -> Result<()> {
     let ticks = |s: f64| (s / TICK_SECONDS).round() as u64;
     let last = times.iter().copied().fold(0.0, f64::max);
@@ -325,6 +338,7 @@ fn scripted(
         let mut selected = Vec::new();
         let mut rt = ScriptRuntime::load(gd, &scene)?.context("mission has no script")?;
         rt.popup_auto_close = Some(5);
+        rt.host.hq.in_hq = m.eq_ignore_ascii_case("Sherwood");
         rt.start(&scene);
         rt.apply(&mut scene);
         for t in 1..=ticks(last) {
@@ -364,11 +378,24 @@ fn scripted(
                 let mut canvas = Canvas::from_surface(surface)?;
                 let creator = canvas.texture_creator();
                 let mut r = SceneRenderer::new(&creator, bank, &scene)?;
+                r.set_mark_art(&sys.default_res)?;
                 highlights.hover = hover.as_ref().map(|w| resolve(&scene, &rt, w)).transpose()?.map(|x| x.1);
+                highlights.pointed = if behind { Pointed::Everything } else { Pointed::Nothing };
+                if let Some(p) = pointer {
+                    let hud = rhviewer::ui::Hud::new(gd, &sys, &scene)?;
+                    let cursor = rhviewer::game::context_cursor(&scene, &hud, &selected, armed, p, t);
+                    highlights.hover = rhviewer::highlight::hovered(&scene, cursor, p, t);
+                    highlights.boost = (cursor == rhviewer::ui::CursorKind::JumpUp).then(|| scene.boost_spot(&selected, p)).flatten();
+                    if !behind && armed.is_none() {
+                        highlights.pointed = rhviewer::highlight::pointed(&scene, &selected, cursor, p);
+                    }
+                    eprintln!("  t{t} pointer {p:?}: {cursor:?}, {:?}, outline {:?}", highlights.pointed, highlights.hover);
+                }
                 r.highlights = highlights.clone();
                 r.draw(&mut canvas, &scene, &cam, t, DrawOptions::default())?;
                 let mut ui = Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys: &sys };
                 rhviewer::render::draw_ko_stars(&mut ui, &scene, &cam, t)?;
+                rhviewer::ui::workplaces::draw_work_icons(&mut ui, &cam, &scene, &rt, t)?;
                 let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
                 write_png(&out.join(format!("{m}_{name}_t{s:06.2}.png")), &shot)?;
             }
@@ -419,6 +446,10 @@ fn apply_event(scene: &mut Scene, rt: &mut ScriptRuntime, ev: &Event) -> Result<
             n.ko_meter = 300;
             n.carried_by = Some(h);
             scene.actions.heroes.get_mut(&h).context("no such hero")?.carrying = Some(b);
+        }
+        Event::Kill { hero } => {
+            let h = resolve(scene, rt, hero)?.1;
+            scene.on_hero_hit(h, None, rhviewer::actions::Hit { health: 1000, ko: 0 });
         }
         Event::Drop { hero } => {
             let h = resolve(scene, rt, hero)?.1;

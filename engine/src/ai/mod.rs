@@ -3693,6 +3693,10 @@ impl Ai {
             && let Some(k) = self.pick_strike(scene, i, foe, strikes)
             && scene.npc_strike(si, h, k)
         {
+            // `0x43e8f5..0x43e900` [bin]: only at a player character.
+            if scene.actions.heroes.contains_key(&h) {
+                scene.strike_flash.insert(si, scene.actions.now);
+            }
             self.npcs[i].next_act = AFTER_STRIKE;
         }
     }

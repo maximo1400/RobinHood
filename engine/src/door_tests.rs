@@ -714,6 +714,20 @@ fn lincoln_hall_passage_beats_nearby_jump() {
     assert!(matches!(movement_pick(&s, &[h], jump), MovePick::Landing((_, _, false))));
 }
 
+/// `0x4cc753..0x4cc849`: only below a ledge that takes Little John's hands.
+#[test]
+fn the_ledge_that_needs_a_boost_shows_where() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "S01_Not_VL").unwrap();
+    let robin = s.start_hero().unwrap();
+    let flat = |s: &Scene, k: usize| s.nav.as_ref().unwrap().flat[k].unwrap();
+    let (stairs, bridge, ledge) = (flat(&s, 88), flat(&s, 77), (655., 1398.));
+    place_at(&mut s, robin, (680., 1540.), stairs, 0);
+    assert_eq!(s.boost_spot(&[robin], ledge), Some((671., 1520.)));
+    place_at(&mut s, robin, (1018., 1555.), bridge, 1);
+    assert_eq!(s.boost_spot(&[robin], (1094., 1482.)), None, "he jumps that alone");
+}
+
 #[test]
 fn nottingham_rampart_cursor_depends_on_the_takeoff_area() {
     use crate::game::{MovePick, context_cursor, movement_pick};
@@ -846,7 +860,7 @@ fn a_house_with_a_hero_in_it_fills_its_doors_and_shows_the_bodies_there() {
     assert_eq!((flash[0], flash[10], flash[20]), (Some(100.0), Some(70.0), None));
     hl.select(&[john], 30);
     assert_eq!(hl.outline(&s, john, 31), None, "a hero who stays selected does not flash again");
-    assert_eq!(hl.doors(&s).count(), 0);
+    assert_eq!(hl.fills(&s).len(), 0);
 
     assert_eq!(s.order_move_into(&[john], l.b.area, l.b.pos, false), 1);
     let mut faded = 0;
@@ -858,9 +872,9 @@ fn a_house_with_a_hero_in_it_fills_its_doors_and_shows_the_bodies_there() {
     assert!(faded > 3 && s.inside_building(john));
     let doors = s.nav.as_ref().unwrap().areas[l.b.area].links.len();
     assert!(doors >= 1);
-    assert_eq!(hl.doors(&s).count(), doors);
+    assert_eq!(hl.fills(&s).len(), doors);
     s.nav.as_mut().unwrap().links[li].trigger_active = false;
-    assert_eq!(hl.doors(&s).count(), doors - 1, "an inactive door is not filled");
+    assert_eq!(hl.fills(&s).len(), doors - 1, "an inactive door is not filled");
 
     // Laid down in there, the body shows as long as a hero is in the same house.
     s.actions.heroes.get_mut(&john).unwrap().carrying = None;
@@ -889,4 +903,168 @@ fn only_a_character_the_cursor_acts_on_is_outlined() {
     for c in [CursorKind::SelectHero(0), CursorKind::TargetRed, CursorKind::Item(Order::ThrowPurse, false), CursorKind::Default, CursorKind::HoverUi] {
         assert_eq!(at(c), None, "{c:?}");
     }
+}
+
+/// 0x4d0d5d..0x4d0fd1, 0x4a8670..0x4a8701, 0x4da7a0 [bin]
+#[test]
+fn the_zone_under_the_pointer_is_filled() {
+    use crate::highlight::{Highlights, Pointed, pointed};
+    use crate::ui::CursorKind;
+    let Some(mut s) = scene("H02_Not_EC", &["RobinHood"]) else { return };
+    let robin = s.heroes()[0];
+    let fills = |s: &Scene, z| {
+        let mut hl = Highlights::default();
+        hl.pointed = z;
+        hl.fills(s).iter().map(|f| f.colour).collect::<Vec<_>>()
+    };
+    let (blue, green) = ([0, 0x60, 0xd0, 0x60], [0xa5, 0xff, 0x50, 0x40]);
+
+    // A house stands for all its doors; a character in front of the door takes the pointer.
+    let li = house_door(&s);
+    let nav = s.nav.as_ref().unwrap();
+    let door = nav.door_of_link(li).unwrap();
+    let poly = &s.door_polygons().find(|d| d.0 == door).unwrap().1.poly;
+    let n = poly.len() as f32;
+    let p = poly.iter().fold((0.0, 0.0), |c, v| (c.0 + f32::from(v.0) / n, c.1 + f32::from(v.1) / n));
+    assert_eq!(pointed(&s, &[robin], CursorKind::Door, p), Pointed::Door(door));
+    assert_eq!(pointed(&s, &[robin], CursorKind::Attack, p), Pointed::Nothing);
+    let doors = nav.areas[nav.links[li].b.area].links.len();
+    assert_eq!(fills(&s, Pointed::Door(door)), vec![blue; doors]);
+
+    // A jump zone only from where he can jump into it.
+    let roof = (1094., 1482.);
+    assert_eq!(pointed(&s, &[robin], CursorKind::Default, roof), Pointed::Nothing);
+    let bridge = nav.flat[77];
+    let m = s.sprites[robin].motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer) = ((1018., 1555.), bridge, 1);
+    let jump = pointed(&s, &[robin], CursorKind::JumpUp, roof);
+    assert!(matches!(jump, Pointed::Jump(_)));
+    assert_eq!(fills(&s, jump), [green]);
+
+    let all = fills(&s, Pointed::Everything);
+    let jumps = s.nav.as_ref().unwrap().jump_zone_polys().count();
+    assert_eq!(all.iter().filter(|&&c| c == green).count(), jumps);
+    assert!(all.iter().filter(|&&c| c == blue).count() > 20);
+}
+
+/// The zone of a patch goes with its state, and a script can bar it (#254, `0x4ccd9a`) [bin].
+#[test]
+fn a_patch_zone_can_be_barred() {
+    use crate::game::context_cursor;
+    use crate::highlight::Pointed;
+    use crate::ui::{CursorKind, Hud};
+    let Some(gd) = test_game_data() else { return };
+    let Some(mut s) = scene("S02_Lei_MP", &["RobinHood"]) else { return };
+    let robin = s.heroes()[0];
+    let hud = Hud::new(&gd, &crate::text::TextSystem::load(&gd).unwrap(), &s).unwrap();
+    let p = (629., 611.);
+    assert_eq!(s.patch_at(p), Some(5));
+    for (barred, cursor) in [(false, CursorKind::Door), (true, CursorKind::Locked)] {
+        s.world.patches.patches[5].flag_c = barred;
+        assert_eq!(context_cursor(&s, &hud, &[robin], None, p, 0), cursor);
+        assert_eq!(s.patch_goal(5).is_none(), barred);
+    }
+    let mut hl = crate::highlight::Highlights::default();
+    hl.pointed = Pointed::Patch(5);
+    assert_eq!(hl.fills(&s).len(), 1);
+    s.world.patches.patches[5].active = true;
+    assert_eq!((s.patch_at(p), hl.fills(&s).len()), (None, 0));
+}
+
+/// 0x4dd7ee, 0x476891, 0x43e900 [bin]
+#[test]
+fn targets_and_fighting_soldiers_are_outlined() {
+    use crate::highlight::{Highlights, hovered};
+    use crate::ui::CursorKind;
+    let Some(s) = scene("Tac04_FoA_EC", &["RobinHood"]) else { return };
+    let (sprite, p) = (0..s.sprites.len())
+        .filter(|&i| s.sprites[i].kind == crate::scene::SpriteKind::Target && !s.sprites[i].hidden)
+        .find_map(|i| {
+            let pl = s.sprite_placement_at(i, 0)?;
+            let (w, h, _) = s.bank.as_ref()?.decode_565(pl.bank_frame).ok()?;
+            let p = ((pl.x + i32::from(w as u16) / 2) as f32, (pl.y + i32::from(h as u16) / 2) as f32);
+            s.aim_target_at(crate::actions::Order::Shoot, p, 0).map(|_| (i, p))
+        })
+        .expect("a bow target");
+    assert_eq!(hovered(&s, CursorKind::Target, p, 0), Some(sprite));
+    for c in [CursorKind::TargetRed, CursorKind::Default, CursorKind::Interact] {
+        assert_eq!(hovered(&s, c, p, 0), None, "{c:?}");
+    }
+
+    let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+    let (_, guard) = isolate_guard(&mut s);
+    let mut hl = Highlights::default();
+    let mark = |hl: &Highlights, s: &Scene, t| hl.outline(s, guard, t).map(|o| ((o * 100.0).round(), hl.colour(s, guard, t)));
+    assert_eq!(mark(&hl, &s, 5), None);
+    s.strike_flash.insert(guard, 5);
+    assert_eq!([5, 15, 25].map(|t| mark(&hl, &s, t)), [Some((100.0, Some(0xffe0))), Some((70.0, Some(0xffe0))), None]);
+    s.sprites[guard].anim = crate::actions::ids::PARRY_HOLD;
+    assert_eq!(mark(&hl, &s, 5), Some((100.0, Some(0x03df))));
+    hl.hover = Some(guard);
+    assert_eq!(mark(&hl, &s, 5), Some((100.0, None)), "his own red under the cursor");
+}
+
+/// `0x4cc5c1..0x4cc698`: the climb cursor shows on the ladder only, a wall takes climbers alone. The ground beside a
+/// ladder is ground, and a hero sent to a spot on it stays there.
+#[test]
+fn the_ladder_itself_has_the_climb_cursor() {
+    use crate::game::{MovePick, behind_cursor, context_cursor, movement_pick};
+    use crate::ui::{CursorKind, Hud};
+
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H03_Der_MK").unwrap();
+    let hud = Hud::new(&gd, &crate::text::TextSystem::load(&gd).unwrap(), &s).unwrap();
+    let robin = s.start_hero().unwrap();
+    let nav = s.nav.as_ref().unwrap();
+    let l = nav.links.iter().find(|l| l.a.pos == (572., 2360.)).unwrap().clone();
+    let (foot, rung) = ((598., 2489.), (590., 2461.));
+    assert_eq!(nav.locate(rung, None), Some(l.b.area));
+    let cur = |s: &Scene, p| context_cursor(s, &hud, &[robin], None, p, 0);
+    assert_eq!(cur(&s, rung), CursorKind::Climb);
+    assert_eq!(cur(&s, foot), CursorKind::Default);
+    assert_eq!(movement_pick(&s, &[robin], l.a.pos), MovePick::Ground);
+    let behind = |s: &Scene, p| behind_cursor(s, &[robin], p, cur(s, p));
+    assert_eq!((behind(&s, foot).cur_id(), behind(&s, (1., 1.)).cur_id()), (0x1c, 0x1d));
+    let area = nav.locate(foot, None).unwrap();
+    place_at(&mut s, robin, foot, area, 0);
+    assert_eq!(s.order_move(&[robin], rung, false), 1);
+    for t in 0..200 {
+        s.step(t);
+    }
+    let m = s.sprites[robin].motion.as_deref().unwrap();
+    assert_eq!((m.area, m.path.is_empty()), (Some(l.b.area), true));
+}
+
+/// `0x561040`: a walker goes round whoever stands in his way and still gets to his goal.
+#[test]
+fn a_walker_steps_around_a_standing_man() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H03_Der_MK").unwrap();
+    s.timeless = true;
+    let heroes = s.heroes();
+    let (walker, other) = (heroes[0], heroes[1]);
+    let from = (598.0, 2520.0);
+    let nav = s.nav.as_ref().unwrap();
+    let area = nav.locate(from, None).unwrap();
+    let a = &nav.areas[area];
+    let to = [(1.0f32, 0.0f32), (0.0, 1.0), (0.7, 0.7), (-0.7, 0.7), (-1.0, 0.0)].iter()
+        .map(|d| (from.0 + d.0 * 160.0, from.1 + d.1 * 160.0))
+        .find(|&q| a.segment_free(from, q, (30.0, 30.0)))
+        .unwrap();
+    let mid = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+    for i in s.actions.heroes.keys().chain(s.actions.npcs.keys()).copied().collect::<Vec<_>>() {
+        s.sprites[i].hidden |= i != walker && i != other;
+    }
+    place_at(&mut s, walker, from, area, 0);
+    place_at(&mut s, other, mid, area, 0);
+    assert_eq!(s.order_move(&[walker], to, false), 1);
+    let mut nearest = f32::MAX;
+    for t in 0..400 {
+        s.step(t);
+        let p = s.sprites[walker].motion.as_deref().unwrap().pos;
+        nearest = nearest.min((p.0 - mid.0).hypot(p.1 - mid.1));
+    }
+    let m = s.sprites[walker].motion.as_deref().unwrap();
+    assert!((7.0..20.0).contains(&nearest), "passed him at {nearest}");
+    assert!(!m.is_moving() && (m.pos.0 - to.0).hypot(m.pos.1 - to.1) < 1.0, "{:?} instead of {to:?}", m.pos);
 }
