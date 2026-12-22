@@ -890,3 +890,102 @@ fn only_a_character_the_cursor_acts_on_is_outlined() {
         assert_eq!(at(c), None, "{c:?}");
     }
 }
+
+/// 0x4d0d5d..0x4d0fd1, 0x4a8670..0x4a8701, 0x4da7a0 [bin]
+#[test]
+fn the_zone_under_the_pointer_is_filled() {
+    use crate::highlight::{Highlights, Pointed, pointed};
+    use crate::ui::CursorKind;
+    let Some(mut s) = scene("H02_Not_EC", &["RobinHood"]) else { return };
+    let robin = s.heroes()[0];
+    let fills = |s: &Scene, z| {
+        let mut hl = Highlights::default();
+        hl.pointed = z;
+        hl.fills(s).iter().map(|f| f.colour).collect::<Vec<_>>()
+    };
+    let (blue, green) = ([0, 0x60, 0xd0, 0x60], [0xa5, 0xff, 0x50, 0x40]);
+
+    // A house stands for all its doors; a character in front of the door takes the pointer.
+    let li = house_door(&s);
+    let nav = s.nav.as_ref().unwrap();
+    let door = nav.door_of_link(li).unwrap();
+    let poly = &s.door_polygons().find(|d| d.0 == door).unwrap().1.poly;
+    let n = poly.len() as f32;
+    let p = poly.iter().fold((0.0, 0.0), |c, v| (c.0 + f32::from(v.0) / n, c.1 + f32::from(v.1) / n));
+    assert_eq!(pointed(&s, &[robin], CursorKind::Door, p), Pointed::Door(door));
+    assert_eq!(pointed(&s, &[robin], CursorKind::Attack, p), Pointed::Nothing);
+    let doors = nav.areas[nav.links[li].b.area].links.len();
+    assert_eq!(fills(&s, Pointed::Door(door)), vec![blue; doors]);
+
+    // A jump zone only from where he can jump into it.
+    let roof = (1094., 1482.);
+    assert_eq!(pointed(&s, &[robin], CursorKind::Default, roof), Pointed::Nothing);
+    let bridge = nav.flat[77];
+    let m = s.sprites[robin].motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer) = ((1018., 1555.), bridge, 1);
+    let jump = pointed(&s, &[robin], CursorKind::JumpUp, roof);
+    assert!(matches!(jump, Pointed::Jump(_)));
+    assert_eq!(fills(&s, jump), [green]);
+
+    let all = fills(&s, Pointed::Everything);
+    let jumps = s.nav.as_ref().unwrap().jump_zone_polys().count();
+    assert_eq!(all.iter().filter(|&&c| c == green).count(), jumps);
+    assert!(all.iter().filter(|&&c| c == blue).count() > 20);
+}
+
+/// The zone of a patch goes with its state, and a script can bar it (#254, `0x4ccd9a`) [bin].
+#[test]
+fn a_patch_zone_can_be_barred() {
+    use crate::game::context_cursor;
+    use crate::highlight::Pointed;
+    use crate::ui::{CursorKind, Hud};
+    let Some(gd) = test_game_data() else { return };
+    let Some(mut s) = scene("S02_Lei_MP", &["RobinHood"]) else { return };
+    let robin = s.heroes()[0];
+    let hud = Hud::new(&gd, &crate::text::TextSystem::load(&gd).unwrap(), &s).unwrap();
+    let p = (629., 611.);
+    assert_eq!(s.patch_at(p), Some(5));
+    for (barred, cursor) in [(false, CursorKind::Door), (true, CursorKind::Locked)] {
+        s.world.patches.patches[5].flag_c = barred;
+        assert_eq!(context_cursor(&s, &hud, &[robin], None, p, 0), cursor);
+        assert_eq!(s.patch_goal(5).is_none(), barred);
+    }
+    let mut hl = crate::highlight::Highlights::default();
+    hl.pointed = Pointed::Patch(5);
+    assert_eq!(hl.fills(&s).len(), 1);
+    s.world.patches.patches[5].active = true;
+    assert_eq!((s.patch_at(p), hl.fills(&s).len()), (None, 0));
+}
+
+/// 0x4dd7ee, 0x476891, 0x43e900 [bin]
+#[test]
+fn targets_and_fighting_soldiers_are_outlined() {
+    use crate::highlight::{Highlights, hovered};
+    use crate::ui::CursorKind;
+    let Some(s) = scene("Tac04_FoA_EC", &["RobinHood"]) else { return };
+    let (sprite, p) = (0..s.sprites.len())
+        .filter(|&i| s.sprites[i].kind == crate::scene::SpriteKind::Target && !s.sprites[i].hidden)
+        .find_map(|i| {
+            let pl = s.sprite_placement_at(i, 0)?;
+            let (w, h, _) = s.bank.as_ref()?.decode_565(pl.bank_frame).ok()?;
+            let p = ((pl.x + i32::from(w as u16) / 2) as f32, (pl.y + i32::from(h as u16) / 2) as f32);
+            s.aim_target_at(crate::actions::Order::Shoot, p, 0).map(|_| (i, p))
+        })
+        .expect("a bow target");
+    assert_eq!(hovered(&s, CursorKind::Target, p, 0), Some(sprite));
+    for c in [CursorKind::TargetRed, CursorKind::Default, CursorKind::Interact] {
+        assert_eq!(hovered(&s, c, p, 0), None, "{c:?}");
+    }
+
+    let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+    let (_, guard) = isolate_guard(&mut s);
+    let mut hl = Highlights::default();
+    let mark = |hl: &Highlights, s: &Scene, t| hl.outline(s, guard, t).map(|o| ((o * 100.0).round(), hl.colour(s, guard, t)));
+    assert_eq!(mark(&hl, &s, 5), None);
+    s.strike_flash.insert(guard, 5);
+    assert_eq!([5, 15, 25].map(|t| mark(&hl, &s, t)), [Some((100.0, Some(0xffe0))), Some((70.0, Some(0xffe0))), None]);
+    s.sprites[guard].anim = crate::actions::ids::PARRY_HOLD;
+    assert_eq!(mark(&hl, &s, 5), Some((100.0, Some(0x03df))));
+    hl.hover = Some(guard);
+    assert_eq!(mark(&hl, &s, 5), Some((100.0, None)), "his own red under the cursor");
+}

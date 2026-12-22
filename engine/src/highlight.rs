@@ -1,10 +1,12 @@
 //! What is marked on the map for the player: outlined characters, and doors, jump zones and patches filled. See notes/rendering.md, "Outlines and building highlight".
 
 use crate::formats::level::Point;
+use crate::occlusion::rgb565;
 use crate::scene::{Scene, SpriteKind};
 use crate::ui::CursorKind;
 
-/// Length of the outline flash of a newly selected hero (`+0x484`, `0x48f681`) [bin].
+/// Length of the outline flash of a newly selected hero (`+0x484`, `0x48f681`) and of a soldier about to strike
+/// (`0x485940`) [bin].
 const FLASH_TICKS: u64 = 20;
 
 /// Opacity of a fading outline: 1 falling to 0.4 (`0x47a8a0`) [bin].
@@ -48,9 +50,27 @@ impl Highlights {
             }),
             SpriteKind::Actor => {
                 let n = scene.actions.npcs.get(&i)?;
-                if n.carried_by.is_some() { passing() } else { (n.down() && body_in_visited_house(scene, i)).then_some(1.0) }
+                if n.carried_by.is_some() {
+                    passing()
+                } else if on_guard(scene, i) || n.down() && body_in_visited_house(scene, i) {
+                    Some(1.0)
+                } else {
+                    strike_flash(scene, i, tick)
+                }
             }
             _ => None,
+        }
+    }
+
+    /// The colour of that outline when it is not the character's own: blue for a soldier on guard (`0x476891`), yellow for
+    /// one who starts a blow at a hero (`0x43e900`); under the cursor always his own [bin].
+    pub fn colour(&self, scene: &Scene, i: usize, tick: u64) -> Option<u16> {
+        if self.hover == Some(i) || scene.sprites.get(i)?.kind != SpriteKind::Actor {
+            None
+        } else if on_guard(scene, i) {
+            Some(rgb565(0, 0x78, 0xff))
+        } else {
+            strike_flash(scene, i, tick).map(|_| rgb565(0xff, 0xff, 0))
         }
     }
 
@@ -150,6 +170,17 @@ pub fn pointed(scene: &Scene, selected: &[usize], cursor: CursorKind, p: (f32, f
     let jumper = selected.iter().find(|&&h| scene.caps_of(h).jump);
     let area = jumper.and_then(|&h| scene.sprites.get(h)?.motion.as_deref()?.area);
     area.and_then(|a| nav.jump_zone_at(a, p)).map_or(Pointed::Nothing, Pointed::Jump)
+}
+
+/// Soldier `i` holds his guard up (action 0x4d).
+fn on_guard(scene: &Scene, i: usize) -> bool {
+    let s = &scene.sprites[i];
+    s.anim == crate::actions::ids::PARRY_HOLD && !s.hidden
+}
+
+fn strike_flash(scene: &Scene, i: usize, tick: u64) -> Option<f32> {
+    let since = tick.checked_sub(*scene.strike_flash.get(&i)?)?;
+    fade(FLASH_TICKS.saturating_sub(since), FLASH_TICKS).filter(|_| !scene.sprites[i].hidden)
 }
 
 /// The house (nav area) sprite `i` is inside of.

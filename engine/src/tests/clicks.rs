@@ -1402,3 +1402,36 @@ fn planned_rampart_move_uses_the_same_jump_zone_as_hover() {
     let p = mouse.focus(&mut s, (1094., 1482.));
     mouse.order(&mut s, p, Right, Cursor::JumpUp, QuickCommand::MoveInto { hero, area, target: (1094., 1482.5), run: false });
 }
+
+/// From the mouse to the outline or fill, and to the click (`0x4d0d5d..0x4d0fd1`, `0x4ccd8c`).
+#[test]
+fn the_mouse_marks_what_a_click_would_act_on() {
+    use rhviewer::highlight::Pointed;
+    let Some((game, mut sys)) = TestGame::new() else { return };
+    let (mut s, robin, guard, at) = shooting_session(&game, &mut sys);
+    unlock_input(&mut s);
+    let mut mouse = Mouse::new(&sys, (1280, 720));
+    let marks = |s: &Session<_>| (s.renderer.highlights.hover, s.renderer.highlights.pointed);
+    mouse.hover(&mut s, at);
+    s.point_out(true);
+    assert_eq!(marks(&s), (Some(guard), Pointed::Nothing));
+    s.point_out(false);
+    assert_eq!(marks(&s), (None, Pointed::Nothing), "no marks in a cutscene");
+
+    // The tower door that belongs to patch 10 is drawn far above its zone.
+    let p = mouse.focus(&mut s, (1458., 1079.));
+    assert_eq!(mouse.hover(&mut s, p), Cursor::Door);
+    s.point_out(true);
+    assert_eq!(marks(&s), (None, Pointed::Patch(10)));
+    assert_eq!(s.renderer.highlights.fills(&s.scene).len(), 1);
+    mouse.click(&mut s, Right, p, Mod::empty());
+    let goal = s.scene.patch_goal(10).unwrap();
+    let last = s.scene.sprites[robin].motion.as_ref().unwrap().path.last().unwrap().clone();
+    assert_eq!((last.area, last.pos), goal);
+
+    let shift = key(Scancode::LShift, Keycode::LShift);
+    mouse.send(&mut s, shift, Mod::empty());
+    s.point_out(true);
+    assert_eq!(marks(&s).1, Pointed::Everything);
+    assert!(s.renderer.highlights.fills(&s.scene).len() > 20);
+}

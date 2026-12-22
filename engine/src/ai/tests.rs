@@ -3148,6 +3148,7 @@ fn pam_cheat_stops_guard_strikes() {
         s.ai.stupid_melee = stupid;
         s.fight(g, h, 0);
         assert_eq!(s.until(200, |s| s.strikes(gs, h) > 0), !stupid);
+        assert_eq!(s.strike_flash.contains_key(&gs), !stupid, "he flashes when he decides to strike");
     }
 }
 

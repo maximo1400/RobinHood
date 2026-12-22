@@ -363,6 +363,8 @@ pub struct Scene {
     pub effect_animations: bool,
     /// Splashes on water still playing (not saved: they last [`SPLASH_FRAMES`] ticks).
     pub splashes: Vec<Splash>,
+    /// Tick at which a soldier last chose a blow at a hero: he flashes yellow (not saved).
+    pub strike_flash: std::collections::BTreeMap<usize, u64>,
     /// [eng]
     pub pick_slack: PickSlack,
     pub script_absent: std::collections::BTreeSet<usize>,
@@ -634,6 +636,7 @@ impl Scene {
             background_animations: true,
             effect_animations: true,
             splashes: Vec::new(),
+            strike_flash: Default::default(),
             pick_slack: PickSlack::default(),
             script_absent: Default::default(),
             campaign_money: None,
@@ -788,7 +791,7 @@ impl Scene {
     }
 
     /// World point of a character in the air (`sprite+0x8c` = 9), whom other masks hide: a jumper
-    /// ([`crate::climb::ClimbState::airborne`]) or somebody knocked over, from the key frame of the fall until he lies
+    /// ([`crate::climb::ClimbState::airborne`]) or somebody knocked over, until he lies
     /// (`0x483c4f`, `0x48432f`, anims of `0x477c51..0x477d50`) [bin].
     pub fn airborne(&self, i: usize, tick: u64) -> Option<(f32, f32, f32)> {
         use crate::actions::ids::{FALL_KO, FALL_KO_BOW, FALL_KO_SWORD, KNOCKED_FLAT};
@@ -804,7 +807,7 @@ impl Scene {
         let g = s.group();
         let since = tick.checked_sub(s.anim_start)?;
         let whole: u64 = g.frames.iter().map(crate::anim::frame_ticks).sum();
-        (crate::actions::key_tick(g)? <= since && since < whole).then(|| self.foot3(i))
+        (since < whole).then(|| self.foot3(i))
     }
 
     pub(crate) fn patch_data(&self) -> impl Iterator<Item = &crate::formats::level::Patch> {

@@ -715,8 +715,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
 
     /// The outline of sprite `i`. Its runs come from the frame before the FACE masks are cut out of it (`0x5bbbba`,
     /// `0x5bbc7d`): cover never hides it [bin].
-    fn draw_outline<T: RenderTarget<Context = C>>(&mut self, canvas: &mut Canvas<T>, i: usize, p: &Placement, cam: &Camera, opacity: f32) -> Result<()> {
-        let Some(colour) = self.info.get(i).map(|x| x.outline) else { return Ok(()) };
+    fn draw_outline<T: RenderTarget<Context = C>>(&mut self, canvas: &mut Canvas<T>, i: usize, p: &Placement, cam: &Camera, opacity: f32, colour: Option<u16>) -> Result<()> {
+        let Some(colour) = colour.or_else(|| self.info.get(i).map(|x| x.outline)) else { return Ok(()) };
         let Some(body) = self.body(p.bank_frame) else { return Ok(()) };
         let key = (p.bank_frame, 0, colour);
         if self.rings.len() > RING_CACHE_LIMIT {
@@ -737,7 +737,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         for i in (0..scene.sprites.len()).filter(|&i| scene.sprites[i].kind == SpriteKind::Hero) {
             let Some(opacity) = self.highlights.outline(scene, i, tick) else { continue };
             let Some(p) = scene.sprite_placement_at(i, tick) else { continue };
-            self.draw_outline(canvas, i, &p, cam, opacity)?;
+            self.draw_outline(canvas, i, &p, cam, opacity, None)?;
         }
         Ok(())
     }
@@ -960,7 +960,11 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         // and the scenery drawn after them, in draw order.
         sc.enemies.clear();
         sc.scenery.clear();
-        fills.retain(|f| f.after.is_none_or(|(s, always)| always || sc.sorted.iter().any(|&(i, _)| i == s)));
+        fills.retain(|f| f.after.is_none_or(|(s, always)| always || !scene.sprites[s].hidden));
+        // On the ground when its sprite is off the screen: some are a single pixel far from their zone.
+        for f in &mut fills {
+            f.after = f.after.filter(|&(s, _)| sc.sorted.iter().any(|&(i, _)| i == s));
+        }
         // The other fills lie on the ground scenery, under everything that is sorted (`0x4d0c7a`, `0x4d116d`) [bin].
         let flat = |i: usize| sc.baked.contains(&i) || matches!(self.places.get(i), Some(Some(crate::draw_order::Place::Flat(_))));
         let ground = sc.sorted.iter().position(|&(i, _)| !flat(i)).unwrap_or(sc.sorted.len());
@@ -991,7 +995,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let outline = matches!(scene.sprites[idx].kind, SpriteKind::Actor | SpriteKind::Target).then(|| self.highlights.outline(scene, idx, tick)).flatten();
             // Only outlined: somebody in a house.
             if scene.sprites[idx].hidden {
-                self.draw_outline(canvas, idx, &p, cam, outline.unwrap_or(1.0))?;
+                self.draw_outline(canvas, idx, &p, cam, outline.unwrap_or(1.0), None)?;
                 continue;
             }
             // Sprites added after the renderer was built have no info: skip them.
@@ -1053,7 +1057,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 profile::copies(1);
             }
             if let Some(opacity) = outline {
-                self.draw_outline(canvas, idx, &p, cam, opacity)?;
+                self.draw_outline(canvas, idx, &p, cam, opacity, self.highlights.colour(scene, idx, tick))?;
             }
             if self.occluded_outlines {
                 if character

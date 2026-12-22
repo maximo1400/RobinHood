@@ -3701,6 +3701,10 @@ impl Ai {
             if n == 0 { None } else { low.nth(self.next_rand() as usize % n) }
         }) else { return };
         let hand_over = if scene.npc_strike(si, h, k) {
+            // `0x43e8f5..0x43e900` [bin]: only the 20-tick decision, only at a player character.
+            if normal.is_some() && scene.actions.heroes.contains_key(&h) {
+                scene.strike_flash.insert(si, tick);
+            }
             self.npcs[i].next_act = AFTER_STRIKE;
             fights_back && (self.next_rand() % 100 <= handover || !mine && his)
         } else {

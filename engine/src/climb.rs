@@ -32,6 +32,8 @@ const SPEED_HOP: f32 = 8.0;
 /// `Δ / 6 + (0, 0, 0.7 · 16.02)` (`[0x6787ec]`), stepped twice a point with gravity `11.214` (`[0x6787fc]`): the
 /// points at 1/3 and 2/3 of the way are `2 × 11.214` higher, whatever the length [bin].
 const HOP_RISE: f32 = 2.0 * 0.7 * 16.02;
+/// `[0x677484]` [bin]
+const HANG_DROP: f32 = 50.0;
 /// Height difference that makes a kind-0 jump a climb/drop instead of a hop (`FUN_0049dbc0`).
 const BIG_STEP: i32 = 60;
 /// FUN_0046a000 0x46a4fa FUN_00469770 0x469a49 [bin]
@@ -153,13 +155,17 @@ impl ClimbState {
         }
     }
 
-    /// World point (x, y on the ground plane, z) of a jumper at `pos` from the end of his take-off to the end of the
-    /// landing: posture 9 (`0x496c36`, `0x4970dc`, `0x497424`, `0x4976f0`) [bin].
+    /// World point (x, y on the ground plane, z) of a jumper at `pos` in the air (posture 9): in the flight, and from the
+    /// first tick on when he takes off from Little John's hands. The first tick of a landing or pull-up ends it
+    /// (`0x496dad`, `0x4970dc`, `0x497424`, `0x4976f0`; `0x497227`, `0x497575`, `0x497835`) [bin].
     pub fn airborne(&self, nav: &NavMesh, pos: Vec2) -> Option<(f32, f32, f32)> {
         let t = self.transit.as_ref()?;
         let front = t.phases.front()?;
-        let flying = matches!(front, Phase::Fly { .. });
-        if !matches!(t.kind, LinkKind::Jump { .. }) || !flying && t.phases.iter().any(|p| matches!(p, Phase::Fly { .. })) {
+        use crate::actions::legup::anims::{RIDER_HOP, RIDER_LAUNCH};
+        // The switch waits after the last tick of the flight.
+        if !matches!(t.kind, LinkKind::Jump { .. })
+            || !matches!(front, Phase::Fly { .. } | Phase::Switch { .. } | Phase::Play { anim: RIDER_HOP | RIDER_LAUNCH, .. })
+        {
             return None;
         }
         let l = nav.links.get(t.link)?;
@@ -167,8 +173,9 @@ impl ClimbState {
         let (a, b) = (l.a.pos.1 + f32::from(l.heights.0), l.b.pos.1 + f32::from(l.heights.1));
         let (y0, y1) = if t.end.area == l.b.area { (a, b) } else { (b, a) };
         let y = match *front {
-            Phase::Fly { ticks, .. } => y0 + (y1 - y0) * (t.elapsed as f32 / ticks as f32).min(1.0),
-            _ => y1,
+            Phase::Fly { ticks, .. } if t.started => y0 + (y1 - y0) * (t.elapsed as f32 / ticks as f32).min(1.0),
+            Phase::Switch { .. } => y1,
+            _ => y0,
         };
         Some((pos.0, y, y - pos.1 + self.lift))
     }
@@ -384,11 +391,13 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                 use crate::actions::legup::anims as lu;
                 set[0] = if set == anims::JUMP_UP { lu::RIDER_LAUNCH } else { lu::RIDER_HOP };
             }
-            let hf = hf as f32 + raise;
+            // He hangs from the edge first: 50 lower from the key frame of 28 on (`0x497458`) [bin].
+            let raise = if set == anims::DROP { -HANG_DROP } else { raise };
+            let hf = hf as f32;
             let top = (p0.0, p0.1 - raise);
             let land = (p1.0, p1.1 + target_drop);
             let wz = ht as f32 - target_drop;
-            let l3 = ((p1.0 - p0.0).powi(2) + (p1.1 + ht as f32 - p0.1 - hf).powi(2) + (wz - hf).powi(2)).sqrt();
+            let l3 = ((p1.0 - p0.0).powi(2) + (p1.1 + ht as f32 - p0.1 - hf).powi(2) + (wz - hf - raise).powi(2)).sqrt();
             let ticks = ((l3 / speed - 1.0).round() as i32).max(1) as u32;
             let arc = arc * HOP_RISE;
             if has(set[0]) {
@@ -1031,6 +1040,57 @@ mod scene_tests {
             }
         }
         out
+    }
+
+    /// Down from a roof and up again in Nottingham: he hangs 50 below the edge from the key frame of 28 on (`0x497458`),
+    /// and only the flight counts as in the air, where other masks hide him.
+    #[test]
+    fn a_jumper_is_in_the_air_only_while_he_flies() {
+        use crate::occlusion::{masks_hiding, masks_hiding_airborne};
+        let Some(gd) = test_game_data() else { return };
+        // The far roof tests: visible in flight over the eaves of Lincoln, whose layer masks would cover him.
+        for (mission, link, differ) in [("S01_Not_VL", 160, false), ("H01_Lin_VL", 80, true)] {
+            let mut s = Scene::load(&gd, mission).unwrap();
+            let h = s.heroes().into_iter().find(|&h| s.sprites[h].label.starts_with("RobinHood")).unwrap();
+            let l = s.nav.as_ref().unwrap().links[link].clone();
+            let mut seen = std::collections::BTreeMap::<u16, bool>::new();
+            let (mut hung, mut fewer) = (0.0f32, 0);
+            for (from, to) in [(l.a, l.b), (l.b, l.a)] {
+                let layer = s.nav.as_ref().unwrap().areas[from.area].layer;
+                let m = s.sprites[h].motion.as_deref_mut().unwrap();
+                (m.pos, m.area, m.layer, m.next) = (from.pos, Some(from.area), layer, 0);
+                m.path.clear();
+                m.climb = Default::default();
+                assert_eq!(s.order_move_into(&[h], to.area, to.pos, false), 1);
+                for t in 1..=100 {
+                    s.step(t);
+                    let at = s.airborne(h, t);
+                    let m = s.sprites[h].motion.as_deref().unwrap();
+                    *seen.entry(m.anim).or_default() |= at.is_some();
+                    if m.anim == anims::DROP[0] {
+                        hung = hung.max(m.pos.1 - from.pos.1);
+                    }
+                    if let Some(at) = at {
+                        let p = s.sprite_placement_at(h, t).unwrap();
+                        let mut now = Vec::new();
+                        let frame = (p.x, p.y, 60, 80);
+                        masks_hiding_airborne(&s.level, &s.ai.prisms, frame, at, &mut now);
+                        fewer += usize::from(now.len() < masks_hiding(&s.level, m.layer, frame, s.feet_of(h)).len());
+                    }
+                }
+            }
+            for (anim, air) in seen {
+                // The last tick of a take-off already counts.
+                let flight = [anims::JUMP_UP[1], anims::DROP[1], anims::HOP[1]].contains(&anim);
+                let take_off = [anims::JUMP_UP[0], anims::DROP[0], anims::HOP[0]].contains(&anim);
+                assert!(air == flight || take_off, "{mission}: anim {anim} in the air: {air}");
+            }
+            if differ {
+                assert!(fewer > 0, "his layer's masks do not cover him in flight");
+            } else {
+                assert_eq!(hung, 50.0);
+            }
+        }
     }
 
     #[test]

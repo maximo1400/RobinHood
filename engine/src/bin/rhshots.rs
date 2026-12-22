@@ -12,6 +12,7 @@
 //! zoom. `--time A-B/N` = N stills from A to B; `--log` prints feet, animation and height of the ordered heroes.
 //! `--select WHO[+WHO...]@T` selects heroes (as in the game, they flash), `--carry HERO:BODY@T` puts a body on a hero's
 //! shoulder, `--drop HERO@T` lays it down, `--hover WHO` outlines a character as if under the cursor,
+//! `--pointer X,Y` puts the mouse there (`--bow`: with the bow armed; `--behind`: with "Go behind house" held),
 //! `--no-background` turns "Background animations" off.
 //! `--walk-from X,Y` runs the mission to --time, places Robin (or the starting hero) and draws the Tab
 //! overlay. Add `--cursor X,Y` to show the context cursor or `--unlock` to clear door locks.
@@ -37,6 +38,8 @@ use sdl3::pixels::PixelFormat;
 use sdl3::render::Canvas;
 use sdl3::surface::Surface;
 use png::write_png;
+use rhviewer::actions::Order;
+use rhviewer::highlight::Pointed;
 use rhviewer::script::ScriptRuntime;
 use rhviewer::text::TextSystem;
 use rhviewer::ui::{Ui, UiTextures};
@@ -59,6 +62,10 @@ struct Stills {
     size: (u32, u32),
     log: bool,
     hover: Option<String>,
+    /// The mouse on the map, the action armed and "Go behind house" held.
+    pointer: Option<(f32, f32)>,
+    armed: Option<Order>,
+    behind: bool,
     background: bool,
 }
 
@@ -109,6 +116,7 @@ fn main() -> Result<()> {
     let mut cones = false;
     let mut hd: Option<PathBuf> = None;
     let (mut hover, mut background) = (None, true);
+    let (mut pointer, mut armed, mut behind) = (None, None, false);
     let (mut script, mut log, mut times, mut events) = (false, false, Vec::new(), Vec::new());
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
@@ -127,6 +135,9 @@ fn main() -> Result<()> {
             "--script" => script = true,
             "--log" => log = true,
             "--hover" => hover = Some(val()?),
+            "--pointer" => pointer = Some(coords(&val()?)?),
+            "--bow" => armed = Some(Order::Shoot),
+            "--behind" => behind = true,
             "--no-background" => background = false,
             "--use" | "--put" | "--walk" | "--order" | "--order-run" | "--select" | "--carry" | "--drop" => {
                 let v = val()?;
@@ -149,7 +160,7 @@ fn main() -> Result<()> {
     let gd = GameData::new(data)?;
     let bank = SpriteBank::open_game(&gd)?;
     if script {
-        return scripted(&gd, &bank, &out, &pos, &times, &events, &Stills { zoom, size, log, hover, background });
+        return scripted(&gd, &bank, &out, &pos, &times, &events, &Stills { zoom, size, log, hover, pointer, armed, behind, background });
     }
     let sys = cursor.map(|_| rhviewer::text::TextSystem::load(&gd)).transpose()?;
     let tick = (time / TICK_SECONDS) as u64;
@@ -310,7 +321,7 @@ fn scripted(
     missions: &[String],
     times: &[f64],
     events: &[(f64, Event)],
-    &Stills { zoom, size, log, ref hover, background }: &Stills,
+    &Stills { zoom, size, log, ref hover, pointer, armed, behind, background }: &Stills,
 ) -> Result<()> {
     let ticks = |s: f64| (s / TICK_SECONDS).round() as u64;
     let last = times.iter().copied().fold(0.0, f64::max);
@@ -366,6 +377,16 @@ fn scripted(
                 let mut r = SceneRenderer::new(&creator, bank, &scene)?;
                 r.set_splash_art(&sys.default_res)?;
                 highlights.hover = hover.as_ref().map(|w| resolve(&scene, &rt, w)).transpose()?.map(|x| x.1);
+                highlights.pointed = if behind { Pointed::Everything } else { Pointed::Nothing };
+                if let Some(p) = pointer {
+                    let hud = rhviewer::ui::Hud::new(gd, &sys, &scene)?;
+                    let cursor = rhviewer::game::context_cursor(&scene, &hud, &selected, armed, p, t);
+                    highlights.hover = rhviewer::highlight::hovered(&scene, cursor, p, t);
+                    if !behind && armed.is_none() {
+                        highlights.pointed = rhviewer::highlight::pointed(&scene, &selected, cursor, p);
+                    }
+                    eprintln!("  t{t} pointer {p:?}: {cursor:?}, {:?}, outline {:?}", highlights.pointed, highlights.hover);
+                }
                 r.highlights = highlights.clone();
                 r.draw(&mut canvas, &scene, &cam, t, DrawOptions::default())?;
                 let mut ui = Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys: &sys };

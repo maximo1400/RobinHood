@@ -2436,10 +2436,9 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
-    fn draw<T: RenderTarget<Context = C>>(&mut self, ui: &mut Ui<'_, 'tc, T>, dbg: &Debug, hud: bool, ui_tick: u64) -> Result<()> {
+    /// Marks what the mouse means on the map. Its place in the window and on the map, and whether nothing covers that.
+    fn point_out(&mut self, hud: bool) -> ((f32, f32), (f32, f32), bool) {
         let tick = self.tick();
-        let view = ui.canvas.output_size()?;
-        self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
         let (x, y) = self.hud.mouse_pos;
         let (mx, my) = (x * self.ui_scale, y * self.ui_scale);
         let at = self.to_map(mx, my);
@@ -2456,6 +2455,14 @@ impl<'tc, C> Session<'tc, C> {
             Pointed::Nothing
         };
         self.renderer.highlights.select(&self.sel.heroes, tick);
+        ((mx, my), at, on_map)
+    }
+
+    fn draw<T: RenderTarget<Context = C>>(&mut self, ui: &mut Ui<'_, 'tc, T>, dbg: &Debug, hud: bool, ui_tick: u64) -> Result<()> {
+        let tick = self.tick();
+        let view = ui.canvas.output_size()?;
+        self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
+        let ((mx, my), at, on_map) = self.point_out(hud);
         profile::time(Stage::Scene, || -> Result<()> {
             for _ in 0..profile::scene_repeat() {
                 self.renderer.draw(ui.canvas, &self.scene, &self.cam, tick, dbg.opts)?;
