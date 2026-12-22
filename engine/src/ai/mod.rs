@@ -2070,6 +2070,7 @@ impl Ai {
                 QueuedEvent::Shadow { .. } => n.main == DEFAULT,
                 QueuedEvent::View(_) | QueuedEvent::CombatAlert { .. } => matches!(n.main, DEFAULT..=SEEKING),
                 QueuedEvent::LookThere { .. } => n.looks_there(),
+                QueuedEvent::Stop => true,
                 _ => n.main < ATTACKING,
             };
             if !open || n.helpless() {
@@ -2136,7 +2137,9 @@ impl Ai {
             }
             QueuedEvent::Shot { pos, layer } => self.on_shot(scene, i, pos, layer, tick),
             QueuedEvent::Stop => {
-                if matches!(main, DEFAULT..ATTACKING) {
+                // `0x42ed93..0x42ee04` [bin]: also in an attack, but not sword in hand.
+                let fights = main == ATTACKING && matches!(self.npcs[i].sub, 0xa0..=0xa2 | 0xac | 0xad | 0xec);
+                if main != NONE && !fights {
                     self.set_item_state(si, SEEKING, SEEKING_GOT_STOP_EVENT, tick + STOP_EVENT_TICKS);
                     self.halt(scene, i);
                 }
@@ -2171,6 +2174,7 @@ impl Ai {
         if self.is_officer(scene, i) {
             self.npcs[i].last_seen = from;
             self.set(i, SEEKING, ARROW_JUST_WATCHING, tick + SHOT_OFFICER_TICKS);
+            self.npcs[i].next_act = 0;
         } else {
             let wait = if searching { 1 } else { self.reaction_ticks(scene, i, 100) };
             self.set(i, SEEKING, ARROW_REACTIONTIME, tick + wait);
@@ -2202,13 +2206,20 @@ impl Ai {
                 self.look_around_here(scene, i, quick, tick);
             }
         } else if tick >= until {
-            self.emit_radio_bark(si, BARK_ARROW, radio::BARK_FLAGS_PLAIN);
+            // The officer calls the group at the end of his bark (`0x427280..0x4272de`) [bin].
+            let officer = cur == ARROW_JUST_WATCHING;
+            if !officer || self.npcs[i].next_act != radio::TALKING {
+                self.emit_radio_bark(si, BARK_ARROW, if officer { 0x100 } else { radio::BARK_FLAGS_PLAIN });
+                if officer && self.bark_end_feedback {
+                    (self.npcs[i].next_act, self.npcs[i].until) = (radio::TALKING, tick + self.speech(0));
+                    return true;
+                }
+            }
             if cur == ARROW_REACTIONTIME {
                 self.set(i, SEEKING, SEEKING_ARROW, tick + SHOT_RUN_TICKS);
                 self.go(scene, i, at, true);
                 self.call_look_there(scene, i, at, SHOT_RUN_CALL_RADIUS, tick);
             } else if self.npcs[i].role != Role::Guard || !self.officer_call_group(scene, i, at, 0, None, tick) {
-                // Game.exe calls the group at the end of the bark (event 0x3b) [eng].
                 self.resume(scene, i);
             }
         }

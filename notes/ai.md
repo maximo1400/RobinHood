@@ -51,7 +51,8 @@ choice, **[I]** / **[inf]** inferred or an engine stand-in for undecoded Game.ex
   Engine: `Scene::npc_turn` (anim 50 / 150, `NpcEffect::Turn`), `run_program` waits while the NPC is busy
   (`ai::tests::waypoint_face_turns_a_sector_a_tick_before_the_program_goes_on`). Other turns
   (`Ai::face` → `Actions::turning`, `Scene::step_turns`) go a sector a tick too while the state's timer runs
-  **[bin]**; an action queued meanwhile takes the turn first. They keep the standing anim instead of 50 / 150 **[eng]**.
+  **[bin]**; an action queued meanwhile takes the turn first. They keep the standing anim instead of 50 / 150, for 8 ticks
+  at most **[eng]**.
 - **CheckFor / CheckForSync**: see [Checking on a comrade](#checking-on-a-comrade-checkfor-fun_00439080-bin).
 - **Route entry** (`FUN_00411a00` `0x411b06..0x411e4a`) **[bin]**: a man without a visible chief and with a route takes
   the nearest waypoint `k` (the first minimum; `0x5505b0` keeps the direction and sets prev = the old index). If
@@ -793,7 +794,7 @@ Engine: `Ai::take_alert_path` (`path2` is taken, so it doubles as the flag), `Ai
   ignored in main state 0 and in `(4, 0xa0..0xa2, 0xac, 0xad, 0xec)`; else he stops, attention 2, `(3, 0xfc)
   GOT-STOP-EVENT` for 100 ticks, then `(2, 0x1e)` for 30 and the usual look around. Civilian `0x40d37d`: the same 100 ticks.
 - It goes through the normal event entry (script filter, AI lock), so a man held by a script walks on.
-- **Engine**: `Ai::on_event_stop`. **[eng]**: any main state from ATTACKING on ignores it. Script filter and lock.
+- **Engine**: `Ai::on_event_stop`. The three of `0xa1`, `0xac`, `0xad` are part of its 0xa0. Script filter and lock.
 
 ### EVENT-STOP and scripts (`FUN_00410620`) **[bin]**
 
@@ -981,10 +982,8 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - An empty route ends the search: `vfunc 0(0)`, then bark `0x2d` (`FUN_00418c40(0x2d, 0)` = global remark 45
     `SD_RETURN_POST`, priority Low) when `(flags & 0x18) == 0` (`0x43d6ca..0x43d6ee`) **[C]**. Engine:
     `AiEvent::SearchNothingFound` → `audio::triggers` (`npc_sit::SD_RETURN_POST`).
-  - Engine-only choices **[eng]**:
-    - A level point the guard cannot path to is skipped.
-    - An unreachable search spot is looked at from where the guard stands.
-    - Aborting a search, disabling a searcher (dead, KO, tied, carried, hidden), or script-locking it into
+  - A spot without a way to it is skipped: COULDNT-REACHPOINT in 0x49 → `FUN_0043d530` (`0x42cdc8`) **[bin]**.
+  - Engine: aborting a search, disabling a searcher (dead, KO, tied, carried, hidden), or script-locking it into
       `SCRIPT_DRIVEN` frees the held `RHSeekPoint` reservation (`Ai::release_seek_sprite`).
 - **Engine** **[impl]**:
   - `Ai::start_seek_search` / `advance_seek` / `begin_seek_look` replace the old
@@ -1060,7 +1059,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   - Also `0x43a080` (kind 5) and combat tactic 0xc of `FUN_004303e0` **[not wired]**.
 - **`FUN_0043c960` runner**: no run if another rank-0 soldier is already in `0x5b..0x62`, `0x6a..0x6c`,
   `0x79`, `0x7a` and `FUN_0048a130` holds (both awake, `+0x12`, and outside buildings, area bit 13, then a
-  distance test; engine: any such soldier **[eng]**). Otherwise the nearest
+  distance test, `0x43cb8a..0x43cb9b`). Otherwise the nearest
   officer alive (vfunc `+0x11c`), in DEFAULT, not busy (`+0x660`), cost = straight-line 3D distance (`0x43cb00 → 0x41a0b0`, `Y_STRETCH`) + `100·|Δlayer|` if the officer is in a building (`0x43cb15..0x43cb50`) `< 1400` (`0x43ca4d`) **[bin]**. `(3, 0x79)`, runs to within 70 px, re-path every 50 ticks.
 - **Report**: `0x79` within 70 px of an officer in DEFAULT/`0x58`/`0x69`/`0x82` → CALL-ALERT `0x22`
   → officer `(3, 0x7b)`, timer 20, facing the runner; runner `0x7a` → `0x60` (bark `0xf`/`0xd`/`0x10`/`0xe`
@@ -1282,7 +1281,10 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 - **Errand**: search of radius 0 at the noise with flags 0x12; the duty function `0x435530` sends a man with
   flag 0x10 back to his officer (`0x5e`), report `0x5f` (bark 0x13, 100 ticks), officer `0x59`, both → duty. An
   officer who has not seen his man for 100 ticks calls the group (0x43), or searches himself.
-- **[eng]**: fixed bark times; sight of a man tested each tick without the "new in view" edge.
+- **Speech** **[bin]**: the talks go on at event 0x3b, the end of a bark: 0x5f (`0x428a6a`: 20 ticks more, the officer answers
+  with bark 0x40, `0x4285f3`), 0x59 (`0x4285d8`), 0x7e (`0x427280`: only then the group call), the lecture 0x8a / 0xf5
+  (`0x42a005`, `0x429f11`). Engine: `Ai::radio_bark_ended`, `Ai::speech`; without audio fixed times. Sight of a man is
+  tested each tick without the "new in view" edge **[eng]**: he may call one he saw already.
 - **Bodies** (case 0x69, `0x4272e3`, timer of `(3, 0x6d)`): a rank-0 soldier who sees an unlocked officer of his side
   that has noticed the same body (`0x443c40`: no longer in his list 1) leaves it to him, `(1, 0x12)`, 100 ticks. An
   officer more than 150 px off (`0x677430`) who has men or initiative < 50 (`FUN_00438cb0(0xc)`) looks for a man
@@ -1306,7 +1308,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   checks every 10 ticks (`0x42d68f`, `0x429d60`). Even with no searchers left the officer checks
   this particular soldier (+0x2a4) every 30 ticks in 0x69 while he is in 0x85 or 0x86
   (`0x428f95..0x428fe4`). Call 0x2b → 0x87 / 0x89, arrival → 0x88 / 0x8a, answer and point
-  back to route or post (0xf5 / 0x8b, `0x429e4f..0x42a278`). Fixed speech times **[eng]**.
+  back to route or post (0xf5 / 0x8b, `0x429e4f..0x42a278`). Speech times: see *Speech* above.
 - **[bin]** The dispatched soldier remembers his officer's position (+0x174, `0x428883`, `0x429216`).
   He returns there even if the officer has moved on (`0x435625`). Every 20 ticks in 0x5e, if the
   officer is outside 0x58 / 0x69 / 0x82, go to duty within sight *range of that spot* (no ray test).
@@ -1518,7 +1520,7 @@ have the animations **[data]**.
   (PC-SHOT-AT-ME) has no case. Civilians have no case for 0x20 (`FUN_0040d150`) nor for the landing noise (`FUN_0040d690`):
   they react only to a victim's cry **[bin]**.
 - Engine: `Ai::on_shot`, `Ai::shot_guess`, `Ai::behave_shot`, `actions::ArrowHit`, `QueuedEvent::Shot`. Before, an arrow made the
-  victim attack the archer at once, however far away. **[eng]**: the officer's group call does not wait for the bark's end.
+  victim attack the archer at once, however far away. The officer's group call waits for the bark's end, if there is audio.
 
 ### How long a search lasts **[bin]**
 

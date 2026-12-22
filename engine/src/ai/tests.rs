@@ -4527,6 +4527,77 @@ fn event_stop_passes_the_script_lock_like_other_events() {
     }
 }
 
+/// `0x42ed93..0x42edc5`: it stops a man running up to his enemy too, but nobody sword in hand.
+#[test]
+fn event_stop_stops_an_attacker_until_he_fights() {
+    for (sub, stops) in [(RUNNING_TO_ENEMY, true), (SWORDFIGHT, false)] {
+        let Some((mut s, g, gs)) = lone_guard() else { return };
+        s.set(g, ATTACKING, sub);
+        s.ai(|ai, s| ai.on_event_stop(s, gs));
+        assert_eq!(s.sub(g) == SEEKING_GOT_STOP_EVENT, stops, "{sub:#x}");
+    }
+}
+
+/// `0x428a6a`, `0x4285d8`, `0x427280`: with sound a talk goes on at the end of each bark (event 0x3b).
+#[test]
+fn talks_wait_for_the_end_of_the_barks() {
+    let Some((mut s, o, others)) = officer_and_man(1) else { return };
+    let (m, os) = (others[0], s.sp(o));
+    let ms = s.sp(m);
+    s.ai.bark_end_feedback = true;
+    s.ai(|ai, s| {
+        ai.radio.insert(o, radio::Radio { link: Some(m), ..Default::default() });
+        ai.radio.insert(m, radio::Radio { link: Some(o), ..Default::default() });
+        ai.set(o, SEEKING, dispatch::WAIT_FOR_INSTRUCTED_SOLDIER, 1000);
+        ai.give_report(s, m, o, 0);
+    });
+    s.run(20);
+    assert_eq!((s.sub(m), s.sub(o)), (dispatch::GIVE_REPORT, dispatch::GET_REPORT));
+    let end = s.t + 5;
+    s.ai.radio_bark_ended(ms, end);
+    assert!(s.until(6, |s| s.ai.radio_barks.iter().any(|b| (b.sprite, b.bark) == (os, 0x40))));
+    s.run(20);
+    assert!(s.sub(m) != dispatch::GIVE_REPORT && s.sub(o) == dispatch::GET_REPORT);
+    let end = s.t + 1;
+    s.ai.radio_bark_ended(os, end);
+    s.run(2);
+    assert!(s.sub(o) != dispatch::GET_REPORT);
+
+    s.post(m);
+    s.actions.set_soldier_rank(os, 1);
+    let from = s.ahead(o, 200.);
+    let t = s.t;
+    s.ai(|ai, s| ai.on_shot(s, o, from, 0, t));
+    s.run(SHOT_OFFICER_TICKS + 20);
+    assert_eq!(s.sub(o), ARROW_JUST_WATCHING);
+    let end = s.t + 1;
+    s.ai.radio_bark_ended(os, end);
+    s.run(2);
+    assert_eq!(s.sub(o), radio::OFFICER_WAIT_FOR_GROUP);
+}
+
+/// `0x43cb8a..0x43cb9b`: only another reporter he sees keeps a man from running to the officer.
+#[test]
+fn a_reporter_out_of_sight_does_not_count() {
+    for seen in [true, false] {
+        let Some((mut s, o, others)) = officer_and_man(2) else { return };
+        let (m, r) = (others[0], others[1]);
+        let (ms, rs) = (s.sp(m), s.sp(r));
+        s.free(r);
+        s.rank(r, 0);
+        s.no_walls();
+        s.beside(rs, ms, 40.0, s.forward(m));
+        s.post(o);
+        s.set(r, SEEKING, radio::RUNNING_TO_OFFICER);
+        if !seen {
+            let mid = off(s.feet_of(ms), s.forward(m), 20.0);
+            s.ai.prisms.push(Prism::new(&wall(mid, (15., 0.), (0., 5.), 200.)));
+        }
+        let at = s.pos(m);
+        assert_eq!(s.ai(|ai, s| ai.report_to_officer(s, m, at, radio::REPORT_BODY, None, 0)), !seen);
+    }
+}
+
 /// `FUN_0046e2e0`: whatever sends a bent archer running, he first steps back from the parapet (208) on the spot; a
 /// mere walk needs no such step.
 #[test]
