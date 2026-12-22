@@ -82,6 +82,7 @@ pub struct SwordProfile {
     /// `+0x12`: resistance to the knock-out part of a strike (`FUN_0047e7d0`).
     pub ko_resist: u16,
     /// 0x4baa86 [bin] 0x4a5a50 FUN_005a4680 [data]
+    /// `[1]` is the byte `+0x17`: he bears a shield (`FUN_00447070`) [bin].
     pub extra: [u16; 4],
     pub strikes: [Strike; 10],
 }
@@ -93,7 +94,7 @@ impl SwordProfile {
         for v in &mut h {
             *v = r.u16()?;
         }
-        let _ = (r.u8()?, r.u8()?); // +0x16, +0x17
+        let (_, shield) = (r.u8()?, r.u8()?); // +0x16, +0x17
         let (e2, e3) = (r.u16()?, r.u16()?);
         let mut strikes = [Strike::default(); 10];
         for s in &mut strikes {
@@ -117,7 +118,7 @@ impl SwordProfile {
             parry_back: h[7],
             parry_left: h[8],
             ko_resist: h[9],
-            extra: [h[10], 0, e2, e3],
+            extra: [h[10], u16::from(shield), e2, e3],
             strikes,
         })
     }
