@@ -60,7 +60,7 @@ The cursor shows what a click does (select, walk, blocked, attack / knockout / t
 hero cannot, pick up a body, door).
 
 Debug keys (F12 toggles them, `--debug` starts with them on): F1 overlay, Shift+G pathfinder graph,
-L hero labels, O occlusion outlines, M wall masks, N night/fog tint, Space freezes time, F5 / F6
+L hero labels, O occlusion outlines, M wall masks, N night/fog tint, Space freezes time, F7 / F8
 force victory / defeat.
 
 ### Headless long-session check

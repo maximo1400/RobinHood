@@ -2489,6 +2489,9 @@ impl<'tc, C> Session<'tc, C> {
             }
             Ok(())
         })?;
+        let backdrop = &self.scene.backdrop;
+        let map = rhviewer::render::map_clip((backdrop.width, backdrop.height), &self.cam, view);
+        ui.canvas.set_clip_rect(map);
         rhviewer::render::draw_ko_stars(ui, &self.scene, &self.cam, tick)?;
         if let Some(rt) = &self.script {
             rhviewer::ui::workplaces::draw_work_icons(ui, &self.cam, &self.scene, rt, tick)?;
@@ -2500,6 +2503,7 @@ impl<'tc, C> Session<'tc, C> {
         if self.hud.show_walk_overlay {
             rhviewer::render::draw_accessible_overlay(ui.canvas, &self.scene, &self.cam, &self.sel.heroes)?;
         }
+        ui.canvas.set_clip_rect(None);
         let line = self.sel.line_start.filter(|_| self.armed.is_none());
         let line_draw = if let (Some(a), Some((x0, y0, x1, y1))) = (line, self.sel.line_drag)
             && ((x1 - x0).abs() > 4.0 || (y1 - y0).abs() > 4.0)
@@ -2518,7 +2522,9 @@ impl<'tc, C> Session<'tc, C> {
         };
         draw_orders(ui.canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[], line_draw)?;
         if self.hud.show_enemy_fov || self.fov_held {
+            ui.canvas.set_clip_rect(map);
             rhviewer::ai::overlay::draw_with_alpha(ui.canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov, false)?;
+            ui.canvas.set_clip_rect(None);
         }
         if hud {
             if self.cam.zoom < rhviewer::scene::PICK_EXACT_ZOOM && on_map {
@@ -5555,7 +5561,8 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
         }
     }
     canvas.set_draw_color(Color::RGB(80, 255, 80));
-    for s in &scene.sprites {
+    // Only the player's own: where a guard is heading is not his to know (the debug overlay shows all).
+    for s in scene.sprites.iter().filter(|s| links || s.kind == rhviewer::scene::SpriteKind::Hero) {
         let Some(m) = s.motion.as_deref() else { continue };
         let rest = m.remaining_path();
         for w in rest.windows(2) {

@@ -1258,7 +1258,7 @@ impl Hud {
             out.push(at(PortraitsLeft, BTN_SCROLL_UP, l.x, l.y, text(295)));
             out.push(at(PortraitsRight, BTN_SCROLL_DOWN, r.x, r.y, text(296)));
         }
-        let tip = "Walkable areas & pathing graph";
+        let tip = "Walkable areas and pathing graph";
         out.extend([HudButton { id: WalkOverlay, art: 0, rect: walk, tip, on: self.show_walk_overlay }, objectives]);
         out
     }

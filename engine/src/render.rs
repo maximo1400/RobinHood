@@ -12,6 +12,7 @@ use crate::scene::{Placement, Scene, SpriteKind};
 use crate::ui::Ui;
 use anyhow::{Result, anyhow};
 use sdl3::pixels::{Color, PixelFormat};
+use sdl3::rect::Rect;
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureCreator};
 use sdl3::surface::Surface;
 use std::collections::{HashMap, VecDeque};
@@ -1149,6 +1150,26 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 profile::copies(1);
             }
         }
+        // Who waits off the map (reinforcements, carts to come) stays unseen: the original's view
+        // never leaves the map, ours does ([`Camera::clamp`]) **[eng]**.
+        let clip = canvas.clip_rect();
+        if let Some(map) = map_clip((scene.backdrop.width, scene.backdrop.height), cam, (vw, vh)) {
+            canvas.set_clip_rect(map);
+        }
+        let r = self.draw_on_map(canvas, scene, cam, tick, opts, (vw, vh));
+        canvas.set_clip_rect(clip);
+        r
+    }
+
+    fn draw_on_map<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        scene: &Scene,
+        cam: &Camera,
+        tick: u64,
+        opts: DrawOptions,
+        (vw, vh): (u32, u32),
+    ) -> Result<()> {
         self.draws += 1;
         if self.masked.len() > MASKED_CACHE_LIMIT {
             let keep = self.draws.saturating_sub(MASKED_KEEP_FRAMES);
@@ -1175,6 +1196,15 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         }
         Ok(())
     }
+}
+
+/// The part of the window that shows the map; `None` when the map fills it or is out of view.
+pub fn map_clip(map: (u32, u32), cam: &Camera, view: (u32, u32)) -> Option<Rect> {
+    let (p0, p1) = (cam.to_screen(0.0, 0.0), cam.to_screen(map.0 as f32, map.1 as f32));
+    let (x0, y0) = (p0.x.round().max(0.0) as i32, p0.y.round().max(0.0) as i32);
+    let (x1, y1) = (p1.x.round().min(view.0 as f32) as i32, p1.y.round().min(view.1 as f32) as i32);
+    let whole = (x0, y0, x1, y1) == (0, 0, view.0 as i32, view.1 as i32);
+    (!whole && x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32))
 }
 
 /// `DEFAULT.RES` `PICC` of the knock-out stars for KO meter `meter` (`RHtitbit.cpp`): the titbit
@@ -1899,6 +1929,15 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
+
+    #[test]
+    fn map_clip_leaves_out_the_border() {
+        let view = (1000, 500);
+        let cam = |x, y, zoom| Camera { x, y, zoom };
+        assert_eq!(map_clip((2000, 2000), &cam(100.0, 100.0, 1.0), view), None);
+        assert_eq!(map_clip((2000, 2000), &cam(1200.0, -50.0, 1.0), view), Some(Rect::new(0, 50, 800, 450)));
+        assert_eq!(map_clip((1000, 600), &cam(-200.0, 0.0, 0.5), view), Some(Rect::new(100, 0, 500, 300)));
+    }
 
     #[test]
     fn state_icons_show_the_unseen_the_scroll_and_the_flies() {
