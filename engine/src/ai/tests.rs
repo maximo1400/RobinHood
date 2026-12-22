@@ -1342,11 +1342,14 @@ fn coin_sight_and_refusal_follow_the_soldier_profile() {
     s.actions.set_soldier_rank(gs, 1);
     let behind = s.ahead(g, -100.0);
     s.lay(Prop::Coin, behind);
-    s.run(8);
+    s.run(60);
     assert_eq!(s.sub(g), ONPOST);
     let at = s.ahead(g, 100.0);
     s.lay(Prop::Coin, at);
-    assert!(s.until(4, |s| s.sub(g) == MONEY_REACTIONTIME));
+    // Not before the meter is full: 80 × distance score a tick (`0x4894f8`), 1000 at 13 or later.
+    s.run(12);
+    assert!(s.sub(g) == ONPOST && s.npc(g).object_meter > 500.0);
+    assert!(s.until(8, |s| s.sub(g) == MONEY_REACTIONTIME));
     assert_eq!(s.ai.npcs[g].until - s.t, 60);
     s.run(60);
     assert!(s.ai.radio_barks.iter().any(|b| b.sprite == gs && b.bark == 41));
@@ -5217,7 +5220,7 @@ fn a_soldier_who_cannot_get_drunk_refuses_ale_under_a_rain_cloud() {
     s.sprites[tuck].hidden = true;
     s.actions.npcs.get_mut(&gs).unwrap().ale_drunk = 0;
     s.lay(Prop::Ale, at);
-    assert!(s.until(8, |s| s.sub(g) == ALE_REACTIONTIME));
+    assert!(s.until(20, |s| s.sub(g) == ALE_REACTIONTIME));
     assert!(s.until(64, |s| s.ai.radio_barks.iter().any(|b| b.sprite == gs && b.bark == 35)));
     assert_eq!(s.actions.items.ales.len(), 1, "the ale is left");
     assert_eq!(s.main(g), DEFAULT);

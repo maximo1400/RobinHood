@@ -85,17 +85,18 @@ pub enum HeadIcon {
 
 impl Npc {
     /// `0x419e40` [bin]: the suspicion indicator (size `min(meter * 0.016, 15)`) replaces the marker
-    /// while he is calm, only for a body while seeking, never while attacking. The meters are those
+    /// while he is calm, only for an object while wondering, not for a person while seeking, never while attacking. The meters are those
     /// of sighted people, bodies and objects (`+0x648`, kinds 0..=2); `+0x64c` is the lowest kind
     /// that has risen since all were empty, so any person in the meter counts as a person.
     pub fn head_icon(&self, tick: u64) -> Option<HeadIcon> {
         let marker = (self.marker.kind != 0 && tick < self.marker.until).then_some(self.marker.kind);
-        let meter = self.meter.max(self.body_meter);
+        let meter = self.meter.max(self.body_meter).max(self.object_meter);
         if meter >= 1.0 {
-            let body = self.meter == 0.0;
+            let no_person = self.meter == 0.0;
             let shows = match (marker, self.main) {
                 (None, _) | (_, 0 | 1) => true,
-                (_, 3 | 5 | 6) => body,
+                (_, 2) => no_person && self.body_meter == 0.0,
+                (_, 3 | 5 | 6) => no_person,
                 _ => false,
             };
             if shows {

@@ -530,8 +530,7 @@ Seeing a human, `FUN_00489680` **[C]**:
   (`+0x64c` = lowest kind that has risen since `+0x648` was last 0, `0x4882d8`, `0x4884e0`).
 - Draw (titbit type 9, `0x5c4fff`): not while the man is hidden (`+0x12 == 0`), in a sector with bit 13, or
   still blipped (`+8`).
-- Engine: people = `Npc::meter`, bodies = `body_meter`; objects have no meter **[eng]**, so state 2 never shows
-  it. AI `+0x546` is not modelled. Saved since v53.
+- Engine: people = `Npc::meter`, bodies = `body_meter`, objects = `object_meter` (save v56). AI `+0x546` is not modelled. Saved since v53.
 
 ## Events and states
 
@@ -754,7 +753,7 @@ Seeing a human, `FUN_00489680` **[C]**:
     timer `(rand() & 7) + 30`. SIDEWARDS-3 DONE (case 0x1f) → vfunc 0 (resume).
   - Engine (`ai::sub::WONDERING_LOOKING_n_SIDEWARDS`, `WONDER_LOOK_FIRST_TICKS`, `WONDER_LOOK_TICKS`,
     `WONDER_TURN_STEP`): as above with `npc_side_glance` (alert anims when main ≥ SEEKING) and a 20-tick fallback
-    for sprites without glance anims; the engine keeps the guard's main state instead of forcing 2 **[eng]**.
+    for sprites without glance anims. The states always come with main 2 (`0x425352`, `0x425366`) **[bin]**.
 
 ## Alert route (`path2`)
 
@@ -840,9 +839,10 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - Object vision (`0x4894d5..0x489525`, `0x489b30`) samples every fourth tick and reuses
     the last value between samples. It skips +0xfc (alms), tests ground z + 1 against 3D range
     and the forward half-plane, then checks cone and LOS (`0x489eb0`). Kind 2 contributes
-    four times the distance score. A guard already wondering or searching responds to positive input
-    (`0x4887df`, jump table `0x48883c`). The engine still takes any positive sighting on the
-    four-tick scan in DEFAULT too **[eng]**.
+    four times the distance score, × 20 a tick into the object meter; at 1000 he notices every object in view, and at
+    once when he is wondering or searching already (`0x4887df`, jump table `0x48883c`; people and bodies need
+    SEEKING, `0x4887c0`). So a coin takes 13 ticks close by, about 50 at the edge of sight. Engine:
+    `Ai::perceive_items`.
   - `EVENT-SEESOBJECT` in main 0..3 passes through the patrol (`0x42eaad..0x42eac1`).
     `0x4347c7..0x434892` asks SD 33, faces and tracks the object (view mode 6), and sets
     (2, 0x29) for 30 ticks, 60 for rank 1. Further sightings go on a list (`0x434762`).

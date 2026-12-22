@@ -298,6 +298,8 @@ pub const SEEK_INTEL_BEGGAR_MIN: u16 = 30;
 pub const SEEK_IDENTIFY_BEGGAR_TICKS: u64 = 50;
 /// `FUN_00488f60` case 1.
 pub const BODY_VALUE: f32 = 24.0;
+/// Kind 2, objects (`0x4894f8`).
+pub const OBJECT_VALUE: f32 = 4.0;
 /// Factor of a sight value before `_ftol` (`FUN_00487d00`: `[0x6774a0]`), and in the lookout posture 0x13 (`[0x677568]`).
 pub const PERCEPTION_MULT: f32 = 20.0;
 pub const PERCEPTION_LOOKOUT_MULT: f32 = 200.0;
@@ -474,6 +476,9 @@ pub struct Npc {
     pub body: Option<usize>,
     pub known: Vec<usize>,
     pub body_meter: f32,
+    /// Sight meter of objects, and what those in view add to it a tick (sampled every fourth).
+    pub object_meter: f32,
+    pub object_input: f32,
     /// Next tick a strike / shot may start.
     pub next_act: u64,
     /// Purse before a search of a brawl victim (0x42611c).
@@ -2597,8 +2602,8 @@ impl Ai {
         let mult = if scene.npc_bent(observer) { PERCEPTION_LOOKOUT_MULT } else { PERCEPTION_MULT };
         let n = &mut self.npcs[i];
         n.body_meter += (raw * mult).floor();
-        if n.body_meter < METER_VIEW {
-            return;
+        if n.body_meter < METER_VIEW && n.main <= WONDERING {
+            return; // `0x4887c0`: at once when he searches already
         }
         n.body_meter = 0.0;
         self.sight_cache.remove(&(observer, b));
@@ -2650,41 +2655,65 @@ impl Ai {
 
     /// Object sight (0x489b30) [bin]: test a point one unit above the ground, in front
     /// and in 3D range, then the cone and clear ray. No human posture or lamp modifiers.
-    fn sees_item(&self, scene: &Scene, i: usize, pos: Vec2) -> bool {
+    /// The distance score, 0 when out of sight.
+    fn sees_item(&self, scene: &Scene, i: usize, pos: Vec2) -> f32 {
         let sp = &scene.sprites[self.npcs[i].sprite];
         let view = self.view(scene, i);
         if (view.eye[0] - pos.0).abs() > view.range {
-            return false;
+            return 0.0;
         }
         let area = scene.nav.as_ref().and_then(|nav| nav.locate(pos, layer_of(sp)));
         let mut target = self.lift_in(area, pos);
         target[2] += 1.0;
         let f = view.forward();
         let dot = f.0 * (target[0] - view.eye[0]) + f.1 * (target[1] - view.eye[1]) * Y_STRETCH;
-        if dot < 0.0 || view.in_cone(target).is_none_or(|d| d.space_sq > view.range * view.range) {
-            return false;
-        }
+        let Some(d) = view.in_cone(target).filter(|d| dot >= 0.0 && d.space_sq <= view.range * view.range) else {
+            return 0.0;
+        };
         let (enabled, carts) = self.sight_blockers(scene);
-        perception::line_of_sight(&self.prisms, enabled, &carts, view.eye, target)
+        if !perception::line_of_sight(&self.prisms, enabled, &carts, view.eye, target) {
+            return 0.0;
+        }
+        if d.ground_sq <= perception::NEAR2 { 1.0 } else { perception::distance_score(d.space_sq.sqrt(), view.range) }
     }
 
-    /// EVENT-SEESOBJECT (0x42eaad) [bin]. Keep looking while collecting money. A
-    /// four-tick scan (`0x4894d5`, `(tick + id) & 3 == 0`) can see several coins before he turns to the first one.
+    /// EVENT-SEESOBJECT (0x42eaad) [bin]: kind 2 of `FUN_00487d00`. Each object in sight adds 4 × its distance score
+    /// (`0x4894f8`, sampled every fourth tick) × 20 a tick; at 1000, or at once when he wonders or searches already
+    /// (`0x4887df`), he notices all he sees. He keeps looking while collecting money.
     fn perceive_items(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         use crate::actions::items::SeenItem;
         let key = (tick as u16).wrapping_add(self.actor_id(scene, i));
-        let n = &self.npcs[i];
-        if key & 3 != 0 || n.role != Role::Guard || n.main >= ATTACKING || n.helpless() {
-            return;
-        }
+        let n = &mut self.npcs[i];
         let collecting = (MONEY_REACTIONTIME..=LOOTING).contains(&n.sub);
-        if n.body.is_some() && !collecting {
+        if n.role != Role::Guard || n.main >= ATTACKING || n.helpless() || n.body.is_some() && !collecting {
+            n.object_input = 0.0;
             return;
         }
-        let mut items = scene.seen_items();
-        items.retain(|&(kind, s, pos)| {
-            (!collecting || matches!(kind, SeenItem::Coin)) && !n.known.contains(&s) && self.sees_item(scene, i, pos)
-        });
+        let in_view = |ai: &Ai| {
+            let n = &ai.npcs[i];
+            let mut items = scene.seen_items();
+            items.retain(|&(kind, s, _)| (!collecting || matches!(kind, SeenItem::Coin)) && !n.known.contains(&s));
+            items.into_iter().map(|(kind, s, pos)| (kind, s, ai.sees_item(scene, i, pos))).filter(|x| x.2 > 0.0)
+                .collect::<Vec<_>>()
+        };
+        if key & 3 == 0 {
+            let mult = if scene.npc_bent(self.npcs[i].sprite) { PERCEPTION_LOOKOUT_MULT } else { PERCEPTION_MULT };
+            let input = in_view(self).iter().map(|x| (OBJECT_VALUE * x.2 * mult).floor()).sum();
+            self.npcs[i].object_input = input;
+        }
+        let n = &mut self.npcs[i];
+        if n.object_input <= 0.0 {
+            if tick.is_multiple_of(20) {
+                n.object_meter = (n.object_meter - 1.0).max(0.0);
+            }
+            return;
+        }
+        n.object_meter += n.object_input;
+        if n.object_meter < METER_VIEW && n.main <= DEFAULT {
+            return;
+        }
+        (n.object_meter, n.object_input) = (0.0, 0.0);
+        let items = in_view(self);
         for (kind, s, _) in items {
             if self.allow(i, Some(s), event::SEESOBJECT) {
                 self.post(scene, i, QueuedEvent::Item(s), tick);
@@ -3248,14 +3277,14 @@ impl Ai {
             WONDERING_LOOKING_1 | WONDERING_LOOKING_2 | WONDERING_LOOKING_3 if timed_out => {
                 let left = self.next_rand() & 1 == 0;
                 let until = self.glance(scene, i, left, main >= SEEKING, tick);
-                self.set(i, main, cur + 1, until);
+                self.set(i, WONDERING, cur + 1, until); // `0x425352`, whatever the main state was
             }
             // Cases 0x1b / 0x1d [bin].
             WONDERING_LOOKING_1_SIDEWARDS | WONDERING_LOOKING_2_SIDEWARDS if timed_out => {
                 self.npcs[i].head = 0.0;
                 self.face(scene, i, facing(&scene.sprites[si]).wrapping_add(WONDER_TURN_STEP));
                 let wait = WONDER_LOOK_TICKS + u64::from(self.next_rand() & 7);
-                self.set(i, main, cur + 1, tick + wait);
+                self.set(i, WONDERING, cur + 1, tick + wait);
             }
             // A civilian goes back to what he did (`0x40ca7f`).
             // Cases 0x04 (on DONE: he stands) and 0xfc (on TIMER): the alert route, then a look around
