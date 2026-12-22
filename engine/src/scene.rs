@@ -799,7 +799,7 @@ impl Scene {
         if let (Some(m), Some(nav)) = (s.motion.as_deref(), &self.nav)
             && m.climb.transit.is_some()
         {
-            return m.climb.airborne(nav, m.pos);
+            return if m.climb.vaulting() { Some(self.foot3(i)) } else { m.climb.airborne(nav, m.pos) };
         }
         if !matches!(s.anim, FALL_KO | FALL_KO_SWORD | FALL_KO_BOW | KNOCKED_FLAT) {
             return None;
@@ -1142,7 +1142,7 @@ impl Scene {
             m.ticks = tick.saturating_sub(1);
             if let Some(nav) = self.nav.as_ref() {
                 let user = door_user(&self.actions, &self.ai, i);
-                if !crate::climb::prepare(m, nav, table, user, melee[i]) {
+                if !crate::climb::prepare(m, nav, obj, table, user, melee[i]) {
                     m.stop(obj, table);
                     sync_motion(s);
                     continue;

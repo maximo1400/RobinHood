@@ -12,6 +12,9 @@ use std::collections::VecDeque;
 pub mod anims {
     pub const STAIRS_WALK: u16 = 7;
     pub const TURN: u16 = 50;
+    /// Out over the parapet of a wall whose top stop is of type 6, and back down over it (`FUN_0046a000` 0x46a3bf,
+    /// 0x46a260). Will and Stuteley have them; the original only logs their absence, the engine keeps 22 / 24 [eng].
+    pub const VAULT: [u16; 2] = [255, 256];
     /// FUN_00469770
     pub const LADDER: [u16; 6] = [34, 35, 36, 37, 38, 39];
     /// FUN_0046a000
@@ -75,6 +78,9 @@ enum Phase {
     Switch { area: usize, layer: u16, inside: Option<bool> },
     /// Turns on the spot, one direction a tick (action 0x32, `0x4657fc`) [bin].
     Turn { dir: u8 },
+    /// A leap over a parapet: strides toward `before` until the key frame puts him on `at`, then toward `after`
+    /// (`0x46680b`, `0x4669bc`) [bin].
+    Vault { anim: u16, dir: u8, before: Vec2, at: Vec2, at_dir: u8, after: Vec2 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +94,8 @@ pub struct Transit {
     started: bool,
     elapsed: u32,
     hang: Option<Vec2>,
+    /// Past the key frame of a vault.
+    landed: bool,
 }
 
 impl Transit {
@@ -162,6 +170,15 @@ impl ClimbState {
         }
     }
 
+    /// In the leap over a parapet (posture 9): all of 255, 256 until its key frame (`0x466838`, `0x4669eb`, `0x466a45`)
+    /// [bin].
+    pub fn vaulting(&self) -> bool {
+        self.transit.as_ref().is_some_and(|t| match t.phases.front() {
+            Some(Phase::Vault { at, after, .. }) => t.started && (at != after || !t.landed),
+            _ => false,
+        })
+    }
+
     /// World point (x, y on the ground plane, z) of a jumper at `pos` in the air (posture 9): in the flight, and from the
     /// first tick on when he takes off from Little John's hands. The first tick of a landing or pull-up ends it
     /// (`0x496dad`, `0x4970dc`, `0x497424`, `0x4976f0`; `0x497227`, `0x497575`, `0x497835`) [bin].
@@ -203,6 +220,13 @@ impl ClimbState {
     }
 }
 
+/// Where the strides after the key frame of a vault end.
+fn vault_end(at: Vec2, after: Vec2, anim: u16, dir: u8, obj: &RhsObject, table: &AnimTable) -> Vec2 {
+    let Some(g) = table.group(obj, anim, dir).map(|g| &obj.groups[g]) else { return at };
+    let way: f32 = g.frames.iter().skip(g.unk as usize + 1).map(|f| f32::from(f.extra.unsigned_abs())).sum();
+    toward(at, after, way.min(dist(at, after)))
+}
+
 /// On the rungs or the wall (`sprite+0x8c` = 4 or 5): from the end of the mount (the key frame of 24) to the end of the
 /// step off (`0x46661f`, `0x465ae2`, `0x465c1a`, `0x46658a`) [bin].
 fn on_rungs(m: &Mover, nav: &NavMesh, obj: &RhsObject) -> bool {
@@ -219,6 +243,7 @@ fn on_rungs(m: &Mover, nav: &NavMesh, obj: &RhsObject) -> bool {
             off.iter().any(|&a| m.anim == a || m.anim == a + 193) || (anim == anims::WALL[3] && m.frame >= key)
         }
         Some(&Phase::Switch { area, .. }) => shaft(area),
+        Some(Phase::Vault { at, after, .. }) => at == after && t.landed,
         _ => false,
     }
 }
@@ -248,7 +273,7 @@ pub fn fall_off(m: &mut Mover, nav: &NavMesh, obj: &RhsObject, table: &AnimTable
     m.next = 0;
     m.climb.at_link = None;
     m.climb.falls = Some((a[1], b[1]));
-    m.climb.transit = Some(Transit { link: li, kind: l.kind, end_idx: 0, end, phases: phases.into(), started: false, elapsed: 0, hang: None });
+    m.climb.transit = Some(Transit { link: li, kind: l.kind, end_idx: 0, end, phases: phases.into(), started: false, elapsed: 0, hang: None, landed: false });
     true
 }
 
@@ -288,7 +313,7 @@ fn is_bottom(stop: u8, door: Vec2, inner: Vec2) -> bool {
 
 /// A lock picker at a locked door with `+0x8f` starts [`Pick`] instead.
 /// FUN_00467a50 0x4684ca 0x468475 0x46852c 0x51abe0 [bin]
-pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav::DoorUser, melee: bool) -> bool {
+pub fn prepare(m: &mut Mover, nav: &NavMesh, obj: &RhsObject, table: &AnimTable, user: crate::nav::DoorUser, melee: bool) -> bool {
     if m.climb.transit.is_some() {
         return true;
     }
@@ -391,7 +416,20 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                 }
                 (true, false) => {
                     ph.push(Phase::Walk { anim: mv, to: door, twice: false, dir: None });
-                    if has(mount_top) {
+                    if link.stop == 6 && has(anims::VAULT[1]) {
+                        let g = table.group(obj, anims::VAULT[1], up_dir);
+                        let reach: f32 = g.map_or(0.0, |g| obj.groups[g].frames.iter().map(|f| f32::from(f.extra.unsigned_abs())).sum());
+                        let far = dist(m.pos, door);
+                        if far > reach {
+                            let to = toward(door, m.pos, reach);
+                            ph.clear();
+                            ph.push(Phase::Walk { anim: mv, to, twice: false, dir: None });
+                        } else {
+                            ph.clear();
+                        }
+                        ph.push(Phase::Vault { anim: anims::VAULT[1], dir: (up_dir + 8) & 15, before: door, at: p1, at_dir: up_dir, after: p1 });
+                        ph.push(switch(None));
+                    } else if has(mount_top) {
                         if pc {
                             ph.push(Phase::Turn { dir: up_dir });
                         }
@@ -412,9 +450,14 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                     if start != here {
                         ph.push(climb(up, start));
                     }
-                    ph.push(Phase::Play { anim: off_top, dir: up_dir, from: start, to: door });
+                    if link.stop == 6 && has(anims::VAULT[0]) {
+                        ph.push(Phase::Vault { anim: anims::VAULT[0], dir: up_dir, before: start, at: door, at_dir: up_dir, after: p1 });
+                    } else {
+                        ph.push(Phase::Play { anim: off_top, dir: up_dir, from: start, to: door });
+                    }
                     ph.push(switch(None));
-                    ph.extend(posture(STAND_UP, up_dir, door));
+                    let at = if let Some(Phase::Vault { at, after, .. }) = ph.iter().rev().nth(1) { vault_end(*at, *after, anims::VAULT[0], up_dir, obj, table) } else { door };
+                    ph.extend(posture(STAND_UP, up_dir, at));
                     ph.push(Phase::Walk { anim: mv, to: p1, twice: false, dir: None });
                 }
                 (false, false) => {
@@ -489,7 +532,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
             ph.extend(after.and_then(|a| posture(a, dir, p1)));
         }
     }
-    m.climb.transit = Some(Transit { link: li, kind: link.kind, end_idx: k + 1, end: m.path[k + 1], phases: ph.into(), started: false, elapsed: 0, hang: None });
+    m.climb.transit = Some(Transit { link: li, kind: link.kind, end_idx: k + 1, end: m.path[k + 1], phases: ph.into(), started: false, elapsed: 0, hang: None, landed: false });
     true
 }
 
@@ -596,7 +639,7 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
             m.climb.lift = 0.0;
             m.climb.falls = None;
             // Still on the ladder or wall: the climb goes on without a frame of the walk between.
-            if !anims::LADDER.contains(&m.anim) && !anims::WALL.contains(&m.anim) {
+            if !anims::LADDER.contains(&m.anim) && !anims::WALL.contains(&m.anim) && m.anim != anims::VAULT[1] {
                 let mv = m.move_anim(table);
                 m.set_anim(mv, obj, table);
             }
@@ -618,6 +661,10 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
                 Phase::Play { anim, dir, from, .. } | Phase::Fly { anim, dir, from, .. } => {
                     m.dir = dir;
                     m.pos = from;
+                    m.set_anim(anim, obj, table);
+                }
+                Phase::Vault { anim, .. } => {
+                    t.landed = false;
                     m.set_anim(anim, obj, table);
                 }
                 Phase::Turn { .. } => {
@@ -675,6 +722,31 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
                 m.climb.lift = arc * (3.0 * f).min(3.0 * (1.0 - f)).min(1.0);
                 m.play_tick(obj, true);
                 t.elapsed >= ticks
+            }
+            Phase::Vault { dir, before, at, at_dir, after, .. } => {
+                let total = m.group_ticks(obj).max(1);
+                t.elapsed += 1;
+                if !t.landed {
+                    m.dir = crate::orders::step_turn(m.dir, dir);
+                    m.group = table.group(obj, m.anim, m.dir).unwrap_or(m.group);
+                }
+                m.play_tick(obj, true);
+                let g = &obj.groups[m.group];
+                let stride = if m.frame_tick == 0 { g.frames[m.frame].extra.unsigned_abs() } else { 0 };
+                if !t.landed && m.frame >= g.unk as usize {
+                    t.landed = true;
+                    m.pos = at;
+                    m.dir = at_dir;
+                    m.group = table.group(obj, m.anim, m.dir).unwrap_or(m.group);
+                    // The ground under the rest of the leap is that beyond the parapet (`0x46695b`) [bin].
+                    if at != after && let Some(&Phase::Switch { area, layer, .. }) = t.phases.get(1) {
+                        (m.area, m.layer) = (Some(area), layer);
+                    }
+                } else {
+                    let to = if t.landed { after } else { before };
+                    m.pos = toward(m.pos, to, f32::from(stride).min(dist(m.pos, to)));
+                }
+                t.elapsed as u64 >= total
             }
             Phase::Turn { dir } => {
                 m.dir = crate::orders::step_turn(m.dir, dir);
@@ -777,6 +849,7 @@ tagged!(Phase, "Phase" {
     2 => Fly { anim, dir, from, to, ticks, arc },
     3 => Switch { area, layer, inside },
     4 => Turn { dir },
+    5 => Vault { anim, dir, before, at, at_dir, after },
 });
 
 /// `hang` is not saved.
@@ -789,6 +862,7 @@ impl Bin for Transit {
         w.put(&self.phases);
         w.put(&self.started);
         w.put(&self.elapsed);
+        w.put(&self.landed);
     }
     fn read(r: &mut BinReader<'_>) -> Result<Self> {
         Ok(Transit {
@@ -800,6 +874,7 @@ impl Bin for Transit {
             started: r.get()?,
             elapsed: r.get()?,
             hang: None,
+            landed: r.version() >= 59 && r.get()?,
         })
     }
 }
@@ -845,7 +920,7 @@ mod tests {
         assert!(m.follow(path, false, obj, &table));
         let mut out = Vec::new();
         for _ in 0..4000 {
-            prepare(&mut m, nav, &table, caps.user, melee);
+            prepare(&mut m, nav, obj, &table, caps.user, melee);
             m.step(obj, &table);
             out.push(Tick {
                 anim: m.anim,
@@ -1064,7 +1139,7 @@ mod tests {
                 assert!(m.follow(nav.find_path_caps(from.1, from.0, to.1, to.0, Caps::ALL).unwrap(), false, &robin, &table));
                 let mut seq = Vec::new();
                 while m.is_moving() {
-                    prepare(&mut m, nav, &table, Caps::ALL.user, false);
+                    prepare(&mut m, nav, &robin, &table, Caps::ALL.user, false);
                     m.step(&robin, &table);
                     seq.push(m.anim);
                 }
@@ -1096,6 +1171,32 @@ mod tests {
         let lei = level("leicester").unwrap();
         let hop = lei.links.iter().find(|l| matches!(l.kind, LinkKind::Jump { kind: 1 }) && l.a.area != l.b.area).unwrap();
         assert!(subseq(&both(&lei, hop, true)[0], &[UP, 31, 32, 33, DOWN]));
+    }
+
+    /// Will vaults the parapet of a wall whose top stop is of type 6: 255 out to the wall walk, 256 back over it, which
+    /// ends hanging inside; Robin has no such anims (`0x46a3bf`, `0x46a260`).
+    #[test]
+    fn will_vaults_over_a_parapet() {
+        let (Some(nav), Some(will), Some(robin)) = (level("leicester"), character("WillScarlet"), character("RobinHood")) else { return };
+        let t = nav.links.iter().find(|l| l.kind == (LinkKind::Lift { kind: 3 }) && l.stop == 6).unwrap();
+        let b = nav.links.iter().find(|l| l.kind == t.kind && l.stop == 5 && l.b.area == t.b.area).unwrap();
+        let (ground, walk) = ((near(&nav, b.a.area, b.a.pos), b.a.area), (near(&nav, t.a.area, t.a.pos), t.a.area));
+        let door = t.door.unwrap();
+        let up = run(&nav, &will, ground, walk, Caps::ALL).unwrap();
+        assert!(subseq(&anim_seq(&up), &[20, 255, crate::actions::ids::STAND_UP, ids_walk()]), "{:?}", anim_seq(&up));
+        let leap: Vec<&Tick> = up.iter().filter(|x| x.anim == 255).collect();
+        assert!((dist(leap[0].pos, door) - WALL_TOP_REACH).abs() <= 3.5);
+        assert!(leap.iter().any(|x| x.pos == door));
+        // Six strides of 4 from the doorway.
+        assert!((dist(leap.last().unwrap().pos, door) - 24.0).abs() < 0.5);
+        let down = run(&nav, &will, walk, ground, Caps::ALL).unwrap();
+        let seq = anim_seq(&down);
+        assert!(subseq(&seq, &[256, 21, 23]) && !seq.contains(&crate::actions::ids::CROUCH_DOWN), "{seq:?}");
+        let leap: Vec<&Tick> = down.iter().filter(|x| x.anim == 256).collect();
+        assert!(dist(leap[0].pos, door) <= 24.5 && dist(leap.last().unwrap().pos, t.b.pos) < 0.5);
+        let after = down.iter().rposition(|x| x.anim == 256).unwrap() + 1;
+        assert_eq!(down[after].anim, 21, "no walking frame between the vault and the climb");
+        assert!(subseq(&anim_seq(&run(&nav, &robin, ground, walk, Caps::ALL).unwrap()), &[20, 22]));
     }
 
     /// 0x49e395 [bin]: a hero with melee opponents hops with 97 / 99 / 98, big jumps keep their anims.
