@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 
 pub mod anims {
     pub const STAIRS_WALK: u16 = 7;
+    pub const TURN: u16 = 50;
     /// FUN_00469770
     pub const LADDER: [u16; 6] = [34, 35, 36, 37, 38, 39];
     /// FUN_0046a000
@@ -70,6 +71,8 @@ enum Phase {
     /// falling over the outer thirds, the hop's trajectory points).
     Fly { anim: u16, dir: u8, from: Vec2, to: Vec2, ticks: u32, arc: f32 },
     Switch { area: usize, layer: u16, inside: Option<bool> },
+    /// Turns on the spot, one direction a tick (action 0x32, `0x4657fc`) [bin].
+    Turn { dir: u8 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -271,6 +274,11 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
     let pick = |a: u16| if has(a) { a } else { mv };
     let door = link.door.unwrap_or(((p0.0 + p1.0) / 2.0, (p0.1 + p1.1) / 2.0));
     let mut ph = Vec::new();
+    // A player's character crouches at the edge before he climbs or drops from it, and stands up once he has pulled
+    // himself onto one; soldiers do neither (`0x4698c0`, `0x469ac4`, `0x46a122`, `0x46a45f`) [bin].
+    let pc = matches!(user, crate::nav::DoorUser::Pc { .. });
+    let posture = |anim: u16, dir: u8, at: Vec2| (pc && has(anim)).then_some(Phase::Play { anim, dir, from: at, to: at });
+    use crate::actions::ids::{CROUCH_DOWN, STAND_UP};
     let switch = |inside| Phase::Switch { area: to_area, layer: to_layer, inside };
     match link.kind {
         LinkKind::Door => {
@@ -295,6 +303,8 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
             ph.push(Phase::Walk { anim: second, to: p1, twice: twice2, dir: None });
         }
         LinkKind::Lift { kind } => {
+            // The steps to and from the shaft are walked upright whatever the order (`0x4697ec`, `0x469bf5`) [bin].
+            let mv = if mv == crate::actions::ids::CROUCH_WALK { pick(crate::anim::ids::WALK) } else { mv };
             let ids = if kind == 3 { anims::WALL } else { anims::LADDER.map(|a| m.ready_anim(a, table)) };
             let [mount_bottom, up, off_top, mount_top, down, off_bottom] = ids;
             let inner = link.b.pos;
@@ -329,6 +339,10 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                 (true, false) => {
                     ph.push(Phase::Walk { anim: mv, to: door, twice: false, dir: None });
                     if has(mount_top) {
+                        if pc {
+                            ph.push(Phase::Turn { dir: up_dir });
+                        }
+                        ph.extend(posture(CROUCH_DOWN, up_dir, door));
                         // The key frame (24) or the end (37) sets him on the inside point.
                         // 0x465b06 0x466633 [bin]
                         ph.push(Phase::Play { anim: mount_top, dir: up_dir, from: door, to: p1 });
@@ -347,6 +361,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                     }
                     ph.push(Phase::Play { anim: off_top, dir: up_dir, from: start, to: door });
                     ph.push(switch(None));
+                    ph.extend(posture(STAND_UP, up_dir, door));
                     ph.push(Phase::Walk { anim: mv, to: p1, twice: false, dir: None });
                 }
                 (false, false) => {
@@ -361,6 +376,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
                     ph.push(switch(None));
                     if has(off_top) {
                         ph.push(play(off_top, door));
+                        ph.extend(posture(STAND_UP, up_dir, door));
                     } else {
                         ph.push(climb(up, door));
                     }
@@ -400,6 +416,15 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
             let l3 = ((p1.0 - p0.0).powi(2) + (p1.1 + ht as f32 - p0.1 - hf).powi(2) + (wz - hf - raise).powi(2)).sqrt();
             let ticks = ((l3 / speed - 1.0).round() as i32).max(1) as u32;
             let arc = arc * HOP_RISE;
+            // FUN_0049dbc0 0x49de4e 0x49e122 0x49e4a5; landings 0x49e048 0x49e24f 0x49e63b [bin].
+            let (before, after) = match set[1] {
+                a if a == anims::JUMP_UP[1] => (m.crouched.then_some(STAND_UP), (!m.crouched).then_some(STAND_UP)),
+                a if a == anims::DROP[1] => ((!m.crouched).then_some(CROUCH_DOWN), (!m.crouched).then_some(STAND_UP)),
+                a if a == anims::HOP[1] => (m.crouched.then_some(STAND_UP), m.crouched.then_some(CROUCH_DOWN)),
+                _ => (None, None),
+            };
+            // From the hands he is upright already.
+            ph.extend(before.filter(|_| !hands).and_then(|a| posture(a, dir, p0)));
             if has(set[0]) {
                 ph.push(Phase::Play { anim: set[0], dir, from: p0, to: top });
             }
@@ -408,6 +433,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav
             if has(set[2]) {
                 ph.push(Phase::Play { anim: set[2], dir, from: land, to: p1 });
             }
+            ph.extend(after.and_then(|a| posture(a, dir, p1)));
         }
     }
     m.climb.transit = Some(Transit { link: li, kind: link.kind, end_idx: k + 1, end: m.path[k + 1], phases: ph.into(), started: false, elapsed: 0, hang: None });
@@ -540,6 +566,11 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
                     m.pos = from;
                     m.set_anim(anim, obj, table);
                 }
+                Phase::Turn { .. } => {
+                    if table.has(anims::TURN) {
+                        m.set_anim(anims::TURN, obj, table);
+                    }
+                }
                 Phase::Switch { area, layer, inside } => {
                     m.area = Some(area);
                     m.layer = layer;
@@ -590,6 +621,12 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
                 m.climb.lift = arc * (3.0 * f).min(3.0 * (1.0 - f)).min(1.0);
                 m.play_tick(obj, true);
                 t.elapsed >= ticks
+            }
+            Phase::Turn { dir } => {
+                m.dir = crate::orders::step_turn(m.dir, dir);
+                m.group = table.group(obj, m.anim, m.dir).unwrap_or(m.group);
+                m.play_tick(obj, true);
+                m.dir == dir
             }
             Phase::Switch { .. } => unreachable!(),
         };
@@ -684,6 +721,7 @@ tagged!(Phase, "Phase" {
     1 => Play { anim, dir, from, to },
     2 => Fly { anim, dir, from, to, ticks, arc },
     3 => Switch { area, layer, inside },
+    4 => Turn { dir },
 });
 
 /// `hang` is not saved.
@@ -953,6 +991,55 @@ mod tests {
         let top = ticks.iter().filter(|x| x.anim == anims::HOP[1]).map(|x| x.lift).fold(0.0, f32::max);
         assert!((top - HOP_RISE).abs() < 0.01, "{top}");
         assert!(ticks.last().unwrap().lift == 0.0);
+    }
+
+    /// Crouch before the mount from the top or a drop, stand up after a pull-up; a sneaking hero does the reverse
+    /// around jumps and a soldier neither (`FUN_00469770`, `FUN_0046a000`, `FUN_0049dbc0`).
+    #[test]
+    fn heroes_crouch_at_the_edge_and_stand_up_after_the_pull_up() {
+        use crate::actions::ids::{CROUCH_DOWN as DOWN, STAND_UP as UP};
+        let Some(robin) = character("RobinHood") else { return };
+        let both = |nav: &NavMesh, l: &Link, crouched: bool| {
+            let (a, b) = ((near(nav, l.a.area, l.a.pos), l.a.area), (near(nav, l.b.area, l.b.pos), l.b.area));
+            [(a, b), (b, a)].map(|(from, to)| {
+                let table = AnimTable::new(&robin);
+                let mut m = Mover::new(from.0, Some(from.1), nav.areas[from.1].layer, 0, ids_walk(), 0);
+                m.crouched = crouched;
+                assert!(m.follow(nav.find_path_caps(from.1, from.0, to.1, to.0, Caps::ALL).unwrap(), false, &robin, &table));
+                let mut seq = Vec::new();
+                while m.is_moving() {
+                    prepare(&mut m, nav, &table, Caps::ALL.user, false);
+                    m.step(&robin, &table);
+                    seq.push(m.anim);
+                }
+                seq.dedup();
+                assert_eq!(m.crouched, crouched);
+                seq
+            })
+        };
+        let derby = level("derby").unwrap();
+        let (bot, top) = lift(&derby, 2);
+        let (ground, roof) = (derby.links[bot].a, derby.links[top].a);
+        let ladder = Link { a: ground, b: roof, ..derby.links[top].clone() };
+        let [up, down] = both(&derby, &ladder, false);
+        assert!(subseq(&up, &[36, UP, ids_walk()]) && !up.contains(&DOWN), "{up:?}");
+        assert!(subseq(&down, &[DOWN, 37, 38, 39]) && !down.contains(&UP), "{down:?}");
+        let soldier = character("Archer00").unwrap();
+        let g = run(&derby, &soldier, (near(&derby, ground.area, ground.pos), ground.area), (near(&derby, roof.area, roof.pos), roof.area), Caps::NPC).unwrap();
+        assert!(!anim_seq(&g).contains(&UP));
+
+        let nott = level("nottingham").unwrap();
+        let l = nott.links[160].clone();
+        assert!(l.heights.0 - l.heights.1 >= 60 || l.heights.1 - l.heights.0 >= 60);
+        let of = |v: &[Vec<u16>; 2], a: u16| v.iter().find(|s| s.contains(&a)).unwrap().clone();
+        let walk = both(&nott, &l, false);
+        assert!(subseq(&of(&walk, 28), &[DOWN, 28, 29, 30, UP]) && subseq(&of(&walk, 25), &[25, 26, 27, UP]), "{walk:?}");
+        let sneak = both(&nott, &l, true);
+        assert!(subseq(&of(&sneak, 25), &[UP, 25, 26, 27]) && !of(&sneak, 28).contains(&UP), "{sneak:?}");
+
+        let lei = level("leicester").unwrap();
+        let hop = lei.links.iter().find(|l| matches!(l.kind, LinkKind::Jump { kind: 1 }) && l.a.area != l.b.area).unwrap();
+        assert!(subseq(&both(&lei, hop, true)[0], &[UP, 31, 32, 33, DOWN]));
     }
 
     /// 0x49e395 [bin]: a hero with melee opponents hops with 97 / 99 / 98, big jumps keep their anims.
