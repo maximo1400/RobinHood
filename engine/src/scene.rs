@@ -734,23 +734,10 @@ impl Scene {
         if let Some(&h) = selected.iter().find(|&&h| self.caps_of(h).jump)
             && let Some(m) = self.sprites.get(h)?.motion.as_deref()
             && let Some(area) = m.area
-            && let Some((end, up)) = nav.jump_at(area, m.pos, p)
         {
-            return Some((end.area, end.pos, up));
+            return nav.jump_at(area, m.pos, p).map(|(end, up)| (end.area, end.pos, up));
         }
-
-        // [eng] Only ladders and climbing walls retain the 40 px stop snap.
-        let h = *selected.first()?;
-        let m = self.sprites.get(h)?.motion.as_deref()?;
-        let cur = m.area.or_else(|| nav.resolve(m.pos, Some(m.layer), 32).map(|r| r.0));
-        let caps = self.caps_of(h);
-        nav.links.iter()
-            .filter(|l| matches!(l.kind, crate::nav::LinkKind::Lift { kind: 2 | 3 })
-                && l.enabled && caps.allows(l.kind) && Some(l.a.area) != cur)
-            .map(|l| ((l.a.pos.0 - p.0).hypot(l.a.pos.1 - p.1), l))
-            .filter(|&(d, _)| d <= 40.)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, l)| (l.a.area, l.a.pos, l.stop == 4))
+        None
     }
 
     /// FUN_0051b2a0 FUN_00610f30 [obs data; cursor hit test inf] FUN_004e89d0 FUN_004debf0 [obs]

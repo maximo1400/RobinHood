@@ -1132,6 +1132,10 @@ impl<'tc, C> Session<'tc, C> {
             self.shift_held,
             self.ctrl_held,
         );
+        if self.go_behind_house_held && !self.hud.hits_ui(self.hud.mouse_pos.0, self.hud.mouse_pos.1) {
+            let p = self.to_map(self.hud.mouse_pos.0 * self.ui_scale, self.hud.mouse_pos.1 * self.ui_scale);
+            self.hud.cursor = game::behind_cursor(&self.scene, &self.sel.heroes, p, self.hud.cursor);
+        }
     }
 
     /// The script holds the player's input (`RecordLockUser`, dispatcher `+0x23`, `0x546ba4`).

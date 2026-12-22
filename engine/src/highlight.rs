@@ -164,7 +164,7 @@ pub fn pointed(scene: &Scene, selected: &[usize], cursor: CursorKind, p: (f32, f
     let Some(nav) = &scene.nav else { return Pointed::Nothing };
     let door = scene.door_at(p).and_then(|li| nav.door_of_link(li)).or_else(|| scene.locked_door_frame_at(p));
     if let Some(d) = door {
-        let free = matches!(cursor, Default | Walk | Blocked | Door | Locked | PickLock | PickLockNo);
+        let free = matches!(cursor, Default | Walk | Blocked | Melee | Climb | Door | Locked | PickLock | PickLockNo);
         return if free { Pointed::Door(d) } else { Pointed::Nothing };
     }
     let jumper = selected.iter().find(|&&h| scene.caps_of(h).jump);

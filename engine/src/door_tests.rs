@@ -989,3 +989,34 @@ fn targets_and_fighting_soldiers_are_outlined() {
     hl.hover = Some(guard);
     assert_eq!(mark(&hl, &s, 5), Some((100.0, None)), "his own red under the cursor");
 }
+
+/// `0x4cc5c1..0x4cc698`: the climb cursor shows on the ladder only, a wall takes climbers alone. The ground beside a
+/// ladder is ground, and a hero sent to a spot on it stays there.
+#[test]
+fn the_ladder_itself_has_the_climb_cursor() {
+    use crate::game::{MovePick, behind_cursor, context_cursor, movement_pick};
+    use crate::ui::{CursorKind, Hud};
+
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H03_Der_MK").unwrap();
+    let hud = Hud::new(&gd, &crate::text::TextSystem::load(&gd).unwrap(), &s).unwrap();
+    let robin = s.start_hero().unwrap();
+    let nav = s.nav.as_ref().unwrap();
+    let l = nav.links.iter().find(|l| l.a.pos == (572., 2360.)).unwrap().clone();
+    let (foot, rung) = ((598., 2489.), (590., 2461.));
+    assert_eq!(nav.locate(rung, None), Some(l.b.area));
+    let cur = |s: &Scene, p| context_cursor(s, &hud, &[robin], None, p, 0);
+    assert_eq!(cur(&s, rung), CursorKind::Climb);
+    assert_eq!(cur(&s, foot), CursorKind::Default);
+    assert_eq!(movement_pick(&s, &[robin], l.a.pos), MovePick::Ground);
+    let behind = |s: &Scene, p| behind_cursor(s, &[robin], p, cur(s, p));
+    assert_eq!((behind(&s, foot).cur_id(), behind(&s, (1., 1.)).cur_id()), (0x1c, 0x1d));
+    let area = nav.locate(foot, None).unwrap();
+    place_at(&mut s, robin, foot, area, 0);
+    assert_eq!(s.order_move(&[robin], rung, false), 1);
+    for t in 0..200 {
+        s.step(t);
+    }
+    let m = s.sprites[robin].motion.as_deref().unwrap();
+    assert_eq!((m.area, m.path.is_empty()), (Some(l.b.area), true));
+}
