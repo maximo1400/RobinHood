@@ -764,6 +764,17 @@ impl Scene {
         None
     }
 
+    /// Where Little John has to give a boost for the jump under the pointer: the take-off of a jump onto a high end,
+    /// unless the jumper is on his hands already (`0x4cc753..0x4cc849`) [bin].
+    pub fn boost_spot(&self, selected: &[usize], p: (f32, f32)) -> Option<(f32, f32)> {
+        let nav = self.nav.as_ref()?;
+        let &h = selected.iter().find(|&&h| self.caps_of(h).jump)?;
+        let m = self.sprites.get(h)?.motion.as_deref()?;
+        let (li, side, up) = nav.jump_pick(m.area?, m.pos, p)?;
+        let l = &nav.links[li];
+        (up && l.legup[side] && !self.on_legup_hands(h)).then(|| if side == 0 { l.a.pos } else { l.b.pos })
+    }
+
     /// FUN_0051b2a0 FUN_00610f30 [obs data; cursor hit test inf] FUN_004e89d0 FUN_004debf0 [obs]
     pub fn door_at(&self, p: (f32, f32)) -> Option<usize> {
         self.door_hit(p).or_else(|| match crate::game::near_pick(self, p, self.actions.now) {

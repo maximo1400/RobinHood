@@ -402,6 +402,9 @@ pub struct SceneRenderer<'tc, C> {
     places: Vec<Option<crate::draw_order::Place>>,
     /// Frames of a splash on water.
     splash: Vec<(f32, f32, Texture<'tc>)>,
+    /// The cross on a spot to hold, and Little John's ghost.
+    cross: Option<(f32, f32, Texture<'tc>)>,
+    ghost: Option<(f32, f32, Texture<'tc>)>,
     masks: Vec<Option<DecodedMask>>,
     /// Grid over the level's FACE masks (`masks_hiding` per character without scanning them all).
     mask_index: MaskIndex,
@@ -599,6 +602,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             info: sprite_infos(scene),
             places: crate::draw_order::places(scene),
             splash: Vec::new(),
+            cross: None,
+            ghost: None,
             masks,
             mask_index: MaskIndex::new(&scene.level),
             draws: 0,
@@ -876,28 +881,40 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         })
     }
 
-    /// Take the art of the splashes from `DEFAULT.RES`. The blit `0x623f10` uses a pixel's own blue as its
-    /// opacity [bin].
-    pub fn set_splash_art(&mut self, res: &crate::formats::sres::ResArchive) -> Result<()> {
-        self.splash.clear();
-        for im in res.picc(crate::scene::SPLASH_PICC).unwrap_or_default() {
+    /// Take the art of what lies among the characters from `DEFAULT.RES`: the splashes, whose blit `0x623f10` uses a
+    /// pixel's own blue as its opacity, and the marks on the ground [bin].
+    pub fn set_mark_art(&mut self, res: &crate::formats::sres::ResArchive) -> Result<()> {
+        let (creator, filter) = (self.creator, self.filter);
+        let load = |im: &crate::formats::sres::ResImage, alpha: &dyn Fn(&[u8; 4]) -> u8| -> Result<_> {
             let (w, h) = (u32::from(im.width), u32::from(im.height));
             let mut rgba = im.decode_rgba()?;
             for px in rgba.as_chunks_mut::<4>().0 {
-                px[3] = if px[3] == 255 { px[2] & 0xf8 } else { 0 };
+                px[3] = if px[3] == 255 { alpha(px) } else { 0 };
             }
-            let mut tex = self.creator.create_texture_static(PixelFormat::RGBA32, w, h)?;
+            let mut tex = creator.create_texture_static(PixelFormat::RGBA32, w, h)?;
             tex.update(None, &rgba, w as usize * 4)?;
             tex.set_blend_mode(BlendMode::Blend);
-            tex.set_scale_mode(self.filter);
-            self.splash.push((w as f32, h as f32, tex));
-        }
+            tex.set_scale_mode(filter);
+            Ok((w as f32, h as f32, tex))
+        };
+        let splash = res.picc(crate::scene::SPLASH_PICC).unwrap_or_default();
+        self.splash = splash.iter().map(|im| load(im, &|px| px[2] & 0xf8)).collect::<Result<_>>()?;
+        let one = |id, frame: usize, alpha: u8| res.picc(id).and_then(|f| f.get(frame)).map(|im| load(im, &|_| alpha)).transpose();
+        self.cross = one(CROSS_PICC, 0, 255)?;
+        self.ghost = one(GHOST_PICC, GHOST_FRAME, GHOST_ALPHA)?;
         Ok(())
     }
 
-    fn draw_splash<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, cam: &Camera, at: (f32, f32), frame: usize) -> Result<()> {
-        if let Some((w, h, tex)) = self.splash.get(frame) {
-            canvas.copy(tex, None, cam.rect(at.0 - w / 2.0, at.1 - h / 2.0, *w, *h)).map_err(|e| anyhow!("{e}"))?;
+    fn draw_mark<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, cam: &Camera, at: (f32, f32), mark: Mark) -> Result<()> {
+        let art = match mark {
+            Mark::Splash(frame) => self.splash.get(frame),
+            Mark::Cross => self.cross.as_ref(),
+            Mark::Ghost => self.ghost.as_ref(),
+        };
+        if let Some((w, h, tex)) = art {
+            // The ghost stands on its point (`0x5c65c8`), the others are centred on it (`0x5c64f5`) [bin].
+            let up = if mark == Mark::Ghost { *h } else { h / 2.0 };
+            canvas.copy(tex, None, cam.rect(at.0 - w / 2.0, at.1 - up, *w, *h)).map_err(|e| anyhow!("{e}"))?;
         }
         Ok(())
     }
@@ -972,18 +989,21 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             self.draw_fills(canvas, &fills, None, cam, (vw, vh))?;
         }
         let mut last = None;
-        // The splashes between the characters, by depth (`0x4d11a7`), the rest on top (`0x4d1289`) [bin].
-        let mut splashes: Vec<_> = scene.splashes.iter().filter_map(|s| Some((s, s.frame(tick)?))).collect();
-        splashes.sort_by(|a, b| b.0.depth.total_cmp(&a.0.depth));
+        // The marks between the characters, by depth (`0x4d11a7`), the rest on top (`0x4d1289`) [bin].
+        let mut marks: Vec<_> = scene.splashes.iter().filter_map(|s| Some((s.depth, s.at, Mark::Splash(s.frame(tick)?)))).collect();
+        marks.extend(highlights.held_spots(scene).into_iter().map(|p| (p.1 + 0.01, p, Mark::Cross)));
+        // Ten ticks on, ten off (`0x5c68c8`) [bin].
+        marks.extend(highlights.boost.filter(|_| tick / 10 % 2 == 1).map(|p| (p.1 + 0.01, p, Mark::Ghost)));
+        marks.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (order, &(_, (idx, p, fw, fh, dst))) in sc.sorted.iter().enumerate() {
             if last.is_some() {
                 self.draw_fills(canvas, &fills, last, cam, (vw, vh))?;
             }
             last = Some(idx);
-            if matches!(scene.sprites[idx].kind, SpriteKind::Hero | SpriteKind::Actor) && !splashes.is_empty() {
+            if matches!(scene.sprites[idx].kind, SpriteKind::Hero | SpriteKind::Actor) && !marks.is_empty() {
                 let depth = scene.depth_at(idx, tick);
-                while let Some((s, f)) = splashes.pop_if(|(s, _)| s.depth <= depth) {
-                    self.draw_splash(canvas, cam, s.at, f)?;
+                while let Some((_, at, mark)) = marks.pop_if(|m| m.0 <= depth) {
+                    self.draw_mark(canvas, cam, at, mark)?;
                 }
             }
             if order == ground {
@@ -1074,8 +1094,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if last.is_some() {
             self.draw_fills(canvas, &fills, last, cam, (vw, vh))?;
         }
-        while let Some((s, f)) = splashes.pop() {
-            self.draw_splash(canvas, cam, s.at, f)?;
+        while let Some((_, at, mark)) = marks.pop() {
+            self.draw_mark(canvas, cam, at, mark)?;
         }
         if !sc.enemies.is_empty() {
             self.draw_occluded_outlines(canvas, cam, &sc.enemies, &sc.scenery)?;
@@ -1256,6 +1276,57 @@ pub fn head_icons(scene: &Scene, tick: u64) -> Vec<(usize, u32, usize, usize, f3
         .collect()
 }
 
+/// Something drawn among the characters that is not one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Mark {
+    Splash(usize),
+    Cross,
+    Ghost,
+}
+
+/// Titbit types 10 and 12: groups 0x18 and 0x15 of `0x5c2570`, the latter's frame 7 (`0x5c63bd`) at 70 % (`0x5c68fa`) [bin].
+const CROSS_PICC: u32 = 0xf9;
+const GHOST_PICC: u32 = 0xd0;
+const GHOST_FRAME: usize = 7;
+const GHOST_ALPHA: u8 = 179;
+/// Titbit types 13, 14 and 15: flies round a soldier an apple hit, for as long as wasps like him (`0x4a5810`); the
+/// parchment over who holds a scroll (`0x48ec59`); the portrait of a hero nobody sees (`0x4a1505`, `0x576618`) [bin].
+const FLIES_PICC: u32 = 0xdc;
+const SCROLL_PICC: u32 = 0xdd;
+const UNSEEN_PICC: u32 = 0xfa;
+
+/// Those three: sprite, `PICC`, first frame and frame count, px above the head point.
+fn state_icons(scene: &Scene, tick: u64) -> Vec<(usize, u32, usize, usize, f32)> {
+    let mut out = Vec::new();
+    for (&i, n) in &scene.actions.npcs {
+        // `0x4860b0`
+        if n.down() || n.netted.is_some() || scene.npc_disabled(i) || scene.sprites[i].hidden || scene.is_blipped(i) {
+            continue;
+        }
+        if n.apple_until > tick {
+            out.push((i, FLIES_PICC, 0, usize::MAX, TITBIT_ABOVE_HEAD));
+        }
+        if scene.world.beggars.held_scroll(i).is_some() {
+            out.push((i, SCROLL_PICC, 0, usize::MAX, TITBIT_ABOVE_HEAD));
+        }
+    }
+    for h in scene.heroes() {
+        let s = &scene.sprites[h];
+        if !s.hidden && (scene.ambush_posture(h) || scene.contest_posture(h)) {
+            // 74 px over the feet standing (posture 0x15), else 35 (`0x5c40f7`); the head point is 45.
+            let lift = if s.anim == crate::actions::bush::HIDE_START { 74.0 } else { 35.0 };
+            out.push((h, UNSEEN_PICC, portrait(&s.label), 1, lift - crate::scene::HEAD_Z_STANDING));
+        }
+    }
+    out
+}
+
+/// Frame of `PICC 0xfa` by name (`0x5c2ff1..0x5c3250`) [bin].
+fn portrait(label: &str) -> usize {
+    let names = ["LittleJohn", "WillScarlet", "Friar", "Stuteley", "LadyMarian", "MerryManA", "MerryManB", "MerryManC"];
+    names.iter().position(|n| label.starts_with(n)).map_or(0, |k| k + 1)
+}
+
 /// Draw the overhead titbits: KO stars, melee exhaustion, napping and the soldiers' head icons. The
 /// two star groups sit 10 px above the head point, the sleeping Z 12 px above it [bin].
 pub fn draw_ko_stars<T: RenderTarget>(ui: &mut Ui<T>, scene: &Scene, cam: &Camera, tick: u64) -> Result<()> {
@@ -1267,7 +1338,7 @@ pub fn draw_ko_stars<T: RenderTarget>(ui: &mut Ui<T>, scene: &Scene, cam: &Camer
     let sleeping = scene.ai.npcs.iter()
         .filter(|n| n.napping() && !scene.npc_disabled(n.sprite) && !scene.sprites[n.sprite].hidden && !scene.is_blipped(n.sprite))
         .map(|n| all(n.sprite, NAPPING_PICC, 12.0));
-    for (i, id, first, count, lift) in stars.chain(exhausted).chain(sleeping).chain(head_icons(scene, tick)) {
+    for (i, id, first, count, lift) in stars.chain(exhausted).chain(sleeping).chain(state_icons(scene, tick)).chain(head_icons(scene, tick)) {
         let (Some(head), Some(frames)) = (scene.head_point(i, tick), ui.sys.default_res.picc(id)) else { continue };
         let count = count.min(frames.len().saturating_sub(first));
         if count == 0 {
@@ -1822,6 +1893,21 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
+
+    #[test]
+    fn state_icons_show_the_unseen_the_scroll_and_the_flies() {
+        let Some(mut s) = Scene::test_load("H01_Lin_VL") else { return };
+        let robin = s.heroes()[0];
+        assert_eq!(state_icons(&s, 0), [(robin, UNSEEN_PICC, 0, 1, 74.0 - crate::scene::HEAD_Z_STANDING)], "Robin starts in ambush");
+        s.sprites[robin].anim = 0;
+        let guard = s.ai.npcs.iter().map(|n| n.sprite).find(|&i| !s.sprites[i].hidden).unwrap();
+        s.set_blipped(guard, false);
+        s.actions.npcs.get_mut(&guard).unwrap().apple_until = 10;
+        s.world.beggars.held.push((guard, 0));
+        let of = |s: &Scene, tick| state_icons(s, tick).iter().map(|i| (i.0, i.1)).collect::<Vec<_>>();
+        assert_eq!(of(&s, 9), [(guard, FLIES_PICC), (guard, SCROLL_PICC)]);
+        assert_eq!(of(&s, 10), [(guard, SCROLL_PICC)]);
+    }
 
     #[test]
     fn camera_clamp_allows_overscroll_padding_and_centers_small_maps() {

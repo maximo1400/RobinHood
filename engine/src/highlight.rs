@@ -20,6 +20,8 @@ pub struct Highlights {
     pub hover: Option<usize>,
     /// The zone under the pointer, see [`pointed`].
     pub pointed: Pointed,
+    /// Where a ghost of Little John shows that he is needed, see [`Scene::boost_spot`].
+    pub boost: Option<(f32, f32)>,
     /// Selected heroes and the tick they were selected at.
     selected: Vec<(usize, u64)>,
 }
@@ -72,6 +74,11 @@ impl Highlights {
         } else {
             strike_flash(scene, i, tick).map(|_| rgb565(0xff, 0xff, 0))
         }
+    }
+
+    /// The spots the selected shield bearers were told to hold (titbit type 10, `0x5c5f71`) [bin].
+    pub fn held_spots(&self, scene: &Scene) -> Vec<(f32, f32)> {
+        self.selected.iter().filter_map(|(h, _)| scene.actions.shields.raised.get(h)?.point).collect()
     }
 
     /// The zones to fill: the doors of the houses with selected heroes in them, once per hero (`0x4d0cf5..0x4d0d57`),

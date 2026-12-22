@@ -338,6 +338,7 @@ fn scripted(
         let mut selected = Vec::new();
         let mut rt = ScriptRuntime::load(gd, &scene)?.context("mission has no script")?;
         rt.popup_auto_close = Some(5);
+        rt.host.hq.in_hq = m.eq_ignore_ascii_case("Sherwood");
         rt.start(&scene);
         rt.apply(&mut scene);
         for t in 1..=ticks(last) {
@@ -377,13 +378,14 @@ fn scripted(
                 let mut canvas = Canvas::from_surface(surface)?;
                 let creator = canvas.texture_creator();
                 let mut r = SceneRenderer::new(&creator, bank, &scene)?;
-                r.set_splash_art(&sys.default_res)?;
+                r.set_mark_art(&sys.default_res)?;
                 highlights.hover = hover.as_ref().map(|w| resolve(&scene, &rt, w)).transpose()?.map(|x| x.1);
                 highlights.pointed = if behind { Pointed::Everything } else { Pointed::Nothing };
                 if let Some(p) = pointer {
                     let hud = rhviewer::ui::Hud::new(gd, &sys, &scene)?;
                     let cursor = rhviewer::game::context_cursor(&scene, &hud, &selected, armed, p, t);
                     highlights.hover = rhviewer::highlight::hovered(&scene, cursor, p, t);
+                    highlights.boost = (cursor == rhviewer::ui::CursorKind::JumpUp).then(|| scene.boost_spot(&selected, p)).flatten();
                     if !behind && armed.is_none() {
                         highlights.pointed = rhviewer::highlight::pointed(&scene, &selected, cursor, p);
                     }
@@ -393,6 +395,7 @@ fn scripted(
                 r.draw(&mut canvas, &scene, &cam, t, DrawOptions::default())?;
                 let mut ui = Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys: &sys };
                 rhviewer::render::draw_ko_stars(&mut ui, &scene, &cam, t)?;
+                rhviewer::ui::workplaces::draw_work_icons(&mut ui, &cam, &scene, &rt, t)?;
                 let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
                 write_png(&out.join(format!("{m}_{name}_t{s:06.2}.png")), &shot)?;
             }

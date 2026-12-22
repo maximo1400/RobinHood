@@ -487,7 +487,7 @@ impl<'tc, C> Session<'tc, C> {
         sys.set_mission(&scene.mission_name);
         on_step(sys, if saved.is_some() { 0.75 } else { 0.72 }, loading::STEP_ELEMENTS);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
-        renderer.set_splash_art(&sys.default_res)?;
+        renderer.set_mark_art(&sys.default_res)?;
         renderer.outlines = settings.display_outlines;
         renderer.occluded_outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
@@ -2458,6 +2458,8 @@ impl<'tc, C> Session<'tc, C> {
         } else {
             Pointed::Nothing
         };
+        let up = hud && on_map && self.hud.cursor == rhviewer::ui::CursorKind::JumpUp;
+        self.renderer.highlights.boost = up.then(|| self.scene.boost_spot(&self.sel.heroes, at)).flatten();
         self.renderer.highlights.select(&self.sel.heroes, tick);
         ((mx, my), at, on_map)
     }
@@ -2474,6 +2476,9 @@ impl<'tc, C> Session<'tc, C> {
             Ok(())
         })?;
         rhviewer::render::draw_ko_stars(ui, &self.scene, &self.cam, tick)?;
+        if let Some(rt) = &self.script {
+            rhviewer::ui::workplaces::draw_work_icons(ui, &self.cam, &self.scene, rt, tick)?;
+        }
         if hud {
             rhviewer::render::draw_informer_marks(ui.canvas, &self.scene, &self.cam, tick)?;
             self.hud.draw_quick_markers(ui, &self.scene, &self.quick_actions, &self.sel.heroes, &self.cam, ui_tick)?;

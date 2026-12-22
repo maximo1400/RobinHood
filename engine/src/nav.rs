@@ -997,6 +997,14 @@ impl NavMesh {
     /// 0x51e7d6..0x51e7ea calls 0x51b870 with (check_posture=0, allow_boost=1).
     /// The hint is shown even before mounting. Only traversal requires the hands.
     pub(crate) fn jump_at(&self, area: usize, feet: Vec2, p: Vec2) -> Option<(LinkEnd, bool)> {
+        self.jump_pick(area, feet, p).map(|(li, side, up)| {
+            let l = &self.links[li];
+            (if side == 0 { l.b } else { l.a }, up)
+        })
+    }
+
+    /// The jump that `p` means to somebody at `feet`: link, side it is taken from, and whether it leads up.
+    pub(crate) fn jump_pick(&self, area: usize, feet: Vec2, p: Vec2) -> Option<(usize, usize, bool)> {
         let d2 = |a: Vec2, b: Vec2| (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2);
         self.jump_zones.iter()
             .filter(|z| crate::formats::level::point_in_poly(&z.poly, p.0, p.1))
@@ -1005,10 +1013,10 @@ impl NavMesh {
                 let l = &self.links[li];
                 let (from, to) = if side == 0 { (l.a, l.b) } else { (l.b, l.a) };
                 (from.area == area && l.enabled && (l.start_ok[side] || l.legup[side]))
-                    .then(|| (d2(feet, from.pos) + d2(p, to.pos), to, up))
+                    .then(|| (d2(feet, from.pos) + d2(p, to.pos), (li, side, up)))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, end, up)| (end, up))
+            .map(|(_, jump)| jump)
     }
 
     fn add_jumps(&mut self, data: &[u8]) -> Result<()> {

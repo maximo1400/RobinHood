@@ -714,6 +714,20 @@ fn lincoln_hall_passage_beats_nearby_jump() {
     assert!(matches!(movement_pick(&s, &[h], jump), MovePick::Landing((_, _, false))));
 }
 
+/// `0x4cc753..0x4cc849`: only below a ledge that takes Little John's hands.
+#[test]
+fn the_ledge_that_needs_a_boost_shows_where() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "S01_Not_VL").unwrap();
+    let robin = s.start_hero().unwrap();
+    let flat = |s: &Scene, k: usize| s.nav.as_ref().unwrap().flat[k].unwrap();
+    let (stairs, bridge, ledge) = (flat(&s, 88), flat(&s, 77), (655., 1398.));
+    place_at(&mut s, robin, (680., 1540.), stairs, 0);
+    assert_eq!(s.boost_spot(&[robin], ledge), Some((671., 1520.)));
+    place_at(&mut s, robin, (1018., 1555.), bridge, 1);
+    assert_eq!(s.boost_spot(&[robin], (1094., 1482.)), None, "he jumps that alone");
+}
+
 #[test]
 fn nottingham_rampart_cursor_depends_on_the_takeoff_area() {
     use crate::game::{MovePick, context_cursor, movement_pick};

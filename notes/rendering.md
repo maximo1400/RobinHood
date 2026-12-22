@@ -294,6 +294,26 @@ authored point → feet − 5; crouched mover → feet − 25; else feet − 45 
 step every 3 ticks [bin], phase offset by sprite index instead of `rand()` (just as arbitrary to the eye). Tied bodies have no stars **[bin]**: a tied body's
 action is the tie pose 219, which `FUN_0047ac60` does not accept (`render::ko_star_targets` skips `tied`).
 
+### The other marks of `RHtitbit.cpp` [bin]
+Every caller of `FUN_005c2ec0`, by type (jump table `0x5c7168`):
+
+| Type | Art | What |
+|---|---|---|
+| 1, 2, 4 | above | knock-out stars, exhaustion, sleeping Z |
+| 3, 0x11 | `PICC 0x10` | orders of a QuickAction → [actions](actions.md) |
+| 7, 11 | `PICC 0x21` | splashes → Options animation toggles |
+| 9 | | soldiers' `!` and `?` → [ai](ai.md) |
+| 10 | `PICC 0xf9` | red cross on the point a shield bearer was told to hold (`0x495680`), while he is selected and the shield is up (`0x499cad`) |
+| 12 | `PICC 0xd0` frame 7 | ghost of Little John at the take-off of a jump up that needs his hands, while the pointer is on it and the jumper is not on them (`0x4cc753..0x4cc849`); 70 %, ten ticks on, ten off (`0x5c68c8`) |
+| 13 | `PICC 0xdc` | flies round a soldier hit by an apple, 1500 ticks (`0x4a5810`) |
+| 14 | `PICC 0xdd` | parchment with `!` over whoever holds a scroll (`0x48ec59`, #233) |
+| 15 | `PICC 0xfa` | portrait of a hero nobody can see: ambush postures 0x15 / 0x16 (`0x4a1505`, `0x4a155a`), posture 0x17 (`0x576618`); frame by name, centred 74 px over the feet in 0x15, else 35 (`0x5c40f7`) |
+| 16 | `PIC 0x11c` + kind | Sherwood: what a hero standing in a workplace will make (`PC+0x5f0`), centred 24 px over the head; not while the team is picked (`0x5c47bf`) |
+
+13 and 14 are centred 10 px over the head and hidden with the dead, stunned and netted (`0x4860b0`). Engine: `render::state_icons`,
+`Highlights::{held_spots, boost}`, `Scene::boost_spot`, `ui::workplaces::draw_work_icons`. The original draws marks over heads
+right after their character (depth + 0.01, `0x5c33a5`); the engine draws them on top of everything, readable from afar **[eng]**.
+
 ### Outlines and building highlight [bin]
 - The image `0x5bb850` (2 px left and right of each run, colour `actor+0x94`) comes from the frame before the FACE masks
   are cut out (`0x5bbbba`, `0x5bbc7d`): no outline is ever hidden by a wall. Heroes' are drawn after all sprites (`0x4d12b5` →
