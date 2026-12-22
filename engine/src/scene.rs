@@ -326,6 +326,9 @@ struct Body {
     down: bool,
 }
 
+/// Farther off than this nobody is within reach of a stride ([`crate::avoid`]'s sight, a radius and the stride itself).
+const CROWD: f32 = 100.0;
+
 /// Who and what walker `i` has to mind on his way; `meant` = is the walk to that person?
 ///
 /// The original leaves out only the person the walk goes to (`+0x120`, `0x5612e5..0x5612ed`). Orders carry no such
@@ -348,6 +351,7 @@ fn others_around(
     let people = bodies.iter().enumerate()
         .filter(|&(j, _)| j != i && Some(j) != load)
         .filter_map(|(j, b)| Some((j, b.as_ref()?)))
+        .filter(|(_, b)| (b.at.0 - m.pos.0).abs() <= CROWD && (b.at.1 - m.pos.1).abs() <= CROWD)
         .filter(|(_, b)| Some(b.area) == m.area && b.at != m.pos && !(melee && b.down))
         .map(|(j, b)| (meant(j, b.down), Circle::new(b.at, b.size)))
         .filter(|(meant, c)| !meant || (c.at.0 - goal.0).hypot(c.at.1 - goal.1) > c.rim)
