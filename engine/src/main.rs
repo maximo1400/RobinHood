@@ -2461,6 +2461,13 @@ impl<'tc, C> Session<'tc, C> {
         let tick = self.tick();
         let view = ui.canvas.output_size()?;
         self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
+        let (x, y) = self.hud.mouse_pos;
+        let (mx, my) = (x * self.ui_scale, y * self.ui_scale);
+        let at = self.to_map(mx, my);
+        let on_map = !self.popup_open() && !self.hud.hits_ui(x, y);
+        let hover = (hud && on_map).then(|| rhviewer::highlight::hovered(&self.scene, self.hud.cursor, at, tick)).flatten();
+        self.renderer.highlights.hover = hover;
+        self.renderer.highlights.select(&self.sel.heroes, tick);
         profile::time(Stage::Scene, || -> Result<()> {
             for _ in 0..profile::scene_repeat() {
                 self.renderer.draw(ui.canvas, &self.scene, &self.cam, tick, dbg.opts)?;
@@ -2496,10 +2503,6 @@ impl<'tc, C> Session<'tc, C> {
             rhviewer::ai::overlay::draw_with_alpha(ui.canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov, false)?;
         }
         if hud {
-            let (x, y) = self.hud.mouse_pos;
-            let (mx, my) = (x * self.ui_scale, y * self.ui_scale);
-            let at = self.to_map(mx, my);
-            let on_map = !self.popup_open() && !self.hud.hits_ui(x, y);
             if self.cam.zoom < rhviewer::scene::PICK_EXACT_ZOOM && on_map {
                 self.scene.set_pick_zoom(self.cam.zoom);
                 let picked = game::pick_character(&self.scene, at, tick);

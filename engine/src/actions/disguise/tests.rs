@@ -636,8 +636,10 @@ fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
     s.ai.npcs[g_idx].main = main_state::DEFAULT;
     s.ai.npcs[g_idx].sub = sub::ONPOST;
     s.ai.npcs[g_idx].until = u64::MAX;
+    let n = &mut s.ai.npcs[g_idx];
+    (n.path, n.posted, n.home) = (None, true, (g_pos, g_dir)); // he stays where the coin is in sight
     s.ai.enabled = true;
-    for _ in 0..24 {
+    for _ in 0..80 {
         t += 1;
         s.step(t);
     }
@@ -654,7 +656,7 @@ fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
     // Move Stuteley out of sight so the guard reacts to the coin rather than Stuteley.
     s.sprites[h].hidden = true;
     let mut noticed = false;
-    for _ in 0..24 {
+    for _ in 0..80 {
         t += 1;
         s.step(t);
         if s.ai.npcs[g_idx].sub == sub::MONEY_REACTIONTIME

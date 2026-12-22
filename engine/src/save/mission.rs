@@ -48,8 +48,10 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 54 whom a daze awaits after the get-up.
 /// 55 falls after a crossing, the input lock; script steps: turning actors, entering walks, camera ramp and serial,
 /// cancelled orders.
-/// 57 the heroes' last steps, for the lead of arrows, and the door outline. 56, 58 and 59 belong to other branches.
-/// 60 reinforcements for fallen merry men.
+/// 57 the heroes' last steps, for the lead of arrows, and the door outline. 56 was never used.
+/// 58 NPCs turning on the spot, the sight meter of objects.
+/// 59 belongs to another branch.
+/// 60 reinforcements for fallen merry men, the weights of the music.
 pub const SAVE_VERSION: u16 = 60;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
@@ -541,6 +543,9 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
         bail!("AI references a missing sprite");
     }
     s.actions.restore_state(r)?;
+    if s.actions.turning.keys().any(|&k| k >= n_sprites) {
+        bail!("Actions reference a missing sprite");
+    }
     read_world_objects(r, &mut s.world)?;
     s.world.bonuses.restore_clovers(&mut s.sprites);
     // Door trigger activation (`SetDoorActivation` #191) lives in `PatchSystem::door_enabled`.
@@ -571,6 +576,8 @@ record!(AiNpc {
     contact, ranged, body, known, body_meter, next_act, loot_before since 45 = 0,
     attentive since 47 = false, weapon_wanted since 47 = false, victims since 48 = Vec::new(),
     charly since 49 = Default::default(), alarmed_at since 49 = None, marker since 53 = Default::default(),
+    object_meter since 58 = 0.0, object_input since 58 = 0.0,
+    blows since 58 = [0; 3],
 });
 record!(crate::ai::marker::Marker { kind, until, state });
 record!(crate::ai::charly::Charly { npc, sync, acc, step, meter, score, route });

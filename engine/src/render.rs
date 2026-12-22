@@ -421,6 +421,7 @@ pub struct SceneRenderer<'tc, C> {
     /// draws him exactly as hidden (the canopy's checker leaves him a ghost), so this is off
     /// unless the player's "Display outlines" option is on (`MenuSettings::display_outlines`).
     pub occluded_outlines: bool,
+    pub highlights: crate::highlight::Highlights,
     /// Opaque-body bitmaps of bank frames (occlusion coverage), built on demand.
     bodies: HashMap<u32, Rc<Body>>,
     /// Occluded-enemy outline textures by (frame, ring width, colour).
@@ -613,6 +614,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             transparent_shadows: true,
             stronger_shadows: false,
             occluded_outlines: false,
+            highlights: Default::default(),
             bodies: HashMap::new(),
             rings: HashMap::new(),
             hidden: FastMap::default(),
@@ -715,21 +717,46 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         self.rings.insert(key, tex.map(|tex| RingTex { pad, w, h, tex }));
     }
 
-    /// The fading outlines of heroes passing a building door, over all sprites (`0x4d12b5` → `FUN_004913f0`) [bin].
-    /// Drawn without the FACE masks **[unk]**.
-    fn draw_door_glows<T: RenderTarget<Context = C>>(&mut self, canvas: &mut Canvas<T>, scene: &Scene, cam: &Camera, tick: u64) -> Result<()> {
-        for (i, s) in scene.sprites.iter().enumerate().filter(|(_, s)| s.kind == SpriteKind::Hero) {
-            let Some(opacity) = s.motion.as_deref().and_then(|m| m.climb.glow_opacity()) else { continue };
-            let (Some(p), Some(info)) = (scene.sprite_placement_at(i, tick), self.info.get(i)) else { continue };
-            let key = (p.bank_frame, 0, info.outline);
-            let Some(body) = self.body(p.bank_frame) else { continue };
-            self.add_ring(key, &body);
-            if let Some(Some(ring)) = self.rings.get_mut(&key) {
-                let dst = cam.rect((p.x - ring.pad) as f32, (p.y - ring.pad) as f32, ring.w as f32, ring.h as f32);
-                ring.tex.set_alpha_mod((opacity * 255.0) as u8);
-                canvas.copy(&ring.tex, None, dst).map_err(|e| anyhow!("{e}"))?;
-                profile::copies(1);
-            }
+    /// The outline of sprite `i`. Its runs come from the frame before the FACE masks are cut out of it (`0x5bbbba`,
+    /// `0x5bbc7d`): cover never hides it [bin].
+    fn draw_outline<T: RenderTarget<Context = C>>(&mut self, canvas: &mut Canvas<T>, i: usize, p: &Placement, cam: &Camera, opacity: f32) -> Result<()> {
+        let Some(colour) = self.info.get(i).map(|x| x.outline) else { return Ok(()) };
+        let Some(body) = self.body(p.bank_frame) else { return Ok(()) };
+        let key = (p.bank_frame, 0, colour);
+        if self.rings.len() > RING_CACHE_LIMIT {
+            self.rings.clear();
+        }
+        self.add_ring(key, &body);
+        if let Some(Some(ring)) = self.rings.get_mut(&key) {
+            let dst = cam.rect((p.x - ring.pad) as f32, (p.y - ring.pad) as f32, ring.w as f32, ring.h as f32);
+            ring.tex.set_alpha_mod((opacity * 255.0) as u8);
+            canvas.copy(&ring.tex, None, dst).map_err(|e| anyhow!("{e}"))?;
+            profile::copies(1);
+        }
+        Ok(())
+    }
+
+    /// The outlines of heroes, over all sprites (`0x4d12b5` → `FUN_004913f0`) [bin].
+    fn draw_hero_outlines<T: RenderTarget<Context = C>>(&mut self, canvas: &mut Canvas<T>, scene: &Scene, cam: &Camera, tick: u64) -> Result<()> {
+        for i in (0..scene.sprites.len()).filter(|&i| scene.sprites[i].kind == SpriteKind::Hero) {
+            let Some(opacity) = self.highlights.outline(scene, i, tick) else { continue };
+            let Some(p) = scene.sprite_placement_at(i, tick) else { continue };
+            self.draw_outline(canvas, i, &p, cam, opacity)?;
+        }
+        Ok(())
+    }
+
+    /// The doors of houses with selected heroes in them, filled blue: RGB(0, 0x60, 0xd0) at 0x60 / 256
+    /// (`0x57d260` → `0x5eec00`) [bin].
+    fn draw_house_doors<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, scene: &Scene, cam: &Camera, (vw, vh): (u32, u32)) -> Result<()> {
+        for poly in self.highlights.doors(scene) {
+            let ring: Vec<FPoint> = poly.iter().map(|&(x, y)| cam.to_screen(f32::from(x), f32::from(y))).collect();
+            let mut spans = Vec::new();
+            collect_polygon_spans(&ring, &[], vw as i32, vh as i32, &mut spans);
+            canvas.set_blend_mode(BlendMode::Blend);
+            canvas.set_draw_color(Color::RGBA(0, 0x60, 0xd0, 0x60));
+            canvas.fill_rects(&spans)?;
+            canvas.set_blend_mode(BlendMode::None);
         }
         Ok(())
     }
@@ -862,9 +889,10 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         sc.baked.clear();
         sc.baked.extend(scene.world.patches.baked_sprites());
         let bank = self.bank;
+        let highlights = &self.highlights;
         let visible_sprite = |i| -> Option<DrawItem> {
             let s: &crate::scene::Sprite = &scene.sprites[i];
-            if s.hidden {
+            if s.hidden && (s.kind != SpriteKind::Actor || highlights.outline(scene, i, tick).is_none()) || scene.scenery_off(i) {
                 return None;
             }
             let p = scene.sprite_placement_at(i, tick)?;
@@ -897,7 +925,22 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         // and the scenery drawn after them, in draw order.
         sc.enemies.clear();
         sc.scenery.clear();
+        // The house fill lies on the ground scenery, under everything that is sorted (`0x4d0c7a`, `0x4d116d`) [bin].
+        let flat = |i: usize| sc.baked.contains(&i) || matches!(self.places.get(i), Some(Some(crate::draw_order::Place::Flat(_))));
+        let ground = sc.sorted.iter().position(|&(i, _)| !flat(i)).unwrap_or(sc.sorted.len());
+        if ground == sc.sorted.len() {
+            self.draw_house_doors(canvas, scene, cam, (vw, vh))?;
+        }
         for (order, &(_, (idx, p, fw, fh, dst))) in sc.sorted.iter().enumerate() {
+            if order == ground {
+                self.draw_house_doors(canvas, scene, cam, (vw, vh))?;
+            }
+            let outline = (scene.sprites[idx].kind == SpriteKind::Actor).then(|| self.highlights.outline(scene, idx, tick)).flatten();
+            // Only outlined: somebody in a house.
+            if scene.sprites[idx].hidden {
+                self.draw_outline(canvas, idx, &p, cam, outline.unwrap_or(1.0))?;
+                continue;
+            }
             // Sprites added after the renderer was built have no info: skip them.
             let Some(mut si) = self.info.get(idx).copied() else { continue };
             let s = &scene.sprites[idx];
@@ -951,6 +994,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             for t in [&tex.shadow, &tex.color].into_iter().flatten() {
                 canvas.copy(t, Some(tex.src), dst).map_err(|e| anyhow!("{e}"))?;
                 profile::copies(1);
+            }
+            if let Some(opacity) = outline {
+                self.draw_outline(canvas, idx, &p, cam, opacity)?;
             }
             if self.occluded_outlines {
                 if character
@@ -1023,7 +1069,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         sc.enemies.clear();
         self.scratch = sc;
         r?;
-        self.draw_door_glows(canvas, scene, cam, tick)?;
+        self.draw_hero_outlines(canvas, scene, cam, tick)?;
         if opts.overlay {
             draw_overlay_with_alpha(canvas, scene, cam, opts.alpha_fov)?;
         }

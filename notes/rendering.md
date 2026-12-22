@@ -287,10 +287,29 @@ authored point → feet − 5; crouched mover → feet − 25; else feet − 45 
 step every 3 ticks [bin], phase offset by sprite index instead of `rand()` **[eng]**. Tied bodies have no stars **[bin]**: a tied body's
 action is the tie pose 219, which `FUN_0047ac60` does not accept (`render::ko_star_targets` skips `tied`).
 
+### Outlines and building highlight [bin]
+- The image `0x5bb850` (2 px left and right of each run, colour `actor+0x94`) comes from the frame before the FACE masks
+  are cut out (`0x5bbbba`, `0x5bbc7d`): no outline is ever hidden by a wall. Heroes' are drawn after all sprites (`0x4d12b5` →
+  `FUN_004913f0`), others' right after their own sprite (`0x486d62..0x486ea9`), so what is in front covers them.
+- **Under the cursor** (`+0x92`, cleared after each draw), 100 %: only a character the cursor acts on: conscious soldier
+  (`0x4a51f3`), payable beggar (`0x470ff2`), scroll carrier (`0x48c3b3`), a body to search / tie / carry (`0x48c40f`, `0x48c460`,
+  `0x48c4a1`) or revive (`0x4838b5`), a downed teammate, Little John's hands (`0x490e82`, `0x490ee2`), and targets an
+  armed action accepts (`0x4dd6fe`, `0x4dd87a`, `0x4ddcd7`). Not a hero one would merely select.
+- **Newly selected hero** (`0x491570`): fades 100 → 40 % over 20 ticks (`+0x484`, `0x48f681`), then stops.
+- **House door** (action 0x132): the same fade for the hero and the body on his shoulder → [movement](movement.md).
+- **Bodies in a house**: while a hero is in it, its dead and knocked-out show as a 100 % outline (`0x57ec6d`, `0x57ec80`,
+  `0x486bb6`); the living never do.
+- **House with a selected hero in it** (`0x4d0cf5..0x4d0d57` → `0x57eb80`): every active door polygon filled
+  RGB(0, 0x60, 0xd0) at 0x60 / 256, once per hero, over the ground scenery and under all sorted sprites.
+- Engine: `highlight.rs`, `SceneRenderer::{highlights, draw_outline, draw_house_doors}`. The hover ring when zoomed out stays **[eng]**.
+- Not done: the door zone (all doors of a house) under the cursor is filled the same blue, a usable jump zone RGB(0xa5, 0xff, 0x50)
+  at 0x40 (`0x4d0df8..0x4d0f37`); holding "Go behind house" fills all of them (mode `+0x14`, `0x4da7a0`). Bonuses and targets
+  have the hover outline too (`0x4b2a11`).
+
 ### Climbers and the ledge masks [data + inf]
-- Mask mode 2 (`FUN_004ee120`) is **not** the climbing state: posture 9 (`sprite+0x8c`) is set only by
-  action 0x12c in the human dispatcher `FUN_00475bd0` (`0x477349`, jump-table index 260 of `0x47881c`,
-  when `+0x148` is set) [bin]. Climbers use mode 0 like everybody else.
+- Mask mode 2 (`FUN_004ee120`) is **not** the climbing state: posture 9 (`sprite+0x8c`) is being in the air (see
+  Open questions); the climbs set 4, 5, 1 and 10 (`0x465ae2`, `0x465a4d`, `0x46661f`) [bin]. Climbers use mode 0 like
+  everybody else.
 - Game.exe changes area/layer (element 0x127) only *after* the get-off / mount anims (22 / 24 / 36 / 37,
   pull-up 27) [bin: element order in `FUN_0046a000`, `FUN_00469770`, `FUN_0049dbc0`]. On lincoln the
   wall get-off 22 frames 4..8 are drawn at the doorway; tested from the doorway, the ledge masks of
@@ -302,6 +321,8 @@ action is the tie pose 219, which `FUN_0047ac60` does not accept (`render::ko_st
 - Engine: a mount from the top (24 / 37) does just that, so the battlements hide him until the anim ends. A get-off
   (22 / 36) is tested from its lower end, the hang point, and takes the ledge's layer with the key frame
   (`ClimbState::occlusion_feet`) **[eng]**: with the positions above the ledge masks swallow him for ~10 ticks.
+  No layer, depth or mask mode in Game.exe spares him, so by its code the original hides him too **[bin + data; not
+  seen running]**; the engine keeps him visible on purpose.
 
 ### Cutaway patches (H01 drawbridge tower) [bin + data]
 Bug: on lincoln a hero entering the gate tower's room vanished, and the room was only visible
@@ -388,13 +409,13 @@ highest layer (the original keeps the last one written) **[eng]**. `rhshots --co
 closed building has no visible cone: the walls and roof are painted over its floor.
 
 ## Open questions
-- `sprite+0x8c == 9` state that switches to mask modes 1/2, and `level+0x3e9c`: posture 9 is set only by
-  human action 0x12c with `+0x148` (`0x477349`); no issuer of that action was found (the many
-  `push 0x12c` sites are KO = 300 via `vfunc +0xdc`) **[unk]**. Mask modes 1/2 stay unmodelled.
+- Mask mode 2 is unmodelled. `0x491c4c` picks it for posture 9 (`sprite+0x8c`): in the air. `FUN_0046bcf0(9, ..)` runs at the
+  end of the jump take-offs and in the flights (`0x496c1d..0x496c3c`: 99 against the others, `0x4970de`, `0x497426`,
+  `0x4976ea`: 97), and in throws and falls (`0x483c4f`, `0x48432f`, action 0x12c `0x477349`, issued at `0x4753c2`) [bin].
+  Such a jumper is hidden by the `back` lines and the masks' obstacles, whatever his layer; the engine uses mode 0.
 - TUPO/POUF toggle mask `+0` (`FUN_0054fe50`, see Cutaway patches).
 - Is `sprite+0x24` exactly the feet for every actor (the frame offsets of some walking frames are large)?
 - BOOM targets: which draw path (tint/mask) they use; the engine gives them a translucent shadow only.
-- Hero / civilian outline colours; where the outline option is set in the UI.
 - `DAT_006c069b` (disables tint) and `DAT_006c0714` (50 % alpha characters).
 
 ## Head point of riders [bin]
@@ -407,16 +428,23 @@ closed building has no visible cone: the walls and roof are painted over its flo
 `OnHands` for the leg-up rider in `Mount` / `OnHands` / `GetOff` (posture 0x10 is set at anim 128, `0x4981dd`; the
 get-off 129 keeps it until `FUN_005b8050` returns 3, the animation's end, `0x498404` → `0x498416`: `FUN_0046bcf0(1, 0)`) [bin] and `Bent` for `npc_bent` archers.
 
-## Options animation toggles
-`Level.res TEXT [49]` "Effect animations" and `[50]` "Background animations" (`[46]` "Special effects" is
-the section header) [obs]. `RHGraphicConfig` serializes 4 bytes in the order `+0, +1, +3, +2` then the
-resolution string `+4` (`0x51ba00`); the menu keeps a copy at `+0xdbc..+0xdbf` (`0x52d0d0`) [bin]; which
-byte is which toggle and what the renderer does with them is **[unk]**. Engine **[eng]**: FLIM elements
-from `*fx.rhs` files (`Linfx`, `notfx`, `Cr01fx`, …) are effects, other FLIM elements background; with
-the toggle off a map-clock loop (`anim_start == 0`) holds its first frame (`Scene::ambient_frozen`);
-script-driven animations, patches and characters always play. Persisted in `settings.toml` v5.
-The menu rows (widgets at `+0x97c` (inverted), `+0xa8c`, `+0xb9c`, `+0xcac`) write config bytes 2, 1, 3, 0
-(`0x52cee0..0x52cf66`) **[bin]**; which label each row has is not traced.
+## Options animation toggles [bin]
+`RHGraphicConfig` serializes bytes `+0, +1, +3, +2`, then the resolution `+4` (`0x51ba00`), all on by default but `+2`
+(`0x51b9a0`). The menu builds its rows with `TEXT [0x2f + i]` (`0x52cc76`) and stores them at `0x52cee0..0x52cf66`:
+
+| Row | `TEXT` | Byte | Read by |
+|---|---|---|---|
+| 0 | 47 alpha field of vision | `+2`, inverted | view cones (`0x4c02e7`, `0x4c16e3`) |
+| 1 | 48 transparent shadows | `+1` | not traced |
+| 2 | 49 effect animations | `+3` | `FUN_005c2ec0` (`0x5c2ef0`) posts no titbit 5, 6 or 7 |
+| 3 | 50 background animations | `+0` | `FUN_004aa930` |
+
+- **Background animations** off: an element is not drawn at all when it has no patch (`+0xac`), z = 0 and no `+0xd0` flag. `+0xd0`
+  marks what the level needs: torches, candles, fires, flags, trees. So rivers, bubbles, smoke go; animals and butterflies
+  (z > 0) stay and move [data]. Engine: `Scene::scenery_off`.
+- **Effect animations**: titbit 7 = ripples behind a walker in water (surface 5, every third step, `0x5b8c7c..0x5b8cc3`,
+  `DEFAULT.RES PICC 0x21`), 5 = posted by `0x4ab685` (group 7, `PICC 0x0d`), 6 = group 8, `PICC 0x20`, poster not found. The engine draws none of
+  them; its toggle freezes the `*fx.rhs` elements on their first frame **[eng]** (`Scene::ambient_frozen`).
 
 ## HD backgrounds (optional AI-upscaled backdrops) [eng]
 Not in Game.exe. Options → *HD backgrounds* (`MenuSettings::hd_backgrounds`, `settings.toml` v7, default

@@ -245,7 +245,7 @@ impl Ai {
         if !self.start_charge(scene, i, heroes, tick) {
             self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
             self.npcs[i].next_repath = 0;
-            self.chase(scene, i, heroes, tick);
+            self.chase(scene, i, tick);
         }
     }
 

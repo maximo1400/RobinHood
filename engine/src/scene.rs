@@ -355,11 +355,11 @@ pub struct Scene {
     /// [obs]
     blipped: Vec<bool>,
     sprite_actor: Vec<Option<usize>>,
-    /// [inf]
-    ambient_fx: Vec<Option<bool>>,
-    /// [inf]
+    /// Of the map elements (`FLIM`); `None` for every other sprite.
+    ambient: Vec<Option<Ambient>>,
+    /// Options row 50, see [`Self::scenery_off`].
     pub background_animations: bool,
-    /// [inf]
+    /// Options row 49, see [`Self::ambient_frozen`].
     pub effect_animations: bool,
     /// [eng]
     pub pick_slack: PickSlack,
@@ -420,7 +420,7 @@ impl Scene {
         let mut sprites = Vec::new();
         let mut blipped = Vec::new();
         let mut sprite_actor: Vec<Option<usize>> = Vec::new();
-        let mut ambient_fx: Vec<Option<bool>> = Vec::new();
+        let mut ambient: Vec<Option<Ambient>> = Vec::new();
         let elements = level
             .elements
             .iter()
@@ -468,7 +468,10 @@ impl Scene {
             });
             blipped.push(false);
             sprite_actor.push(None);
-            ambient_fx.push((kind == SpriteKind::Element).then(|| is_fx_rhs(&e.rhs)));
+            ambient.push((kind == SpriteKind::Element).then(|| Ambient {
+                fx: is_fx_rhs(&e.rhs),
+                optional: e.z == 0 && e.flags[2] == 0,
+            }));
         }
         let actors = match Profiles::open_game(gd).and_then(|p| parse_actors(&mission, &p)) {
             Ok(a) => a,
@@ -600,10 +603,10 @@ impl Scene {
         );
         blipped.resize(sprites.len(), false);
         sprite_actor.resize(sprites.len(), None);
-        ambient_fx.resize(sprites.len(), None);
-        let mut rows: Vec<_> = sprites.into_iter().zip(blipped.into_iter().zip(sprite_actor).zip(ambient_fx)).collect();
+        ambient.resize(sprites.len(), None);
+        let mut rows: Vec<_> = sprites.into_iter().zip(blipped.into_iter().zip(sprite_actor).zip(ambient)).collect();
         rows.sort_by_key(|(s, _)| s.sort_y);
-        let (sprites, ((blipped, sprite_actor), ambient_fx)): (Vec<Sprite>, ((Vec<_>, Vec<_>), Vec<_>)) =
+        let (sprites, ((blipped, sprite_actor), ambient)): (Vec<Sprite>, ((Vec<_>, Vec<_>), Vec<_>)) =
             rows.into_iter().unzip();
         world.rebind_sprites(&sprites);
         let ai = crate::ai::Ai::default();
@@ -630,7 +633,7 @@ impl Scene {
             blip_table,
             blipped,
             sprite_actor,
-            ambient_fx,
+            ambient,
             background_animations: true,
             effect_animations: true,
             pick_slack: PickSlack::default(),
@@ -667,7 +670,6 @@ impl Scene {
         self.sprites.push(s);
         self.blipped.push(false);
         self.sprite_actor.push(None);
-        self.ambient_fx.push(None);
         crate::actions::attach_joined_hero(self, gd, i);
         Some(i)
     }
@@ -1787,17 +1789,18 @@ impl Scene {
         s.placement_at(tick)
     }
 
-    /// [inf]
+    /// With "Effect animations" off the `*fx.rhs` elements stand still **[eng]**. The original drops ripples and
+    /// splashes the engine does not draw (titbits 5..=7, `0x5c2ef0`).
     pub fn ambient_frozen(&self, sprite_idx: usize) -> bool {
-        let Some(Some(fx)) = self.ambient_fx.get(sprite_idx).copied() else {
-            return false;
-        };
-        let on = if fx { self.effect_animations } else { self.background_animations };
-        !on && self.sprites[sprite_idx].anim_start == 0
+        !self.effect_animations
+            && self.ambient.get(sprite_idx).copied().flatten().is_some_and(|a| a.fx)
+            && self.sprites[sprite_idx].anim_start == 0
     }
 
-    pub fn ambient_class(&self, sprite_idx: usize) -> Option<bool> {
-        self.ambient_fx.get(sprite_idx).copied().flatten()
+    /// With "Background animations" off (config byte 0) the ground scenery not marked as needed (`FLIM` flag
+    /// `+0xd0`: torches, candles, fires, flags) is not drawn: rivers, bubbles, smoke. `0x4aa930` [bin]
+    pub fn scenery_off(&self, sprite_idx: usize) -> bool {
+        !self.background_animations && self.ambient.get(sprite_idx).copied().flatten().is_some_and(|a| a.optional)
     }
 
     /// FUN_00478e50
@@ -1861,6 +1864,14 @@ impl Scene {
 }
 
 /// [inf]
+#[derive(Debug, Clone, Copy)]
+struct Ambient {
+    /// From an `*fx.rhs` file **[eng]**.
+    fx: bool,
+    /// On the ground (z = 0) and not marked as needed.
+    optional: bool,
+}
+
 fn is_fx_rhs(rhs: &str) -> bool {
     let stem = rhs.rsplit(['/', '\\']).next().unwrap_or(rhs);
     let stem = stem.strip_suffix(".rhs").or_else(|| stem.strip_suffix(".RHS")).unwrap_or(stem);
@@ -2499,29 +2510,24 @@ mod tests {
     }
 
     #[test]
-    fn animation_toggles_freeze_ambient_elements() {
+    fn animation_toggles_drop_ground_scenery_and_freeze_effects() {
         let Some(mut s) = Scene::test_load("H01_Lin_VL") else { return };
-        let animated = |s: &Scene, fx: bool| {
-            (0..s.sprites.len()).find(|&i| {
-                s.ambient_class(i) == Some(fx)
-                    && s.sprites[i].anim_start == 0
-                    && (1..400u64).any(|t| s.sprite_placement_at(i, t).map(|p| p.bank_frame) != s.sprite_placement_at(i, 0).map(|p| p.bank_frame))
-            })
+        let named = |s: &Scene, n: &str| s.sprites.iter().position(|x| x.label.starts_with(n)).unwrap();
+        let [river, smoke, candle, pig] =
+            ["Lincoln - Riviere_b", "Lincoln - fumee", "Lincoln - bougie", "Lincoln - cochon"].map(|n| named(&s, n));
+        let moves = |s: &Scene, i: usize| {
+            let frame = |t| s.sprite_placement_at(i, t).map(|p| p.bank_frame);
+            (1..400u64).any(|t| frame(t) != frame(0))
         };
-        let (Some(bg), Some(fx)) = (animated(&s, false), animated(&s, true)) else {
-            panic!("H01 should have animated background and fx elements");
-        };
-        let frame = |s: &Scene, i: usize, t: u64| s.sprite_placement_at(i, t).map(|p| p.bank_frame);
-        let moves = |s: &Scene, i: usize| (1..400u64).any(|t| frame(s, i, t) != frame(s, i, 0));
-        assert!(moves(&s, bg) && moves(&s, fx));
+        assert!([river, smoke, candle, pig].iter().all(|&i| !s.scenery_off(i) && moves(&s, i)));
         s.background_animations = false;
-        assert!(!moves(&s, bg) && moves(&s, fx));
+        assert!(s.scenery_off(river) && s.scenery_off(smoke));
+        assert!([candle, pig].iter().all(|&i| !s.scenery_off(i) && moves(&s, i)));
+        assert!(!s.scenery_off(s.heroes()[0]));
         s.background_animations = true;
         s.effect_animations = false;
-        assert!(moves(&s, bg) && !moves(&s, fx));
-        // Characters are never frozen.
-        let h = s.heroes()[0];
-        assert!(!s.ambient_frozen(h));
+        assert!(moves(&s, river) && !moves(&s, candle));
+        assert!(!s.ambient_frozen(s.heroes()[0]));
     }
 
     /// WP-4 / P3-2: a rider's standing head point is `z + 60` instead of `z + 45` (`0x478c20`).

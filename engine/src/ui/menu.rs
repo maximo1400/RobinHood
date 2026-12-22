@@ -241,7 +241,7 @@ const TOGGLES: [OptionRow<bool>; 8] = [
     ),
     OptionRow(
         50, "Background animations", |s| &mut s.background_animations,
-        "Animate ambient scenery such as flowing rivers, water ripples and chimney smoke.",
+        "Show flowing rivers, water ripples and chimney smoke. Off: they are left out.",
     ),
     OptionRow(
         49, "Effect animations", |s| &mut s.effect_animations,
