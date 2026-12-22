@@ -537,9 +537,9 @@ impl Ai {
         let range = scene.shoot_range_of(si);
         if !danger
             && !aimed
-            && (covered && self.archer_take_cover(scene, i, h, range)
+            && (covered && self.archer_take_cover(scene, i, h)
                 || !self.holds_shooting_point(i) && self.join_archery_path(scene, i, h, hp, h_layer)
-                || !covered && !self.holds_shooting_point(i) && self.archer_take_cover(scene, i, h, range))
+                || !covered && !self.holds_shooting_point(i) && self.archer_take_cover(scene, i, h))
         {
             return true;
         }

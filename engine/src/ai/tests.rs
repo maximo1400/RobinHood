@@ -6022,3 +6022,18 @@ fn a_chief_away_from_his_patrol_ends_a_reported_search_silently() {
         assert!(!s.ai.patrols.groups[&c].reported);
     }
 }
+
+/// `0x42f008`: a swordsman goes for the man who holds the other up.
+#[test]
+fn a_soldier_attacks_the_man_below() {
+    use crate::actions::legup::LegUp;
+    let Some((mut s, g, gs, h)) = facing_robin(150.0) else { return };
+    let base = s.other_guard(&[g]); // anybody will do
+    let bs = s.sp(base);
+    s.beside(bs, gs, 150.0, (0.0, 1.0));
+    s.mover(h).climb.legup = Some(LegUp::Rider { phase: RiderPhase::OnHands, base: bs, since: 0, after: None });
+    s.npc(g).target = Some(h);
+    s.set(g, ATTACKING, RUNNING_TO_ENEMY);
+    s.ai(|ai, s| ai.chase(s, g, 1));
+    assert_eq!(s.npc(g).target, Some(bs));
+}

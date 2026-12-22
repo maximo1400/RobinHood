@@ -3469,10 +3469,17 @@ impl Ai {
 
     fn chase(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let Npc { target, sprite: si, ranged, .. } = self.npcs[i];
-        let Some(h) = target else {
+        let Some(mut h) = target else {
             self.resume(scene, i);
             return;
         };
+        // `0x42f008` [bin]: not the man on somebody's hands but the one who holds him.
+        if !ranged
+            && let Some(LegUp::Rider { phase: RiderPhase::OnHands, base, .. }) = scene.legup_of(h)
+        {
+            h = base;
+            self.npcs[i].target = Some(h);
+        }
         let hp = scene.feet_of(h);
         let h_layer = layer_of(&scene.sprites[h]);
         let me = self.pos(scene, i);

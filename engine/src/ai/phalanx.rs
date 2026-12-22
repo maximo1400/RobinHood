@@ -379,8 +379,9 @@ impl Ai {
         true
     }
 
-    /// `FUN_004303e0` code 0xe: an archer runs behind a shield bearer before he shoots. True when he is on his way.
-    pub(super) fn archer_take_cover(&mut self, scene: &mut Scene, i: usize, h: usize, range: f32) -> bool {
+    /// `FUN_004303e0` code 0xe: an archer runs behind a shield bearer before he shoots, within the level's sight range
+    /// (`+0x4cc0`, `0x431407..0x431446`) of the enemy [bin]. True when he is on his way.
+    pub(super) fn archer_take_cover(&mut self, scene: &mut Scene, i: usize, h: usize) -> bool {
         if self.npcs[i].role != Role::Guard {
             return false;
         }
@@ -397,7 +398,7 @@ impl Ai {
         self.npcs[i].target = Some(target);
         let (bp, bd) = self.anchor(scene, b);
         let at = offset(bp, ground(bd), -ARCHER_BEHIND);
-        if !self.walk_ok(scene, b, bp, at) || dist(at, scene.feet_of(target)) >= range {
+        if !self.walk_ok(scene, b, bp, at) || dist(at, scene.feet_of(target)) >= self.range {
             self.phalanx.bearer_of.remove(&i);
             return false;
         }
