@@ -1656,7 +1656,8 @@ from a comrade, or leaving an enemy nobody else holds. Worth = mean of his nine 
 times that less 2000 for each enemy left alone.
 
 - `rhcombat --stats --seeds 8 --foes K`, H01 / H02 / H12 / S01, Robin's wins before v61 → after: 1 man 95 % → 94 %, 2 men 86 % →
-  85 %, 3 men 72 % → 71 %; fight against two 170 → 203 ticks, three 185 → 206 **[obs]**.
+  85 %, 3 men 72 % → 71 %; fight against two 170 → 203 ticks, three 185 → 206 **[obs]**; since the merge `975bdae` 92 / 81 / 69 %, 102 / 206 / 222 ticks, and the
+  same with the v65 rules (92 / 80 / 69 %) **[obs]**.
 
 ## Mounted knights' charge (`engine/src/ai/charge.rs`) [bin]
 
