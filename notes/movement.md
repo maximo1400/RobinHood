@@ -167,7 +167,8 @@ is skipped; building doors hide the hero while inside the building (`Sprite::hid
   at once; each tick (`0x47a8a0`) `+0x488` falls from 100 to 40. `FUN_004913f0` (all PCs, after the sprites, `0x4d12b5`)
   blits the outline of his frame (`0x5bb850`: 2 px left and right of each run, in the outline colour `+0x94`) at that
   opacity (`0x5eaa40` blends, `0x5eae6b`). The hero himself is not drawn in a building area (`0x491b94`).
-  Engine: `ClimbState::glow`, `render::draw_door_glows`; not masked **[unk]**. **0x26** is the climb-down (38) to the inside point. **0x127** (`0x466bf9`
+  A carried body gets the same fade in its own colour (`0x4965dd..0x4965f4`), painted in its
+  place among the sprites. Engine: `ClimbState::glow`, `highlight::Highlights::outline` → [rendering](rendering.md). **0x26** is the climb-down (38) to the inside point. **0x127** (`0x466bf9`
   → `0x46d5f0`) switches layer and area at once; **0x124** waits for the path planner.
 
 **Interrupted crossings**
