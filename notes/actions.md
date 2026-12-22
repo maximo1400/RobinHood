@@ -732,9 +732,8 @@ Keyset1 (Level.res TEXT [151..178]):
   - [bin] `Revive` (CUR 0x5d, `0x483846`) for a revivable teammate. [eng] A rescue from a net keeps Interact. When revive is unavailable the viewer uses Cancel, while `0x48384a` also tries carry (CUR 0x5b/0x5c).
 
 ### Knockdown and automatic attacks
-- Game.exe floors with every knock-down blow (types 2 / 4 / 6, slot 9), whatever came of it, a parried one or one on the raised guard too
-  (`0x473311..0x47332e` before the code is looked at, `FUN_00483d90`) [bin]. [eng] The engine floors a *standing hero* only when health or KO
-  damage got through (a choice of the playtests); crouched heroes and all soldiers as in Game.exe.
+- Every knock-down blow (types 2 / 4 / 6, slot 9) floors, whatever came of it, a parried one or one on the raised guard too
+  (`0x473311..0x47332e` before the code is looked at, `FUN_00483d90`), heroes and soldiers alike [bin]. Unhurt, a hero lies until the next order.
 - Moves during a fall wait for recovery. Heroes retain FALL_KO/HIT_DEAD. GET_UP grants 35 ticks of knockdown immunity, cancelled by crouching.
 - [eng] An idle, standing, empty-handed hero turns to parry a hostile melee attacker and counters with Sword or Punch within 120 px (`AUTO_COUNTER_RANGE`). Player orders cancel. The original has no such counter: a hero already in the sword stance strikes on his turn only when not selected (`0x47df57`, see "After a blow that missed").
 - [data] `profile.cpf` §2 direct damage (`0x4502e0`, file `+0x26`): Robin 100, Marian/MerryManBow 75, Archer 10, Crossbowman 20. Soldier melee skill `+0x3e` (`0x4a1cc0`).

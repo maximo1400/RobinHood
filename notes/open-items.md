@@ -10,7 +10,6 @@ notes; keep this list in sync when an item is closed or found.
 - A get-off from a ladder or wall is masked from its lower end, not from the doorway (deliberate: by its code the original hides him for ~10 ticks). → [rendering](rendering.md)
 - Observers of a fight do not show their occasional look round (deliberate, only a pose). → [ai](ai.md)
 - Heroes the player has not selected do not step aside in a sword fight (deliberate: they fight with the auto-counter). → [actions](actions.md)
-- A standing hero is floored by a knock-down blow only when it did damage (deliberate: Game.exe floors him through his parry too). → [actions](actions.md)
 
 ## Approximate (inferred values)
 - None left. Engine-only choices are tagged `[eng]`, in the AI each with its reason.

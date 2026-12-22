@@ -3303,8 +3303,8 @@ impl Scene {
             } else {
                 self.actions.stimuli.hits.push((t, Some(a)));
             }
-            // FUN_00472070 0x4732ce FUN_00483d90 [bin]
-            if knock && (o.health > 0 || o.ko > 0) && !self.is_down(t) {
+            // Whatever came of the blow, a parried one too (`0x473311..0x47332e`, FUN_00483d90) [bin].
+            if knock && !self.is_down(t) {
                 self.knock_flat(t, a, o.ko > 0);
             }
             if auto_defend && !self.hero_down(t) && !self.hero_floored(t) {

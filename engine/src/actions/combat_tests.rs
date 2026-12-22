@@ -1116,9 +1116,10 @@ fn knock_down_state_round_trips_save() {
     assert_eq!(y.resume.as_ref().unwrap().0[0].pos, x.resume.as_ref().unwrap().0[0].pos);
 }
 
-/// A parried knockdown strike (`health == 0 && ko == 0`) must NOT floor a standing hero.
+/// A knock-down strike floors a standing hero even when he parries it (`0x473311..0x47332e`); unhurt, he lies
+/// until the next order.
 #[test]
-fn parried_sweep_does_not_floor_standing_victim() {
+fn parried_sweep_floors_standing_victim() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
     let own = s.actions.npcs[&g].sword.unwrap();
     let sweep = (0..9)
@@ -1139,8 +1140,9 @@ fn parried_sweep_does_not_floor_standing_victim() {
         matches!(*e, ActionEvent::Strike { by, target, health: 0, ko: 0, parried: true, .. } if by == g && target == h)
     });
     assert!(parried, "expected parried strike event: {ev:?}");
-    assert!(!s.hero_floored(h));
-    assert_ne!(s.sprites[h].anim, ids::FALL_KO);
+    assert!(s.hero_floored(h));
+    let x = &s.actions.heroes[&h];
+    assert!(x.flat.is_some() && !x.get_up && x.state == Some(NpcState::Active));
 }
 
 /// Ordering moves while knocked down next to an attacking knight (and while knocked out) never
