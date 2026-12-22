@@ -1,7 +1,7 @@
 # Guard and civilian AI
 
 Tags: **[C]** / **[bin]** confirmed in Game.exe code, **[D]** checked on the shipped data, **[eng]** engine-only
-choice, **[I]** / **[inf]** inferred or an engine stand-in for undecoded Game.exe behaviour.
+choice, with its reason. No **[inf]** or **[unk]** is left in this file or in `engine/src/ai/`.
 
 ## RAIL patrol paths
 
@@ -52,7 +52,7 @@ choice, **[I]** / **[inf]** inferred or an engine stand-in for undecoded Game.ex
   (`ai::tests::waypoint_face_turns_a_sector_a_tick_before_the_program_goes_on`). Other turns
   (`Ai::face` → `Actions::turning`, `Scene::step_turns`) go a sector a tick too while the state's timer runs
   **[bin]**; an action queued meanwhile takes the turn first. They keep the standing anim instead of 50 / 150, for 8 ticks
-  at most **[eng]**.
+  at most **[eng]**: half a turn is over before the pose would show.
 - **CheckFor / CheckForSync**: see [Checking on a comrade](#checking-on-a-comrade-checkfor-fun_00439080-bin).
 - **Route entry** (`FUN_00411a00` `0x411b06..0x411e4a`) **[bin]**: a man without a visible chief and with a route takes
   the nearest waypoint `k` (the first minimum; `0x5505b0` keeps the direction and sets prev = the old index). If
@@ -393,7 +393,7 @@ Seeing a human, `FUN_00489680` **[C]**:
   same `+0x1d0` indexes the animal tables `0x6ae2e4` (flee distance), `0x6ae2f8` / `0x6ae30c` /
   `0x6ae320` / `0x6ae334` (wander) **[bin]**. Soldiers ignore all three types: `FUN_00433830` has no
   case for 0 / 4 / 5 / 6 **[bin]** (civilians `0x40d690`: 4 / 5 / 6 not handled in the engine). The engine has no animal
-  actors, so nothing models these; `noise_type::ANIMAL_*` only names them **[eng]**.
+  actors, so nothing models these; `noise_type::ANIMAL_*` only names them: no mission has one to hear.
 - PC footsteps (noise radius at PC `+0x1e4`, `FUN_0047ef70`) by action and ground material
   (`sprite+0xfc`; the SCOT/actor "light" field is the material) **[C]**:
   idle 15; walk: material 0/2/7 → 20, 1/3/6 → 40, 4 → 10, 5 → 200; run: 0 → 70, 1/3/6 → 150,
@@ -723,7 +723,7 @@ Seeing a human, `FUN_00489680` **[C]**:
       Either breaks off a blow of his own (`0x41a3e0`). Engine: `ai/parade.rs`.
     - **Relief** (`0x43dfcc..0x43e2fe`) **[bin]**: when his opponent has two or more opponents, he looks for the nearest comrade within 500 px with two or more, takes that man's opponent nearest to himself, and changes over if he is the nearest to him among those around his present one. If that is his present one, this decision is spent.
     - **Leash** (`0x47dcc7..0x47dd7a`) **[bin]**: beyond the smaller `dist[3]` (150 everywhere), or with dz > 40 on different areas, the fight breaks; `(4, 0xa3)` sword away, two 3-tick timers (`0x42cec9`, `0x42abd0`), then the approach again.
-    - Engine (`Ai::chase`): 0xa1 / 0xa3 / 0xad are not substates of their own but a running action, a delay and a goal within 0xa0 **[eng]**. The blocked line of `0x47dd7a` is covered by the LOST-VIEW rule. The step back at `d < dist[0]` (`FUN_0047e1e0`), the low strikes and the ducks are the stance's: `actions/stance.rs`, [actions](actions.md).
+    - Engine (`Ai::chase`): 0xa1 / 0xa3 / 0xad are not substates of their own but a running action, a delay and a goal within 0xa0 **[eng]**: the same times, one state less to save. The blocked line of `0x47dd7a` is covered by the LOST-VIEW rule. The step back at `d < dist[0]` (`FUN_0047e1e0`), the low strikes and the ducks are the stance's: `actions/stance.rs`, [actions](actions.md).
     - `rhcombat --stats --seeds 8` (Robin against each sword soldier of H01, H02, H12, S01, a blow 30 ticks after each), before → after (with the answers): Robin wins 517 of 591 → 586 of 620, loses 52 → 30, no end 22 → 4; mean fight 122 → 104 ticks; a soldier's blows per fight 2.0 → 1.0; Robin's health left 68 → 83. By skill 0-20 / 30-60 / 70-100, losses 0/18/34 → 0/3/27, length 116/119/134 → 74/112/144 ticks **[obs]**.
     - he picks a strike via the weighted chooser `Ai::pick_strike` (`FUN_00485240`, `FUN_00485590`, `FUN_00482240` **[bin]**), plus low strikes 59 / 60 when the hero is crouched;
     - he uses the fixed **20-tick** (`0x14`) `SWORDFIGHT` (`0xa0`) decision interval (`0x42ff68`, `0x42e8b5`, `0x42a59a`, `0x42a62c`, `0x42a657`, `0x42aaee`, `0x42ab78`, `0x42abb6`, `0x43db83`) **[bin]**;
@@ -811,7 +811,7 @@ Engine: `Ai::take_alert_path` (`path2` is taken, so it doubles as the flag), `Ai
 - It passes the event entry like all others: script filter (code −2, P0 0), then the AI lock. Locked: lost; locked with the queue
   flag: he walks on and stops for 100 ticks after the unlock. Walked about by a sequence without a lock: he stops at once
   and the sequence loses him.
-- Engine: `QueuedEvent::Stop`, `ScriptWatch::Walk` (a man walking in a sequence: other events still wait for his arrival **[eng]**).
+- Engine: `QueuedEvent::Stop`, `ScriptWatch::Walk` (a man walking in a sequence: other events still wait for his arrival **[eng]**: he may be off the map).
   New tags 9 and 3 in the save, layout v36 unchanged.
 
 ## Reactions to hero items
@@ -872,7 +872,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - `0x445d40` selects the nearest remembered coin with a 300 penalty across walk areas.
     `0x425ec9..0x425f03` goes back to 0x29 with a one-tick timer. The engine uses `Npc::known`
     to retain sightings across turns and pickups. It takes the prop's area on the observer's layer
-    **[eng]**.
+    **[eng]**: props have no area here.
   - **Brawl** **[bin]**. Before the pickup key frame, `0x425e26..0x425e6c` sends event 0x11
     to other collectors. `0x4461a0` tests sight of the taker, the coin being sought or remembered,
     and profile check 9 (also +0x54). Table `0x4463f0` sends 0x29..0x2c to 0x2d, the rest
@@ -892,7 +892,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     (0x33, `0x425fbe`) to 20 px. Within 100 px search (0x34, element 0x55), transferring the
     entire purse (`0x48d690`). Bark 0x2b on a gain or 0x2c otherwise (`0x42619b..0x4261d6`),
     then try the next. Save v45 records rivals, claims and pending punch and loot effects
-    (tags 8 and 9) **[eng]**.
+    (tags 8 and 9).
 - **Net** **[C]**: a caught soldier gets AI message 0x1d EVENT-NET → (2, 0x3a WONDERING-UNDER-NET), view mode 0 (off, `0x410bde`); base AI pre-filter (`0x4109b7`) drops all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1e` (`EVENT-NET-AWAY`). Comrades free him through (3, 0x6f SEEKING-NET), (3, 0x70 SEEKING-TAKING-NET; no timer, orders 4 × 122 then 169, see `actions.md`), then `EVENT-NET-AWAY` 0x1e (`0x42d930` → view mode 1, `(2, 0x1e WONDERING-LOOKING-1)`, timer 30).
   - **Rescue trigger** [bin]: a netted human is noticed like a body. `FUN_0044a750` (body
     reaction) tests the body's net counter `human+0x23c` (incremented per catch by `FUN_004b0e50`
@@ -1001,8 +1001,8 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - The route (`SeekStep`), the per-point `busy` / `taken` state and the related AI fields
     (`invisible`, `turn_wait`) are saved.
   - These saves fixed the rhsmoke mismatches:
-    - Emb02 / H04: a soldier in `3/73` reloaded as `1/9` because the body-search state was dropped **[eng]**.
-    - H07: a civilian's meter diverged after the reload because unsaved AI state changed later ticks **[eng]**.
+    - Emb02 / H04: a soldier in `3/73` reloaded as `1/9` because the body-search state was dropped.
+    - H07: a civilian's meter diverged after the reload because unsaved AI state changed later ticks.
   - The rhsmoke run of 2026-12-06 is clean: 78 runs (seeds 1 and 2), 0 mismatches **[obs]**.
 - **`EVENT-ADVERSARY-WEAK` (`0x38`)** **[C]**:
   - `FUN_00481d40` posts it to the opponents when a fighter starts panting at fatigue 100.
@@ -1094,7 +1094,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   `0x43` flags 0 (`0x43bf61`); `0x68` → `0x44` (`0x45` for kind 3) flags 0 (`0x428bcd`). Engine:
   `Ai::radio_barks` → `GameplayAudio` (step 2c); `GameplayAudio::drain_bark_ends` feeds
   `Ai::radio_bark_ended` (`main.rs` sets `Ai::bark_end_feedback`), so with audio `0x60` ends on the
-  bark end or 150 ticks like the original; headless runs keep the fixed 30 ticks **[eng]**. A bark
+  bark end or 150 ticks like the original; headless runs keep the fixed 30 ticks **[eng]**: no sound, no end of a bark. A bark
   that is refused (mouth closed, cooldown, overlap) posts 0x3b at once (`FUN_004195f0`); one that starts lasts as long as its
   file whether anybody hears it or not (`0x5a8b70`, `0x5a9749..0x5a97ab`) **[bin]**.
 - **[bin]**: 0x7a → 0x60 plays the bark (flags 0x102, timer 150) and ends on its end (event 0x3b) or the timer, sending 0x29 to the officer; the officer's 0x61 / 0x68 turn (element 0x1a) and point (element 0x77 = anim **206**, `FUN_0048d1b0`) and act on its DONE; 0x64 (gather) has no time limit. Engine: `Scene::npc_point` (`radio::POINT_ANIM`), ended on the anim; report 30 ticks stands in for the bark when there is no audio **[eng]**;
@@ -1227,12 +1227,10 @@ human `+0x90c`, AI `+0x228` = human `+0x910`) [bin].
   `FUN_004474e0` finds a bearer. Code 0xe: `FUN_00447490` pairs (archer `+0x228` ↔ bearer `+0x90c`), target = the
   bearer's; `FUN_00447640`: point = bearer anchor − 30 px (`0x41f00000`) along its facing, walk-area checked; within
   `DAT+0x4cc0` of the target → (4, 0xb9), run, bark 0x36; else unpair → code 0xa (shoot).
-- Engine choices **[eng]**: shield capability = anim 170 and not ranged (the parsed sword data has no non-zero
-  byte at `+0x17` — `extra[1]` is 0 in every profile [obs]); `FUN_00447070` is tried every 4 ticks in
-  RUNNING_TO_ENEMY / SWORDFIGHT; bow stance read from the hero anim (85 / 93 / 86 / 111 / 114 / 117, not crouched);
-  rotation sides of `FUN_005fc880`; a member that leaves splits the line; 0xbc without any target breaks the line;
-  the lowering wait before 0xb8 walks (10 ticks); archer range = the engine's ranged max (400 / 600) instead of
-  `DAT+0x4cc0`; the barks 0x34 / 0x35 / 0x36 go out through `Ai::radio_barks`; the 30-tick `!` of `0x447351`
+- Engine: a bearer has the byte `+0x17` of his sword profile (`SwordProfile::extra[1]`, four records **[data]**) and anim 170;
+  `FUN_00447070` is asked at each re-path and each decision in the fight (`0x42efd9`, `0x4424a9`); rotation sides of `0x5fc880` as at `0x4478ac`
+  (head, 0) and `0x447a11` (tail, 1) **[bin]**. **[eng]**: bow stance read from the hero anim (85 / 93 / 86 / 111 / 114 / 117, not crouched), as heroes
+  have no posture field; lowering takes a fixed 10 ticks. The barks 0x34 / 0x35 / 0x36 go out through `Ai::radio_barks`; the 30-tick `!` of `0x447351`
   comes with 0xb7 (`ai::marker`). Saved in the mission save since **v18** (`Phalanx`).
 
 ## Perception and ranged combat
@@ -1349,8 +1347,8 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   - Try 16 headings at the door, then move the formation out in 30 px steps (`0x43ba21..0x43bc3c`).
     The first row starts 50 px ahead. Add 30 px per row and alternate sides in 50 px steps.
     Start with three columns and widen to avoid a lone last man (`0x443fa0`, `0x44401d..0x4440bc`).
-  - **[eng]** No ordinary mission trigger confirmed. The engine takes the stored door from the
-    nearest open soldier exit and checks slots against the exterior walk area.
+  - Reached by the officer of code 8 (below). **[eng]**: the door he came by is not kept; the engine takes the
+    nearest open soldier exit, and checks slots against the exterior walk area.
 
 ### The call on sighting an enemy **[bin]**
 
@@ -1431,7 +1429,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   (`0x435d2b..0x435d84`). Without any (`0x43210b`), drawn into a swordfight (`0x43e1fb`), or after his last sword opponent
   falls (`0x42cef4`, any merry man on foot), he runs (`FUN_0044d1d0`, `(6, 0xe8)`) to the nearest `HIRN/POW ` point and from
   there straight off the map (`(6, 0xe9)`, target from `FUN_004fc8f0`), where his AI is switched off and he is hidden. Without
-  a reachable exit he flees [eng]. `Ai::start_leave_map`, `Ai::has_left_map` in `ai/archery.rs`.
+  a reachable exit he flees **[eng]**, or he would stand still. `Ai::start_leave_map`, `Ai::has_left_map` in `ai/archery.rs`.
 - **Empty quiver [bin]**: a soldier starts with 20 arrows (`0x48646a`, `+0x4ca`). Without any, decision code
   0x14 (`FUN_00433680`) sends him to the nearest open building with a reserve (`FUN_00417ed0(0, 1)`, skipping closed/soldier-locked doors via `door->vfunc0(1, human)` at `0x417fff`, the building he is already in at `0x417fdb`, and for enemy soldiers any building containing a hero at `0x4181b7..0x418324`; +300 for another
   layer, +500 for another area) in `(6, 0xdf)`; enemies in sight do not stop him. `FUN_00417ed0` does **not** check pathability and `FUN_00433680` / `0x42cd9e` → `FUN_0044d0b0` does **not** try a second stocked building when the nearest open reserve is unreachable (on `COULDNT-REACHPOINT`, Game.exe returns to duty via `vfunc 0(2)`; the engine flees cleanly instead of looping **[eng]**). At the door he has 20 again
@@ -1450,7 +1448,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   noted, `(2, 0x39) WATCHING-TOWER-GUARD` (knights `(3, 0x54)`), turn to the **caller**, 100 ticks.
 - `(4, 0xc4)` / `(4, 0xc5)` come from decision codes 0x10 / 0x11 of `FUN_004303e0`, which need the soldier AI byte `+0x350`.
   It is read at `0x42af85`, `0x430bb7`, `0x430e72`, `0x438db7` and **written nowhere**: not by the constructor `0x424540` (it
-  sets `+0x351` only), not by the loader `0x4a1e90`, not by a native. The memory is a fresh heap block (`0x6428b5`, no clear), so 0 in practice **[inf: allocator contents, not readable from the binary]**. No guard
+  sets `+0x351` only), not by the loader `0x4a1e90`, not by a native. The memory is a fresh heap block (`0x6428b5`, no clear), so 0 in practice **(c): allocator contents, not readable from the files**. No guard
   is a tower guard and the engine rightly has no such call.
 
 ### Archers bend over the parapet **[bin]**
@@ -1567,7 +1565,7 @@ have the animations **[data]**.
 | spared lives, enemy counts | not counted: soldiers only | not counted |
 | `GetAttitude` (#128) | 1 | 0 |
 
-- Pickpocketing is the engine's own order and has no side test **[eng]**.
+- Pickpocketing is the engine's own order and has no side test **[eng]**: kept on request.
 - `GetAttitude` is used in Emb02, Emb07, Emb08 and Tac21 of the missions above: the pits take who is not a hero, not a rider and
   has 1. So a tax collector falls in, `ConfiscateMoney` empties his purse and the robbery is won.
 
@@ -1601,8 +1599,7 @@ Only the cursor of the armed punch differs (0x5e / 0x5f), and their rich clothes
 ### Engine
 
 - The errand lives in the report table of `ai::radio`, "already seen" in `Npc::known`: save v37 unchanged. 0xe5 of old saves flees.
-- **[eng]**: soldiers inside houses are not chosen (Game.exe does not exclude them, but no mission starts with one
-  indoors); an informer counts 1000 px more for a soldier on another layer (`0x40e3ee`) **[bin]**; the states 0x8e..0x92 count as alarm for the music.
+- Soldiers inside houses are chosen too **[bin]**; an informer counts 1000 px more for a soldier on another layer (`0x40e3ee`) **[bin]**; the states 0x8e..0x92 count as alarm for the music.
 
 ## Event and call ids (`FUN_0041f540`) [bin]
 
@@ -1639,7 +1636,7 @@ down or a line breaks (`FUN_00430300` → 0x9f, 10 ticks), by the men who stand 
 - **Too proud** (code 0xf, `FUN_0044a090`): somebody of less worth is in sight, and the enemy is fought already, or he has just
   noticed him, or a lesser man is at him or observes him; not if a free enemy is within `dist[2]`. Under 100 px he steps back
   to 150 (0xc1, 0xc2), over 200 he comes up to 150 (0xc3), else he watches, sword away: 0xbf, 0xc0, 20 ticks each, and decides
-  again. The look round of 0xc0 (one time in 16) is not shown **[eng]**.
+  again. The look round of 0xc0 (one time in 16) is not shown **[eng]**: it changes nothing but the pose.
 - **Hanging back** (code 5): sheriff's men with nobody of less worth around, when `closer >= (1 + 0.045·courage)·enemies`: he
   walks up for 50 ticks (0xa6), then observes.
 - **Observing** (`FUN_00442470`, 0xa7 / 0xa8): he attacks when the enemy looks away from him, has no opponent, his opponent has
@@ -1707,12 +1704,36 @@ times that less 2000 for each enemy left alone.
 
 - Reinforcements go through officers. There are no bells or horns.
 - Noises do reach a man during `SLEEPING-AWAKENING`: HEAR passes in main states 0..3 (`0x42e7f5..0x42e826`) **[bin]**.
-- Read, not ported, each without a case in the shipped missions or without a visible effect:
-  - End-of-search bark 0x2d withheld while the report kind `+0x27c` > 1 (`0x43d6cc`). The way back to duty clears it first
-    (`0x411a7c`), except for a patrol chief who left his men for ale or money (`0x4358ce..0x435924`).
-  - An officer who loses heart runs into the nearest house with three free ordinary soldiers inside and brings them out
-    (code 8, `FUN_00449af0`, `(6, 0xe5)`). No mission starts with a soldier in a house **[data]**; the engine's officer flees.
-  - Codes 6, 0x15 and the tactics by `+0x32c`, `+0x338`, `+0x351`: nothing sets these fields.
-  - An observer whose way is blocked runs to the last place he can reach (`FUN_0044dd70`, `(4, 0xfa)`); the engine's stays.
-  - A horseman and an armoured man leave certain targets to others (`FUN_0044afa0`); a strike across two walk areas
-    (`FUN_00484870`); preferred neighbours in the line (`+0x33c`, `+0x340`).
+- Closed (a / b / c):
+  - (b) Codes 6, 0x15 and the tactics by `+0x32c`, `+0x338`, `+0x350`, `+0x351`: nothing sets these fields.
+  - (c) `+0x350` is never written; the block it lies in is not cleared, so its value is only 0 in practice. Not readable from the files.
+  - (c) The false answers of the original's sight cache on a hash collision (`0x4effed`) depend on memory addresses.
+- What is left for the AI stands in [open items](open-items.md).
+
+## The way to an enemy (`ai::approach`) **[bin]**
+
+- **Low jump** (`FUN_00484870`, `FUN_00484bb0`): two men on the two sides of a jump whose ends differ by at most 40 in height, on
+  neighbouring areas, fight across it, each from his own end line, 15 px apart from a comrade there. The chase goes to that place
+  (`0x42f978..0x42fad2`) and the fight has one place per enemy (`0x43ed8f..0x43f0c5`). 173 jump links, all in pairs **[data]**; low ones in
+  Croisement, Leicester, Lincoln, Nottingham, York. Engine: `NavMesh::strike_line`. A hero reaches his end by his own order (see open items).
+- **Ladder** (`0x42f4ca..0x42f588`, `0x42bb88`): an enemy on a ladder or wall: he runs to its foot `(4, 0xf6)` and waits there `(4, 0xf7)`.
+- **As far as he can** (`FUN_0044dd70`, `(4, 0xfa)`, `(4, 0xfb)`): no way to the enemy, but the enemy came one: he runs that way up to the first
+  link he cannot use, waits 100 ticks, then looks every 30: he keeps watching while he sees the enemy, else he searches 300 px around
+  himself. In 0xfb a new sighting starts nothing (VIEW counts in 0x98..0xd5 only). Used by the chase and by the men who hang back.
+- **Whom he may attack** (`FUN_0044afa0`): an armoured boss fights only Robin; no soldier goes for an armoured boss. Without anybody
+  left he hangs back (`0x4310b6`).
+- **On somebody's hands** (`0x42f008`): not the hero up there but the one who holds him is the enemy.
+- **Swap** (`0x42f1c8..0x42f4c0`): two men on the run swap enemies if that shortens the two ways together.
+- **Neighbours in the battle line** (`+0x33c`, `+0x340`; `FUN_0043f740`, `0x43f8df`): the man beside whom he took a place stays his neighbour as
+  long as he fits, also when another is nearer. Set both ways (`0x4a55b0`, `0x4a5610`), cut when a fight begins or ends (`0x42feed`,
+  `0x42cf5d`, `0x4350b2`). `Npc::beside`, save v65.
+
+## Soldiers in houses during play **[bin]**
+
+- They get in: in flight (`(6, 0xdd)`, hiding 500..999 ticks) and for the last look of a search. No mission starts with one inside **[data]**.
+- **Officer who loses heart** (code 8, `0x431018..0x43103d`, `FUN_00449af0`): against a hero, once (`+0x172`), he runs `(6, 0xe5)` to the house door with
+  the least (way + 1000 on another layer) / (ordinary men inside), three men at least. There (`0x42bde6`) he calls the group; it walks out in
+  formation. Men in flight do not listen: then he hides with them. Else, and later, he flees. Engine: `Ai::run_for_house_guards`.
+- Informers and officers calling a group count men indoors too: Game.exe has no test for it (`0x4a5460`, `0x43b494..0x43b869`).
+- **End-of-search bark 0x2d** is withheld while the report kind `+0x27c` > 1 (`0x43d6cc`). Duty clears it (`0x411a7c`), except for a chief on
+  the way back to the patrol he left for ale or money (`0x4358ce..0x435924`). `Group::reported`, save v65.

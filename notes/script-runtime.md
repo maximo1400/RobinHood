@@ -323,7 +323,7 @@ patch on/off, door state and cart positions back, so the query natives see the s
 - **`SetAIState` #125** (`FUN_00575c80`) [bin]: humans only; 1 → RETURN-TO-DUTY (event 0x15),
   3 → soldier seek search radius 300, 5 → flee, 7 → (DEFAULT, SCRIPT-DRIVEN 0xe); 0/2/4/6 → error,
   returns 0. **[eng]** queued in `EngineHost::ai_state_writes`, applied by
-  `ScriptRuntime::apply_ai_state_writes` → `Ai::script_set_state`; state 7 is held (`Ai::script_hold`,
+  `ScriptRuntime::apply_ai_state_writes` → `Ai::script_set_state`; state 7 does not halt him, he stands at the end of his way (`0x575dda`) [bin]; it is held (`Ai::script_hold`,
   mission save v21) until state 1 or another main state.
 - **#210 / #253 / #255** [bin]: "with the action" = `FUN_0049d4f0` / `FUN_0049d560` (above). #210 `0x57a4c0` any PC with the action, no state test; #253 `0x57b800`
   any PC with the action that is alive (PC vtable `0x677dfc` `+0x48` = `0x470160`: `health < 1`, so a
