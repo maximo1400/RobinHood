@@ -5760,6 +5760,29 @@ fn proud_man_lets_lesser_men_fight() {
     assert_eq!(s.sub(g), PROUD_RETIRE);
 }
 
+/// `0x42a797..0x42a7c8`, `0x42a848` [bin]: one time in 16 he looks to both sides, then waits 5 ticks more.
+#[test]
+fn proud_man_looks_round_now_and_then() {
+    let Some((mut s, g, gs, _)) = facing_robin(150.0) else { return };
+    let mut looks = 0;
+    for tick in 1..=320u64 {
+        s.set(g, ATTACKING, PROUD);
+        s.npc(g).until = 0;
+        s.ai(|ai, s| ai.behave_aside(s, g, &[], tick));
+        assert_eq!(s.sub(g), PROUD_OVERVIEW);
+        if s.npc(g).until != 0 {
+            assert_eq!(s.npc(g).until, tick + 20);
+            continue;
+        }
+        looks += 1;
+        assert!(s.npc_busy(gs) && s.npc(g).head != 0.0);
+        s.npc_cancel_glance(gs);
+        s.ai(|ai, s| ai.behave_aside(s, g, &[], tick));
+        assert_eq!((s.sub(g), s.npc(g).until, s.npc(g).head), (PROUD_OVERVIEW, tick + 5, 0.0));
+    }
+    assert!((8..36).contains(&looks), "{looks}");
+}
+
 /// `FUN_00442470` [bin]: with a comrade at the enemy the observer keeps his distance (200 px less his courage) with
 /// 50 px of slack, and strikes once the enemy turns his back or nobody has him.
 #[test]

@@ -76,7 +76,7 @@ impl Sweep {
 
 impl Scene {
     /// `0x482003..0x48202f` [bin]: plain 3D length, without the isometric stretch.
-    pub(crate) fn blow_dist(&self, a: usize, b: usize) -> f32 {
+    pub fn blow_dist(&self, a: usize, b: usize) -> f32 {
         let (p, q) = (self.foot3(a), self.foot3(b));
         ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2) + (p.2 - q.2).powi(2)).sqrt()
     }

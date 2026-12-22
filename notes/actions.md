@@ -603,8 +603,10 @@ Keyset1 (Level.res TEXT [151..178]):
   blades clash (`ActionEvent::Clash`). A blow, an order, a parry or a hit ends it at once.
 - **No room** (`0x47e660..0x47e712`): when the way back is blocked he steps to the nearest free spot (the push-out search of `legup::PushOut`);
   two on the same spot part in a random direction. Across a low jump each keeps to his own end line ([ai](ai.md)).
-- **[eng]** `FUN_0047ec10` gives heroes the player has not selected a step aside. Here they stand: every hero answers blows by the
-  engine's auto-counter within 120 px, selected or not, and a step would take him out of it. Selected heroes never step in Game.exe either (`0x47e1e0`).
+- **Giving ground** (`FUN_0047ec10`, `0x47ee82..0x47ef0c`) **[bin]**: a hero the player has not selected takes one step back instead
+  of a low strike when `rand()%100 * against > with * 100`: `against` is the skill of each man before him and in reach plus 1
+  for each farther off, `with` the skill of all who fight his first opponent. With the way back blocked he strikes. Only
+  unselected heroes keep their distance either (`0x47e221..0x47e252`). Engine: `Scene::gives_ground`, `Actions::selected`.
 
 ### Crouched victims [bin]
 - The crouch order 13 (`FUN_00464b20` case 0xd) sets posture 10 (`+0x144`, and sprite `+0x8c` through vfunc
@@ -770,7 +772,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - `FUN_00481d40` spawns titbit type 2 (`0x5c2ec0`). `FUN_005c3fc0` case 2 (`0x5c44d9`) selects sprite group 1,
     which `FUN_005c2570` fills from `DEFAULT.RES` `PICC 0x0d` (a 10-frame ring of small stars).
   - Engine: `render::exhausted_titbit_targets` (fighters in `Actions::exhausted` who are standing and visible)
-    and `EXHAUSTED_TITBIT_PICC`. `draw_ko_stars` draws both titbit types through `draw_overhead_titbit`, at the
+    and `EXHAUSTED_TITBIT_PICC`. `render::HeadMarks` draws both titbit types, at the
     same head anchor as the KO stars. [bin] Both cases call `0x478e50` (`0x5c44ec` and `0x5c47de`),
     using the animation point (`0x478f5d`). [eng] The renderer shares its projected head position.
 - **Opponent reaction**: `ActionEvent::Exhausted` plus `Stimuli::exhausted` → `EVENT-ADVERSARY-WEAK` (0x38) in

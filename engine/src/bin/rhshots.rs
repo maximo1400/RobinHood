@@ -400,10 +400,8 @@ fn scripted(
                     eprintln!("  t{t} pointer {p:?}: {cursor:?}, {:?}, outline {:?}", highlights.pointed, highlights.hover);
                 }
                 r.highlights = highlights.clone();
-                r.draw(&mut canvas, &scene, &cam, t, DrawOptions::default())?;
                 let mut ui = Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys: &sys };
-                rhviewer::render::draw_ko_stars(&mut ui, &scene, &cam, t)?;
-                rhviewer::ui::workplaces::draw_work_icons(&mut ui, &cam, &scene, &rt, t)?;
+                rhviewer::render::draw_scene(&mut r, &mut ui, &scene, Some(&rt), &cam, t, DrawOptions::default())?;
                 if let Some((p, kind)) = shown {
                     let at = cam.to_screen(p.0, p.1);
                     eprintln!("  cursor {kind:?} ({:#x})", kind.cur_id());

@@ -10,7 +10,7 @@ use crate::scene::Scene;
 use crate::script::runtime::ScriptRuntime;
 use crate::script::world::{Location, LocationKind, tag, unhandle};
 use anyhow::Result;
-use sdl3::render::{FPoint, FRect, RenderTarget};
+use sdl3::render::{FPoint, RenderTarget};
 
 /// The workplace zone containing map point `p`: its kind, location and number of spawn points.
 fn workplace_at(rt: &ScriptRuntime, p: (f32, f32)) -> Option<(ProductionKind, &Location, usize)> {
@@ -48,20 +48,12 @@ fn workplace_lines(kind: ProductionKind, reserve: Option<(u16, usize)>, standing
 
 /// Over everybody standing in a workplace, what he will make there (titbit type 16, `0x5c47bf`): `PIC 0x11c` + kind,
 /// centred 24 px above his head. Not while the team is being picked (`+0x57`) [bin].
-pub fn draw_work_icons<T: RenderTarget>(ui: &mut Ui<T>, cam: &Camera, scene: &Scene, rt: &ScriptRuntime, tick: u64) -> Result<()> {
+pub fn work_icons(scene: &Scene, rt: &ScriptRuntime) -> Vec<(usize, u32)> {
     if !rt.host.hq.in_hq || rt.host.game_flag_57 {
-        return Ok(());
+        return Vec::new();
     }
-    let ms = cam.marker_scale();
-    for h in scene.heroes().into_iter().filter(|&h| !scene.sprites[h].hidden) {
-        let Some((kind, ..)) = workplace_at(rt, scene.feet_of(h)) else { continue };
-        let id = WORK_ICONS + kind.index() as u32;
-        let (Some(head), Some(img)) = (scene.head_point(h, tick), ui.sys.default_res.pic(id)) else { continue };
-        let (w, h) = (f32::from(img.width) * ms, f32::from(img.height) * ms);
-        let c = cam.to_screen(head.0, head.1);
-        ui.image(id, 0, img, FRect::new(c.x - w * 0.5, c.y - 24.0 * ms - h * 0.5, w, h))?;
-    }
-    Ok(())
+    let icon = |h| workplace_at(rt, scene.feet_of(h)).map(|(kind, ..)| (h, WORK_ICONS + kind.index() as u32));
+    scene.heroes().into_iter().filter(|&h| !scene.sprites[h].hidden).filter_map(icon).collect()
 }
 
 const WORK_ICONS: u32 = 0x11c;

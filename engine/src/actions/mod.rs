@@ -1007,6 +1007,8 @@ pub struct Actions {
     pub(crate) turning: BTreeMap<usize, u8>,
     /// Who stands sword in hand before an enemy. v61.
     pub(crate) stances: BTreeMap<usize, stance::Stance>,
+    /// The heroes the player has selected now (`engine+0x49f8`); set each frame, not saved.
+    pub selected: Vec<usize>,
     /// Blows whose blade still travels. v51.
     swings: Vec<swing::Swing>,
     /// Where Little John still turns with a rider on his hands (sprite `+0xda`). v51.
@@ -1064,6 +1066,7 @@ impl Default for Actions {
             dazed: std::collections::BTreeSet::new(),
             turning: BTreeMap::new(),
             stances: BTreeMap::new(),
+            selected: Vec::new(),
             swings: Vec::new(),
             legup_turns: BTreeMap::new(),
         }

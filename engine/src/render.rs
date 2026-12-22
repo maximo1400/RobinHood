@@ -141,7 +141,8 @@ enum Style {
     ElementHard,
     /// Character: tint (unless in a lit zone), FACE masks, translucent shadow.
     Character,
-    /// BOOM target: translucent shadow, no tint or mask **[inf]**.
+    /// BOOM target: drawn like an element (`0x4a8300`), translucent shadow, no tint or mask; the flag `+0xa8` is 1 for all
+    /// of them [bin + data].
     Target,
 }
 
@@ -390,6 +391,9 @@ fn bleed_transparent_rgb(rgba: &mut [u8], w: u32, h: u32) {
         }
     }
 }
+
+/// Called right after a character is drawn, with his sprite.
+type After<'a, T> = dyn FnMut(&mut Canvas<T>, usize) -> Result<()> + 'a;
 
 pub struct SceneRenderer<'tc, C> {
     creator: &'tc TextureCreator<C>,
@@ -945,6 +949,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         opts: DrawOptions,
         (vw, vh): (u32, u32),
         sc: &mut Scratch,
+        after: &mut After<T>,
     ) -> Result<()> {
         let visible = |r: &FRect| r.x < vw as f32 && r.y < vh as f32 && r.x + r.w > 0.0 && r.y + r.h > 0.0;
         let tints = occlusion::tint_for_mode(self.mode).is_some();
@@ -1050,8 +1055,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 // Walkers: current feet; others: their placed position.
                 let feet = s.walk_state(tick).map_or(s.pos, |w| w.pos);
                 let feet = (feet.0 as f32, feet.1 as f32);
-                // A key-frame step onto / off a ledge is tested from the hang point (`ClimbState::occlusion_feet`).
-                let feet = s.motion.as_deref().and_then(|m| m.climb.occlusion_feet()).unwrap_or(feet);
                 if let Some(at) = scene.airborne(idx, tick).filter(|_| self.occlusion) {
                     occlusion::masks_hiding_airborne(&scene.level, &scene.ai.prisms, (p.x, p.y, fw, fh), at, &mut sc.masks);
                     sc.masks.retain(|&i| scene.world.patches.is_mask_enabled(i));
@@ -1094,6 +1097,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             if let Some(opacity) = outline {
                 self.draw_outline(canvas, idx, &p, cam, opacity, self.highlights.colour(scene, idx, tick))?;
             }
+            if character {
+                after(canvas, idx)?;
+            }
             if self.occluded_outlines {
                 if character
                     && si.enemy
@@ -1125,6 +1131,19 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         cam: &Camera,
         tick: u64,
         opts: DrawOptions,
+    ) -> Result<()> {
+        self.draw_with(canvas, scene, cam, tick, opts, &mut |_, _| Ok(()))
+    }
+
+    /// [`Self::draw`], with `after` called right after each character is drawn, for the marks over his head.
+    pub fn draw_with<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        scene: &Scene,
+        cam: &Camera,
+        tick: u64,
+        opts: DrawOptions,
+        after: &mut After<T>,
     ) -> Result<()> {
         let (vw, vh) = canvas.output_size()?;
         let visible = |r: &FRect| r.x < vw as f32 && r.y < vh as f32 && r.x + r.w > 0.0 && r.y + r.h > 0.0;
@@ -1164,11 +1183,12 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if let Some(map) = map_clip((scene.backdrop.width, scene.backdrop.height), cam, (vw, vh)) {
             canvas.set_clip_rect(map);
         }
-        let r = self.draw_on_map(canvas, scene, cam, tick, opts, (vw, vh));
+        let r = self.draw_on_map(canvas, scene, cam, tick, opts, (vw, vh), after);
         canvas.set_clip_rect(clip);
         r
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_on_map<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -1177,6 +1197,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         tick: u64,
         opts: DrawOptions,
         (vw, vh): (u32, u32),
+        after: &mut After<T>,
     ) -> Result<()> {
         self.draws += 1;
         if self.masked.len() > MASKED_CACHE_LIMIT {
@@ -1187,7 +1208,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
         }
         let mut sc = std::mem::take(&mut self.scratch);
-        let r = self.draw_sprites(canvas, scene, cam, tick, opts, (vw, vh), &mut sc);
+        let r = self.draw_sprites(canvas, scene, cam, tick, opts, (vw, vh), &mut sc, after);
         sc.enemies.clear();
         self.scratch = sc;
         r?;
@@ -1240,7 +1261,7 @@ const NAPPING_PICC: u32 = 0x39;
 /// Ticks per star-ring frame [bin]: `FUN_005c2570` builds every titbit group with frame duration
 /// `2` (`FUN_005bb180(.., 2, 0, ..)`), and each draw of an entry (`FUN_005c3fc0` → `FUN_005b7f60`
 /// → `FUN_005b7820` mode 0) adds one tick and moves on when the tick count exceeds the duration,
-/// so a frame lasts 3 ticks (120 ms; one draw per 40 ms tick **[inf]**), frozen while paused
+/// so a frame lasts 3 ticks (120 ms; one draw per 40 ms tick **[eng]**), frozen while paused
 /// (`+0x4d84`). The starting frame is random per entry (`rand() % frames`).
 const KO_STAR_FRAME_TICKS: u64 = 3;
 
@@ -1253,7 +1274,7 @@ pub const KO_STAR_ACTIONS: [u16; 3] = [crate::actions::ids::KO_LIE, crate::actio
 /// The type-1 titbit gate (`FUN_005c3fc0` case 1 → `FUN_0047ac60`): the actor's current action is
 /// one of [`KO_STAR_ACTIONS`], so no stars while the actor is still falling [bin]. The engine holds
 /// the fall (44 / 46, ending on the 48 pose) instead of moving on to 48, so a held fall anim that
-/// has played to its end counts as the lying loop **[inf: engine anim mapping]**.
+/// has played to its end counts as the lying loop **[eng]**.
 pub fn ko_lying_pose(scene: &Scene, i: usize, tick: u64) -> bool {
     let Some(s) = scene.sprites.get(i) else { return false };
     if KO_STAR_ACTIONS.contains(&s.anim) {
@@ -1371,28 +1392,70 @@ fn portrait(label: &str) -> usize {
     names.iter().position(|n| label.starts_with(n)).map_or(0, |k| k + 1)
 }
 
-/// Draw the overhead titbits: KO stars, melee exhaustion, napping and the soldiers' head icons. The
-/// two star groups sit 10 px above the head point, the sleeping Z 12 px above it [bin].
-pub fn draw_ko_stars<T: RenderTarget>(ui: &mut Ui<T>, scene: &Scene, cam: &Camera, tick: u64) -> Result<()> {
+/// The marks over heads: KO stars, melee exhaustion, napping, the state and soldiers' head icons and the camp's work
+/// icons. Each is drawn right after its character, so who stands in front covers it (depth + 0.01, `0x5c33a5`) [bin].
+/// Zoomed out, where they are drawn larger to stay readable, they go on top of everything **[eng]**.
+#[derive(Default)]
+pub struct HeadMarks {
+    marks: std::collections::BTreeMap<usize, Vec<HeadMark>>,
+}
+
+/// `PICC` (or `PIC`) id, first frame and frame count, px of its centre above the head point.
+type HeadMark = (u32, usize, usize, f32);
+
+impl HeadMarks {
+    pub fn new(scene: &Scene, rt: Option<&crate::script::runtime::ScriptRuntime>, tick: u64) -> Self {
+        let mut marks: std::collections::BTreeMap<usize, Vec<HeadMark>> = Default::default();
+        let mut add = |i: usize, id, first, count, lift| marks.entry(i).or_default().push((id, first, count, lift));
+        // The two star groups sit 10 px above the head point, the sleeping Z 12 px [bin].
+        for (i, meter) in ko_star_targets(scene, tick) {
+            add(i, ko_star_picc(meter), 0, usize::MAX, TITBIT_ABOVE_HEAD);
+        }
+        for i in exhausted_titbit_targets(scene) {
+            add(i, EXHAUSTED_TITBIT_PICC, 0, usize::MAX, TITBIT_ABOVE_HEAD);
+        }
+        let hidden = |i: usize| scene.npc_disabled(i) || scene.sprites[i].hidden || scene.is_blipped(i);
+        for n in scene.ai.npcs.iter().filter(|n| n.napping() && !hidden(n.sprite)) {
+            add(n.sprite, NAPPING_PICC, 0, usize::MAX, 12.0);
+        }
+        for (i, id, first, count, lift) in state_icons(scene, tick).into_iter().chain(head_icons(scene, tick)) {
+            add(i, id, first, count, lift);
+        }
+        for (i, id) in rt.map(|rt| crate::ui::workplaces::work_icons(scene, rt)).unwrap_or_default() {
+            add(i, id, 0, 1, 24.0);
+        }
+        Self { marks }
+    }
+
+    /// Draws and takes away the marks of character `i`; at a zoom where they are enlarged they wait for [`Self::rest`].
+    pub fn after<T: RenderTarget>(&mut self, ui: &mut Ui<T>, scene: &Scene, cam: &Camera, tick: u64, i: usize) -> Result<()> {
+        if cam.marker_scale() != cam.zoom {
+            return Ok(());
+        }
+        self.marks.remove(&i).map_or(Ok(()), |m| draw_head_marks(ui, scene, cam, tick, i, &m))
+    }
+
+    /// Draws what is left.
+    pub fn rest<T: RenderTarget>(self, ui: &mut Ui<T>, scene: &Scene, cam: &Camera, tick: u64) -> Result<()> {
+        self.marks.iter().try_for_each(|(&i, m)| draw_head_marks(ui, scene, cam, tick, i, m))
+    }
+}
+
+fn draw_head_marks<T: RenderTarget>(ui: &mut Ui<T>, scene: &Scene, cam: &Camera, tick: u64, i: usize, marks: &[HeadMark]) -> Result<()> {
     let (vw, vh) = ui.canvas.output_size()?;
-    ui.canvas.set_blend_mode(BlendMode::Blend);
-    let all = |i, picc, lift| (i, picc, 0, usize::MAX, lift);
-    let stars = ko_star_targets(scene, tick).into_iter().map(|(i, meter)| all(i, ko_star_picc(meter), TITBIT_ABOVE_HEAD));
-    let exhausted = exhausted_titbit_targets(scene).into_iter().map(|i| all(i, EXHAUSTED_TITBIT_PICC, TITBIT_ABOVE_HEAD));
-    let sleeping = scene.ai.npcs.iter()
-        .filter(|n| n.napping() && !scene.npc_disabled(n.sprite) && !scene.sprites[n.sprite].hidden && !scene.is_blipped(n.sprite))
-        .map(|n| all(n.sprite, NAPPING_PICC, 12.0));
-    for (i, id, first, count, lift) in stars.chain(exhausted).chain(sleeping).chain(state_icons(scene, tick)).chain(head_icons(scene, tick)) {
-        let (Some(head), Some(frames)) = (scene.head_point(i, tick), ui.sys.default_res.picc(id)) else { continue };
+    let Some(head) = scene.head_point(i, tick) else { return Ok(()) };
+    let sys = ui.sys;
+    for &(id, first, count, lift) in marks {
+        let res = &sys.default_res;
+        let Some(frames) = res.picc(id).or_else(|| res.pic(id).map(std::slice::from_ref)) else { continue };
         let count = count.min(frames.len().saturating_sub(first));
         if count == 0 {
             continue;
         }
         let k = first + ((tick / KO_STAR_FRAME_TICKS) as usize + i) % count;
-        // Readable when zoomed out [eng]: the stars keep at least `MARKER_MIN_SCALE` of their size,
-        // and so does their lift above the head.
+        // Readable when zoomed out [eng]: they keep at least `MARKER_MIN_SCALE` of their size and of their lift.
         let ms = cam.marker_scale();
-        let (w, h) = (frames[k].width as f32 * ms, frames[k].height as f32 * ms);
+        let (w, h) = (f32::from(frames[k].width) * ms, f32::from(frames[k].height) * ms);
         // `FUN_005c3fc0` cases 1/2: centre (half the frame, `0.5`) on (x, y − z − 10) of the head point.
         let c = cam.to_screen(head.0, head.1);
         let dst = FRect::new(c.x - w * 0.5, c.y - lift * ms - h * 0.5, w, h);
@@ -1401,6 +1464,31 @@ pub fn draw_ko_stars<T: RenderTarget>(ui: &mut Ui<T>, scene: &Scene, cam: &Camer
         }
     }
     Ok(())
+}
+
+/// Draws `scene` with the marks over heads.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_scene<'tc, C, T: RenderTarget<Context = C>>(
+    renderer: &mut SceneRenderer<'tc, C>,
+    ui: &mut Ui<'_, 'tc, T>,
+    scene: &Scene,
+    rt: Option<&crate::script::runtime::ScriptRuntime>,
+    cam: &Camera,
+    tick: u64,
+    opts: DrawOptions,
+) -> Result<()> {
+    let mut marks = HeadMarks::new(scene, rt, tick);
+    let (tex, sys) = (&mut *ui.tex, ui.sys);
+    renderer.draw_with(ui.canvas, scene, cam, tick, opts, &mut |canvas, i| {
+        marks.after(&mut Ui { canvas, tex: &mut *tex, sys }, scene, cam, tick, i)
+    })?;
+    let clip = ui.canvas.clip_rect();
+    if let Some(map) = map_clip((scene.backdrop.width, scene.backdrop.height), cam, ui.canvas.output_size()?) {
+        ui.canvas.set_clip_rect(map);
+    }
+    let r = marks.rest(ui, scene, cam, tick);
+    ui.canvas.set_clip_rect(clip);
+    r
 }
 
 /// Outline colours (`+0x94`, set by the actor constructors) [bin]: soldiers red (`FUN_004a5c30`),
@@ -2566,8 +2654,8 @@ mod tests {
         let mut sr = SceneRenderer::new(&creator, &bank, &scene).unwrap();
         let mut tex = crate::ui::UiTextures::new(&creator);
         let cam = Camera::centered_on((c.0, c.1 - 35.), (vw, vh), 2.0);
-        sr.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default()).unwrap();
-        draw_ko_stars(&mut Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys }, &scene, &cam, tick).unwrap();
+        let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys };
+        draw_scene(&mut sr, &mut ui, &scene, None, &cam, tick, DrawOptions::default()).unwrap();
         crate::ui::paint::save_canvas_png(&canvas, &std::path::Path::new(&dir).join("s01_nap.png")).unwrap();
         crate::ai::overlay::draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, true, true).unwrap();
         crate::ui::paint::save_canvas_png(&canvas, &std::path::Path::new(&dir).join("s01_nap_ai.png")).unwrap();
@@ -2638,8 +2726,8 @@ mod tests {
         let mut tex = crate::ui::UiTextures::new(&creator);
         let c = scene.feet_of(victims[0]);
         let cam = Camera::centered_on(c, (vw, vh), 2.0);
-        sr.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default()).unwrap();
-        draw_ko_stars(&mut Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys }, &scene, &cam, tick).unwrap();
+        let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys };
+        draw_scene(&mut sr, &mut ui, &scene, None, &cam, tick, DrawOptions::default()).unwrap();
         crate::ui::paint::save_canvas_png(&canvas, &std::path::Path::new(&dir).join("ko_stars_head.png")).unwrap();
     }
     /// H01 drawbridge tower (`Lincoln - Patch01`, anim flags `[1, 0, 0]`, zone `ZP01TourPtLevis`

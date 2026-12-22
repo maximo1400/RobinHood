@@ -175,7 +175,8 @@ impl Scene {
             }
             keeps
         };
-        if acts && mine {
+        if acts && mine && self.gives_ground(i, foe, pairs) && self.step_back(i, &mut s, tick) {
+        } else if acts && mine {
             let (anim, slot, duck) = LOW[usize::from(self.actions.roll100() % 2)];
             let len = self.play(i, anim, dir, true);
             let key = key_tick(self.sprites[i].group()).unwrap_or(len);
@@ -187,6 +188,40 @@ impl Scene {
             self.keep_distance(i, foe, d, mine || his, &mut s, tick);
         }
         stances.insert(i, s);
+    }
+
+    /// A hero the player has not selected gives ground instead of a low strike when too many come at him
+    /// (`FUN_0047ec10`): the skills of those before him and in reach, 1 for each farther off, against the skills of
+    /// all who fight his first opponent [bin].
+    fn gives_ground(&mut self, i: usize, foe: usize, pairs: &BTreeMap<usize, usize>) -> bool {
+        if !self.actions.heroes.contains_key(&i) || self.actions.selected.contains(&i) {
+            return false;
+        }
+        let me = self.feet_of(i);
+        let ahead = dir_vector(self.dir_of(i));
+        let reach = |k: usize| self.sword_of(k).map_or(0.0, |p| f32::from(p.dist[2]));
+        let against = pairs.keys().copied().filter(|&k| k != i && (k == foe || pairs[&k] == i)).fold(0u32, |n, k| {
+            let at = self.feet_of(k);
+            let (x, y) = (at.0 - me.0, at.1 - me.1);
+            match () {
+                () if x * ahead.0 + y * ahead.1 < 0.0 => n,
+                () if self.blow_dist(i, k) <= reach(i).max(reach(k)) => n + u32::from(self.melee_skill(k)),
+                () => n + 1,
+            }
+        });
+        let with = pairs.iter().filter(|p| *p.1 == foe).fold(0u32, |n, p| n + u32::from(self.melee_skill(*p.0)));
+        u32::from(self.actions.roll100()) * against > with * 100
+    }
+
+    /// One step straight back if the way is free (`0x47ee82..0x47ef0c`) [bin].
+    fn step_back(&mut self, i: usize, s: &mut Stance, tick: u64) -> bool {
+        let (me, ahead, len) = (self.feet_of(i), dir_vector(self.dir_of(i)), self.step_length(i));
+        let to = (me.0 - ahead.0 * len, me.1 - ahead.1 * len);
+        let free = self.way_free(i, to);
+        if free {
+            self.step_to(i, to, Some(STEP_BACKWARD), s, tick);
+        }
+        free
     }
 
     /// `FUN_0047ebc0`, `0x481d93`: his turn is over; the other man's lasts until he has acted.
@@ -214,9 +249,9 @@ impl Scene {
     }
 
     /// A step towards the enemy out of the reach of both, or away from one who is too near (`FUN_0047e1e0`). Not a
-    /// combat trainer (`+0xa39`) [bin], and not a hero: his place is the player's affair [eng].
+    /// combat trainer (`+0xa39`), and not a hero the player has selected (`0x47e221..0x47e252`) [bin].
     fn keep_distance(&mut self, i: usize, foe: usize, d: f32, in_reach: bool, s: &mut Stance, tick: u64) {
-        if self.actions.heroes.contains_key(&i) || self.actions.invulnerable.contains(&i) {
+        if self.actions.selected.contains(&i) || self.actions.invulnerable.contains(&i) {
             return;
         }
         let near = self.sword_of(i).map_or(0.0, |p| f32::from(p.dist[0]));
@@ -298,5 +333,39 @@ impl Scene {
         self.play(i, anim, dir, false);
         s.until = tick + ticks;
         s.step = Some((v.0 * share / ticks as f32, v.1 * share / ticks as f32));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::tests::place_near;
+
+    /// `FUN_0047ec10`, `0x47ee82..0x47ef0c` [bin]: against three men the hero steps back now and then, straight away from
+    /// them; not while the player has him selected, and not from one man no better than he.
+    #[test]
+    fn unselected_hero_gives_ground_to_a_crowd() {
+        let Some(mut s) = Scene::test_load("H02_Not_EC") else { return };
+        let h = s.heroes()[0];
+        let skill = s.melee_skill(h);
+        let men: Vec<usize> = s.ai.npcs.iter().map(|n| n.sprite).filter(|&i| s.sword_of(i).is_some() && s.melee_skill(i) >= skill).take(3).collect();
+        place_near(&mut s, h, men[0], -45.0);
+        place_near(&mut s, men[1], men[0], 3.0);
+        place_near(&mut s, men[2], men[0], -3.0);
+        s.face_dir(h, dir_from_vector(1.0, 0.0));
+        let yields = |s: &mut Scene, men: &[usize]| {
+            let pairs: BTreeMap<usize, usize> = men.iter().map(|&m| (m, h)).chain([(h, men[0])]).collect();
+            (0..200).filter(|_| s.gives_ground(h, men[0], &pairs)).count()
+        };
+        s.actions.selected = vec![h];
+        assert_eq!(yields(&mut s, &men), 0);
+        s.actions.selected.clear();
+        assert!((60..200).contains(&yields(&mut s, &men)));
+        let from = s.feet_of(h);
+        let mut st = Stance::default();
+        assert!(s.step_back(h, &mut st, 10));
+        assert!(s.sprites[h].anim == STEP_BACKWARD && st.until > 10);
+        let step = st.step.unwrap();
+        assert!(step.0 < 0.0 && step.1.abs() < 0.01, "{step:?} from {from:?}");
     }
 }

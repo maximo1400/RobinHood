@@ -1,7 +1,7 @@
 //! STAT has no edges between areas. Dijkstra connects door and lift ends, then A* fills each leg using visible
 //! corners. See notes/movement.md.
 //! Corner graph — FUN_00558670 FUN_00553d20 FUN_00556490 FUN_00556990 FUN_005547c0
-//! Between areas — [inf] FUN_00467a50
+//! Between areas — FUN_004f9a80 FUN_004f9d60 FUN_00467a50
 
 use crate::formats::chunk;
 use crate::formats::level::{Level, Point, read_poly};
@@ -136,7 +136,7 @@ pub struct NavArea {
     /// area, never returned by point queries (`areas_at`, `locate`, `resolve`).
     /// FUN_0057e4d0 [bin]
     pub interior: bool,
-    /// FUN_004ebc80 [inf: the list order]
+    /// Place in the level's building list, in file order (`0x4ebd2c..0x4ebd42`) [bin].
     pub building: Option<usize>,
     edges: Vec<(Vec2, Vec2)>,
     grid: EdgeGrid,

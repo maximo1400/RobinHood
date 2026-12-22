@@ -69,9 +69,9 @@ Sectors with fewer than 3 points are rejected with a warning.
   placed cart rolls on from the new spot to its next RAIL point **[bin]**.
   Engine: #96 keeps `moving` (a sequence's `Wait::Move` still waits for the arrival), sets `pos` and `layer` and pushes
   `WorldOp::Place` (save tag 10). `Scene::relocate` moves the mover with the location's area (`NavMesh::area_of` of
-  the GULP index) and layer, drops a door / ladder / jump under way and plans the rest of the walk from the new spot to
-  the same goal with the walker's own capabilities; the old waypoints stay only when no route exists **[eng: Game.exe
-  heads on along them, through walls if need be]**. NPC goals, patrol waypoints and pending pickups are untouched.
+  the GULP index) and layer, drops a door / ladder / jump under way and keeps the rest of his way. With a wall before the next
+  corner, or that corner in another area, a new way to the same goal is planned **[eng: Game.exe heads on, through walls if
+  need be]**. NPC goals, patrol waypoints and pending pickups are untouched.
   Carts: `Cart::relocate` (parts and riders follow at once); scrolls: `ScrollSystem::place`. Bonuses and targets have
   no mover in the engine and keep their place.
 
@@ -131,8 +131,10 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
     location; the step walks him straight in.
   - `RecordMove` plans at record time (`0x5740b0`) and spreads over one level per leg (`0x582640` raises the level at each
     crossing, `0x57431b` takes the last raise back), so a step recorded with it on the same level starts with the last
-    leg. `RecordEnterBuilding` goes the same way (`0x574a25`). Engine: `Running::held`; the route is planned when the move
-    starts, from where the actor then stands **[eng]**.
+    leg. `RecordEnterBuilding` goes the same way (`0x574a25`). Only the crossings are fixed then; the corners of a leg are
+    searched while he walks (`0x4c6ef0` → `0x5532a0` → `0x5547c0`). An actor's first `RecordMove` plans from where he stands,
+    later ones from the last recorded destination (`0x574690`) **[bin]**. Engine: `Running::held`; the way is planned when the
+    move starts. All 2047 scripted walks of the missions take the same crossings either way **[data]**.
   - Once a second `Hourglass` runs before the queue (`0x4c71af`, `0x4c7619`): a timer it records starts in that tick.
   PlayAnim on a BOOM target completes at once (`0x4bc33f..0x4bc362`: SetAnimation, then vfunc+0xc(0,1)) **[bin]**,
   so EmbTut's chariot crash timers run from the anim start. Sequences recorded by a zone event in

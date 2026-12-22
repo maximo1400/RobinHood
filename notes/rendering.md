@@ -286,7 +286,7 @@ he comes to."
   and busy-waits each frame up to 0x28 = 40 ms (`notes/animation.md` §1).
 
 Engine: `render::ko_star_picc`, `ko_star_targets` (NPCs and heroes in `KnockedOut`, not carried or
-hidden), `draw_ko_stars` (called after the scene in `main.rs`, and in `rhui`). Titbits are centred
+hidden), `HeadMarks`. Titbits are centred
 `TITBIT_ABOVE_HEAD` = 10 px above `Scene::head_point` (`Sprite::head_point_at`): lying (KO, dead, tied)
 → canvas origin + group point; the engine holds the fall anim 44 (its last frame is the 48 pose), whose
 groups have no point, so the point of anim 48 (else 0x6c) with the same facing is used, where the original's stars are too. **[bin]**:
@@ -313,8 +313,9 @@ Every caller of `FUN_005c2ec0`, by type (jump table `0x5c7168`):
 | 16 | `PIC 0x11c` + kind | Sherwood: what a hero standing in a workplace will make (`PC+0x5f0`), centred 24 px over the head; not while the team is picked (`0x5c47bf`) |
 
 13 and 14 are centred 10 px over the head and hidden with the dead, stunned and netted (`0x4860b0`). Engine: `render::state_icons`,
-`Highlights::{held_spots, boost}`, `Scene::boost_spot`, `ui::workplaces::draw_work_icons`. The original draws marks over heads
-right after their character (depth + 0.01, `0x5c33a5`); the engine draws them on top of everything, readable from afar **[eng]**.
+`Highlights::{held_spots, boost}`, `Scene::boost_spot`, `ui::workplaces::work_icons`. Marks over heads
+are drawn right after their character (depth + 0.01, `0x5c33a5`), so who stands in front covers them; zoomed out, where the
+engine enlarges them, they go on top of everything **[eng]**. Engine: `render::HeadMarks`, `draw_scene`.
 
 ### Outlines and building highlight [bin]
 - The image `0x5bb850` (2 px left and right of each run, colour `actor+0x94`) comes from the frame before the FACE masks
@@ -359,11 +360,8 @@ right after their character (depth + 0.01, `0x5c33a5`); the engine draws them on
 - The mask test takes `sprite+0x24`, the position the executors set, and the actor's layer `+0xde` (`0x5bbc55..0x5bbc7d`):
   22 key frame → doorway, 24 key frame → shaft point (`0x465b06`), 36 first tick → doorway (`0x46655a`), 37 end → shaft
   point (`0x466633`) **[bin]**.
-- Engine: a mount from the top (24 / 37) does just that, so the battlements hide him until the anim ends. A get-off
-  (22 / 36) is tested from its lower end, the hang point, and takes the ledge's layer with the key frame
-  (`ClimbState::occlusion_feet`) **[eng, on purpose]**: with the positions above the ledge masks swallow him for ~10 ticks.
-  No layer, depth or mask mode in Game.exe spares him, so by its code the original hides him too **[bin + data; not
-  seen running]**; the engine keeps him visible on purpose.
+- Engine: the same. The battlements hide him until a mount (24 / 37) or get-off (22 / 36) ends, ~10 ticks: he
+  rises from behind the parapet. No layer, depth or mask mode in Game.exe spares him **[bin + data; not seen running]**.
 
 ### Cutaway patches (H01 drawbridge tower) [bin + data]
 Bug: on lincoln a hero entering the gate tower's room vanished, and the room was only visible

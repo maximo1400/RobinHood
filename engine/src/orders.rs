@@ -98,7 +98,6 @@ impl Mover {
         self.speed = SPEED;
         self.avoid.reset();
         self.avoid.to_place = false;
-        // [inf]
         let was_moving = self.is_moving();
         let was_picking = self.climb.pick.take().is_some();
         if self.climb.transit.is_some() {
@@ -535,7 +534,7 @@ pub struct ClickTracker {
     last: Option<(u64, f32, f32)>,
 }
 
-/// [inf]
+/// Windows' default [eng]: Game.exe's own timer (`0x6c1214`) is loaded from `0x6c1248`, which nothing ever sets.
 pub const DOUBLE_CLICK_MS: u64 = 500;
 
 impl ClickTracker {

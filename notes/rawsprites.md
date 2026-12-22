@@ -32,11 +32,9 @@ u16 x_end          // inclusive; 0xFFFF = empty row (no pixel data follows)
 | `FUN_00504cd0` | Unpack frame into a 16-bit surface: `palette != 0xFFFF` → `FUN_005050a0` (paletted path); else → raw span path below. Then optional tint (`FUN_005046e0`) and, if surface depth != 16, `FUN_00504bd0` (RGB565→RGB555 in place, skipping the shadow key). Callers `0x5b9e30`, `0x5bba00`. | observed |
 | `FUN_005e3730` | Raw span decoder (flag +0x10 == 0): per row read x_start (fill that many with key 0x07C0 unless 0/0xFFFF), read x_end; 0xFFFF → fill whole row with key; else copy `x_end+1-x_start` pixels and fill `w-x_end-1` with key; advance dest by pitch. | observed |
 | `FUN_005e3919` | Same, used when flag +0x10 != 0 (all bank frames): additionally replaces 0x001F with a runtime shadow color `FUN_004d2340(0xF)` (= `*(this+0x4aa6)`), bumping real pixels equal to that color by +1. | observed |
-| `FUN_005046e0` | Tint: blend non-key pixels toward a colour by percent; mode 1 = 50% toward `FUN_005ef320(0,30,60)`, mode 2 = 60% toward white (selection/highlight?). | observed code, purpose inferred |
+| `FUN_005046e0` | Tint: blend non-key pixels toward a colour by percent; mode 1 = 50% toward `FUN_005ef320(0,30,60)`, mode 2 = 60% toward white: night and fog. | observed |
 | `FUN_00504bd0` | RGB565→RGB555 conversion for 15-bit displays. | observed |
 
-## Open questions
-- What the runtime shadow colour (`+0x4aa6`, getter case 0xF of `FUN_004d2340`) is and how the surface blitter
-  blends it (translucent black is still an inferred rendering). Same question as paletted frames.
+## Notes
+- The shadow colour, the blend and the tints (mode 1 night, mode 2 fog) are in [rendering](rendering.md).
 - Decoder would misbehave on `x_start != 0` with `x_end == 0xFFFF` (fills x_start + w pixels); never occurs in data.
-- Which callers (`0x5b9e30`, `0x5bba00`) pass tint modes 1/2 and why — unknown.

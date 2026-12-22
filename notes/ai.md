@@ -939,7 +939,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
 - **Melee turn-taking `+0x28a` (`FUN_0047ebc0`, `FUN_0047ea20`, `FUN_0047dc00`, `FUN_0047f420`, `FUN_00481d93`)** **[C]**:
   - `FUN_0047ebc0` (called at `0x47ceda` and `0x47d2da` on opponent-list changes) computes `my_skill = vfunc +0x124` (PC `0x48f9b0` = section 3 `+0x38`; soldier `0x4a1cc0` = difficulty-scaled section 4 `+0x3e`, `0x438710`: `×0.5` Easy / `×1.0` Normal / `×2.0` Hard capped at 100) vs `opp_skill_sum = FUN_0047ea20` (sum of `vfunc +0x124` over active melee opponents): `50` when equal (`0x47ebdc`), else `(my_skill * 100) / (my_skill + opp_skill_sum)` (`0x47ec04`).
   - `FUN_0047dc00` (`0x47de78..0x47deac`) hands the turn over when `rand() % 100 <= +0x28a` or `FUN_0047f420` (`dist > my_reach[2] && dist <= opp_reach[2]`). There is no fixed 60-tick timeout in `Game.exe`; turn ownership returns when the opponent hands it back (`0x47de9d` / `0x4765d6`), becomes exhausted (`0x481d93`), or drops out of combat (`0x47d4c0`).
-  - The turns gate only the harmless low-strike loop of `FUN_0047dc00`; the damaging strikes of the 20-tick decision do not wait for them **[bin]**. Engine: `sword::turn_handover_chance`, exhaustion, reach (`FUN_0047f420`); the loop is `actions/stance.rs`.
+  - The turns gate only the harmless low-strike loop of `FUN_0047dc00`; the damaging strikes of the 20-tick decision do not wait for them **[bin]**. So the better man passes his turn more often. Engine: `sword::turn_handover_chance`, exhaustion, reach (`FUN_0047f420`); the loop is `actions/stance.rs`.
   - Note: `FUN_0047df57` (`type & 0xf == 0xc`) is actually a **PC** check (unselected PCs not in `DAT_006c0a88+0x49f8` call `FUN_00485240(0)`), whereas soldiers (`type & 0x1f == 0x14`) use `FUN_0043db20` / `FUN_00442190` for special strikes **[C]**.
 
 ## `RHSeekPoint` searches, `EVENT-ADVERSARY-WEAK`, difficulty
@@ -1638,7 +1638,7 @@ down or a line breaks (`FUN_00430300` → 0x9f, 10 ticks), by the men who stand 
 - **Too proud** (code 0xf, `FUN_0044a090`): somebody of less worth is in sight, and the enemy is fought already, or he has just
   noticed him, or a lesser man is at him or observes him; not if a free enemy is within `dist[2]`. Under 100 px he steps back
   to 150 (0xc1, 0xc2), over 200 he comes up to 150 (0xc3), else he watches, sword away: 0xbf, 0xc0, 20 ticks each, and decides
-  again. The look round of 0xc0 (one time in 16) is not shown **[eng]**: it changes nothing but the pose.
+  again. One time in 16 he looks to both sides instead, turns back and waits 5 ticks more (`0x42a797..0x42a7c8`, `0x42a848`).
 - **Hanging back** (code 5): sheriff's men with nobody of less worth around, when `closer >= (1 + 0.045·courage)·enemies`: he
   walks up for 50 ticks (0xa6), then observes.
 - **Observing** (`FUN_00442470`, 0xa7 / 0xa8): he attacks when the enemy looks away from him, has no opponent, his opponent has

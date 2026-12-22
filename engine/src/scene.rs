@@ -846,7 +846,8 @@ impl Scene {
         (up && l.legup[side] && !self.on_legup_hands(h)).then(|| if side == 0 { l.a.pos } else { l.b.pos })
     }
 
-    /// FUN_0051b2a0 FUN_00610f30 [obs data; cursor hit test inf] FUN_004e89d0 FUN_004debf0 [obs]
+    /// The door whose sector lies under the pointer (`FUN_004debf0`: sector flag 0x1000, its door `+0x58`) [bin]; near a door
+    /// also counts, [`crate::game::near_pick`] [eng].
     pub fn door_at(&self, p: (f32, f32)) -> Option<usize> {
         self.door_hit(p).or_else(|| match crate::game::near_pick(self, p, self.actions.now) {
             Some(crate::game::NearPick::Door(l)) => Some(l),
@@ -937,7 +938,7 @@ impl Scene {
         Some((area, (f32::from(d.pos.0), f32::from(d.pos.1))))
     }
 
-    /// FUN_004e89d0 FUN_004debf0 [obs pick; padlock choice inf]
+    /// A locked door that leads nowhere, picked by its sector like the others (`FUN_004debf0`) [bin].
     pub fn locked_door_frame_at(&self, p: (f32, f32)) -> Option<usize> {
         let nav = self.nav.as_ref()?;
         let patches = &self.world.patches;
@@ -1165,7 +1166,14 @@ impl Scene {
         if let Some(inside) = area.and_then(|a| Some(nav?.areas[a].interior)) {
             m.climb.inside = inside;
         }
-        if let (Some(goal), Some(nav)) = (goal, nav) {
+        // He goes on to the next corner of his way (`0x5b8953`) [bin]; a wall in between gives him a new one **[eng]**.
+        let on = m.path.get(m.next).is_some_and(|p| {
+            Some(p.area) == area && nav.is_some_and(|n| n.areas[p.area].segment_free(pos, p.pos, n.half))
+        });
+        if on && goal.is_some() {
+            let (rest, running) = (m.path.split_off(m.next), m.running);
+            m.follow(rest, running, obj, table);
+        } else if let (Some(goal), Some(nav)) = (goal, nav) {
             let route = area.and_then(|a| nav.find_path_caps(a, pos, goal.area, goal.pos, caps));
             if let Some(mut path) = route {
                 if hero {

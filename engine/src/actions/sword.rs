@@ -298,18 +298,14 @@ pub fn scale_by_difficulty(
     scaled.max(0.0) as u16
 }
 
-/// FUN_0047ebc0 0x47ceda 0x47d2da [bin] 0x48f9b0 0x4a1cc0 FUN_0047ea20
-pub fn turn_skill_share(my_skill: u16, opp_skill_sum: u16) -> u16 {
+/// Percent chance that a fighter passes the turn on (`+0x28a`, `FUN_0047ebc0`): his share of the skills, so the better man
+/// passes it more often (`rand() % 100 <= share`, `0x47de78..0x47de90`) [bin].
+pub fn turn_handover_chance(my_skill: u16, opp_skill_sum: u16) -> u16 {
     if my_skill == opp_skill_sum {
         50
     } else {
         ((u32::from(my_skill) * 100) / (u32::from(my_skill) + u32::from(opp_skill_sum))) as u16
     }
-}
-
-/// FUN_0047dc00 0x47de8e FUN_0043db20 FUN_00485240 [bin + inf]
-pub fn turn_handover_chance(my_skill: u16, opp_skill_sum: u16) -> u16 {
-    100 - turn_skill_share(my_skill, opp_skill_sum)
 }
 
 /// FUN_005c1dd0 0x5c1dd7..0x5c1e11 [bin]
@@ -343,7 +339,7 @@ pub enum HitPosture {
 }
 
 impl HitPosture {
-    /// [bin + inf] FUN_004748f0 FUN_00474ad0 FUN_00474d60 FUN_00483d90 [bin]
+    /// Read from the anim; the original keeps the posture itself (`sprite+0x8c`) [eng].
     pub fn from_anim(anim: u16, crouched: bool) -> HitPosture {
         if crouched
             || matches!(
@@ -578,11 +574,8 @@ mod tests {
             (0, 0, 50), (20, 20, 50), (20, 5, 80), (5, 20, 20),
             (100, 20, 83), (20, 100, 16), (20, 120, 14),
         ] {
-            assert_eq!(turn_skill_share(a, b), share, "{a} vs {b}");
+            assert_eq!(turn_handover_chance(a, b), share, "{a} vs {b}");
         }
-        assert_eq!(turn_handover_chance(20, 20), 50);
-        assert_eq!(turn_handover_chance(5, 20), 80);
-        assert_eq!(turn_handover_chance(100, 20), 17);
     }
 
     #[test]

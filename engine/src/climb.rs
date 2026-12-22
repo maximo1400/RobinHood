@@ -1,5 +1,5 @@
 //! Layer transitions via doors, stairs, ladders, walls and PPPP jumps. See notes/movement.md §5.
-//! Game.exe [bin] FUN_00467a50 FUN_00469300 FUN_0046a900 FUN_00469770 FUN_0046a000 FUN_0049dbc0 0x496914 [inf]
+//! Game.exe [bin] FUN_00467a50 FUN_00469300 FUN_0046a900 FUN_00469770 FUN_0046a000 FUN_0049dbc0 0x496914
 
 use crate::anim::{AnimTable, dir_from_vector};
 use crate::formats::rhs::RhsObject;
@@ -93,7 +93,6 @@ pub struct Transit {
     phases: VecDeque<Phase>,
     started: bool,
     elapsed: u32,
-    hang: Option<Vec2>,
     /// Past the key frame of a vault.
     landed: bool,
 }
@@ -155,23 +154,7 @@ pub struct Pick {
     pub elapsed: u32,
 }
 
-/// The anims that take a climber from a ledge into the shaft below it.
-fn is_top_mount(anim: u16) -> bool {
-    anim == anims::WALL[3] || anim == anims::LADDER[3]
-}
-
 impl ClimbState {
-    /// FUN_005243a0 [inf] FUN_0046a000 FUN_0049dbc0 [bin] [data]
-    pub fn occlusion_feet(&self) -> Option<Vec2> {
-        let t = self.transit.as_ref()?;
-        match t.phases.front() {
-            Some(&Phase::Play { anim, from, to, .. }) if t.started && from != to && !is_top_mount(anim) => {
-                Some(if from.1 >= to.1 { from } else { to })
-            }
-            _ => t.hang,
-        }
-    }
-
     /// In the leap over a parapet (posture 9): all of 255, 256 until its key frame (`0x466838`, `0x4669eb`, `0x466a45`)
     /// [bin].
     pub fn vaulting(&self) -> bool {
@@ -275,7 +258,7 @@ pub fn fall_off(m: &mut Mover, nav: &NavMesh, obj: &RhsObject, table: &AnimTable
     m.next = 0;
     m.climb.at_link = None;
     m.climb.falls = Some((a[1], b[1]));
-    m.climb.transit = Some(Transit { link: li, kind: l.kind, end_idx: 0, end, phases: phases.into(), started: false, elapsed: 0, hang: None, landed: false });
+    m.climb.transit = Some(Transit { link: li, kind: l.kind, end_idx: 0, end, phases: phases.into(), started: false, elapsed: 0, landed: false });
     true
 }
 
@@ -463,20 +446,19 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, obj: &RhsObject, table: &AnimTable,
                     ph.push(Phase::Walk { anim: mv, to: p1, twice: false, dir: None });
                 }
                 (false, false) => {
-                    // The layer switch is applied with it so that the ledge masks do not cover the get-off
-                    // [inf].
                     // FUN_00469770 [bin] [data]
                     let here = m.pos;
                     let start = if dist(here, door) > dist(below_top, door) + 0.5 { below_top } else { here };
                     if start != here {
                         ph.push(climb(up, start));
                     }
-                    ph.push(switch(None));
                     if has(off_top) {
                         ph.push(play(off_top, door));
+                        ph.push(switch(None));
                         ph.extend(posture(STAND_UP, up_dir, door));
                     } else {
                         ph.push(climb(up, door));
+                        ph.push(switch(None));
                     }
                     ph.push(Phase::Walk { anim: mv, to: p1, twice: false, dir: None });
                 }
@@ -534,7 +516,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, obj: &RhsObject, table: &AnimTable,
             ph.extend(after.and_then(|a| posture(a, dir, p1)));
         }
     }
-    m.climb.transit = Some(Transit { link: li, kind: link.kind, end_idx: k + 1, end: m.path[k + 1], phases: ph.into(), started: false, elapsed: 0, hang: None, landed: false });
+    m.climb.transit = Some(Transit { link: li, kind: link.kind, end_idx: k + 1, end: m.path[k + 1], phases: ph.into(), started: false, elapsed: 0, landed: false });
     true
 }
 
@@ -650,9 +632,6 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
         if !t.started {
             t.started = true;
             t.elapsed = 0;
-            if !matches!(phase, Phase::Switch { .. }) {
-                t.hang = None;
-            }
             match phase {
                 Phase::Walk { anim, dir, to, .. } => {
                     m.dir = dir.unwrap_or_else(|| if dist(m.pos, to) > 0.5 { dir_to(m.pos, to) } else { m.dir });
@@ -699,7 +678,7 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
         }
         let done = match phase {
             Phase::Walk { to, twice, dir, .. } => walk_tick(m, obj, table, to, twice, dir),
-            Phase::Play { anim, from, to, .. } => {
+            Phase::Play { from, to, .. } => {
                 let total = m.group_ticks(obj).max(1);
                 t.elapsed += 1;
                 m.play_tick(obj, true);
@@ -707,17 +686,7 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
                 let done = t.elapsed as u64 >= total;
                 let moved = done || m.frame >= key;
                 m.pos = if moved { to } else { from };
-                // Pulled up onto the ledge: the layer change that follows takes effect now, so the wall in
-                // front of the shaft does not hide the rest of the anim **[inf]**. Going down, the ledge's
-                // own layer, whose battlements hide him, stays until the anim ends [bin].
-                if moved
-                    && from != to
-                    && !is_top_mount(anim)
-                    && let Some(&Phase::Switch { area, layer, .. }) = t.phases.get(1)
-                {
-                    m.area = Some(area);
-                    m.layer = layer;
-                }
+                // The area and layer change only when the anim ends, so the masks of the wall hide him until then [bin].
                 done
             }
             Phase::Fly { from, to, ticks, arc, .. } => {
@@ -764,12 +733,6 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
         if done {
             t.phases.pop_front();
             t.started = false;
-            if let Phase::Play { anim, from, to, .. } = phase
-                && from != to
-                && !is_top_mount(anim)
-            {
-                t.hang = Some(if from.1 >= to.1 { from } else { to });
-            }
             if matches!(phase, Phase::Fly { .. }) {
                 m.climb.lift = 0.0;
             }
@@ -857,7 +820,6 @@ tagged!(Phase, "Phase" {
     5 => Vault { anim, dir, before, at, at_dir, after },
 });
 
-/// `hang` is not saved.
 impl Bin for Transit {
     fn write(&self, w: &mut BinWriter) {
         w.put(&self.link);
@@ -878,7 +840,7 @@ impl Bin for Transit {
             phases: r.get()?,
             started: r.get()?,
             elapsed: r.get()?,
-            hang: None,
+           
             landed: r.version() >= 63 && r.get()?,
         })
     }
@@ -1582,10 +1544,10 @@ mod scene_tests {
         assert!(y36 <= y35, "36 starts higher than the climb ends ({y36} vs {y35})");
     }
 
-    /// Lincoln wall (link 40): while 22 pulls the climber over the ledge, the FACE masks are tested
-    /// from the hang point, so the ledge masks (196 / 206) do not hide him for its last frames.
+    /// Lincoln wall (link 40): 22 pulls the climber up to the doorway at its key frame, but the ledge's area and layer
+    /// come only when it ends, so the masks of the wall hide him meanwhile.
     #[test]
-    fn wall_get_off_is_not_hidden_by_the_ledge_masks() {
+    fn wall_get_off_takes_the_ledge_only_when_the_anim_ends() {
         let Some(mut s) = Scene::test_load("H01_Lin_VL") else { return };
         s.ai.enabled = false;
         let nav = s.nav.clone().unwrap();
@@ -1610,15 +1572,11 @@ mod scene_tests {
             s.step(tk);
             let m = s.sprites[h].motion.as_deref().unwrap();
             if m.anim == anims::WALL[2] && m.pos == t.door.unwrap() {
-                let p = s.sprite_placement_at(h, tk).unwrap();
-                let (w, hh) = s.frame_sizes[p.bank_frame as usize];
-                let feet = m.climb.occlusion_feet().expect("hang point while 22 plays");
-                assert!(feet.1 > m.pos.1 + 50.0);
-                let hid = crate::occlusion::masks_hiding(&s.level, m.layer, (p.x, p.y, w as i32, hh as i32), feet);
-                assert!(hid.is_empty(), "22 hidden by {hid:?} at tick {tk}");
+                assert_eq!(m.area, Some(t.b.area), "still in the shaft at tick {tk}");
                 checked += 1;
             }
-            if !m.is_moving() && checked > 0 {
+            if checked > 0 && m.anim != anims::WALL[2] {
+                assert_eq!(m.area, Some(t.a.area));
                 break;
             }
         }

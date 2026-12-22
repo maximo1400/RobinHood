@@ -339,7 +339,19 @@ impl Ai {
             v.0.hypot(v.1)
         });
         match sub {
-            PROUD if timed_out => self.set(i, ATTACKING, PROUD_OVERVIEW, tick + PROUD_TICKS),
+            // One time in 16 he looks to both sides instead (`0x42a797..0x42a7c8`), then turns back and waits 5 ticks more
+            // (`0x42a848`) [bin].
+            PROUD if timed_out => {
+                let until = if self.next_rand() & 15 == 0 { self.glance(scene, i, true, false, tick) } else { tick + PROUD_TICKS };
+                self.set(i, ATTACKING, PROUD_OVERVIEW, until);
+            }
+            PROUD_OVERVIEW if until == 0 => {
+                self.npcs[i].head = 0.0;
+                if let Some(at) = at {
+                    self.turn_to(scene, i, at);
+                }
+                self.npcs[i].until = tick + 5;
+            }
             OVERVIEW | PROUD_OVERVIEW if timed_out => self.decide(scene, i, heroes, tick),
             PROUD_RETIRE if arrived => {
                 if let Some(at) = at {

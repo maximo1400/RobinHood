@@ -230,6 +230,7 @@ fn fight_stats(gd: &GameData, mission: &str, seeds: u32, pause: u64, foes: usize
             s.ai.area_prism.clear();
             s.ai.rng = (seed * 7919 + k as u32 * 104_729) | 1;
             let robin = hero(&s, "RobinHood");
+            s.actions.selected = vec![robin];
             s.ai.npcs.iter_mut().for_each(|n| n.locked = true);
             place_near(&mut s, robin, v, if seed % 2 == 0 { 150.0 } else { -150.0 });
             let hp = s.feet_of(robin);
@@ -271,8 +272,9 @@ fn fight_stats(gd: &GameData, mission: &str, seeds: u32, pause: u64, foes: usize
                     break;
                 }
                 let gap = |m: usize| (s.feet_of(m).0 - s.feet_of(robin).0).hypot(s.feet_of(m).1 - s.feet_of(robin).1);
+                let reach = s.sword_of(robin).map_or(80, |p| p.dist[2]);
                 let fights = |m: &usize| {
-                    !s.is_down(*m) && gap(*m) < 80.0 && s.ai.npc_of(*m).is_some_and(|g| s.ai.npcs[g].target == Some(robin))
+                    !s.is_down(*m) && s.blow_dist(robin, *m) <= f32::from(reach) && s.ai.npc_of(*m).is_some_and(|g| s.ai.npcs[g].target == Some(robin))
                 };
                 let near = gang.iter().copied().filter(fights).min_by(|&a, &b| gap(a).total_cmp(&gap(b)));
                 let Some(m) = near.filter(|_| !s.actions.heroes[&robin].busy()) else {

@@ -1134,6 +1134,7 @@ impl<'tc, C> Session<'tc, C> {
         if let Some(rt) = self.script.as_ref() {
             self.hud.sync_objectives(&rt.host.objectives, sys);
         }
+        self.scene.actions.selected.clone_from(&self.sel.heroes);
         self.sync_item_stances();
         if let Some((bearer, target)) = self.hud.shield_aim
             && (self.armed != Some(Order::Shield)
@@ -2488,17 +2489,13 @@ impl<'tc, C> Session<'tc, C> {
         let ((mx, my), at, on_map) = self.point_out(hud);
         profile::time(Stage::Scene, || -> Result<()> {
             for _ in 0..profile::scene_repeat() {
-                self.renderer.draw(ui.canvas, &self.scene, &self.cam, tick, dbg.opts)?;
+                rhviewer::render::draw_scene(&mut self.renderer, ui, &self.scene, self.script.as_ref(), &self.cam, tick, dbg.opts)?;
             }
             Ok(())
         })?;
         let backdrop = &self.scene.backdrop;
         let map = rhviewer::render::map_clip((backdrop.width, backdrop.height), &self.cam, view);
         ui.canvas.set_clip_rect(map);
-        rhviewer::render::draw_ko_stars(ui, &self.scene, &self.cam, tick)?;
-        if let Some(rt) = &self.script {
-            rhviewer::ui::workplaces::draw_work_icons(ui, &self.cam, &self.scene, rt, tick)?;
-        }
         if hud {
             rhviewer::render::draw_informer_marks(ui.canvas, &self.scene, &self.cam, tick)?;
             self.hud.draw_quick_markers(ui, &self.scene, &self.quick_actions, &self.sel.heroes, &self.cam, ui_tick)?;

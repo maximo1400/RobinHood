@@ -290,9 +290,7 @@ fn render_hud_png(
     let f = scene.default_focus();
     let mut cam = Camera::centered_on((f.0 as f32, f.1 as f32), size, 1.0);
     cam.clamp((scene.backdrop.width, scene.backdrop.height), size);
-    sr.draw(ui.canvas, scene, &cam, 0, DrawOptions::default())?;
-
-    rhviewer::render::draw_ko_stars(&mut ui, scene, &cam, 0)?;
+    rhviewer::render::draw_scene(&mut sr, &mut ui, scene, None, &cam, 0, DrawOptions::default())?;
     hud.set_view_size(size.0, size.1);
     if !hud.heroes.is_empty() {
         hud.set_hero_health(0, 82.0, 100.0);

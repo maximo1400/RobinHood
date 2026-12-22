@@ -12,7 +12,7 @@ script errors, stuck heroes and save/load mismatches.
 (at most 60000 ticks), and fails if one isn't won. The heroes cannot be hurt, so it shows that a mission can be
 completed, not that it is balanced. They fight whom they can reach, pick up what lies about, read scrolls, pay beggars,
 work levers and walk into every script zone; missions that need more have a plan in `engine/src/bin/support/win.rs`.
-A mission lost is played again with arrows spent another way (`Style`, three in all). `--difficulty 0|1|2` (also for the
+A mission lost is played again, up to five times, with other dice and arrows spent another way (`Style`). `--difficulty 0|1|2` (also for the
 plain, `--campaign` and `rhcombat --stats` runs) sets Easy, Medium or Hard; Medium is the default. `-v` logs each order and popup.
 All 38 are won at each difficulty (2026-12; the camp has no victory); a change that loses one is worth a look.
 

@@ -556,6 +556,24 @@ fn passing_the_prison_door_swings_it_open() {
     assert_eq!(s.sprites[h].motion.as_deref().unwrap().area, Some(l.b.area));
 }
 
+/// Whoever is put elsewhere on his way goes on to its next corner (`0x5b8953`) [bin].
+#[test]
+fn placed_walker_keeps_the_rest_of_his_way() {
+    let Some(Run { scene: mut s, .. }) = mission("Emb04_FoA_MP") else { return };
+    let h = s.heroes()[0];
+    let flat = s.nav.as_ref().unwrap().flat[0].unwrap();
+    s.order_move_into(&[h], flat, (1158.0, 234.0), false);
+    let way = |s: &Scene| {
+        let m = s.sprites[h].motion.as_deref().unwrap();
+        m.path[m.next..].iter().map(|p| p.pos).collect::<Vec<_>>()
+    };
+    let before = way(&s);
+    assert!(before.len() > 1);
+    let (from, corner) = (s.feet_of(h), before[0]);
+    s.relocate(h, ((from.0 + corner.0) / 2.0, (from.1 + corner.1) / 2.0), 0, 0);
+    assert_eq!(way(&s), before);
+}
+
 /// Stepping on the ground of the second trap of Croisement01 sets its three patches off (`0x46cd2b..0x46cda4`) [bin].
 #[test]
 fn stepping_on_the_trap_sets_it_off() {
@@ -2386,7 +2404,7 @@ fn embtut_two_heroes_read_their_scrolls() {
 
 /// The covered pits' points (`SetTrap`: kind 1, radius 30) are the PCs' zones: every walker's anticollision
 /// (`0x561040`, the zones from `0x4ecb50` by element type) steers a hero around one, and an order into one ends at
-/// its rim (the blocked walk is dropped, `0x563e90`) [bin, the rim inf].
+/// its rim (the blocked walk is dropped, `0x563e90`) [bin].
 #[test]
 fn embtut_heroes_keep_out_of_the_covered_pits() {
     let Some(mut m) = running("EmbTut_FoC_EC", 1100) else { return };

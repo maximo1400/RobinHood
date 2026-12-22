@@ -464,11 +464,12 @@ struct Run {
     errors: Vec<String>,
 }
 
-fn play(gd: &GameData, mission: &str, ticks: u64, style: Style) -> Result<Run> {
+fn play(gd: &GameData, mission: &str, ticks: u64, style: Style, dice: u32) -> Result<Run> {
     let campaign = Campaign::load(gd, 1).ok();
     let mut flow = crate::smoke_flow(campaign.as_ref(), mission);
     let mut scene = Scene::load(gd, mission)?;
     scene.set_difficulty(crate::difficulty());
+    scene.ai.rng = scene.ai.rng.wrapping_add(dice * 7919);
     let mut rt = ScriptRuntime::load(gd, &scene)?.ok_or_else(|| anyhow::anyhow!("no script"))?;
     rt.popup_auto_close = Some(5);
     rt.start(&scene);
@@ -561,13 +562,14 @@ pub fn run(gd: &GameData, missions: &[String], ticks: u64, verbose: bool) -> Res
     for m in missions.iter().filter(|m| !m.eq_ignore_ascii_case(rhviewer::campaign::HQ_FILE)) {
         let won = |r: &Run| matches!(r.outcome, Some((_, Outcome::Victory)));
         let mut style = Style::Mixed;
-        let mut r = play(gd, m, ticks, style)?;
-        for &s in &Style::ALL[1..] {
+        let mut r = play(gd, m, ticks, style, 0)?;
+        // Every way twice, each try with other dice: a fight more or less decides who has arrows left at the end.
+        for (dice, &s) in (0..6).zip(Style::ALL.iter().cycle()).skip(1) {
             if won(&r) || !r.errors.is_empty() {
                 break;
             }
             style = s;
-            r = play(gd, m, ticks, style)?;
+            r = play(gd, m, ticks, style, dice)?;
         }
         let won = won(&r);
         lost += usize::from(!won || !r.errors.is_empty());
