@@ -489,7 +489,7 @@ impl Ai {
             if self.is_forest_merry_archer(scene, i) && self.start_leave_map(scene, i, tick) {
                 return true;
             }
-            let armed = !scene.strikes_against(si, h).is_empty();
+            let armed = !scene.usable_strikes(si).is_empty();
             if armed || drawn {
                 scene.npc_bend_broken(si);
             }

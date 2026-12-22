@@ -4,6 +4,7 @@ use super::sub::SWORDFIGHT;
 use super::*;
 use crate::actions::sword;
 use crate::anim::dir_vector;
+use std::collections::BTreeMap;
 
 /// Comrades count within this distance (`0x43e042`) [bin].
 const COMRADES: f32 = 500.0;
@@ -66,6 +67,21 @@ impl Ai {
         }
         self.npcs[i].next_act = tick + SWORDFIGHT_INTERVAL_TICKS;
         true
+    }
+
+    /// Who stands sword in hand, with his first opponent (`+0x264`).
+    pub(crate) fn sword_pairs(&self, scene: &Scene) -> BTreeMap<usize, usize> {
+        let npcs = self.npcs.iter().filter(|n| n.main == ATTACKING && n.sub == SWORDFIGHT);
+        npcs.filter_map(|n| Some((n.sprite, n.target.filter(|&t| !scene.is_down(t))?)))
+            .chain(scene.actions.heroes.keys().filter_map(|&h| Some((h, self.first_opponent(scene, h)?))))
+            .collect()
+    }
+
+    /// Who may move sword in hand, and his enemy.
+    pub(crate) fn facing_walks(&self) -> impl Iterator<Item = (usize, usize)> {
+        self.npcs.iter()
+            .filter(|n| n.main == ATTACKING && matches!(n.sub, SWORDFIGHT | super::sub::STEP_BACK))
+            .filter_map(|n| n.target.map(|t| (n.sprite, t)))
     }
 
     /// Living enemies he can see, whichever way he looks (`0x43e131..0x43e1fb`) [bin].

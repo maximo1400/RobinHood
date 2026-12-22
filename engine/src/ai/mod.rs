@@ -226,8 +226,6 @@ use sub::*;
 pub const METER_SHADOW: f32 = 100.0;
 /// ... of `EVENT-VIEW`.
 pub const METER_VIEW: f32 = 1000.0;
-/// Ticks between two stance beats while waiting for the melee turn (`FUN_0047dc00`).
-pub const TURN_BEAT_TICKS: u64 = 12;
 /// `CALL-LOOKTHERE` on seeing a body (`0x4345c1`) or an enemy (`0x4332d5`): `push 0x64` [bin].
 pub const SIGHT_CALL_RADIUS: f32 = 100.0;
 /// `0x439f48`.
@@ -540,7 +538,7 @@ impl Npc {
         matches!(self.sub, SEEKING_COMBAT_ALERT | SEEKING_COMBAT_ALERT_REACTIONTIME)
     }
 
-    fn script_locked(&self) -> bool {
+    pub(crate) fn script_locked(&self) -> bool {
         self.locks & LockOwner::Script as u8 != 0
     }
 
@@ -609,7 +607,7 @@ pub struct Ai {
     pub strike_fatigue: HashMap<usize, [u16; 9]>,
     /// Heroes under `SetInvisible` (PC `+0x23e`).
     pub invisible: HashSet<usize>,
-    /// Soldiers (sprites) waiting for the melee turn until a tick (`FUN_0047dc00`, `+0x288..+0x28a`).
+    /// Unused since save version 61, kept for its place in older files: the turns are `Actions::stances`.
     pub turn_wait: HashMap<usize, u64>,
     /// Search stops, flags and queued beggars (`[esi+0x78]`) by sprite.
     pub seek_queue: HashMap<usize, VecDeque<SeekStep>>,
@@ -1463,6 +1461,8 @@ impl Ai {
                 }
             } else if let Some(action) = hero_rec.and_then(|h| h.action()) {
                 action
+            } else if scene.stance_acts(sprite) {
+                s.anim
             } else if matches!(s.anim, 59..=79 | 96 | 100) {
                 // Finished sword/strangle/finish anim with no active order: idle element `0xa1` (`0x464630`)
                 // returns to standing idle (15 px) [bin].
@@ -2435,7 +2435,6 @@ impl Ai {
                     && matches!(n.sub, SWORDFIGHT | RUNNING_TO_ENEMY)
                     && !scene.npc_disabled(n.sprite)
                 {
-                    self.turn_wait.remove(&n.sprite);
                     (n.next_act, n.rushes) = (tick, true);
                     self.events.push(AiEvent::AdversaryWeak { npc: n.sprite, target: weak });
                 }
@@ -2663,7 +2662,7 @@ impl Ai {
             || n.role == Role::Civilian
             || n.body.is_some()
             // Unarmed allies stay out of fights.
-            || n.role == Role::Friendly && !n.ranged && scene.strikes_against(n.sprite, n.sprite).is_empty()
+            || n.role == Role::Friendly && !n.ranged && scene.usable_strikes(n.sprite).is_empty()
         {
             return;
         }
@@ -3612,15 +3611,13 @@ impl Ai {
             }
             return;
         }
-        let d = scene.blow_dist(si, h);
-        let strikes = scene.strikes_against(si, h);
+        let strikes = scene.usable_strikes(si);
         let foe = Melee {
             h,
-            d,
             skill: scene.soldier_skill(si),
             drunk: drunkenness(scene, si),
         };
-        self.melee(scene, i, &foe, &strikes, tick);
+        self.melee(scene, i, &foe, &strikes);
     }
 
     /// An enemy other than `h` is in his sight (AI list `+0x2e4` after `FUN_00430020`) [bin].
@@ -3664,76 +3661,19 @@ impl Ai {
         (nearest(enemy, &mut around(h)) == Some(si)).then_some(enemy)
     }
 
-    /// Melee skill of the NPCs fighting `s`.
-    fn npc_foe_skill(&self, scene: &Scene, s: usize) -> u16 {
-        let foes = self.npcs.iter().filter(|o| o.target == Some(s) && !scene.is_down(o.sprite));
-        foes.fold(0, |sum, o| sum.saturating_add(scene.melee_skill(o.sprite)))
-    }
-
-    /// Strike of the swordfight decision, and the turn taking of the low strikes (`0x47de5b..0x47deef`, `FUN_0047ebc0`, `FUN_0047f420`, `0x481d93`) [bin]: after a
-    /// strike at an opponent who fights back the turn passes with the chance `+0x28a`
-    /// ([`turn_handover_chance`](crate::actions::sword::turn_handover_chance)), or at once when he reaches this
-    /// soldier but not the other way round, or on exhaustion. It returns when he strikes, stops fighting back, is
-    /// exhausted, falls out of his own reach, or yields on a stance beat.
-    fn melee(&mut self, scene: &mut Scene, i: usize, foe: &Melee, strikes: &[usize], tick: u64) {
-        use crate::actions::sword::turn_handover_chance;
-        let (h, d, si) = (foe.h, foe.d, self.npcs[i].sprite);
-        let fights_back =
-            scene.hero_melee_target(h) == Some(si) || self.npc_of(h).is_some_and(|j| self.npcs[j].target == Some(si));
-        let my_skill = scene.melee_skill(si);
-        let heroes = scene.actions.heroes.keys().filter(|&&hi| scene.hero_melee_target(hi) == Some(si));
-        let foes = heroes.fold(self.npc_foe_skill(scene, si), |sum, &hi| sum.saturating_add(scene.melee_skill(hi)));
-        let handover = turn_handover_chance(my_skill, if foes == 0 { scene.melee_skill(h) } else { foes });
-        let stance_reach = |s: usize| scene.sword_of(s).map_or(CONTACT, |p| f32::from(p.dist[2]));
-        let (mine, his) = (d <= stance_reach(si), d <= stance_reach(h));
-        if let Some(&beat) = self.turn_wait.get(&si) {
-            let struck = scene.actions.stimuli.hits.iter().any(|&(v, a)| v == si && a == Some(h));
-            if !fights_back || scene.is_exhausted(h) || struck || !his && mine {
-                self.turn_wait.remove(&si);
-            } else if scene.actions.heroes.get(&h).is_some_and(|x| x.busy() || scene.hero_floored(h))
-                || scene.npc_busy(h)
-            {
-                self.turn_wait.insert(si, tick + TURN_BEAT_TICKS * 2); // his turn is guaranteed (`+0x289 = 1`)
-            } else if tick >= beat {
-                let his_foes = self.npc_foe_skill(scene, h).max(my_skill);
-                if self.next_rand() % 100 <= turn_handover_chance(scene.melee_skill(h), his_foes) {
-                    self.turn_wait.remove(&si);
-                } else {
-                    self.turn_wait.insert(si, tick + TURN_BEAT_TICKS);
-                }
-            }
-        }
-        // Against an opponent busy with somebody else no low strike in 90 % of the ticks (`0x47dedf`) [bin].
-        let low_turn = !self.turn_wait.contains_key(&si) && (fights_back || self.next_rand() % 100 < 10);
+    /// Strike of the swordfight decision. The turns are the stance's ([`crate::actions::stance`]).
+    fn melee(&mut self, scene: &mut Scene, i: usize, foe: &Melee, strikes: &[usize]) {
+        let (h, si) = (foe.h, self.npcs[i].sprite);
         // A man reeling or on the ground is not struck (`0x43e842..`, orders 0x66, 0x68..0x6e) [bin].
         if scene.struck_or_floored(h) {
             return;
         }
-        // The turns do not hold this strike back; it comes from the 20-tick decision (`0x43db20` → `0x485240(0)`)
-        // [bin]. The roll precedes counter decay (0x485279). A separate stance beat
-        // can still give a low strike (0x47e06f). We model it when no normal strike won [eng].
-        let normal = if self.next_rand() % 100 < foe.skill.max(50) {
-            self.pick_strike(scene, i, foe, strikes)
-        } else {
-            None
-        };
-        let Some(k) = normal.or_else(|| {
-            if !low_turn {
-                return None;
-            }
-            let profile = scene.sword_of(si)?;
-            let mut low = strikes.iter().copied().filter(|&k| k >= 9 && d <= profile.reach(k).1);
-            let n = low.clone().count();
-            if n == 0 { None } else { low.nth(self.next_rand() as usize % n) }
-        }) else { return };
-        let hand_over = if scene.npc_strike(si, h, k) {
+        // The roll precedes counter decay (0x485279).
+        if self.next_rand() % 100 < foe.skill.max(50)
+            && let Some(k) = self.pick_strike(scene, i, foe, strikes)
+            && scene.npc_strike(si, h, k)
+        {
             self.npcs[i].next_act = AFTER_STRIKE;
-            fights_back && (self.next_rand() % 100 <= handover || !mine && his)
-        } else {
-            fights_back && scene.is_exhausted(si)
-        };
-        if hand_over {
-            self.turn_wait.insert(si, tick + TURN_BEAT_TICKS * 2);
         }
     }
 
@@ -4731,7 +4671,6 @@ impl Ai {
 struct Melee {
     /// His opponent's sprite and distance.
     h: usize,
-    d: f32,
     skill: u16,
     drunk: u8,
 }

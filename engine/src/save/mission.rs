@@ -531,7 +531,7 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
         bail!("AI references a missing sprite");
     }
     s.actions.restore_state(r)?;
-    if s.actions.turning.keys().any(|&k| k >= n_sprites) {
+    if s.actions.turning.keys().chain(s.actions.stances.keys()).any(|&k| k >= n_sprites) {
         bail!("Actions reference a missing sprite");
     }
     read_world_objects(r, &mut s.world)?;

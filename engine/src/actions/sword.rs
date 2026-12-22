@@ -377,7 +377,7 @@ impl HitPosture {
         if strike_of_anim(anim).is_some()
             || matches!(
                 anim,
-                59..=66
+                54..=66
                     | ids::HIT_SWORD_STAGGER
                     | ids::SWORD_DAZED
                     | ids::HIT_SWORD

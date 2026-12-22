@@ -80,8 +80,8 @@ impl Ai {
         // the heroes' only). Either breaks off the blow he is striking (`0x41a3e0`).
         let mut counter = None;
         if self.next_rand() % 100 < skill.max(50) {
-            let foe = Melee { h, d: scene.blow_dist(si, h), skill, drunk: drunkenness(scene, si) };
-            let mut strikes = scene.strikes_against(si, h);
+            let foe = Melee { h, skill, drunk: drunkenness(scene, si) };
+            let mut strikes = scene.usable_strikes(si);
             strikes.retain(|&k| {
                 let len = crate::actions::sword::anim_of_strike(k).and_then(|a| scene.ticks_of(si, a));
                 k < 9 && (left >= NO_BLOW || len.is_some_and(|l| l + 2 < left))

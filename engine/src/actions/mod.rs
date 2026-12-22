@@ -19,6 +19,7 @@ pub mod items;
 pub mod legup;
 pub mod quick;
 pub mod shield;
+pub mod stance;
 pub mod stats;
 pub mod swing;
 pub mod sword;
@@ -285,6 +286,12 @@ pub mod noise_type {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionEvent {
+    /// The blades meet in a harmless low strike.
+    Clash {
+        tick: u64,
+        by: usize,
+        target: usize,
+    },
     Hit {
         tick: u64,
         target: usize,
@@ -985,6 +992,8 @@ pub struct Actions {
     dazed: std::collections::BTreeSet<usize>,
     /// NPCs turning on the spot, with the direction to reach. v58.
     pub(crate) turning: BTreeMap<usize, u8>,
+    /// Who stands sword in hand before an enemy. v61.
+    pub(crate) stances: BTreeMap<usize, stance::Stance>,
     /// Blows whose blade still travels. v51.
     swings: Vec<swing::Swing>,
     /// Where Little John still turns with a rider on his hands (sprite `+0xda`). v51.
@@ -1040,6 +1049,7 @@ impl Default for Actions {
             contest_posture: std::collections::BTreeSet::new(),
             dazed: std::collections::BTreeSet::new(),
             turning: BTreeMap::new(),
+            stances: BTreeMap::new(),
             swings: Vec::new(),
             legup_turns: BTreeMap::new(),
         }
@@ -2287,23 +2297,6 @@ impl Scene {
             .collect()
     }
 
-    /// Only the low strikes connect on a crouched victim (without effect), and the [`sword::knocks_down`]
-    /// sweeps floor it (`FUN_00483d90`) [bin].
-    /// FUN_00485240 FUN_0047dc00 FUN_0043db20 FUN_00485590
-    pub fn strikes_against(&self, i: usize, target: usize) -> Vec<usize> {
-        let mut v = self.usable_strikes(i);
-        if !self.crouched_any(target) || self.sword_of(i).is_none() {
-            return v;
-        }
-        let t = self.sprites[i].object().anim_table();
-        v.extend(
-            sword::LOW_STRIKES
-                .into_iter()
-                .filter(|&k| sword::anim_of_strike(k).is_some_and(|a| t.has(a))),
-        );
-        v
-    }
-
     pub fn hero_strikes(&self, h: usize) -> Vec<usize> {
         self.usable_strikes(h)
     }
@@ -3188,10 +3181,6 @@ impl Scene {
     fn land_strike(&mut self, a: usize, t: usize, slot: usize, ap: &sword::SwordProfile) {
         let now = self.actions.now;
         let (pa, pt) = (self.feet_of(a), self.feet_of(t));
-        // FUN_00475bd0 [bin]
-        if sword::LOW_STRIKES.contains(&slot) && !self.crouched_any(t) {
-            return;
-        }
         if slot < 9 {
             self.actions.stimuli.met.push((t, slot)); // `0x473395`
         }
@@ -6040,6 +6029,7 @@ impl Scene {
                 continue;
             }
         }
+        self.step_stances(tick);
     }
 }
 
@@ -6076,6 +6066,7 @@ impl Actions {
         w.since(54, |w| w.put(&self.dazed));
         w.since(57, |w| w.put(&self.hero_track));
         w.since(58, |w| w.put(&self.turning));
+        w.since(61, |w| w.put(&self.stances));
     }
 
     pub fn restore_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
@@ -6120,6 +6111,7 @@ impl Actions {
         self.dazed = r.since(54, |r| r.get())?.unwrap_or_default();
         self.hero_track = r.since(57, |r| r.get())?.unwrap_or_default();
         self.turning = r.since(58, |r| r.get())?.unwrap_or_default();
+        self.stances = r.since(61, |r| r.get())?.unwrap_or_default();
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims
@@ -6203,6 +6195,7 @@ tagged!(ActionEvent, "ActionEvent" {
     18 => Exhausted { tick, sprite },
     19 => Splash { tick, pos },
     20 => Shaken { tick, target },
+    21 => Clash { tick, by, target },
 });
 
 impl Bin for stats::Experience {

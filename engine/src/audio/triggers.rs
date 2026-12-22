@@ -952,6 +952,17 @@ impl GameplayAudio {
                     self.hero_bark(by, sit, hpos, tick);
                 }
             }
+            // `0x5a8220(.., 4, 7)`: the same clash as a parried light blow.
+            ActionEvent::Clash { by, target, .. } => {
+                if let Some(pos) = sprite_pos(scene, by) {
+                    self.pending.push(PendingTrigger::WeaponClash {
+                        kind: 1,
+                        weapon_a: self.weapon_of(target),
+                        weapon_b: self.weapon_of(by),
+                        pos,
+                    });
+                }
+            }
             ActionEvent::Noise { pos, kind, source, .. } => match kind {
                 NoiseKind::Punch => {
                     self.action_sfx(Some(source), sfx_id::PUNCH, pos, 1.0, tick);

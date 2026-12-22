@@ -251,7 +251,9 @@ impl Play {
         let at = self.feet_of(h);
         let n = self.npc(g);
         (n.main, n.sub, n.target) = (ATTACKING, SWORDFIGHT, Some(h));
-        (n.last_seen, n.lost, n.next_act) = (at, 0, next);
+        (n.last_seen, n.lost, n.next_act, n.weapon_wanted) = (at, 0, next, true);
+        let sprite = n.sprite;
+        self.mover(sprite).weapon_ready = true;
     }
 
     fn rank(&mut self, i: usize, rank: u32) {
@@ -1910,7 +1912,7 @@ fn sword_duel() -> Option<(Play, usize, usize)> {
 fn normal_strikes_require_positive_scores_and_wide_strikes_need_two_hits() {
     let Some((mut s, guard, h)) = sword_duel() else { return };
     let i = s.ai.npc_of(guard).unwrap();
-    let mut foe = Melee { h, d: 30., skill: 100, drunk: 0 };
+    let mut foe = Melee { h, skill: 100, drunk: 0 };
     s.ai(|ai, scene| {
         assert_eq!(ai.pick_strike(scene, i, &foe, &[0]), Some(0));
         ai.strike_fatigue.insert(guard, [200; 9]);
@@ -1987,7 +1989,7 @@ fn soldier_answers_only_a_blow_he_knows() {
                     answer = Some(0);
                 } else if s.ai.npcs[g].sub == STEP_BACK {
                     answer = Some(1);
-                } else if crate::actions::sword::strike_of_anim(anim).is_some() {
+                } else if crate::actions::sword::strike_of_anim(anim).is_some_and(|k| k < 9) {
                     answer = Some(2);
                 }
                 let hurt = s.drain_action_events().iter().any(|e| {
@@ -2001,6 +2003,82 @@ fn soldier_answers_only_a_blow_he_knows() {
         }
     }
     assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+}
+
+/// Order 54 (`FUN_0047dc00`): between the blows the two take turns at low strikes the other ducks under. They do no
+/// harm, the blades clash; and each of them is a rest.
+#[test]
+fn two_men_sword_in_hand_take_turns_at_harmless_low_strikes() {
+    let Some((mut s, gs, h)) = sword_duel() else { return };
+    let g = s.ai.npc_of(gs).unwrap();
+    s.beside(h, gs, 40.0, (1.0, 0.0));
+    s.actions.auto_continue_melee = false;
+    s.cancel_actions(&[h]);
+    s.fight(g, h, u64::MAX - 1);
+    s.set_melee_fatigue(gs, 90);
+    let (health, mut anims, mut clashes) = (s.health_of(h), [vec![], vec![]], [0, 0]);
+    s.until(400, |s| {
+        for (k, i) in [gs, h].into_iter().enumerate() {
+            let a = s.sprites[i].anim;
+            if !anims[k].contains(&a) {
+                anims[k].push(a);
+            }
+        }
+        for e in s.drain_action_events() {
+            match e {
+                ActionEvent::Clash { by, .. } => clashes[usize::from(by == h)] += 1,
+                ActionEvent::Strike { .. } => panic!("a real blow"),
+                _ => {}
+            }
+        }
+        false
+    });
+    assert!(clashes[0] > 2 && clashes[1] > 2, "{clashes:?}");
+    for a in &anims {
+        assert!([54, 59, 60, 61, 62].iter().all(|x| a.contains(x)), "{anims:?}");
+    }
+    assert_eq!(s.health_of(h), health);
+    assert!(s.melee_fatigue(gs) < 90);
+}
+
+/// `0x476c34..0x476d71`: the low strike of a man behind his enemy is a real blow of one point.
+#[test]
+fn a_low_strike_in_the_back_hurts() {
+    let Some((mut s, gs, h)) = sword_duel() else { return };
+    let guards = s.npcs(|n| n.role == Role::Guard && !n.ranged);
+    let b = guards.into_iter().find(|&k| s.sp(k) != gs).unwrap();
+    let (g, bs) = (s.ai.npc_of(gs).unwrap(), s.sp(b));
+    s.no_walls();
+    s.actions.auto_continue_melee = false;
+    s.cancel_actions(&[h]);
+    s.hold_others(&[g, b]);
+    s.free(b);
+    s.beside(h, gs, 40.0, (1.0, 0.0));
+    s.beside(bs, h, 40.0, (1.0, 0.0));
+    s.fight(g, h, u64::MAX - 1);
+    s.fight(b, h, u64::MAX - 1);
+    assert!(s.until(600, |s| s.drain_action_events().iter().any(|e| {
+        matches!(e, ActionEvent::Strike { by, target, health: 1, .. } if *by != h && *target == h)
+    })));
+}
+
+/// `FUN_0047e1e0`: nearer than `dist[0]` a soldier steps back, his face to the enemy.
+#[test]
+fn a_soldier_steps_back_from_an_enemy_too_near() {
+    let Some((mut s, gs, h)) = sword_duel() else { return };
+    let g = s.ai.npc_of(gs).unwrap();
+    s.actions.auto_continue_melee = false;
+    s.cancel_actions(&[h]);
+    let near = f32::from(s.sword_of(gs).unwrap().dist[0]);
+    s.beside(h, gs, near - 6.0, (1.0, 0.0));
+    s.fight(g, h, u64::MAX - 1);
+    let gap = |s: &Play| s.blow_dist(gs, h);
+    let mut back = false;
+    assert!(s.until(300, |s| {
+        back |= s.sprites[gs].anim == 56;
+        gap(s) >= near
+    }), "{} of {near}", gap(&s));
+    assert!(back);
 }
 
 /// `0x473311..0x47332e`: the raised guard takes the damage off a blow, a sweep floors him all the same. And he breaks
@@ -2349,7 +2427,6 @@ fn tired_hero() -> Option<(Play, usize, usize, usize)> {
 fn exhaustion_titbit_and_adversary_weak_reaction_and_bark() {
     let Some((mut s, g, gs, h)) = tired_hero() else { return };
     s.fight(g, h, 500);
-    s.ai.turn_wait.insert(gs, 500);
     let mut audio = GameplayAudio::new(&test_game_data().unwrap(), &s);
     let mut titbit = false;
     let weak = s.until(80, |s| {
@@ -2363,7 +2440,7 @@ fn exhaustion_titbit_and_adversary_weak_reaction_and_bark() {
     });
     assert_eq!(crate::render::EXHAUSTED_TITBIT_PICC, 0x0d);
     assert!(titbit && weak, "titbit {titbit}, event {weak}");
-    assert!(!s.ai.turn_wait.contains_key(&gs) && s.npc(g).next_act <= s.t + 25);
+    assert!(s.npc(g).next_act <= s.t + 25);
     assert!(audio.pending_count() > 0);
 }
 
@@ -2375,8 +2452,6 @@ fn normal_strikes_do_not_wait_for_the_turn() {
     assert!(s.until(80, |s| s.is_exhausted(h)));
     assert_eq!(s.hero_melee_target(h), Some(gs));
     s.fight(g, h, 0);
-    let t = s.t;
-    s.ai.turn_wait.insert(gs, t + 500);
     s.actions.auto_continue_melee = false;
     s.drain_action_events();
     assert!(s.until(200, |s| s.strikes(gs, h) > 0));
@@ -2402,7 +2477,7 @@ fn soldier_turns_and_waits_ten_ticks_before_he_attacks() {
 }
 
 /// The approach ends `dist[1]` before the enemy (`0x42f8cd`..`0x42fc80`) with 20 ticks to the first decision
-/// (`0x42ff68`). Out of `dist[2]` of both he steps up to `dist[1]` again (`0x43e69b..0x43e769`), beyond `dist[3]`
+/// (`0x42ff68`). Out of `dist[2]` of both he steps up again (`0x43e69b..0x43e769`, `FUN_0047e1e0`), beyond `dist[3]`
 /// he leaves the fight and runs (`0x47dcc7..0x47dd7a`).
 #[test]
 fn soldier_keeps_the_distances_of_his_sword_record() {
@@ -2425,10 +2500,10 @@ fn soldier_keeps_the_distances_of_his_sword_record() {
     s.run(1);
     assert_eq!((s.sub(g), s.feet_of(gs)), (SWORDFIGHT, at));
     s.beside(h, gs, step + 10.0, f);
-    assert!(s.until(120, |s| gap(s) <= stop + 1.0), "{}", gap(&s));
+    assert!(s.until(120, |s| gap(s) <= step), "{}", gap(&s));
     assert_eq!(s.sub(g), SWORDFIGHT);
 
-    s.beside(h, gs, leave + 5.0, f);
+    s.beside(h, gs, leave + 12.0, f);
     assert!(s.until(60, |s| s.sub(g) == RUNNING_TO_ENEMY));
 }
 
