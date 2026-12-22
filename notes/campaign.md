@@ -103,7 +103,7 @@ strings `Level.res TEXT 0xf443b` [253] [255] [297]–[303] [323] [324].
 
 Strategic panel (`FUN_00534770`, `ui/campaign_map.rs`): shows the purse (`[244]` `Money: £%i`),
 coat-of-arms boxes (filled `[322]`, open `[320]`, mission-reserve `+0x6a` hatched `[321]`,
-engine-drawn since `BlazonBar` was not found **[eng]**), coat price `[240]`, men per coat `[242]`,
+engine-drawn **[eng]**; Game.exe has no `BlazonBar`), coat price `[240]`, men per coat `[242]`,
 buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327]` Set an ambush
 (`0x147`, switches map markers to `+0x164`; `[324]` returns), `[323]` Play this mission (Attack only),
 `"Return to Sherwood"` (closes the map to the HQ camp), last defence result (`[260]` won /
@@ -131,8 +131,8 @@ buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327
   stay empty, and members with `+0x44` set (already in this mission: cleared for the whole gang at each
   level load, `0x450c10` from `0x4c2761`) are skipped by the placement list.
 
-  `GameFlow::team_for_load(HQ_FILE)` = every band member's `.rhs` (band order, no remembered point,
-  no shuffle **[eng]**); camp hero ↔ member pairing in band order (`Campaign::hq_member_for_hero`,
+  `GameFlow::team_for_load(HQ_FILE)` = every band member's `.rhs`, on his remembered point
+  (`member+0x3c`, `:pSPOT` in the campaign file) or a shuffled free one **[bin]**; camp hero ↔ member pairing in band order (`Campaign::hq_member_for_hero`,
   used for the carried ammo; the worker snapshot already paired that way).
 
 - **Team rules** (`IsTeamValid`, `FUN_00453cd0`) **[bin]**: any band member can be sent, wounded ones
@@ -214,7 +214,7 @@ Production runs only when the previous mission was **won** (`entry+8 == 1`) with
   `FUN_004d8460(obj, 1, 1)`) **[bin]** — see "Royal treasures".
   On leaving, `FUN_00580430` sets `stock` = the sum of `+0xae` (count) of the live bonus objects
   (`type & 0xf == 3`) of that item still in the world, plus, for arrows, each live arrow lying
-  around (`type 7`, `+0xb0 == 5`, not kept by the engine **[eng]**). So piles the heroes pick up
+  around (`type 7`, `+0xb0 == 5`; one is only alive while it flies, so there is none to count). So piles the heroes pick up
   leave the reserve. Engine: `world::BonusSystem::{spawn_reserve, reserve_left}` (a hidden pile
   sprite pool `reserve_<kind>_<n>` is made when Sherwood loads, since the mission save needs a
   fixed sprite list **[eng]**), `ScriptRuntime::sync_reserve` (lays piles once the `#200` points exist,
@@ -456,14 +456,14 @@ Version 2 added `chosen`, `current`, `previous`, `level`, `money`, `prepare` (fl
 `band`/`lost` entries with `exp_progress` and optional carried `ammo` (`p:h:R|W:c:a:pc:pa[:a0:a1:a2]`).
 Mission saves rewind the campaign (`FUN_00511340`). See [save format](save-format.md) for v5–6 and embedded snapshots.
 
-## Open questions
+## After a defeat
 
-- How the original wounds / captures band members after a defeat.
-- `BlazonBar` resource unused (coat-of-arms boxes are engine-drawn).
+Nobody is captured: a man dead in the mission leaves the band (`0x493c8b` → `0x455b20`), and `lost` is filled only when men
+are swapped (`0x51460b` → `0x455b80`) **[bin]**.
 
 The engine highlights offered locations on hover (warm aura, subtle sheen, dark-edged gold frame,
 and lifted shield) and makes the selected location stand out with a pulsing golden silhouette glow,
 brightened city sheen, double gold frame with dark edge, and enlarged pulsing shield marker.
 Every location's hit box covers the union of its button and drawn shield (including forest shields
 hanging below their crossroads arrow), and hovered/selected markers stay visible during the
-last-turn blink [eng].
+last turn.

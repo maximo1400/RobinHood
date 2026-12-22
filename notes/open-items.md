@@ -15,4 +15,4 @@ notes; keep this list in sync when an item is closed or found.
 - A standing hero is floored by a knock-down blow only when it did damage (deliberate: Game.exe floors him through his parry too). → [actions](actions.md)
 
 ## Approximate (inferred values)
-- Remaining `[inf]` tags across the notes. In movement, ai and script-runtime they are only original paths that have not been traced. Engine-only choices are tagged `[eng]`.
+- Remaining `[inf]` tags across the notes. Only the ai, movement and rendering notes have any: original paths that have not been traced. Engine-only choices are tagged `[eng]`.

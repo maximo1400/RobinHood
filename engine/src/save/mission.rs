@@ -553,6 +553,7 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
         for (d, &on) in s.world.patches.door_enabled.iter().enumerate() {
             nav.set_door_trigger(d, on);
         }
+        s.world.patches.sync_holes(nav);
     }
     Ok(())
 }
@@ -655,7 +656,7 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
 
 part!(Scroll { status, collected, sprite });
 record!(ScrollEvent => Self::Collected { scroll, hero, text_id, consumable });
-part!(Cart { pos, facing, next_wp, speed, active, moving, anim_start, riders });
+part!(Cart { pos, facing, next_wp, speed, accel since 64 = 0.0, target_speed since 64 = 0.0, active, moving, anim_start, riders });
 // `opening`: v13, activation animation still playing (`patch+0xb`).
 part!(crate::world::patches::PatchState { active, anim_active, flag_c, activated_at, opening });
 part!(Bonus { collected, sprite, value });

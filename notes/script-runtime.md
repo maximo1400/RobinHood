@@ -1,6 +1,6 @@
 # Script runtime in the engine
 
-The engine supplies natives to [rhvm](../rhvm/README.md). [O] observed, [I] inferred.
+The engine supplies natives to [rhvm](../rhvm/README.md). [O] observed.
 
 ## Index spaces
 
@@ -411,7 +411,7 @@ The engine checks the arguments of the no-ops as Game.exe does. For example, #10
 a soldier.
 
 ### Redundant script calls
-- Mission → `.red` file mapping; popup / dialog layout (agent N renders text).
+- Mission → `.red` file: [text-ui](text-ui.md).
 Duplicate subordinates leave formation unchanged and log once per handler across reloads. Emb09 officer 72 already leads 76 and 77. H07 Touristes also repeats assignments.
 - Sherwood #174 returns the chosen mission’s deployment count or five without a chosen mission.
 - Tac03 (0x73–0x75) and Tac21 (0x52–0x53) call #229 on BOOM targets. Only human NPCs can lose money.

@@ -4,7 +4,7 @@
 //!   FUN_00472070 0x496510 0x499ac5 FUN_0049b3f0 0x499c8d 0x499cc3 FUN_0049f6c0 FUN_0046dae0 0x46de1d
 //! Interception — FUN_004b82e0 FUN_004b8890 FUN_004f0230 FUN_004a6a70 FUN_004a6b80 FUN_004b8860 FUN_004b7b30
 //! Lowering — 0x4de976 0x4128cd
-//! Cover — 0x4959d2 0x499e57 [inf: `+0x3c` read as the posture] FUN_004f9260
+//! Cover — 0x4959d2 0x499e57 (`+0x3c` the posture asked for) FUN_004f9260
 //! Soldier shields — FUN_00424d50 0x42b5ea 0x42e750 0x431469
 
 use super::*;
@@ -347,7 +347,7 @@ impl Scene {
     }
 
     /// Put hero `h`'s shield away without the lowering anim: another pose (a walk, an item anim, a
-    /// crouch) takes the stance over **[inf]**.
+    /// crouch) takes the stance over **[eng]**.
     pub fn drop_shield(&mut self, h: usize) {
         self.actions.shields.raised.remove(&h);
     }

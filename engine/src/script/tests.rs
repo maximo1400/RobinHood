@@ -502,6 +502,81 @@ fn h01_hay_target_activated_by_arrow() {
     assert_eq!(m.entity(e).anim.map(|a| a.id), Some(210));
 }
 
+
+/// Croisement01's first patch closes the road with hole 0x2 (`0x5559b0`, `0x555a10`) and kills who stands there
+/// (`0x4d2a53..0x4d2a9e`); `DeactivatePatch` opens it again. Nottingham's patch 10 frees holes 0x1 [bin].
+#[test]
+fn patch_closes_and_opens_walking_holes() {
+    let Some(Run { scene: mut s, .. }) = mission("Emb01_FoA_EC") else { return };
+    let area = |s: &Scene, flat: usize| s.nav.as_ref().unwrap().flat[flat].unwrap();
+    let a = area(&s, 0);
+    let hole = |s: &Scene, a: usize, id: u32| s.nav.as_ref().unwrap().areas[a].switch_holes.iter().find(|h| h.0 == id).unwrap().1.clone();
+    let mid = |h: &[(f32, f32)]| {
+        let n = h.len() as f32;
+        h.iter().fold((0.0, 0.0), |c, p| (c.0 + p.0 / n, c.1 + p.1 / n))
+    };
+    let free = |s: &Scene, a: usize, p| s.nav.as_ref().unwrap().areas[a].contains(p);
+    let p = mid(&hole(&s, a, 0x2));
+    assert!(free(&s, a, p));
+    let h = s.heroes()[0];
+    s.relocate(h, p, 0, 0);
+    s.activate_patch(0, 1);
+    assert!(!free(&s, a, p));
+    s.step(2);
+    assert!(s.health_of(h).unwrap() <= 0);
+    s.set_patch_active(0, false, 3);
+    assert!(free(&s, a, p));
+
+    let Some(Run { scene: mut s, .. }) = mission("H07_Not_MK") else { return };
+    let a = area(&s, 0);
+    let p = mid(&hole(&s, a, 0x1));
+    assert!(!free(&s, a, p));
+    s.activate_patch(10, 1);
+    assert!(free(&s, a, p));
+}
+
+/// Whoever passes a door linked to a patch sets the patch off (`door+0xb0`, `0x46d6fa..0x46d708`) [bin].
+#[test]
+fn passing_the_prison_door_swings_it_open() {
+    let Some(Run { scene: mut s, .. }) = mission("H07_Not_MK") else { return };
+    let patch = s.world.patches.patch_of_door(58).unwrap();
+    assert_eq!(s.world.patches.patches[patch].name, "Nottingham - porte_prison");
+    let nav = s.nav.as_ref().unwrap();
+    let l = nav.links[nav.door_links[58].unwrap()].clone();
+    let h = s.heroes()[0];
+    let layer = nav.areas[l.a.area].layer;
+    let flat = nav.areas[l.a.area].flat as i16;
+    s.relocate(h, l.a.pos, flat, layer);
+    assert_eq!(s.order_move_into(&[h], l.b.area, l.b.pos, false), 1);
+    let opened = (1..200).any(|t| {
+        s.step(t);
+        s.world.patches.patches[patch].opening || s.is_patch_active(patch)
+    });
+    assert!(opened);
+    assert_eq!(s.sprites[h].motion.as_deref().unwrap().area, Some(l.b.area));
+}
+
+/// Stepping on the ground of the second trap of Croisement01 sets its three patches off (`0x46cd2b..0x46cda4`) [bin].
+#[test]
+fn stepping_on_the_trap_sets_it_off() {
+    let Some(Run { scene: mut s, .. }) = mission("Emb04_FoA_MP") else { return };
+    let h = s.heroes()[0];
+    let trap = |s: &Scene| {
+        let parts = s.world.patches.patches.iter().filter(|p| p.name.contains("piege02"));
+        parts.map(|p| p.opening || p.active).collect::<Vec<_>>()
+    };
+    let nav = s.nav.as_ref().unwrap();
+    let path = nav.find_path(nav.flat[0].unwrap(), s.feet_of(h), nav.flat[0].unwrap(), (1158.0, 234.0)).unwrap();
+    s.relocate(h, path[path.len() - 2].pos, 0, 0);
+    s.step(1);
+    assert_eq!(trap(&s), [false; 3]);
+    s.order_move_into(&[h], s.nav.as_ref().unwrap().flat[0].unwrap(), (1158.0, 234.0), false);
+    assert!((2..60).any(|t| {
+        s.step(t);
+        trap(&s) == [true; 3]
+    }));
+}
+
 /// #186 `SetGateFlag8c` locks a door for PCs; #247 `TransformHandleTargetToTakeTarget` toggles `0x0004` / `0x0400`.
 #[test]
 fn gate_flag_8c_and_transform_take_target_sync_to_world() {
@@ -1870,7 +1945,7 @@ fn sheriffs_civilians_act_in_their_missions() {
     });
     assert_eq!(with_civilians.into_inner(), 15);
     let idle = idle.into_inner().unwrap();
-    // One man of H07 never notices the hero; why is not traced.
+    // This man of H07 stands on a wall 150 high: `show_hero` lands on the ground below, outside his view cone.
     assert!(idle.iter().all(|i| i == "H07_Not_MK 11"), "{idle:?}");
 }
 
@@ -2057,7 +2132,7 @@ fn embtut_crusher_and_horses_follow_the_script_timers() {
         match shown {
             None if hidden => assert_eq!(c.pos, start, "tick {t}: a cart off the map does not move"),
             None => shown = Some(t),
-            Some(_) => assert!(!hidden && !m.entity(cart).removed, "tick {t}: the horses stay on the map"),
+            Some(_) => assert!(hidden == c.off_map() && !m.entity(cart).removed, "tick {t}: on the map to the end of the path"),
         }
     }
     let started = started.map(Option::unwrap);
@@ -2106,7 +2181,7 @@ fn embtut_little_john_pushes_the_boulder_onto_soldiers() {
 /// sector 43 off the map. The covered pit's repulsive point (`SetTrap`: kind 1) is for PCs only (`0x4ecb96..0x4ecbd0`
 /// keeps a zone only for the walker's type bit), so a guard on an errand past it walks straight over it [bin]; the
 /// open pit (kind 2 | 4) then repels soldiers and civilians. The message leaves in the tick of the entry, before the
-/// guard walks on [inf]. Playtest: a guard used to set the pit off from its rim and walk on untrapped.
+/// guard walks on. Playtest: a guard used to set the pit off from its rim and walk on untrapped.
 #[test]
 fn embtut_pit_swallows_a_guard_walking_over_it() {
     let Some(mut m) = running("EmbTut_FoC_EC", 1100) else { return };
@@ -2292,7 +2367,7 @@ fn placing_a_cart_moves_it_and_it_rolls_on() {
     let cart = |m: &Run| m.scene.world.carts.carts[slot].clone();
     let c = cart(&m);
     assert!(c.active && c.speed > 0.0 && c.next_wp < c.waypoints.len(), "the cart rolls");
-    let wp = c.waypoints[c.next_wp].0;
+    let wp = c.waypoints[c.next_wp].pos;
     let spot = (c.pos.0 + 0.5 * (wp.0 - c.pos.0), c.pos.1 + 0.5 * (wp.1 - c.pos.1) + 30.0);
     let at = m.rt.host.world.temp_location(spot, m.entity(e).layer) as i32;
     assert_eq!(m.call(96, &[actor(e), at]), 1);

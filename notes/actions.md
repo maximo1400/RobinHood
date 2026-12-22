@@ -439,7 +439,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - The pathfinder-graph toggle moved to Shift+G.
   - [bin] HUD `+0xa2` indexes the cursor table `0x4ddf50` (`0x4dd453..0x4dd52a`), mode 0 calls `0x4cc100`. See Armed item cursor below.
 
-## 5. Open questions
+## 5. Details
 
 - The plain cursor (`0x48af40` case 3) offers the tie-up neither on riders nor on bosses in full armour, nor when
   `FUN_0048efa0` holds (a man of the player's side in a forest level: side `+0x130` = 0, `[level+0x4aa8]`, no rider) [bin], although the click function `0x48be40` would accept them; the engine refuses them too.
@@ -492,12 +492,13 @@ Keyset1 (Level.res TEXT [151..178]):
 | +0x0a / +0x10 / +0x0e / +0x0c | parry % by relative-direction sector 0,1,15 / 2..5 / 6..10 / 11..14 | `FUN_005c1b70` |
 | +0x12 | KO resistance % | `FUN_0047e7d0` |
 | +0x14 | catapult stone dodge % (`rand() % 100 < +0x14` → `EVENT-APPLE`; 100 for `SDKN` foot knights & `SDRD` riders, 10 for halberdiers/lancers/officers/bosses, 0 for swordsmen/archers/crossbowmen) [bin + data] | `0x4baa30` (`0x4baa86`) |
-| +0x16 (u8), +0x17 (u8), +0x18, +0x1a | unknown | |
+| +0x18, +0x1a | height and width of a raised shield (+0x17 = 1 on the four records that have one) [bin + data] | `0x4a5a50` |
 | +0x1c + 0x20·i | strike i (10): see below | |
 
-- Strike i (memory): `+0x1c` i32 (always 2, unknown), `+0x20` i32 type (`FUN_005c1d50`), `+0x24` i32 side
+- Strike i (memory): `+0x1c` i32 (2 in every record, so without effect), `+0x20` i32 type (`FUN_005c1d50`), `+0x24` i32 side
   (`FUN_005c1d70`), `+0x28` u16 KO (`FUN_005c1db0`), `+0x2a` u16 damage (`FUN_005c1dd0`), `+0x2c`/`+0x2e` u16 reach
-  min/max, `+0x30` u16 arc in degrees (`FUN_005c1ed0`), `+0x32..+0x3a` 5 × u16 unknown.
+  min/max, `+0x30` u16 arc in degrees (`FUN_005c1ed0`), `+0x32` degrees past the facing (type 1, `FUN_005c1f10`),
+  `+0x34` degrees a tick (`FUN_005c1f50`), `+0x36` width of a thrust (`FUN_005c1f90`), `+0x38` never read, `+0x3a` fatigue (`FUN_005c1fb0`) [bin].
   - The file order per strike is: i32 ?, ko, damage, min, max, type, side, arc, then the 5 × u16.
 - Examples (record index = profile number − 1):
   - Robin (1 → record 0): KO 20/30/100/50/50/60/60/60/60, damage only on slot 2 (100) and slots 5–8 (20–30).
@@ -773,8 +774,8 @@ Keyset1 (Level.res TEXT [151..178]):
 - **Save**: the melee fatigue, panting deadlines, knock grace and difficulty are now saved; they were cleared on
   load before [impl].
 - **Beggar thanks** [bin + obs]:
-  - `Scene::beggar_paid` (the scroll reveal, `FUN_00471090`) queues the beggar's order `0x109` (anim 265)
-    facing the hero, through `Scene::npc_beggar_thanks`.
+  - `Scene::beggar_paid` (the scroll reveal, `FUN_00471090`) queues the beggar's orders `0x108..0x10a` (anims 264, 265,
+    266, `0x471357..0x4713d5`) through `Scene::npc_beggar_thanks`; he does not turn [bin].
   - `FUN_00471090` reveals all hints first (`0x4710fe..0x471117`, calling `0x471060` + `0x549f50`) and then posts AI message `0x63`/`0x65` (playing `265`) (`0x47111e..0x471174`) **[bin]** — matching the engine's reveal-then-play-265 ordering.
 - **NPC idle after a queued action** [eng]: `advance_npc` returns to anim 3 (standing), or to anim 0 when the
   sprite has no anim 3. The H12 beggars sit and have only anim 0.
@@ -1001,7 +1002,7 @@ All projectiles share the trajectory solver `FUN_004b4260`.
   the 25 (0x19) beside it is a marker icon.
 - The soldier gets EVENT-STOP 0x46: accept → speech 6, order 0x60 (96). AI `FUN_0042e450` case 0x46 stops the soldier unless main is 0 or certain main-4 substates.
 - PC case 0x34: at the end of the anim, `FUN_005861c0(1, 0x26, victim, victim+0xcc(), 0)`: health damage equal to the victim's whole health (lethal). Also `FUN_0049b490(0xa4)` and speech 0x1f / 0x55.
-- Engine: `Scene::action_reach`. At the start of 244 the victim is frozen in anim 96 for the length of 244. At the end, if the victim is within 40 px (`0x47aeb6`) and conscious, `Hit{health: its health}`. No charge is used. `EVENT-STOP` (`0x42ed93..0x42edc5` **[bin]**) ignores `main == 0` and the 7 melee substates of `main == 4` (table `0x42ef24`); engine skips `NONE` and `ATTACKING` **[eng]**.
+- Engine: `Scene::action_reach`. At the start of 244 the victim is frozen in anim 96 for the length of 244. At the end, if the victim is within 40 px (`0x47aeb6`) and conscious, `Hit{health: its health}`. No charge is used. `EVENT-STOP` (`0x42ed93..0x42edc5` **[bin]**) ignores `main == 0` and the 7 melee substates of `main == 4` (table `0x42ef24`); the engine does the same (`Ai`, `event_stop_stops_an_attacker_until_he_fights`).
 
 **Purse** (item 4, order 124, `FUN_0049f080`) [bin]:
 - `FUN_00450b60(1, -50)` takes 50 from the campaign purse. Purse value `+0x168` = 5.

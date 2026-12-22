@@ -1,6 +1,5 @@
 //! Hero actions and combat. Effects fire at the animation key frame. See notes/actions.md for Game.exe
 //! evidence.
-//! Values marked [inf] are estimates.
 //! Key frame — FUN_005b7720
 //! Punch and bow — FUN_00475bd0 FUN_00586210 FUN_0047bb60
 //! Carrying bodies — 0x574a70 0x574db0
@@ -99,17 +98,17 @@ pub const ARROW_DAMAGE: u16 = 100;
 /// FUN_004b7b30 0x4b7e25 0x6774e4 [bin]
 pub const ARROW_HIT_RADIUS: f32 = 15.0;
 /// Brief knockdown immunity after `GET_UP` completes (~1.4s at 25 Hz) so a hero rising under a
-/// knight is not immediately re-swept back down on frame 1 in a fall/get-up loop **[inf]**.
+/// knight is not immediately re-swept back down on frame 1 in a fall/get-up loop **[eng]**.
 const KNOCK_GRACE_TICKS: u64 = 35;
 /// Maximum melee distance (ground px) at which an idle standing hero auto-counterattacks a hostile
 /// melee attacker **[eng]**: the original only strikes from the sword stance for an unselected hero (`0x47df57`).
 const AUTO_COUNTER_RANGE: f32 = 120.0;
-/// Limit pursuit in ground pixels to avoid chasing retreating foes into ambushes [inf].
+/// Limit pursuit in ground pixels to avoid chasing retreating foes into ambushes [eng].
 pub const AUTO_MELEE_MAX_RANGE: f32 = 70.0;
 /// Cadence wait between automatic follow-up swings (~0.48s at 25 Hz) so auto-continue never
-/// outperforms manual combat timing **[inf]**.
+/// outperforms manual combat timing **[eng]**.
 pub const AUTO_MELEE_CADENCE_TICKS: u64 = 12;
-/// [inf: Robin, Marian and the bow merry men have 1]
+/// Robin, Marian and the bow merry men have it [data].
 pub const ITEM_BOW: u32 = 1;
 /// FUN_0049d4f0
 pub const ITEM_STRONG_PUNCH: u32 = 3;
@@ -984,7 +983,7 @@ pub struct Actions {
     pub items: items::Items,
     pub shields: shield::Shields,
     /// NPCs that just got up from a knock-down fall: no new knock-down before this tick (transient,
-    /// like `Hero::knock_grace_until`) **[inf]**.
+    /// like `Hero::knock_grace_until`) **[eng]**.
     npc_knock_grace: BTreeMap<usize, u64>,
     pub disguise: disguise::Disguises,
     /// 0x45d840 0x479b84 0x471e54 0x482203 [bin]
@@ -3370,7 +3369,7 @@ impl Scene {
     }
 
     /// FUN_00483d90. Without KO points nobody gets up until the next order asks for an upright posture and element 0x47 is
-    /// put before it (`0x46b359`, `start_steps`) [bin]; an NPC always gets up here, for its AI's next order [inf].
+    /// put before it (`0x46b359`, `start_steps`) [bin]; an NPC always gets up here, where Game.exe waits for his AI's next order [eng].
     fn knock_flat(&mut self, i: usize, by: usize, get_up: bool) {
         let now = self.actions.now;
         if self.actions.npcs.contains_key(&i) {
@@ -3903,23 +3902,21 @@ impl Scene {
     }
 
     /// FUN_00471090 [obs]
-    pub fn npc_beggar_thanks(&mut self, beggar: usize, hero: usize) -> bool {
-        if !self.sprites.get(beggar).is_some_and(|s| {
-            !s.hidden && AnimTable::new(s.object()).has(crate::world::BEGGAR_THANKS_ANIM)
-        }) {
+    pub fn npc_beggar_thanks(&mut self, beggar: usize) -> bool {
+        let Some(s) = self.sprites.get(beggar).filter(|s| !s.hidden) else { return false };
+        let has = |&anim: &u16| AnimTable::new(s.object()).has(anim);
+        let acts: Vec<NpcAct> = crate::world::BEGGAR_PAID_ANIMS
+            .into_iter()
+            .filter(has)
+            .map(|anim| NpcAct { anim, face: None, effect: NpcEffect::None })
+            .collect();
+        if !has(&crate::world::BEGGAR_THANKS_ANIM) {
             return false;
         }
         if self.actions.npcs.get(&beggar).is_none_or(|n| n.down() || n.netted.is_some()) {
             return false;
         }
-        self.npc_queue(
-            beggar,
-            &[NpcAct {
-                anim: crate::world::BEGGAR_THANKS_ANIM,
-                face: Some(hero),
-                effect: NpcEffect::None,
-            }],
-        )
+        self.npc_queue(beggar, &acts)
     }
 
     /// FUN_0043d890 0x427cc9 0x4a26f5 0x4a2748 [bin]
@@ -4089,7 +4086,6 @@ impl Scene {
                     if matches!(r.effect, NpcEffect::Turn { .. }) {
                         self.ai.on_combat_orders_done(i, now);
                     }
-                    // [inf]
                     let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
                         let t = s.object().anim_table();
                         if bent && t.has(ids::BOW_BENT) { return ids::BOW_BENT; }
@@ -5788,7 +5784,6 @@ impl Scene {
             }
             return;
         }
-        // [inf]
         if self.hero_floored(h) && self.hero_moving(h) {
             self.intercept_floored_move(h);
         }
@@ -6085,7 +6080,7 @@ impl Scene {
                 let was_stung = self.sprites.get(i).is_some_and(|s| s.anim == ids::STUNG);
                 if sword::is_get_up_anim(cur_anim) || cur_anim == ids::SWORD_DAZED {
                     // Up again after a fall: a knock-down strike cannot floor him straight back
-                    // (the "falling loop" under auto-continue melee) **[inf]**.
+                    // (the "falling loop" under auto-continue melee) **[eng]**.
                     self.actions.npc_knock_grace.insert(i, tick + KNOCK_GRACE_TICKS);
                 }
                 // A light hit leaves the bow up (order 111 ends in the bow stance) [bin].

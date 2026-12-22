@@ -138,6 +138,7 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - v64: a hero has his `name` (two list indices, none before); a world operation may be House (11), Unlocked (12) or Tenant (13).
    - A band member in the campaign file may end in `:pSPOT` (his start point in Sherwood) and `:nFIRST.LAST` (his name); members without a name get one on loading, a band without places stands in its own order.
    - v64 appends `music_weights` to the session state (0 in older saves).
+   - v64 appends `accel` and `target_speed` to a cart (0: even speed). Walking holes switched by patches follow the patches' states and are not saved.
    - v47 stores the soldier’s actual weapon stance in `Mover` and the requested stance and AlwaysAttentive flag in `AiNpc`. Older layouts default these to false. The current animation and its clock preserve an unfinished raise or lower.
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
    - `nav`: `links[i].enabled` flags (`NavMesh`).

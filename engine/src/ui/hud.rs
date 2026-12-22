@@ -435,7 +435,7 @@ const REVEAL_LAST_TICKS: u32 = 50;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RevealEntry {
     pub scroll: usize,
-    /// Map position (follows an NPC carrying the scroll, `FUN_004ba5d0` marker) [inf].
+    /// Map position (the list holds the scroll itself, `0x54a463`, so it follows an NPC carrying it) [bin].
     pub pos: (f32, f32),
     /// Marker drawn (`entry+4`).
     pub shown: bool,

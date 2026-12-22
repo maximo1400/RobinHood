@@ -193,14 +193,14 @@ impl Sprite {
         }
     }
 
-    /// FUN_00478e50 FUN_00478c20 [bin] FUN_005bdd30 FUN_005bfef0 [bin + data] [inf]
+    /// FUN_00478e50 FUN_00478c20 [bin] FUN_005bdd30 FUN_005bfef0 [bin + data]
     pub fn head_point_at(&self, tick: u64, pose: HeadPose) -> Option<(f32, f32)> {
         let (o, g) = self.canvas_at(tick)?;
         let a = self.object().anchor;
         let feet = ((o.0 + a.0 as i32) as f32, (o.1 + a.1 as i32) as f32);
         if pose == HeadPose::Lying {
             let authored = |g: &RhsGroup| g.point != (0, 0) && g.point != a;
-            // FUN_0047ac60 [inf]
+            // Orders 0x30, 0x6c and 0x73 count as lying (`0x47ac60`) [bin].
             let lying_group = || {
                 let obj = self.object();
                 let gi = obj.groups.iter().position(|x| std::ptr::eq(x, g))?;
@@ -1108,6 +1108,8 @@ impl Scene {
             .map(|i| self.sprites[i].kind == SpriteKind::Hero && self.ai.has_opponents(self, i))
             .collect();
         let mut unlocked = Vec::new();
+        let mut passed = Vec::new();
+        let mut stepped_on = Vec::new();
         let mut landed = Vec::new();
         for (i, s) in self.sprites.iter_mut().enumerate() {
             let Some(m) = s.motion.as_deref_mut() else {
@@ -1141,6 +1143,7 @@ impl Scene {
                 if crossing {
                     m.climb.vis_change = None;
                     crate::climb::step(m, obj, table);
+                    passed.extend(m.climb.passed.take());
                     if m.climb.transit.is_none() {
                         landed.extend(m.climb.fall.take().map(|anim| (i, anim, m.dir)));
                     }
@@ -1157,6 +1160,7 @@ impl Scene {
                     continue;
                 }
             }
+            let from = m.pos;
             match shield_walkers.get(&i) {
                 // 0x496510
                 Some(&w) => crate::actions::shield::step_mover(m, obj, table, w),
@@ -1166,6 +1170,10 @@ impl Scene {
                 },
             }
             unlocked.extend(m.climb.unlocked.take());
+            passed.extend(m.climb.passed.take());
+            if hero.is_some() && m.pos != from {
+                stepped_on.extend(self.world.patches.stepped_on(m.layer, from, m.pos));
+            }
             sync_motion(s);
         }
         for (i, anim, dir) in landed {
@@ -1181,6 +1189,15 @@ impl Scene {
                 }
             }
         }
+        for patch in stepped_on {
+            self.activate_patch(patch, tick);
+        }
+        for li in passed {
+            let door = self.nav.as_ref().and_then(|n| n.door_of_link(li));
+            if let Some(patch) = door.and_then(|d| self.world.patches.patch_of_door(d)) {
+                self.activate_patch(patch, tick);
+            }
+        }
         self.step_actions(tick);
         self.step_legup(tick);
         self.step_disguise(tick);
@@ -1193,7 +1210,21 @@ impl Scene {
         let mut world = std::mem::take(&mut self.world);
         world.step(tick, &mut self.sprites, self.nav.as_mut());
         self.world = world;
+        self.crush_in_closed_holes();
         self.apply_collected_bonuses();
+    }
+
+    /// Rocks, logs and traps kill whoever stands where they come to lie: 1000 health, 1000 KO
+    /// (`0x4d2a53..0x4d2a9e`) [bin].
+    fn crush_in_closed_holes(&mut self) {
+        for (area, hole) in std::mem::take(&mut self.world.patches.crushing) {
+            for i in 0..self.sprites.len() {
+                let hit = self.sprites[i].motion.as_deref().is_some_and(|m| m.area == Some(area) && crate::nav::in_poly(&hole, m.pos));
+                if hit && self.health_of(i).is_some_and(|h| h > 0) {
+                    self.on_hit(i, None, crate::actions::Hit { health: 1000, ko: 1000 });
+                }
+            }
+        }
     }
 
     pub fn bush_at(&self, p: (f32, f32)) -> Option<usize> {
@@ -1415,7 +1446,7 @@ impl Scene {
         }
     }
 
-    /// FUN_004bb3a0 FUN_00582640 [bin] [inf: how element 0x14 ends a walk to an off-area point]
+    /// `FUN_004bb3a0` asks for a path to the target's own point (`0x582640`) [bin]; off the walk area the nearest free spot [eng].
     fn target_approaches(&self) -> Vec<Option<(usize, (f32, f32))>> {
         let Some(nav) = self.nav.as_ref() else { return Vec::new() };
         self.world
@@ -1431,7 +1462,7 @@ impl Scene {
             .collect()
     }
 
-    /// FUN_004ba030 FUN_004b26a0 [bin] [inf]
+    /// Likewise for scrolls (`FUN_004b26a0`).
     fn scroll_approaches(&self) -> Vec<Option<(usize, (f32, f32))>> {
         let Some(nav) = self.nav.as_ref() else { return Vec::new() };
         self.world
@@ -1519,7 +1550,7 @@ impl Scene {
         let Some(ns) = self.sprites.get(npc) else { return Err("not a character") };
         let target = ns.motion.as_deref().map_or((ns.pos.0 as f32, ns.pos.1 as f32), |m| m.pos);
         let hero_pos = self.feet_of(hero);
-        match self.order_walk_to_pickup(hero, target, crate::world::NPC_SCROLL_REACH, crate::world::NPC_SCROLL_REACH) {
+        match self.order_walk_to_pickup(hero, target, crate::world::NPC_SCROLL_REACH, crate::world::NPC_SCROLL_SLACK) {
             Some(true) => {
                 self.world.beggars.take_pending = None;
                 let mut ai = std::mem::take(&mut self.ai);
@@ -1619,8 +1650,8 @@ impl Scene {
             bark,
             priority,
         });
-        // [obs]
-        self.npc_beggar_thanks(beggar, hero);
+        // Game.exe reveals at the key frame of 265, once 264 is over (`0x4710fe`) [eng: at once].
+        self.npc_beggar_thanks(beggar);
     }
 
     fn apply_collected_bonuses(&mut self) {
@@ -1810,7 +1841,7 @@ impl Scene {
 
     /// A civilian or soldier the level lays out dead: initial action 45 / 47 (`FUN_00414550`, AI
     /// state (0, 1), health zeroed through actor vfunc `+0xc4`, actor `+0x490 = 1`) [bin]. The H02
-    /// hanged man taken down and carried home is one. Guards pass such bodies by [inf: `+0x490`].
+    /// hanged man taken down and carried home is one. `+0x490` keeps a dead civilian from losing the mission (`0x4c7382`) [bin].
     pub fn placed_dead(&self, sprite_idx: usize) -> bool {
         self.actor_of_sprite(sprite_idx).is_some_and(Actor::placed_dead)
     }
@@ -1905,7 +1936,6 @@ impl Scene {
     }
 }
 
-/// [inf]
 #[derive(Debug, Clone, Copy)]
 struct Ambient {
     /// From an `*fx.rhs` file **[eng]**.
@@ -1992,7 +2022,6 @@ fn group_index(obj: &RhsObject, anim: u16, dir: usize) -> Option<usize> {
     (!idx.is_empty()).then(|| idx[dir % idx.len()])
 }
 
-/// [inf]
 fn patrol(m: &Mission, a: &Actor, s: &Sprite, salt: u64) -> Option<Rc<Walk>> {
     if !matches!(a.kind, ActorKind::Soldier | ActorKind::Civilian) || !matches!(a.action, 0 | 3) {
         return None;

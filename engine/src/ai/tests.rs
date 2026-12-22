@@ -5229,6 +5229,15 @@ fn forest_archers(gd: &GameData) -> impl Iterator<Item = (Play, usize, usize)> {
         }
         let mut s = play(gd, &m).filter(|s| s.ai.forest)?;
         let i = s.npcs(|_| true).into_iter().find(|&i| s.ai.is_forest_merry_archer(&s, i))?;
+        // The scripts open the blinds the archers wait behind (`ActivatePatch`, no script here).
+        let blinds: Vec<_> = s.world.patches.patches.iter().filter_map(|p| p.hole).collect();
+        let nav = s.nav.as_mut().unwrap();
+        for (area, n) in blinds {
+            let closed = nav.areas[nav.flat[area as usize].unwrap()].switch_holes.iter().any(|h| h.0 == 1 << (2 * n));
+            if closed {
+                nav.switch_hole(area, n, true);
+            }
+        }
         s.hold_others(&[i]);
         s.free(i);
         let sprite = s.sp(i);

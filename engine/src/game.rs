@@ -1953,7 +1953,7 @@ pub fn finish_target(scene: &Scene, selected: &[usize], p: (f32, f32), tick: u64
     Some((h, v))
 }
 
-/// Cursor at map point `p`: what a click would do for the selected heroes. HUD hits are the caller's **[inf]**.
+/// Cursor at map point `p`: what a click would do for the selected heroes. HUD hits are the caller's.
 pub fn context_cursor(
     scene: &Scene,
     hud: &Hud,

@@ -237,7 +237,7 @@ const COOLDOWN_SCOPE_ALL_SOLDIERS: u8 = 0x04;
 const COOLDOWN_SCOPE_ALL_NPCS: u8 = COOLDOWN_SCOPE_ALL_CIVILIANS | COOLDOWN_SCOPE_ALL_SOLDIERS;
 const COOLDOWN_SCOPE_SAME_ACTOR: u8 = 0x08;
 
-/// Cap on simultaneous frame-flag SFX triggered on a single tick to prevent crowd flood **[inf]**.
+/// Cap on simultaneous frame-flag SFX triggered on a single tick to prevent crowd flood **[eng]**.
 const MAX_FRAME_SFX_PER_TICK: usize = 6;
 /// Dedup window (ticks) between animation frame-flag SFX and matching `ActionEvent` SFX.
 const ACTION_SFX_DEDUP_TICKS: u64 = 6;
@@ -1583,7 +1583,7 @@ fn armor_from_class(c: u32) -> ArmorKind {
     }
 }
 
-/// Fallback without `profile.cpf`: weapon class guessed from actor code / `.rhs` stem **[inf]**.
+/// Fallback without `profile.cpf`: weapon class guessed from actor code / `.rhs` stem **[eng]**.
 fn infer_weapon(code: Option<&str>, stem: &str) -> WeaponKind {
     let lower = stem.to_ascii_lowercase();
     match code.unwrap_or("") {
@@ -1598,7 +1598,7 @@ fn infer_weapon(code: Option<&str>, stem: &str) -> WeaponKind {
     }
 }
 
-/// Fallback without `profile.cpf`: armor class guessed from actor code / `.rhs` stem **[inf]**.
+/// Fallback without `profile.cpf`: armor class guessed from actor code / `.rhs` stem **[eng]**.
 fn infer_armor(code: Option<&str>, stem: &str) -> ArmorKind {
     let lower = stem.to_ascii_lowercase();
     match code.unwrap_or("") {

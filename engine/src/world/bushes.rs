@@ -53,7 +53,7 @@ impl BushSystem {
             .position(|n| point_in_poly(&n.poly, p.0, p.1))
     }
 
-    /// `NLIP` paths whose target polygon covers `target` [inf].
+    /// `NLIP` paths whose target polygon covers `target` (`FUN_0044b4e0`) [bin].
     pub fn archery_paths_covering(&self, target: (f32, f32), target_layer: Option<u16>) -> Vec<usize> {
         self.archery
             .iter()

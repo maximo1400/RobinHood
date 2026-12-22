@@ -8,7 +8,7 @@ Tool: `tools/rhlevel.py` (`tags`, `dump FILE [--json OUT]`, `actors RHM [--json 
 `.rhm` parsing needs `DATA/Configuration/profile.cpf` (character type tables, see below) because the OILE record
 length depends on the civilian's class.
 
-Legend: **[bin]** / **[obs]** seen in code or bytes, **[eng]** engine choice, **[unk]** unknown.
+Legend: **[bin]** / **[obs]** seen in code or bytes, **[eng]** engine choice.
 
 ## Container / chunk walker [obs]
 Toolbox.cpp: `FUN_005e1d50` (open/expect chunk), `FUN_005e1d00` (peek tag), `FUN_005e2300` (skip), `FUN_005e20c0`
@@ -113,10 +113,10 @@ door (`FUN_0051b2a0`, `0x51b2c8..0x51b370`): `u8 type(0..7)`, `u8 active(+0x08)`
 `u16 n` × {`u16 areaIdx`, `u16 skipped`, then area vfunc+0x10: `u8 type(1..3)`, `poly`, `u16 m`, m × door (stops), `u16`}.
 
 ### TUPO / POUF (background patches) [obs layout]
-`u16 n` × {element, `u8`, `u32 frames` [if ≠0: `u16,u16`], three `u8` animation flags (148/149/150),
-`s16 x,y` (patch point), `u16,u16`, `u8 repeatable, u8 bake`,
+`u16 n` × {element, `u8` (1 in every file), `u32 f` [if ≠0: `u16 flat area, u16 layer`: hole switch `(f - 1) / 2`], three `u8` animation flags (148/149/150),
+`s16 x,y` (patch point), `u16 area, u16 layer`, `u8 repeatable, u8 bake`,
 `u16 n×(u16,u16)` FACE (layer, mask index), `u16 n×u16` WOAW sight obstacles, poly(0x44), poly(0x42),
-the same two lists for the active state, 4 polys (0x44,0x42,0x184,0x84), `u8,u8`, `u16 n×u16` FARM door indices, `u16`}.
+the same two lists for the active state, 4 polys (0x44,0x42,0x184 step-on zone,0x84), `u8` set off by its doors, `u8` (no reader), `u16 n×u16` FARM door indices, `u16`}.
 The .rhm POUF chunk uses the same serializer. Patches start inactive. Switching swaps the associated
 door lock sets (`0x54fe10` → `0x51b660`) and changes the active masks and obstacles (`0x54fe50`)
 **[bin]**. See [world objects](world-objects.md) for animation timing and [rendering](rendering.md)
@@ -320,9 +320,11 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
   (`0x414147`) are never stored, and the queue number `human+0x662` has no reader: no effect.
 - TING's nested WOAW has no leading `areas[]` (unlike the `.rhp` WOAW).
 
-## Open questions
+## Settled fields
 
 - Inventory/equipment is not stored per actor in the mission: soldiers load sword/ranged profile IDs from `profile.cpf` (`0x4a208d` → `0x47ab00`), and PCs load slots/starting ammo from `profile.cpf` (`0x565490`) via campaign `RHHumanStatus` (`0x4a0f2d` / `0x4a1053`) plus script commands **[bin]**.
-- FOOT trailing u32 and SPOK's last u32.
+- FOOT's trailing u32 is read and thrown away (`0x4c1b2b`); SPOK's last u32 is the default light (`game+0x42a4`) **[bin]**.
+- BORG `+0xa20` is the company number (`0x430737`); `+0xa38` keeps a man from being counted as an archer (`0x449240`,
+  `0x44a435`); BOOM's second u32 is never used **[bin]**.
 - (Settled) A RAIL waypoint with `isScript` holds a script class name: 110 of 8,494 waypoints in 14 missions [data].
   The engine runs that class's `ReachPoint` (`ai::rail::Program::Script`, `ScriptRuntime`).

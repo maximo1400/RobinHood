@@ -231,8 +231,8 @@ description is kept as a record of the original **[eng]**.
   `FUN_0045b900`, no help). The codes are stored in upper case, so a plain-ASCII search for `goodluck` finds nothing.
   `+0x5b6` (locked) starts at 1, and `FUN_00460600` then returns the retail table. Typing the line whose MD5 is
   `8f986776f01f52c1225231ae93ab634f` (`0x6ac948`, MD5 via `FUN_005e1b20`) unlocks the developer table, printing
-  "Praised be His Name." (`FUN_0045c1a0`). The pass phrase is not one of the binary's strings and is still unknown, so the
-  engine has only the retail table.
+  "Praised be His Name." (`FUN_0045c1a0`). The files hold the pass phrase only as this MD5, so it cannot be
+  read from them; it opens nothing but the developers' console, which the engine does not have.
 - **Opening** **[bin]**: `F11` (a reserved key, `notes/keys.md` §3) posts a HUD message that calls `FUN_005138b0` (`0x512879`).
   While locked, the console opens only if the state of the Kneel toggle button (`BTTN 0x02`, `hud+0x1f7c`, state `+0x7c`
   = `hud+0x1ff8`) is 5 or 8 (`0x5138da`). In `FUN_005167b0`, states 5 and 8 mean the mouse is over the button (unchecked or

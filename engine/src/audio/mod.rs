@@ -84,7 +84,7 @@ pub struct RenderStats {
 
 /// Melee weapon material class for hard-coded clash/impact WAV lookup (`Game.exe` `0x6b8100`, `0x6b793c`) **[obs]**.
 /// Values come from `profile.cpf` (`ProfileEntry::weapon_class`) [bin]; the material names below only
-/// gloss the WAV suffixes **[inf]** (e.g. Robin is class 0 `wo`, Guard A halberdiers class 3 `sw`).
+/// gloss the WAV suffixes (e.g. Robin is class 0 `wo`, Guard A halberdiers class 3 `sw`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WeaponKind {
     /// Wood (quarterstaff, club, bow) — `"wo"`.
@@ -1096,7 +1096,7 @@ impl Audio {
     }
 }
 
-/// Default music track name for `(level_stem, mission_mode)` **[inf]**.
+/// Default music track name for `(level_stem, mission_mode)` **[eng]**.
 pub fn level_music_name(level: &str, mode: u32) -> Option<&'static str> {
     let dir = mode_dir(mode).unwrap_or("Day");
     let nf = matches!(dir, "Fog" | "Night");

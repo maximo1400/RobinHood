@@ -1987,7 +1987,7 @@ impl Campaign {
         }
     }
 
-    /// Whether every story mission is done (the outro follows) **[inf]**.
+    /// Whether every story mission is done; for the epilogue see [`Self::outro_due`].
     pub fn won(&self) -> bool {
         self.missions.iter().filter(|m| m.kind == MissionType::Story && m.playable()).all(|m| self.done.contains(&m.id))
     }

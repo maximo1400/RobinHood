@@ -5,9 +5,9 @@
 //! scrolls disabled at that difficulty; revealed ones are queued on the minimap. Bark 99 while a list from `paid` on still holds such a
 //! scroll, else 101; 100 / 102 with nothing to reveal; 0x66 after ten payments [obs].
 //! An NPC holding a scroll (`AttachScrollToNPC`, `+0x500`), beggar or not, is never paid: the hero talks to it
-//! (30..50 px) and takes the scroll as a ground pickup (`0x48be40`, element 0xaf → `0x4ba4e0`) [obs]. Cursor
-//! `0xf8`, but a beggar facing a named hero keeps `0x67` / `0x68` [obs]. Here the NPC keeps walking meanwhile
-//! [unk/impl].
+//! (within 30 px) and takes the scroll as a ground pickup (`0x48be40`, element 0xaf → `0x4ba4e0`) [obs]. Cursor
+//! `0xf8`, but a beggar facing a named hero keeps `0x67` / `0x68` [obs]. The NPC stops and
+//! turns to the hero (elements 0x7f, 0x1b) [bin].
 
 use crate::formats::actors::Actor;
 
@@ -19,6 +19,8 @@ pub const BEGGAR_REACH: f32 = 36.0;
 pub const GIVE_MONEY_ANIM: u16 = 125;
 /// Beggar order / animation 265 (`0x109`) [obs].
 pub const BEGGAR_THANKS_ANIM: u16 = 265;
+/// What a paid beggar plays (element 0x76, `0x471357..0x4713d5`) [bin].
+pub const BEGGAR_PAID_ANIMS: [u16; 3] = [264, BEGGAR_THANKS_ANIM, 266];
 /// Payments a beggar accepts (`+0x704 == 10`) [obs].
 pub const BEGGAR_MAX_PAYMENTS: usize = 10;
 /// Bark: scrolls revealed, more to come later [obs].
@@ -35,8 +37,10 @@ pub const BARK_PAID_OUT: u16 = 102;
 pub const BEGGAR_BARK_PRIORITY: u8 = 10;
 /// Bark priority once paid out (`FUN_00418c40(0x66, 0)`) [obs].
 pub const BEGGAR_PAID_OUT_PRIORITY: u8 = 0;
-/// Outer bound of the talk approach (`0x4a0340`, 30..50 px) [obs]; anywhere within it here [inf].
-pub const NPC_SCROLL_REACH: f32 = 50.0;
+/// He talks at once this close, or else walks until he is (`0x48c011..0x48c016`, `0x4a046b`) [bin].
+pub const NPC_SCROLL_REACH: f32 = 30.0;
+/// Good enough when he cannot get nearer [eng].
+pub const NPC_SCROLL_SLACK: f32 = 50.0;
 
 /// One beggar of the mission.
 #[derive(Debug, Clone)]
@@ -188,7 +192,8 @@ impl BeggarSystem {
             return;
         }
         let ((hx, hy, moving), (nx, ny, _)) = (pos(hs), pos(ns));
-        if crate::actions::ground_dist((hx, hy), (nx, ny)) <= NPC_SCROLL_REACH {
+        let d = crate::actions::ground_dist((hx, hy), (nx, ny));
+        if d <= NPC_SCROLL_REACH || (!moving && d <= NPC_SCROLL_SLACK) {
             self.take_pending = None;
             self.take_now(hero, npc, scroll, scrolls, sprites);
         } else if !moving {

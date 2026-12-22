@@ -2,7 +2,7 @@
 
 Tool: `tools/rhscript.py` (`info`, `disasm [-o]`, `verify`, `stats`, `natives [--json [-o F]]`). Native table: `_SIG` in the tool.
 
-Confidence tags: **[O]** observed in code/bytes, **[I]** inferred, **[?]** unknown.
+Confidence tags: **[O]** observed in code/bytes.
 
 [O] 39 files, 1,448 classes, 208,679 quads. BEGINFUNC sizes match the header. CALL targets function starts. Only two compiler-generated `GOTO -1` jumps fall out of range. All 42,734 NATIVECALL sites supply exactly the thunk’s NATIVEPARAM count.
 
@@ -504,7 +504,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 0x6c0a88+0x4c5c | script-global int vector (#0/#1/#2) |
 | 0x005f8030 | RHScript error reporter (file, line, message) — source of E names |
 
-## Open questions
+## Runtime notes
 - [Runtime coverage](script-runtime.md#native-coverage): every native is modelled or is a decoded Game.exe no-op (#23, #105, #136, #157, #176, #190 do nothing the engine shows; #58, #127, #129, #155 do nothing in Game.exe).
 ### Engine integration
   - `RecordAction` (#59): all shipped order ids `0..=20` are handled in `engine/src/script/player.rs`.

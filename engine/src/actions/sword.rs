@@ -49,7 +49,7 @@ pub fn anim_of_strike(slot: usize) -> Option<u16> {
 /// One of the ten strikes of a fighting profile (memory `+0x1c + 0x20·i`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Strike {
-    /// `+0x1c`: 2 in every record **[unknown]**.
+    /// `+0x1c`: 2 in every record, so it makes no difference [data].
     pub unk: i32,
     /// `+0x28`: knock-out points (`FUN_005c1db0`).
     pub ko: u16,
@@ -64,17 +64,19 @@ pub struct Strike {
     pub side: i32,
     /// `+0x30`: sweep arc in degrees (`FUN_005c1ed0`, ×2π/360).
     pub arc: u16,
-    /// FUN_005c1fb0 0x476f78 [bin]
+    /// `+0x32` degrees past the facing (type 1, `FUN_005c1f10`), `+0x34` degrees a tick (`FUN_005c1f50`), `+0x36` width of a
+    /// thrust (`FUN_005c1f90`), `+0x38` never read, `+0x3a` fatigue (`FUN_005c1fb0`, `0x476f78`) [bin].
     pub extra: [u16; 5],
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SwordProfile {
-    /// FUN_005c1e80 FUN_005c1ea0 [inf for +2 / +6: preferred and engage distance]
+    /// `+0x00` / `+0x04` default reach window (`FUN_005c1e80`, `FUN_005c1ea0`), `+0x02` where the walk to an opponent ends
+    /// (`0x4a4fbe`), `+0x06` farthest distance to engage (`FUN_0047c600`) [bin].
     pub dist: [u16; 4],
     /// `+0x08`: parry chance (percent) against an attacker standing 20+ higher (`FUN_005c1b70`).
     pub parry_above: u16,
-    /// [inf: sector names]
+    /// Parry chance by the sector the blow comes from (`FUN_005c1b70`) [bin].
     pub parry_front: u16,
     pub parry_left: u16,
     pub parry_back: u16,
@@ -156,7 +158,7 @@ impl SwordProfile {
         self.extra[0]
     }
 
-    /// FUN_005c1b70 [inf: the game builds it from two position vectors]
+    /// FUN_005c1b70 [bin]: the direction from the victim to the attacker against the victim's facing.
     pub fn parry_chance(&self, attack_dir: u8, victim_dir: u8, side: i32, from_above: bool) -> u16 {
         if from_above {
             return self.parry_above;
@@ -443,7 +445,7 @@ pub fn pick_reaction_anim(preferred: u16, fallback: u16, has: impl Fn(u16) -> bo
     }
 }
 
-/// FUN_00474d60 FUN_00483d90 [bin] [inf] 0x483ee0
+/// FUN_00474d60 FUN_00483d90 [bin]
 pub fn get_up_for_fall(fall: u16) -> u16 {
     match fall {
         ids::FALL_KO_BOW => ids::GET_UP_BOW,

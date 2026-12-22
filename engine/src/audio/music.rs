@@ -29,7 +29,7 @@ impl MusicMood {
 }
 
 /// Default `[ambient, alarm, fight]` tracks for a level/mode when the mission is not found in
-/// `profile.cpf` or a slot is blank **[inf]**.
+/// `profile.cpf` or a slot is blank **[eng]**.
 pub fn level_music_tracks(level: &str, mode: u32) -> [Option<String>; 3] {
     let amb = level_music_name(level, mode).map(str::to_string);
     let lower = level.to_ascii_lowercase();

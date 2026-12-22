@@ -109,6 +109,9 @@ pub struct Link {
     pub trigger_active: bool,
 }
 
+/// `0x556473` [bin]
+const SWITCH_START: u32 = 0x5555_5555;
+
 #[derive(Debug, Clone)]
 pub struct NavArea {
     pub layer: u16,
@@ -117,8 +120,13 @@ pub struct NavArea {
     pub flat: u16,
     pub outline: Vec<Vec2>,
     pub holes: Vec<Vec<Vec2>>,
-    /// [inf: toggled by traps / patches at run time]
+    /// Holes a patch opens and closes: one blocks while all bits of its mask are set in `switch_state` (`0x555a10`)
+    /// [bin].
     pub switch_holes: Vec<(u32, Vec<Vec2>)>,
+    /// Two bits per patch: the even one while it is off, the odd one while it is on (`0x556473`, `0x5559b0`) [bin].
+    switch_state: u32,
+    /// `adj` with every switched hole open; empty in an area without any.
+    adj_open: Vec<Vec<(u32, f32)>>,
     pub bbox: (f32, f32, f32, f32),
     pub waypoints: Vec<Vec2>,
     pub adj: Vec<Vec<(u32, f32)>>,
@@ -191,7 +199,7 @@ pub struct NavMesh {
     pub flat: Vec<Option<usize>>,
     pub size: Vec2,
     pub half: Vec2,
-    /// Corner-graph distances from each link end, filled as routes need them (geometry is fixed).
+    /// Corner-graph distances from each link end, filled as routes need them; dropped when a patch switches a hole.
     walks: WalkCache,
     /// Directed building passages cheaper than walking straight between their outdoor ends.
     shortcuts: Vec<(Vec2, Vec2, f32)>,
@@ -393,7 +401,7 @@ fn seg_hits_convex(a: Vec2, b: Vec2, poly: &[Vec2]) -> bool {
     true
 }
 
-fn in_poly(poly: &[Vec2], p: Vec2) -> bool {
+pub(crate) fn in_poly(poly: &[Vec2], p: Vec2) -> bool {
     let mut inside = false;
     let Some(mut b) = poly.last().copied() else { return false };
     for &a in poly {
@@ -455,6 +463,34 @@ impl NavArea {
             && p.1 <= self.bbox.3
             && in_poly(&self.outline, p)
             && !self.holes.iter().any(|h| in_poly(h, p))
+            && !self.closed_holes().any(|h| in_poly(h, p))
+    }
+
+    /// The switched holes that block now.
+    pub fn closed_holes(&self) -> impl Iterator<Item = &Vec<Vec2>> {
+        self.switch_holes.iter().filter(|(id, _)| self.switch_state & id == *id).map(|(_, h)| h)
+    }
+
+    /// The box `half` swept from `a` to `b` touches a switched hole that blocks now.
+    fn hits_closed_hole(&self, a: Vec2, b: Vec2, half: Vec2) -> bool {
+        self.closed_holes().any(|h| {
+            let mut pts = Vec::with_capacity(8);
+            for p in [a, b] {
+                pts.extend([(p.0 - half.0, p.1 - half.1), (p.0 + half.0, p.1 - half.1), (p.0 + half.0, p.1 + half.1), (p.0 - half.0, p.1 + half.1)]);
+            }
+            let swept = hull(pts);
+            (0..h.len()).any(|i| seg_hits_convex(h[i], h[(i + 1) % h.len()], &swept))
+        })
+    }
+
+    fn filter_adj(&mut self, half: Vec2) {
+        if self.switch_holes.is_empty() {
+            return;
+        }
+        let w = &self.waypoints;
+        self.adj = self.adj_open.iter().enumerate()
+            .map(|(u, l)| l.iter().copied().filter(|&(v, _)| !self.hits_closed_hole(w[u], w[v as usize], half)).collect())
+            .collect();
     }
 
     pub fn segment_free(&self, a: Vec2, b: Vec2, half: Vec2) -> bool {
@@ -488,7 +524,7 @@ impl NavArea {
                 }
             }
         }
-        true
+        !self.hits_closed_hole(a, b, half)
     }
 
     pub fn point_free(&self, p: Vec2, half: Vec2) -> bool {
@@ -671,6 +707,8 @@ impl NavMesh {
                     outline,
                     holes,
                     switch_holes,
+                    switch_state: SWITCH_START,
+                    adj_open: Vec::new(),
                     bbox,
                     waypoints: Vec::new(),
                     adj: Vec::new(),
@@ -735,6 +773,10 @@ impl NavMesh {
                     }
                 }
             }
+        }
+        for a in areas.iter_mut().filter(|a| !a.switch_holes.is_empty()) {
+            a.adj_open = a.adj.clone();
+            a.filter_adj(half);
         }
         let mut mesh = NavMesh {
             areas, links: Vec::new(), jump_zones: Vec::new(), door_links: Vec::new(), flat, size, half,
@@ -837,6 +879,8 @@ impl NavMesh {
             outline,
             holes: Vec::new(),
             switch_holes: Vec::new(),
+            switch_state: SWITCH_START,
+            adj_open: Vec::new(),
             bbox,
             waypoints: Vec::new(),
             adj: Vec::new(),
@@ -886,6 +930,26 @@ impl NavMesh {
             trigger_active: true,
         });
         Some(idx)
+    }
+
+    /// Patch switch `n` of walk area `flat` goes `on` or off: opens and closes its holes. Returns the area and the
+    /// holes that block from now on.
+    /// `0x4d28e0`, `0x5559b0` [bin]
+    pub fn switch_hole(&mut self, flat: u16, n: u32, on: bool) -> Option<(usize, Vec<Vec<Vec2>>)> {
+        let ai = self.flat.get(flat as usize).copied().flatten()?;
+        let area = &mut self.areas[ai];
+        let old = area.switch_state;
+        let pair = 0b11u32.checked_shl(2 * n)?;
+        let state = old & !pair | (if on { 0b10 } else { 0b01 }) << (2 * n);
+        if state == old {
+            return None;
+        }
+        area.switch_state = state;
+        area.filter_adj(self.half);
+        self.walks = WalkCache::default();
+        let area = &self.areas[ai];
+        let closed = area.switch_holes.iter().filter(|(id, _)| state & id == *id && old & id != *id).map(|(_, h)| h.clone()).collect();
+        Some((ai, closed))
     }
 
     pub fn set_door_trigger(&mut self, door_idx: usize, active: bool) -> bool {
@@ -1511,7 +1575,7 @@ mod tests {
         let edges = vec![((50.0, 30.0), (50.0, 70.0))];
         let bbox = (0.0, 0.0, 100.0, 100.0);
         let area = NavArea {
-            layer: 0, index: 0, flat: 0, outline: vec![], holes: vec![], switch_holes: vec![],
+            layer: 0, index: 0, flat: 0, outline: vec![], holes: vec![], switch_holes: vec![], switch_state: SWITCH_START, adj_open: vec![],
             bbox, grid: EdgeGrid::new(&edges, bbox), edges,
             waypoints: vec![(40.0, 28.0), (60.0, 28.0), (40.0, 72.0), (60.0, 72.0)],
             adj: vec![vec![(1, 20.0)], vec![], vec![(3, 20.0)], vec![]],

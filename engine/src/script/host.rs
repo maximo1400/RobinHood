@@ -39,7 +39,7 @@ pub enum WorldOp {
     PatchAnim { patch: usize, active: bool },
     PatchFlagC { patch: usize, value: bool },
     Door { gate: usize, open: bool },
-    /// Status 0..3 (anim 190 + status).
+    /// Status 0..3 (3 = read).
     ScrollStatus { scroll: usize, status: u8 },
     Noise { pos: (f32, f32), area: i16, layer: u16, radius: f32 },
     Stare { entity: usize, at: (f32, f32), ticks: u64 },
@@ -1499,7 +1499,7 @@ impl NativeHost for EngineHost {
         Some(NestedCall { class_index, func_name: "FilterAIEvent", args })
     }
 
-    /// No `FilterAIEvent` gives 0 **[inf]** (`FUN_004032a0` reads the return slot it cleared).
+    /// No `FilterAIEvent` gives 0: Game.exe does not call it then (`+0x100`, `0x410892`) [bin].
     fn nested_return(&mut self, _index: u16, result: Result<Option<Value>, VmError>) -> Value {
         if let Some((context, self_object, handler)) = self.nested_saved.pop() {
             (self.context, self.self_object, self.current_handler) = (context, self_object, handler);

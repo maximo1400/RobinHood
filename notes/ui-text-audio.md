@@ -3,10 +3,9 @@
 Tools: `tools/rhres.py` (SRES `.res`, `.red`, text) and `tools/rhmisc.py` (fonts, `.fxg`, `.sfk`,
 actor `.dat`, keyset `.cfg`). Samples in `extracted/ui/`.
 
-**[bin]** and **[obs]** mark Game.exe evidence, **[data]** shipped files, **[eng]** engine choices
-and **[unk]** unknown fields.
+**[bin]** and **[obs]** mark Game.exe evidence, **[data]** shipped files and **[eng]** engine choices.
 
-[data] Four SRES archives (two identical actors.res), 57 .red, 10 .bfn plus dialog.fnt, 16 .tfn (90 bytes each), two .fxg, eight .sfk, 34 actor .dat and two keysets. Two font header fields and some sound group semantics remain unknown.
+[data] Four SRES archives (two identical actors.res), 57 .red, 10 .bfn plus dialog.fnt, 16 .tfn (90 bytes each), two .fxg, eight .sfk, 34 actor .dat and two keysets.
 
 ## SRES resource archive (`.res`)
 Loader `FUN_005fd5c0` (magic `0x53455253`, version `0x100`, errors from `P:\Robin Hood\SBLibNG\SBResource...`),
@@ -38,8 +37,8 @@ Bodies (every one starts with `u32 flags`) [obs]:
 | `BTTN` | FUN_005ff730 | u32 mask; one image per set bit, 4 slots | 54 |
 | `SLID` | FUN_005ff3a0 | u32 mask; 6 slots | 1 |
 | `NPTF` | FUN_005fd8e0 | u32 mask; 6 slots | 1 |
-| `RDO ` | FUN_005ffac0 | u32 mask (0x7f seen: 7 images) — slot limit not checked | 26 |
-| `TOGL` | FUN_005ffe50 | masked, assumed same (none shipped) | 0 |
+| `RDO ` | FUN_005ffac0 | u32 mask; 7 slots (`0x5ffccd`) [bin] | 26 |
+| `TOGL` | FUN_005ffe50 | u32 mask; 5 slots (`0x60004c`) [bin]; none shipped | 0 |
 | `TEXT` | FUN_005fe380 | u16 n; n x {u16 len; len x UTF-16LE} | 2 / 317 / 0 |
 | `WAVE` | FUN_005fe970 | u16 n; n x {u16 len; len x char} (ANSI paths) | 0 / 31 / 34 |
 
@@ -142,7 +141,7 @@ reads the three words at 0x36..0x3e and v2 spacing. `0x617154..0x61716f` reads e
 ```
 0x00 "SBFONT" 00 02 00 00      magic + version 2
 0x0a char name[36]             "Lydian" / "Scroll" / "Title" / "ShortBriefing"
-0x2e u32 style (0|2) (the glyphs are pre-drawn: no visible effect)  0x32 u32 height  0x36 u32 unk (0/15/25)
+0x2e u32 style (0|2), read back (`0x61e970`) for TrueType fonts only [bin]  0x32 u32 height  0x36 u32 (0/15/25) read (`0x6170f3`), never used [bin]
 0x3a u32 vertical centring height [bin: 0x616f40]
 0x3e u32 glyph_count (161/162)  0x42 i32 spacing (-4..1) [bin: 0x617080]
 0x46 glyph_count x { u16 unicode; u32 x; u32 width; i32 pre; i32 post }
@@ -194,9 +193,6 @@ for other serialized classes) [obs+data]; `u16 keyset_id` (stored as index+2) [o
 `0x51ebc0` searches the first 28 bindings. Keyset 1 uses arrows/QWERTY, keyset 2 the numpad.
 See [key bindings](keys.md) for slot order and controls.
 
-## Open questions
-- RDO/TOGL slot limits and the meanings of the individual cursor draw modes.
-- SBFONT fields 0x2e/0x36 in bitmap rendering.
-- Keyset action order (find the code that consumes RHKeyConfig+0 keys).
-- `.red` loader address.
-- `Data/Configuration/profile.cpf` (30 KB) not examined.
+## Settled
+- All cursors have draw mode 2 [data]; the other modes are never drawn.
+- Key order: [keys](keys.md). `.red` files: [text-ui](text-ui.md). `profile.cpf`: [levels](levels.md).
