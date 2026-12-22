@@ -28,7 +28,14 @@ pub enum CursorKind {
     HoverUi,
     SelectHero(u8),
     Walk,
+    /// Ground no selected hero can get to.
     Blocked,
+    /// Ground while a selected hero has melee opponents.
+    Melee,
+    /// A ladder, or a wall every selected hero can climb.
+    Climb,
+    /// [`Self::Default`] / [`Self::Blocked`] while "Go behind house" is held.
+    Behind(bool),
     Attack,
     AttackRed,
     Knockout,
@@ -59,7 +66,7 @@ pub enum CursorKind {
     /// (Game.exe shows `TargetRed` and refuses).
     TargetWalk,
     Cancel,
-    /// A jump or ladder the lead hero can take up or down.
+    /// A jump the lead hero can take up or down.
     JumpUp,
     JumpDown,
     /// Pay a beggar 50 gold for information.
@@ -88,7 +95,12 @@ impl CursorKind {
             Self::Walk => CUR_WALK,
             Self::TargetKick => 0x112, // a boot
             Self::TargetPush => 0xb6,
-            Self::Blocked => 0x3b,
+            // `0x4cc588..0x4cc69a`, `0x4cc8e3..0x4cc91d` [bin].
+            Self::Blocked => 0x23,
+            Self::Melee => 0x40,
+            Self::Climb => 0x24,
+            Self::Behind(true) => 0x1c,
+            Self::Behind(false) => 0x1d,
             Self::Attack => 0xc4,
             Self::AttackRed | Self::TargetMechanism => 0xc5,
             Self::TargetHandle => 0xc6,
@@ -818,6 +830,14 @@ impl Hud {
         let (vw, vh) = self.last_view;
         let (w, h) = (mm.width as i32, mm.height as i32);
         if self.reveal.popped { RectI::new(0, 0, vw, vh).centre(w, h) } else { RectI::new(vw - w - 16, 66, w, h) }
+    }
+
+    /// The hero whose show-captor button the pointer is on (`0x5d83ce`: the captor is outlined) [bin].
+    pub fn captor_button(&self) -> Option<usize> {
+        match self.hovered {
+            Some(Target::Clover(i)) => self.heroes.get(i).map(|h| h.sprite_idx),
+            _ => None,
+        }
     }
 
     pub fn hits_ui(&self, x: f32, y: f32) -> bool {

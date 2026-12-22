@@ -1725,6 +1725,8 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 /// Shared by the hover cursor and both immediate and planned right-click orders.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MovePick {
+    /// The zone of a patch ([`Scene::patch_at`]).
+    Patch(usize),
     Door(usize),
     Landing(crate::scene::Crossing),
     Ground,
@@ -1732,6 +1734,9 @@ pub enum MovePick {
 
 pub fn movement_pick(scene: &Scene, selected: &[usize], p: (f32, f32)) -> MovePick {
     let Some(&hero) = selected.first() else { return MovePick::Ground };
+    if let Some(k) = scene.patch_at(p) {
+        return MovePick::Patch(k);
+    }
     // An actual door sector (0x4cc6a0, 0x4cc970 [bin]) beats a nearby jump or ladder.
     if let Some(li) = scene.door_at(p) {
         return MovePick::Door(li);
@@ -2105,6 +2110,15 @@ pub fn context_cursor_with_modifier(
     if let MovePick::Landing((_, _, up)) = pick {
         return if up { JumpUp } else { JumpDown };
     }
+    let mut pick = pick;
+    if let MovePick::Patch(k) = pick {
+        // `0x4cc3d3`, `0x4cc983`: its first door's cursor, without doors by the flag `+0xc` [bin].
+        let door = scene.world.patches.patches[k].doors.first().and_then(|&d| nav.door_links.get(usize::from(d)).copied().flatten());
+        match door {
+            Some(li) => pick = MovePick::Door(li),
+            None => return if scene.patch_goal(k).is_some() { Door } else { Locked },
+        }
+    }
     if let MovePick::Door(i) = pick {
         // `FUN_004cc970` [bin]: the lock picks for exactly one selected hero with skill 0x1c.
         return match nav.is_door_open_for_pc(i) {
@@ -2117,9 +2131,50 @@ pub fn context_cursor_with_modifier(
     if lead.is_some() && scene.locked_door_frame_at(p).is_some() {
         return if lock_picker_alone(scene, selected) { PickLockNo } else { Locked };
     }
-    match (lead, nav.locate(p, None)) {
-        (None, _) | (Some(_), Some(_)) => Default,
-        (Some(_), None) => Blocked,
+    lead.map_or(Default, |_| ground_cursor(scene, selected, nav.locate(p, None)))
+}
+
+/// Cursor over the walk area `to` with somebody selected (`0x4cc571..0x4cc69a`, `0x4cc8e3..0x4cc91d`) [bin].
+fn ground_cursor(scene: &Scene, selected: &[usize], to: Option<usize>) -> CursorKind {
+    use crate::nav::LinkKind;
+    let (Some(nav), Some(to)) = (&scene.nav, to) else { return CursorKind::Blocked };
+    let from = scene.sprites[selected[0]].motion.as_deref().and_then(|m| m.area);
+    if from != Some(to) {
+        // Areas without a door (`area+0x64`) are out of reach, whatever jumps lead there.
+        let has_door = |a: usize| nav.areas[a].links.iter().any(|&l| !matches!(nav.links[l].kind, LinkKind::Jump { .. }));
+        if !has_door(to) || !from.is_some_and(has_door) {
+            return CursorKind::Blocked;
+        }
+        match nav.areas[to].lift {
+            2 => return CursorKind::Climb,
+            // `0x4e21e0`
+            3 if selected.iter().all(|&h| scene.caps_of(h).climb) => return CursorKind::Climb,
+            3 => return CursorKind::Blocked,
+            _ => {}
+        }
+    }
+    if selected.iter().any(|&h| scene.ai.has_opponents(scene, h)) { CursorKind::Melee } else { CursorKind::Default }
+}
+
+/// `cursor` at `p` while "Go behind house" is held: that of the second walk layer, and outlines for the plain ones
+/// (`0x4dec92`, `0x4cc688`, `0x4cc627`) [bin].
+pub fn behind_cursor(scene: &Scene, selected: &[usize], p: (f32, f32), cursor: CursorKind) -> CursorKind {
+    use CursorKind::*;
+    if selected.is_empty() {
+        return cursor;
+    }
+    let ground = match cursor {
+        Default | Blocked | Melee | Climb | JumpUp | JumpDown | Door | Locked | PickLock | PickLockNo => {
+            let nav = scene.nav.as_ref();
+            let lower = nav.and_then(|n| n.locate_below_top(p).filter(|&a| Some(a) != n.locate(p, None)));
+            lower.map_or(cursor, |a| ground_cursor(scene, selected, Some(a)))
+        }
+        c => c,
+    };
+    match ground {
+        Default | Melee => Behind(true),
+        Blocked => Behind(false),
+        c => c,
     }
 }
 

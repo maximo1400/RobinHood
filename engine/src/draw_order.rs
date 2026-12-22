@@ -29,7 +29,7 @@ pub fn behind_line(line: &[Point], p: (f32, f32)) -> bool {
     (p.1 - ay) * (bx - ax) < (p.0 - ax) * (by - ay)
 }
 
-/// Places of the map elements and patches by sprite index; `None` for everything else.
+/// Places of the map elements, patches and `BOOM` targets by sprite index; `None` for everything else.
 pub fn places(scene: &Scene) -> Vec<Option<Place>> {
     let mut out = vec![None; scene.sprites.len()];
     let lv = &scene.level;
@@ -43,6 +43,11 @@ pub fn places(scene: &Scene) -> Vec<Option<Place>> {
                 out[i] = Some(place(e, k, s.object().anchor.1 as i32));
             }
         }
+    }
+    // `0x4bb97c` reads a target's line; without one it sorts by its world y (`FUN_004bb820`).
+    for t in &scene.world.targets.targets {
+        let Some(i) = t.sprite.filter(|&i| i < out.len()) else { continue };
+        out[i] = Some(if t.poly.is_empty() { Place::Sorted(scene.target_foot(i).1 as i32) } else { Place::Line(t.poly.clone()) });
     }
     out
 }
@@ -132,6 +137,28 @@ mod tests {
             ((1400.0, 956.0), true),
         ] {
             assert_eq!(behind_line(&line, p), behind, "{p:?}");
+        }
+    }
+
+    /// The rolling rock of Croisement01 lies across a slanting line: a hero above it is painted first, one below it last,
+    /// whatever his depth against its highest point.
+    #[test]
+    fn targets_are_painted_at_their_depth_line() {
+        let Some(mut s) = Scene::test_load("Tac01_FoA_MP") else { return };
+        let (i, line) = s.world.targets.targets.iter().find_map(|t| {
+            let dy = t.poly.iter().map(|p| p.1).max()? - t.poly.iter().map(|p| p.1).min()?;
+            (dy > 50).then(|| (t.sprite.unwrap(), t.poly.clone()))
+        }).expect("a target with a slanting line");
+        let h = s.heroes()[0];
+        let low = *line.iter().max_by_key(|p| p.1).unwrap();
+        let places = places(&s);
+        for (dy, first) in [(-20.0, true), (20.0, false)] {
+            let p = (f32::from(low.0), f32::from(low.1) + dy);
+            s.sprites[h].motion.as_deref_mut().unwrap().pos = p;
+            s.sprites[h].sort_y = p.1 as i32;
+            let mut items = vec![(h, ()), (i, ())];
+            sort(&s, &places, 0, &mut items);
+            assert_eq!(items[0].0 == h, first, "{dy}");
         }
     }
 
