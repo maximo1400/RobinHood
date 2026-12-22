@@ -5806,13 +5806,9 @@ fn chaser(mission: &str) -> Option<(Play, usize, usize, usize)> {
     Some((s, g, gs, h))
 }
 
-/// `FUN_00484870`, `0x42f978..0x42fad2` [bin]: an enemy across a low jump is fought from the own end of it.
-#[test]
-fn soldier_fights_across_a_low_jump() {
-    let Some((s, _, gs, _)) = chaser(H07) else { return };
-    let reach = f32::from(s.sword_of(gs).unwrap().dist[2]);
-    let nav = s.nav.clone().unwrap();
-    let spots: Vec<(usize, Vec2, usize, Vec2)> = nav.links.iter()
+/// Places to fight across a low jump: a spot 90 px from the own end of it, and the enemy's place at the other end.
+fn low_jump_spots(nav: &NavMesh, reach: f32) -> Vec<(usize, Vec2, usize, Vec2)> {
+    let spots: Vec<_> = nav.links.iter()
         .filter(|l| matches!(l.kind, crate::nav::LinkKind::Jump { .. }))
         .flat_map(|l| [(l.a, l.b), (l.b, l.a)])
         .filter_map(|(a, b)| {
@@ -5826,8 +5822,16 @@ fn soldier_fights_across_a_low_jump() {
         .take(6)
         .collect();
     assert!(!spots.is_empty());
+    spots
+}
+
+/// `FUN_00484870`, `0x42f978..0x42fad2` [bin]: an enemy across a low jump is fought from the own end of it.
+#[test]
+fn soldier_fights_across_a_low_jump() {
+    let Some((s, _, gs, _)) = chaser(H07) else { return };
+    let nav = s.nav.clone().unwrap();
     let mut struck = 0;
-    for (area, from, his_area, his) in spots {
+    for (area, from, his_area, his) in low_jump_spots(&nav, f32::from(s.sword_of(gs).unwrap().dist[2])) {
         let (mut s, g, gs, h) = chaser(H07).unwrap();
         s.actions.auto_continue_melee = false;
         s.put(gs, from, Some(area), nav.areas[area].layer);
@@ -5841,6 +5845,25 @@ fn soldier_fights_across_a_low_jump() {
         struck += usize::from(s.until(200, |s| s.strikes(gs, h) > 0));
     }
     assert!(struck > 0);
+}
+
+/// `0x4a4d70..0x4a4f5e` [bin]: a hero ordered at an enemy across a low jump strikes from his own end of it.
+#[test]
+fn hero_strikes_across_a_low_jump() {
+    let Some((s, _, _, h)) = chaser(H07) else { return };
+    let nav = s.nav.clone().unwrap();
+    for (area, from, his_area, his) in low_jump_spots(&nav, f32::from(s.sword_of(h).unwrap().dist[2])) {
+        let (mut s, g, gs, h) = chaser(H07).unwrap();
+        s.put(h, from, Some(area), nav.areas[area].layer);
+        s.put(gs, his, Some(his_area), nav.areas[his_area].layer);
+        s.hold_others(&[]);
+        let line = s.ai.strike_line(&s, h, gs).unwrap();
+        s.order_action(h, Order::Sword, gs).unwrap();
+        s.drain_action_events();
+        assert!(s.until(200, |s| s.strikes(h, gs) > 0), "from {from:?} to {his:?} ({:x?})", s.state(g));
+        assert_eq!(s.m(h).area, Some(area));
+        assert!(dist(s.feet_of(h), line) < 12.0, "{:?} {line:?}", s.feet_of(h));
+    }
 }
 
 /// `0x42f4ca..0x42f588`, `0x42bb88..0x42bc4c` [bin]: a man on a ladder is waited for at its foot, and chased again

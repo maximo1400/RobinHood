@@ -1716,7 +1716,9 @@ times that less 2000 for each enemy left alone.
 - **Low jump** (`FUN_00484870`, `FUN_00484bb0`): two men on the two sides of a jump whose ends differ by at most 40 in height, on
   neighbouring areas, fight across it, each from his own end line, 15 px apart from a comrade there. The chase goes to that place
   (`0x42f978..0x42fad2`) and the fight has one place per enemy (`0x43ed8f..0x43f0c5`). 173 jump links, all in pairs **[data]**; low ones in
-  Croisement, Leicester, Lincoln, Nottingham, York. Engine: `NavMesh::strike_line`. A hero reaches his end by his own order (see open items).
+  Croisement, Leicester, Lincoln, Nottingham, York. Engine: `NavMesh::strike_line`. A hero ordered at
+  such an enemy walks to his own end too and strikes from there (`0x4a4d70..0x4a4f5e`; `Scene::own_end`). While a QuickAction is planned
+  (`FUN_00546050()+0x20`) Game.exe records the ordinary follow instead; the engine's playback walks to the end as well **[eng]**.
 - **Ladder** (`0x42f4ca..0x42f588`, `0x42bb88`): an enemy on a ladder or wall: he runs to its foot `(4, 0xf6)` and waits there `(4, 0xf7)`.
 - **As far as he can** (`FUN_0044dd70`, `(4, 0xfa)`, `(4, 0xfb)`): no way to the enemy, but the enemy came one: he runs that way up to the first
   link he cannot use, waits 100 ticks, then looks every 30: he keeps watching while he sees the enemy, else he searches 300 px around
