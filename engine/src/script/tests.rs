@@ -1394,6 +1394,31 @@ fn h07_silver_arrow_won_with_player_orders() {
     assert_eq!(m.rt.outcome(), Some(Outcome::Victory), "robin, marian at {at:?}");
 }
 
+/// The mission's `CAVE` tenants start indoors and stay there (`0x4145ae`); one whom the script puts into another
+/// house and unlocks (S04's recruits, `0x5781f0`, `0x418c31`) comes out by its door to walk his route.
+#[test]
+fn house_tenants_start_indoors() {
+    let Some(mut m) = running("Str03_Yor_MK", 1) else { return };
+    let tenants: Vec<usize> = (81..97).map(|e| m.entity(e).sprite.unwrap()).collect();
+    m.run(300);
+    assert!(tenants.iter().all(|&s| m.inside(s) && m.scene.sprites[s].hidden), "Str03");
+    let e = m.rt.host.world.entity_of_sprite(tenants[0]).unwrap();
+    assert_eq!(m.entity(e).area_building, Some(18));
+
+    let Some(mut m) = running("S04_Der_EC", 1) else { return };
+    let man = m.entity(39).sprite.unwrap();
+    m.run(100);
+    assert!(m.inside(man) && m.entity(39).area_building == Some(7), "S04");
+    let actor = m.call(3, &[39]);
+    let house = m.call(8, &[1]);
+    m.call(156, &[actor, house]);
+    m.call(114, &[actor]);
+    m.call(135, &[actor]);
+    m.run(2);
+    assert_eq!(m.entity(39).area_building, Some(1));
+    assert!(m.run_until(1000, |m| !m.inside(man) && !m.scene.sprites[man].hidden), "never came out");
+}
+
 /// A hero in a building stays hidden until he comes out, remains a hero of the player, and does not act through
 /// the wall: the bow is refused (`FUN_004df070`, area bit 13), a sword order first takes him out.
 #[test]

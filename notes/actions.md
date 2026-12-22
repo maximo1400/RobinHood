@@ -208,16 +208,17 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
       with the flag (`arg3 != 0`), `vfunc+0x104` posts order `0x18` (`0x49f59c..0x49f5a9`) — only when the item is spent **[bin]**.
     - The order is built from element 0x57 in PC accept case 87 (0x495592). That element is posted by UI code
       `FUN_004df550`: approach 0x2d = **45** px; the target is the character under the cursor (`FUN_004e04c0` →
-      `FUN_004c7d80`, pick mode 10) or one passed by `FUN_004e17c0(target, 0x10)` (called from 0x5da16b
-      **[unknown: probably a portrait click]**). Clicking the healer herself heals herself (238).
+      `FUN_004c7d80`, pick mode 10) or one passed by `FUN_004e17c0(target, 0x10)` (called from 0x5da16b:
+      a left click on a hero's portrait while item 0x10, or the shield 6 / 7 → `0x4e0fb0`, is armed **[bin]**; engine:
+      `SelectHero` in `main.rs`). Clicking the healer herself heals herself (238).
     - **Arming = item 16 in an action slot** [bin]: HUD event 0x15 (`FUN_005460c0`) reads the slot's item from
       profile `+0x48 + slot × 4` and posts event 0x16, which stores the item number in the HUD mode `+0xa2`
       (also refused when the per-slot flags `+0x508` / `+0x50b` of `FUN_0049d590(item)` are set). The map click
       handler `FUN_004ddfb0` switches on `+0xa2`: modes 2/3, 5, 8, 9, 10, 11 and **0x10** (→ `FUN_004df550`).
       So the "mode" is the item number, and the heal item is **16**.
     - Item 16 holders: **LadyMarian** (slot 2, 12 charges) and **MerryManB** (slot 2, 10 charges) [data]: exactly
-      the two characters with anim 217. No skill is checked. Anim 238 also exists for Tuck and MerryManC
-      **[unknown: which of their items, if any, plays it]**.
+      the two characters with anim 217. No skill is checked. Anim 238 is "eat": Tuck (item 14) and MerryManC
+      (item 13) play it for their food [data].
     - Engine: `Order::Heal` (see section 6, Engine).
 - Posture pair (`FUN_0046bcf0(sprite_posture, sub_posture)`, `ret 0x8` [bin]): `sprite+0x8c` = outer posture (`1` standing, `10` crouched, `3` lying, `12`/`13` dead, `20` beggar), `human+0x144` = sub-posture (`0..3, 12..14, 16, 17` unarmed, `4..6` bow stance, `7..11, 15` sword stance). Earlier rounds swapped `human+0x144 == 7..11` (sword stance) with `sprite+0x8c == 10` (crouched).
 - Hit reactions, by posture (`FUN_004748f0`, `FUN_00474ad0`, `FUN_00474d60`, `FUN_00475bd0` cases 0–7 & 29–44) [bin + data]:

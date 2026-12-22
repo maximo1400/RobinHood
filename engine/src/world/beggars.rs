@@ -294,7 +294,7 @@ mod tests {
                     && !scene.is_hostile_npc(s)
                     && !scene.sprites[s].hidden
                     && scene.sprites[s].motion.is_some()
-                    && rt.host.world.entity_of_sprite(s).is_some()
+                    && rt.host.world.entity_of_sprite(s).is_some_and(|e| rt.host.world.entities[e].area_building.is_none())
             })
             .expect("a civilian");
         let scroll = (0..scene.world.scrolls.scrolls.len())

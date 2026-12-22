@@ -228,8 +228,9 @@ patch on/off, door state and cart positions back, so the query natives see the s
   pushes P0 = new, P1 (P4) = previous and runs the character's class `ActionChange` (context = the character).
   Action ids are `.rhs` anim ids. Confirmed by the scripts: `hidden_pc*` test P0 == 137 (leave bush), Emb02 P4 == 136
   (was inside bush). **[eng]** `ScriptRuntime::action_changes` samples `EngineHost::current_action` (the
-  `GetCurrentAction` value) once per tick for entities whose class has `ActionChange` [inf: per tick,
-  not per element switch; the `+0x100` gate is modelled as "class has the handler"]. Last ids are saved (save v20).
+  `GetCurrentAction` value) once per tick for entities whose class has `ActionChange` (the check is
+  the end of the character's tick `0x471b51` → `0x464230`, so at most one report a tick [bin]; the `+0x100` gate, set
+  by `0x456e40`, is modelled as "class has the handler"). Last ids are saved (save v20).
   Review R36 L1: an absent (inactive/removed) entity's last id is cleared, so a re-activated one does not report
   against an action from before it left **[eng]**. A standing character reports 0 (the engine's `GetAction` #101
   value): `GetAction` (`0x578060`) returns element `+0x24`, or `0x11b` without an element. An idle actor gets the idle
@@ -282,7 +283,13 @@ patch on/off, door state and cart positions back, so the query natives see the s
   Both must be NPC humans; self → error.
   The list starts with the mission file's squad; the AI's patrols follow (`ai::patrol`, `notes/ai.md`).
 - `GetSpecialItem(i)` (#215, `FUN_0057a950`): first active object (`type & 3 == 3`) whose subtype +0xb0
-  is `0x1a + i` (i ≤ 6); modelled as ZORG bonuses with `kind == 0x1a + i` **[I: ZORG kind = subtype]**.
+  is `0x1a + i` (i ≤ 6); the ZORG loader turns kind 12..18 into it (`0x4a7380` → `0x4a7aa9`): the relics
+  **[bin]**.
+- `PutActorInBuilding` (#156, `0x5781f0`) moves the character into the building's area at its first door's inside point;
+  `RemoveActorFromBuilding` (#152, `0x57ec80`) only takes him off its list and makes him visible: his area stays the
+  building. `UnlockAI` (`0x418bc0`) ends with event 0x15 = back on duty (`0x424ca4`), so S04's recruits, moved from the
+  camp to the first house and unlocked, march out again without end **[bin]**. Engine: `WorldOp::{House, Unlocked}`;
+  outdoors an unlocked man simply carries on **[eng]**.
 - `GetPCType` (#256, `FUN_0057ba60`): RobinHood/RobinTown 0, LittleJohn 1, Friar Tuck 2, Stuteley 3,
   WillScarlet 4, LadyMarian 5, MerryManA/B/C 6/7/8; non-PC → error, -1 [O].
 - `ForbidNPCRemark` (#264): id < 120, per-NPC list consulted by `GameplayAudio::sync_forbidden_remarks`.

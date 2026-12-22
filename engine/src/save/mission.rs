@@ -820,6 +820,9 @@ tagged!(WorldOp, "WorldOp" {
     8 => Pain { entity, health, ko },
     9 => AbortOrder { entity },
     10 => Place { entity, pos, area, layer },
+    11 => House { entity, building },
+    12 => Unlocked { entity },
+    13 => Tenant { entity, building },
 });
 tagged!(SoundEvent, "SoundEvent" {
     0 => Play(s), 1 => Stop(s), 2 => Destroy(s), 3 => StopAll, 4 => RestartAmbient, 5 => Effect { id, pos },

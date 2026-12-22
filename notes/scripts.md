@@ -35,7 +35,7 @@ class_count × Class:
     func_count × Func:          (FUN_0063b070; object 0x44 bytes, fields +0x14..+0x34)
         str32 name
         u32   start             quad index of BEGINFUNC [O: CALL operands use it]
-        u32   f1                [?] unused by the VM; correlated with param count (2..6; ≈ max(2, nparams[+1]))
+        u32   f1                unused by the VM; correlated with param count (2..6; ≈ max(2, nparams[+1]))
         u32   ret_size          [O] 4 if function returns a value (RETURN a present), else 0 (see Function header fields)
         u32   param_size        [O] bytes of caller-pushed params, 4·nparams + ret_size (every CALL site)
         u32   locals_size       [O] = BEGINFUNC operand 1 ("slSizeOfVolatile")
@@ -60,7 +60,7 @@ A u16 symbol operand = `storage<<14 | byte_offset` (low 14 bits):
 
 | bits | letter | SCSymbol storage | VM location | use |
 |---|---|---|---|---|
-| 00 | G | 2 | `VMCore+0x08` block | never used by shipped scripts [O] ("global"? [I: name only, no shipped use to check]) |
+| 00 | G | 2 | `VMCore+0x08` block | never used by shipped scripts, so without effect [O] |
 | 01 | H | 3 | `VMCore+0x1c` block | class variables (named in the file) [O] |
 | 10 | S | 4,5 | top frame `+0x0c` block | function locals ("volatile") [O] |
 | 11 | T | 6 | top frame `+0x14` block | compiler temporaries [O] |
@@ -96,9 +96,9 @@ In the VM form no by-reference operands remain [I: the 9-byte disk quad has no r
 | 13 | LDI | a, i32 | a := int constant | 6357b0 |
 | 14 | LDF | a, f32 | a := float constant | 6358a0 |
 | 15 | NEGI | a, b | a := -b | 635990 |
-| 16 | NEGF | a, b | a := -b (float) [I by symmetry] | 635b20 |
+| 16 | NEGF | a, b | a := -b (float) [O] (`0x635be8`) | 635b20 |
 | 17 | FTOI | a, b | a := (int)b (`__ftol`) | 635cb0 |
-| 18 | ITOF | a, b | a := (float)b [I by symmetry] | 635e50 |
+| 18 | ITOF | a, b | a := (float)b [O] (`0x635f18`) | 635e50 |
 | 19–1f | ADDI SUBI MULI DIVI ORI ANDI XORI | a,b,c | int (DIVI = idiv quotient) | 635fd0… |
 | 20–23 | ADDF SUBF MULF DIVF | a,b,c | x87 float | 636f80… |
 | 24–29 | LEI LTI GEI GTI NEI EQI | a,b,c | a := (b op c) ? 1 : 0 (int) | 637840… |
@@ -516,5 +516,5 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 
 - RecordPlayAnim* takes animation IDs (3, 54, 158–160, 206, 210, 211, 216, 250, 269, 270). See [animation](animation.md).
 
-- [?] The function field `f1`: `0x63b070` reads it into `+0x18`; the VM's call path (`0x639300`, `0x634db0`,
+- The function field `f1`: `0x63b070` reads it into `+0x18`; the VM's call path (`0x639300`, `0x634db0`,
   `0x63a250`) never uses it.

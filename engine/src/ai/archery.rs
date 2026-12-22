@@ -83,14 +83,15 @@ pub struct Archery {
     pub quiver: BTreeMap<usize, u16>,
 }
 
-/// Buildings (index among the enterable `FARM` entries) with an arrow reserve: `CAVE` chunk, per building
+/// `CAVE` chunk: per building (`GetBuilding` index) its tenants (`GetActor` indices) and arrow reserve,
 /// `u16 n, n × u16 tenant, u8 reserve` (`FUN_004c1f90`) [bin].
+pub fn houses(cave: &[u8]) -> Vec<(Vec<u16>, u8)> {
+    Reader::new(cave).list(|r| Ok((r.list(|r| r.u16())?, r.u8()?))).unwrap_or_default()
+}
+
+/// Buildings with an arrow reserve.
 pub fn reserves(cave: &[u8]) -> Vec<usize> {
-    let flags = Reader::new(cave).list(|r| {
-        r.list(|r| r.u16())?;
-        r.u8()
-    });
-    flags.unwrap_or_default().iter().enumerate().filter(|f| *f.1 != 0).map(|f| f.0).collect()
+    houses(cave).iter().enumerate().filter(|f| f.1.1 != 0).map(|f| f.0).collect()
 }
 
 impl crate::save::codec::Bin for Post {

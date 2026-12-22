@@ -50,6 +50,12 @@ pub enum WorldOp {
     /// `SetActorLocation(actor, point)` (#96, `0x5718d0`): the mover jumps to `pos` with the location's walk area
     /// (GULP index, `-1` = none) and layer; its order goes on from there.
     Place { entity: usize, pos: (f32, f32), area: i16, layer: u16 },
+    /// `PutActorInBuilding(actor, building)` (#156, `0x5781f0`).
+    House { entity: usize, building: usize },
+    /// `CAVE` tenant of the mission file, who starts inside his house.
+    Tenant { entity: usize, building: usize },
+    /// `UnlockAI` (#135 / #53) ends with the event that sends an NPC back on duty (`0x418c31`).
+    Unlocked { entity: usize },
 }
 
 /// Sound requests of scripts for `crate::audio`; `usize` = LOUD source index (`FUN_005b4e00`).
@@ -525,6 +531,8 @@ impl EngineHost {
                     e.ai_locked = false;
                     e.release_to_ai();
                 });
+                let entity = unhandle(h[0], tag::ACTOR).filter(|&e| e < self.world.entities.len());
+                self.world_ops.extend(entity.map(|entity| WorldOp::Unlocked { entity }));
             }
             137 => {
                 // Noise type 0xb / 0xc (`FUN_00571160` → `FUN_0048ce80`); radius `FUN_0048cc20`.
@@ -541,7 +549,15 @@ impl EngineHost {
             138 => _ = self.edit(h[0], |e| (e.ai_locked, e.ai_lock_queues) = (i[1] != 0, false)),
             139 => self.engine_flag_4d84 = i[0] != 0,
             140 => _ = self.edit(h[0], |e| e.walk_style = i[1]),
-            156 => _ = self.edit(h[0], |e| e.building = Some(unhandle(h[1], tag::BUILDING).unwrap_or(0))),
+            // Coming out of the house makes him visible again (`0x57ece8`), so the engine keeps him active [bin].
+            156 => {
+                let building = unhandle(h[1], tag::BUILDING);
+                if let (Some(entity), Some(building)) = (self.ent(h[0]), building) {
+                    self.world_ops.push(WorldOp::House { entity, building });
+                    let e = &mut self.world.entities[entity];
+                    (e.active, e.building, e.area_building, e.moving) = (true, None, Some(building), None);
+                }
+            }
             162 => self.diag(format!("DebugPrint {}", i[0])),
             // HQ team (RHScript.cpp 0x579210..0x5795b0, `notes/campaign.md`).
             165 | 166 => {
@@ -1051,7 +1067,14 @@ impl EngineHost {
                 self.sound_events.push(event);
                 1
             }
-            152 => i32::from(self.edit(h[0], |e| e.building = None)),
+            // Visible again and off the building's list, but he stays in its area (`0x57ec80`) [bin].
+            152 => {
+                let inside = entity.is_some_and(|e| e.building.or(e.area_building).is_some());
+                if inside {
+                    self.edit(h[0], |e| (e.active, e.building) = (true, None));
+                }
+                i32::from(inside)
+            }
             158 => nth(&self.inside(h[0]), 0),
             160 => match (w.location_pos(h[0]), w.location_pos(h[1])) {
                 (Some(p), Some(q)) => (p.0 - q.0).hypot(p.1 - q.1) as i32,

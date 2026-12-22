@@ -124,7 +124,7 @@ n; objectives_text TEXT[n]     (n = 1..15)
 Speaker codes (from wav names) [data]: 0 Robin, 1 Godwin, 2 Guisbourne, 3 Scarlet, 4 Knight, 5 LittleJohn,
 6 Marian, 7 Prince, 8 Longchamps, 9 Sheriff, 10 Scathlock, 11 Ranulph, 12 Allan, 13 Stutely, 14 Tuck,
 15 Richard, 16 PoorMan, 17 PoorWoman, 18 Child, 19 Officer, 20 Crossbowman.
-Open: which hint/objective is shown when (likely script-driven by index).
+The scripts choose which popup, hint and objective is shown, by index (`AddObjective` #26, `CompleteObjective` #27, `RecordDisplayPopup`) **[bin]**.
 
 ## Fonts (Data/Interface/Fonts)
 `manager.cfg` (text, loaded by FUN_005016f0 from `data\interface\fonts\` [obs]) maps UI roles to a bitmap font
@@ -142,7 +142,7 @@ reads the three words at 0x36..0x3e and v2 spacing. `0x617154..0x61716f` reads e
 ```
 0x00 "SBFONT" 00 02 00 00      magic + version 2
 0x0a char name[36]             "Lydian" / "Scroll" / "Title" / "ShortBriefing"
-0x2e u32 style (0|2) [unk: the glyphs are pre-drawn, so no visible effect expected]  0x32 u32 height  0x36 u32 unk (0/15/25)
+0x2e u32 style (0|2) (the glyphs are pre-drawn: no visible effect)  0x32 u32 height  0x36 u32 unk (0/15/25)
 0x3a u32 vertical centring height [bin: 0x616f40]
 0x3e u32 glyph_count (161/162)  0x42 i32 spacing (-4..1) [bin: 0x617080]
 0x46 glyph_count x { u16 unicode; u32 x; u32 width; i32 pre; i32 post }

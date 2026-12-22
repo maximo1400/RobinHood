@@ -83,8 +83,8 @@ There is no separate "battle mode". `game+0x4a50` is the **victory reached** fla
   - `FUN_00514730` mission branch (`0x5148c4`, `show = 1`);
   - console `WINNER` (`0x45cda0`, `0x45d563` / `0x45d5b5`).
 - The check's place **[bin]**: layout `0x50a670` makes the bottom bar `+0x1970` at `(0, H − 80)` (`0x50a6fc..0x50a791`) and puts the check in it at
-  `(W − 45, 185 − H)` (`0x50b36e..0x50b40b`), i.e. screen `(W − 45, 105)` (that child coordinates are relative is **[inf]** from the
-  arithmetic). Engine **[eng]**: top row left of the objectives button, because its minimap and zoom buttons occupy that spot.
+  `(W − 45, 185 − H)` (`0x50b36e..0x50b40b`), i.e. screen `(W − 45, 105)` (child
+  coordinates are relative to the bar: as absolute ones the y would be off the screen). Engine **[eng]**: top row left of the objectives button, because its minimap and zoom buttons occupy that spot.
 - `FUN_004c6ef0` (level tick, `0x4c6fbe`): `+0x4a51` set and **no PC held by an enemy**
   (`FUN_004e3cd0` = some PC of `+0x493c` has `+0x5e8 != 0`; it also drives `FUN_0050ec40` /
   `FUN_0050ebe0` on the HUD) → flag cleared, yes/no popup `Level.res TEXT 0xf443b[0xeb]` "You've won

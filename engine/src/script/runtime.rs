@@ -246,6 +246,17 @@ impl ScriptRuntime {
         }
         let mut host = EngineHost::new(world);
         host.map_size = (scene.backdrop.width as f32, scene.backdrop.height as f32);
+        // The tenants move in at load, before the scripts start (`0x4c2018` → `0x57e680`) [bin].
+        let cave = scene.mission.raw.iter().find(|c| c.tag == "CAVE");
+        let houses = cave.map(|c| crate::ai::archery::houses(&c.data)).unwrap_or_default();
+        for (building, (tenants, _)) in houses.into_iter().enumerate() {
+            for entity in tenants.into_iter().map(usize::from) {
+                if let Some(e) = host.world.entities.get_mut(entity).filter(|e| e.kind.is_npc()) {
+                    e.area_building = Some(building);
+                    host.world_ops.push(WorldOp::Tenant { entity, building });
+                }
+            }
+        }
         for (ei, e) in host.world.entities.iter_mut().enumerate() {
             if let Some(h) = e.sprite.and_then(|s| scene.actions.heroes.get(&s)) {
                 if let Some(st) = &h.stats {
@@ -831,6 +842,21 @@ impl ScriptRuntime {
                 WorldOp::AbortOrder { entity } => {
                     if let Some(s) = sprite(entity) {
                         scene.order_stop(&[s]);
+                    }
+                }
+                WorldOp::House { entity, building } => {
+                    if let Some(s) = sprite(entity) {
+                        scene.put_in_building(s, building);
+                    }
+                }
+                WorldOp::Tenant { entity, building } => {
+                    if let Some(s) = sprite(entity).filter(|&s| scene.put_in_building(s, building)) {
+                        scene.ai.stay_home(s);
+                    }
+                }
+                WorldOp::Unlocked { entity } => {
+                    if let Some(s) = sprite(entity).filter(|_| !self.host.world.entities[entity].ai_locked) {
+                        with_ai(scene, |ai, scene| ai.unlocked_indoors(scene, s));
                     }
                 }
                 // Carts keep their mover at `+0x50` too (`0x4ab6aa`, `0x4ab6e7`): one rolls on from the new spot to its

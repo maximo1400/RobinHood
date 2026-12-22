@@ -383,6 +383,7 @@ impl Player {
                 let en = host.world.entity_mut(actor)?;
                 (en.ai_locked, en.ai_lock_queues) = (false, false);
                 en.release_to_ai();
+                host.world_ops.extend(unhandle(actor, tag::ACTOR).map(|entity| WorldOp::Unlocked { entity }));
             }
             A::LockUser {} => (host.user_locked, host.lock_idle) = (true, 0),
             A::UnlockUser {} => host.user_locked = false,

@@ -1045,6 +1045,26 @@ impl Scene {
         sync_motion(s);
     }
 
+    /// Puts the character of sprite `i` inside building `building` (`GetBuilding` index), at its first door's inside
+    /// point: `PutActorInBuilding` (#156, `0x5781f0`) and the mission's house tenants (`0x57e680`) [bin].
+    pub fn put_in_building(&mut self, i: usize, building: usize) -> bool {
+        let Some(nav) = self.nav.as_ref() else { return false };
+        let Some(area) = nav.areas.iter().position(|a| a.building == Some(building)) else { return false };
+        let door = nav.links.iter().find(|l| l.kind == crate::nav::LinkKind::BuildingDoor && l.b.area == area);
+        let Some(at) = door.map(|l| l.b.pos) else { return false };
+        let layer = nav.areas[area].layer;
+        let Some(s) = self.sprites.get_mut(i) else { return false };
+        let obj = &s.rhs.objects[s.object];
+        let table = obj.anim_table();
+        let Some(m) = s.motion.as_deref_mut() else { return false };
+        m.stop(obj, table);
+        m.climb = crate::climb::ClimbState { inside: true, ..Default::default() };
+        (m.pos, m.area, m.layer) = (at, Some(area), layer);
+        sync_motion(s);
+        s.hidden = true;
+        true
+    }
+
     /// Advance ordered movement by one 40 ms tick (`tick` = the clock after this step).
     pub fn step(&mut self, tick: u64) {
         if self.timeless {

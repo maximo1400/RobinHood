@@ -272,7 +272,7 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 | key | meaning |
 |---|---|
 | `kind` | `hero` (SCOT), `pc` (TOTO), `civilian` (OILE), `soldier` (BORG), `target` (BOOM), `scroll` (SKRO), `cart` (TING) |
-| `chunk`, `index` | source sub-chunk tag and index inside it (BORG `squad` refers to BORG indices; CAVE indices go into the vector `+0x48d8` in the order `FUN_004d8460` registered the actors **[bin]**; which chunk order that gives is not traced and the engine does not use tenants) |
+| `chunk`, `index` | source sub-chunk tag and index inside it (BORG `squad` refers to BORG indices; CAVE indices go into the vector `+0x48d8` in the order `FUN_004d8460` registered the actors **[bin]**; the same index as the scripts' `GetActor`, [table](script-runtime.md); see CAVE below) |
 | `team` | `player` (hero/pc), `neutral` (civilian), `enemy`/`ally` (soldier; `RHSoldier::vfunc+0x130` `0x4a5d30`: `profile+0x5c & 1 == 0` → ally: `SDMD`, `*05` green soldiers, `Knight02`; `SDTM` `Trainer` has bit 0 = 1) **[bin]**; null otherwise |
 | `x`, `y` | backdrop pixels (cart: its position field) |
 | `facing` | `dir & 15`, 0 = up, clockwise (null for carts) |
@@ -311,7 +311,13 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 - `sight_area` (`level+0x4144`) indexes WOAW obstacles (`0x4ef5ee`).
 - BORG `path2` is -1 on 2,152 of 2,463 soldiers (311 valid RAIL indices).
 - SCOT `last` is 0 for every entry in 26/39 missions; it selects a fixed hero when non-zero (see `notes/animation.md`).
-- CAVE: entry count = FARM entries with kind != 0 (39/39); `actorIdx` indexes `engine+0x48dc` (`0x4c2018`, `0x4d8460`).
+- CAVE: entry count = FARM entries with kind != 0 (39/39); `actorIdx` indexes `engine+0x48dc` (`0x4c2018`, `0x4d8460`), i.e. `GetActor(i)`.
+  **House tenants [bin]**: `0x57e680` puts the character into the building (first door's inside point, area = building,
+  `+0x12 = 0`) and the AI starts in (1, HOME-SWEET-HOME 0x11) (`0x4145ae`), a state in which no event but an alert does
+  anything (`0x42c0d4`): he does not walk his route. 69 people in 8 missions (26 houses): H01 1, H04 3, H05 35, H07 7, H09 3,
+  S04 1, S05 3, Str03 16. They stay until `UnlockAI` (H05's reinforcements) sends them on duty through the door. Engine:
+  `WorldOp::Tenant`, `Scene::put_in_building`, `Ai::stay_home`. The seek points built for the doors of such houses
+  (`0x414147`) are never stored, and the queue number `human+0x662` has no reader: no effect.
 - TING's nested WOAW has no leading `areas[]` (unlike the `.rhp` WOAW).
 
 ## Open questions

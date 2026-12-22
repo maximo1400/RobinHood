@@ -39,6 +39,23 @@ fn house_of(scene: &Scene, s: usize) -> Option<usize> {
 }
 
 impl Ai {
+    /// Starts the mission indoors (`0x4145ae..0x4145bb`) [bin]: he stays there until something alerts him.
+    pub fn stay_home(&mut self, sprite: usize) {
+        if let Some(i) = self.npc_of(sprite) {
+            let n = &mut self.npcs[i];
+            (n.main, n.sub, n.until, n.goal) = (DEFAULT, HOME_SWEET_HOME, u64::MAX, None);
+        }
+    }
+
+    /// The end of `UnlockAI` (`0x418bc0`): event 0x15 sends him back to his route or post (`0x424ca4`) [bin], here
+    /// for people indoors, who come out by the door; outdoors the engine lets them carry on [eng].
+    pub fn unlocked_indoors(&mut self, scene: &mut Scene, sprite: usize) {
+        let Some(i) = self.npc_of(sprite) else { return };
+        if self.npcs[i].main == DEFAULT && house_of(scene, sprite).is_some() && !scene.npc_disabled(sprite) {
+            self.resume(scene, i);
+        }
+    }
+
     /// `0x43afc0`: the directed look at `at` becomes one inside the nearest house the lost hero may have entered: its
     /// door opens on that area, within one 16th of the direction `pref`, and lets him in [bin].
     pub(super) fn house_search_step(&self, scene: &Scene, i: usize, at: Vec2, layer: u16, pref: u8) -> Option<SeekStep> {
