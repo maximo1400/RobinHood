@@ -1020,3 +1020,37 @@ fn the_ladder_itself_has_the_climb_cursor() {
     let m = s.sprites[robin].motion.as_deref().unwrap();
     assert_eq!((m.area, m.path.is_empty()), (Some(l.b.area), true));
 }
+
+/// `0x561040`: a walker goes round whoever stands in his way and still gets to his goal.
+#[test]
+fn a_walker_steps_around_a_standing_man() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H03_Der_MK").unwrap();
+    s.timeless = true;
+    let heroes = s.heroes();
+    let (walker, other) = (heroes[0], heroes[1]);
+    let from = (598.0, 2520.0);
+    let nav = s.nav.as_ref().unwrap();
+    let area = nav.locate(from, None).unwrap();
+    let a = &nav.areas[area];
+    let to = [(1.0f32, 0.0f32), (0.0, 1.0), (0.7, 0.7), (-0.7, 0.7), (-1.0, 0.0)].iter()
+        .map(|d| (from.0 + d.0 * 160.0, from.1 + d.1 * 160.0))
+        .find(|&q| a.segment_free(from, q, (30.0, 30.0)))
+        .unwrap();
+    let mid = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+    for i in s.actions.heroes.keys().chain(s.actions.npcs.keys()).copied().collect::<Vec<_>>() {
+        s.sprites[i].hidden |= i != walker && i != other;
+    }
+    place_at(&mut s, walker, from, area, 0);
+    place_at(&mut s, other, mid, area, 0);
+    assert_eq!(s.order_move(&[walker], to, false), 1);
+    let mut nearest = f32::MAX;
+    for t in 0..400 {
+        s.step(t);
+        let p = s.sprites[walker].motion.as_deref().unwrap().pos;
+        nearest = nearest.min((p.0 - mid.0).hypot(p.1 - mid.1));
+    }
+    let m = s.sprites[walker].motion.as_deref().unwrap();
+    assert!((7.0..20.0).contains(&nearest), "passed him at {nearest}");
+    assert!(!m.is_moving() && (m.pos.0 - to.0).hypot(m.pos.1 - to.1) < 1.0, "{:?} instead of {to:?}", m.pos);
+}

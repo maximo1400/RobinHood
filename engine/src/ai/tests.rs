@@ -3977,6 +3977,8 @@ fn patrol_men_follow_their_chief_in_files() {
                 assert!(men.len() >= 4, "{m}: patrol of {c}");
                 let (start, mut far, mut worst) = (s.pos(c), 0.0f32, 0.0f32);
                 s.until(3000, |s| {
+                    // Blind men would miss their relief and raise the alarm.
+                    s.ai.npcs.iter_mut().for_each(|n| n.charly.acc = 0);
                     let cp = s.pos(c);
                     far = far.max(dist(cp, start));
                     if s.t >= 300 && s.t % 10 == 0 {

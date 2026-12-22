@@ -48,6 +48,7 @@ pub struct Mover {
     /// Soldier +0xa2c [bin]. Updated on completion of the raise or lower order.
     pub weapon_ready: bool,
     pub climb: crate::climb::ClimbState,
+    pub avoid: crate::avoid::Avoid,
 }
 
 impl Mover {
@@ -70,6 +71,7 @@ impl Mover {
             crouched: false,
             weapon_ready: false,
             climb: Default::default(),
+            avoid: Default::default(),
         }
     }
 
@@ -94,6 +96,7 @@ impl Mover {
             return false;
         }
         self.speed = SPEED;
+        self.avoid.reset();
         // [inf]
         let was_moving = self.is_moving();
         let was_picking = self.climb.pick.take().is_some();
@@ -202,7 +205,7 @@ impl Mover {
         self.set_anim(anim, obj, table);
     }
 
-    fn end_gait(&mut self, obj: &RhsObject, table: &AnimTable) {
+    pub(crate) fn end_gait(&mut self, obj: &RhsObject, table: &AnimTable) {
         let stop = if self.running { 148 } else { 146 };
         if self.weapon_ready && table.has(stop) {
             self.set_anim(stop, obj, table);
@@ -313,7 +316,8 @@ impl Mover {
             self.set_anim(want, obj, table);
         }
         // FUN_00464b20 0x55f0f0 FUN_005b86b0 0x5b8aa5 [bin]
-        let wanted = fixed.unwrap_or_else(|| dir_from_vector(target.0 - self.pos.0, target.1 - self.pos.1));
+        let straight = || dir_from_vector(target.0 - self.pos.0, target.1 - self.pos.1);
+        let wanted = fixed.or(self.avoid.heading).unwrap_or_else(straight);
         if fixed.is_some() {
             self.dir = wanted;
         } else {
@@ -398,6 +402,14 @@ impl Mover {
     /// 0x560460 0x5b9397..0x5b9465 [bin]
     pub(crate) fn advance(&mut self, d: f32) {
         self.climb.stride = d;
+        if self.avoid.on || !self.avoid.around.is_empty() {
+            self.avoid.due = Some(d); // `Self::step_around`
+        } else {
+            self.advance_straight(d);
+        }
+    }
+
+    pub(crate) fn advance_straight(&mut self, d: f32) {
         while d > 0.0 && self.is_moving() {
             let p = self.path[self.next];
             let rem = dist(self.pos, p.pos);
@@ -410,6 +422,7 @@ impl Mover {
             self.area = Some(p.area);
             self.layer = p.layer;
             self.next += 1;
+            self.avoid.reset();
             if p.link.is_some() && self.next < self.path.len() {
                 // A door, lift stop or jump: `crate::climb::prepare` takes over next tick.
                 self.climb.at_link = Some(self.next - 1);

@@ -17,6 +17,7 @@ macro_rules! game_data {
 pub mod actions;
 pub mod ai;
 pub mod anim;
+pub mod avoid;
 pub mod audio;
 pub mod campaign;
 pub mod climb;

@@ -1095,7 +1095,7 @@ pub fn step_gait(m: &mut crate::orders::Mover, obj: &crate::formats::rhs::RhsObj
     if m.anim != anim {
         m.set_anim(anim, obj, table);
     }
-    let wanted = dir_from_vector(target.0 - m.pos.0, target.1 - m.pos.1);
+    let wanted = m.avoid.heading.unwrap_or_else(|| dir_from_vector(target.0 - m.pos.0, target.1 - m.pos.1));
     m.dir = step_turn(m.dir, wanted);
     let turning = m.dir != wanted;
     m.group = table.group(obj, m.anim, m.dir).unwrap_or(m.group);

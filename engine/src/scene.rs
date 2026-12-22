@@ -318,6 +318,30 @@ fn open_sprite_frames(
 
 pub type Crossing = (usize, (f32, f32), bool);
 
+/// A character as an obstacle ([`Scene::body`]).
+struct Body {
+    at: (f32, f32),
+    area: usize,
+    size: (f32, f32),
+    down: bool,
+}
+
+/// The circles walker `i` has to mind on his way.
+/// **[eng]** Not those his path ends in: whoever goes to somebody walks up to him.
+fn others_around(m: &Mover, i: usize, bodies: &[Option<Body>], melee: bool, load: Option<usize>) -> Vec<crate::avoid::Circle> {
+    if m.climb.transit.is_some() || m.climb.at_link.is_some() || m.climb.shaft.is_some() {
+        return Vec::new();
+    }
+    let Some(goal) = m.path.last().map(|p| p.pos) else { return Vec::new() };
+    bodies.iter().enumerate()
+        .filter(|&(j, _)| j != i && Some(j) != load)
+        .filter_map(|(_, b)| b.as_ref())
+        .filter(|b| Some(b.area) == m.area && b.at != m.pos && !(melee && b.down))
+        .map(|b| crate::avoid::Circle::new(b.at, b.size))
+        .filter(|c| (c.at.0 - goal.0).hypot(c.at.1 - goal.1) > c.rim)
+        .collect()
+}
+
 fn element_sort_y(e: &Element, obj: &RhsObject) -> i32 {
     if e.poly.is_empty() && e.flags[2] == 0 && e.z == 0 {
         i32::MIN + 1
@@ -1063,6 +1087,34 @@ impl Scene {
         sync_motion(s);
     }
 
+    /// What sprite `i` is to those who walk past (`0x5612c0..0x561497`, `0x47a520`) [bin].
+    fn body(&self, i: usize) -> Option<Body> {
+        use crate::avoid::{LYING, RIDER, STANDING};
+        let s = &self.sprites[i];
+        let m = s.motion.as_deref()?;
+        let npc = self.actions.npcs.get(&i);
+        if s.hidden || m.climb.inside || m.climb.transit.is_some() || npc.is_some_and(|n| n.carried_by.is_some()) {
+            return None;
+        }
+        let area = m.area?;
+        // Nobody stands in the way on a ladder or wall (postures 4, 5).
+        if self.nav.as_ref().is_some_and(|n| matches!(n.areas[area].lift, 2 | 3)) {
+            return None;
+        }
+        let down = npc.map_or_else(|| self.hero_down(i), |n| n.down());
+        let size = if npc.is_some_and(|n| n.rider) {
+            RIDER
+        } else if down {
+            LYING
+        } else if self.ai.has_opponents(self, i) {
+            // Half the third distance of his weapon (`0x5c1b50(2)`).
+            (STANDING.0, self.sword_of(i).map_or(STANDING.1, |w| f32::from(w.dist[2]) * 0.5))
+        } else {
+            STANDING
+        };
+        Some(Body { at: m.pos, area, size, down })
+    }
+
     /// Advance ordered movement by one 40 ms tick (`tick` = the clock after this step).
     pub fn step(&mut self, tick: u64) {
         if self.timeless {
@@ -1083,6 +1135,7 @@ impl Scene {
         let melee: Vec<bool> = (0..self.sprites.len())
             .map(|i| self.sprites[i].kind == SpriteKind::Hero && self.ai.has_opponents(self, i))
             .collect();
+        let mut bodies: Vec<_> = (0..self.sprites.len()).map(|i| self.body(i)).collect();
         let mut unlocked = Vec::new();
         let mut landed = Vec::new();
         let mut waded = Vec::new();
@@ -1135,6 +1188,8 @@ impl Scene {
                     continue;
                 }
             }
+            let own_gait = shield_walkers.contains_key(&i) || gaits.contains_key(&i) && m.climb.pick.is_none();
+            m.avoid.around = others_around(m, i, &bodies, melee[i], hero.and_then(|h| h.carrying));
             match shield_walkers.get(&i) {
                 // 0x496510
                 Some(&w) => crate::actions::shield::step_mover(m, obj, table, w),
@@ -1142,6 +1197,20 @@ impl Scene {
                     Some(&a) => crate::actions::legup::step_gait(m, obj, table, a),
                     None => m.step(obj, table),
                 },
+            }
+            if let Some(d) = m.avoid.due.take()
+                && let Some((nav, area)) = self.nav.as_ref().zip(m.area)
+            {
+                let goes_on = m.step_around(d, &nav.areas[area], nav.half);
+                if !goes_on || !m.is_moving() {
+                    m.path.clear();
+                    m.next = 0;
+                    if own_gait { m.go_idle(obj, table) } else { m.end_gait(obj, table) }
+                }
+            }
+            m.avoid.around.clear();
+            if let Some(b) = bodies[i].as_mut() {
+                b.at = m.pos;
             }
             unlocked.extend(m.climb.unlocked.take());
             // The walk step on ground material 5, `0x5b8c7c..0x5b8cc3` [bin].
