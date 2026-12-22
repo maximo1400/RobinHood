@@ -1216,7 +1216,8 @@ fn h05_crossbowman_arrow_starts_escape_scene() {
 }
 
 /// `SetAIState(soldier, 7)` (`0x575c80` → `vfunc +0x10(1, 0xe)`) is `(DEFAULT, SCRIPT-DRIVEN)`: `GetAIState` reads 1
-/// and he stands until `SetAIState(soldier, 1)`.
+/// and he stands at the end of the way he was on until `SetAIState(soldier, 1)`; the state change does not halt him
+/// (`FUN_00434e20`).
 #[test]
 fn set_ai_state_is_respected() {
     let Some(mut m) = running("S04_Der_EC", 60) else { return };
@@ -1231,6 +1232,12 @@ fn set_ai_state_is_respected() {
     assert_eq!(m.call(125, &[actor(e), 4]), 0, "4 (menacing) is a script error");
     m.run(3);
     assert_eq!((m.npc(s).sub, m.entity(e).ai_state), (sub::SCRIPT_DRIVEN, 1));
+    for _ in 0..200 {
+        if !m.moving(s) {
+            break;
+        }
+        m.run(10);
+    }
     let at = m.scene.feet_of(s);
     m.run(50);
     assert_eq!(m.npc(s).sub, sub::SCRIPT_DRIVEN);

@@ -439,7 +439,8 @@ impl Ai {
     }
 
     /// `CALL-PATROL-COORDINATE` (0x2d, `FUN_0041be60`): walk to the place, faster the farther it is. A place behind
-    /// a man near the chief is waited for [bin]. Held men miss the call, the next one comes 8 ticks later [eng].
+    /// a man near the chief is waited for [bin]. Held men miss the call, the next one comes 8 ticks later [eng]:
+    /// nothing to see.
     pub(super) fn patrol_coordinate(&mut self, scene: &mut Scene, c: usize, j: usize, at: Vec2, layer: u16) {
         let (si, cur) = (self.npcs[j].sprite, self.npcs[j].sub);
         if self.npcs[j].locked || self.npcs[j].main != DEFAULT || scene.npc_disabled(si) || scene.sprites[si].hidden {

@@ -6,7 +6,7 @@
 //! waits in `SCRIPT-DRIVEN` and goes back to his route when released.
 //!
 //! States are the game's `(main, substate)` pairs (`FUN_0041c130` names): [`main_state`], [`sub`].
-//! Marks: [bin]/[C] read in Game.exe, [inf] inferred, [eng] the engine's own choice.
+//! Marks: [bin]/[C] read in Game.exe, [eng] the engine's own choice, with its reason.
 
 pub mod ambush;
 mod approach;
@@ -233,9 +233,9 @@ pub mod main_state {
     pub const WONDERING: u8 = 2;
     pub const SEEKING: u8 = 3;
     pub const ATTACKING: u8 = 4;
-    /// [inf: number]
+    /// `(5, 0xd9)`, `0x42ac7d`.
     pub const MENACING: u8 = 5;
-    /// [inf: number]
+    /// `(6, 0xdd)`, `0x42be3a`.
     pub const FLEEING: u8 = 6;
 }
 use main_state::*;
@@ -386,7 +386,7 @@ pub const TRACK_RANGE: f32 = 1.4;
 pub const LOOK_SIDE: f32 = 0.785;
 /// Map distance limit in addition to sight of the officer (0x43c3c7, 0x43c44e).
 const ORDER_RADIUS: f32 = 500.0;
-/// Reach without a sword profile [inf].
+/// Reach without a sword profile [eng]: every soldier in the missions has one.
 pub const CONTACT: f32 = 40.0;
 
 /// What the AI reports to the rest of the engine; cleared by every [`Ai::step`].
@@ -1109,8 +1109,9 @@ impl Ai {
     }
 
     /// The KO meter has run out. A soldier drops what he was doing and comes round (`(0, 4)`, `0x42d5b6..0x42d620`
-    /// [bin]); [`Ai::step`] goes on once he stands. A civilian placed unconscious goes to his duty, one knocked out
-    /// keeps his state [eng].
+    /// [bin]); [`Ai::step`] goes on once he stands. A civilian has no answer to that event
+    /// (table `0x40d118`) and keeps his state [bin]; one placed unconscious goes to his duty [eng], or he would lie
+    /// there for good.
     pub(crate) fn on_wake(&mut self, sprite: usize) {
         self.forget_known(sprite);
         let brawl = self.brawl_victims.remove(&sprite).is_some();
@@ -1400,7 +1401,8 @@ impl Ai {
         let d_ground = dist(self.pos(scene, i), h_pos);
         let fighting = n.main == ATTACKING && n.target == Some(h) && d_ground <= 60.0;
         if let Some(b) = scene.bush_hidden(h) {
-            // In a bush: only a guard fighting him, or one looking at that very bush, sees him [inf].
+            // In a bush: only a guard fighting him, or one looking at that very bush, sees him [eng]: hiding in
+            // bushes is the engine's own.
             let checking = self.checked_bush(scene, i) == Some(b) && d_ground <= ambush::AMBUSH_FIND_DIST;
             if !fighting && !checking {
                 return 0.0;
@@ -1638,8 +1640,8 @@ impl Ai {
             let next = cur.saturating_add(WASP_REGROW_STEP);
             self.npcs[i].set_sight_regrow(if f32::from(next) >= self.range { 0 } else { next });
         }
-        // Inside a building he only sees who is in there with him (`FUN_00487d00` `0x487f2b..`; that `+0x1ce` is
-        // set in a `FARM` building is [inf]).
+        // Inside a building he only sees who is in there with him (area flag 0x2000, `0x4894a5..0x4894d0`,
+        // `0x487bf8`) [bin].
         if indoors {
             if !(self.perception && self.perceive_indoors(scene, i, tick)) && !scene.npc_busy(si) {
                 self.behave(scene, i, heroes, tick);
@@ -2465,7 +2467,7 @@ impl Ai {
         }
         let st = scene.actions.stimuli.clone();
         // `EVENT-ADVERSARY-WEAK` (`0x481df4..0x481e2e`, `0x42df51`): his opponent takes the melee turn at once [bin],
-        // also while a hit reaction holds him [inf].
+        // also while a hit reaction holds him (`0x42df51..0x42df7c` tests only the substate).
         for weak in exhausted {
             for n in &mut self.npcs {
                 if !n.script_locked()
@@ -2670,7 +2672,7 @@ impl Ai {
                 }
                 (raw, score)
             };
-            // Ties by sprite: `actions.npcs` is a HashMap [eng].
+            // Ties by sprite: `actions.npcs` is a HashMap [eng], and a run must repeat exactly.
             if best.is_none_or(|x| score > x.1 || score == x.1 && b < x.2) {
                 best = Some((raw, score, b));
             }
@@ -2687,7 +2689,7 @@ impl Ai {
         if self.allow(i, Some(b), event::SEESBODY) {
             self.post(scene, i, QueuedEvent::Body(b), tick);
         } else {
-            self.npcs[i].known.push(b); // a dropped sighting is forgotten for this body [inf]
+            self.npcs[i].known.push(b); // a dropped sighting is not offered again [eng]: the sight list drops it (`0x4885e9..0x488602`)
         }
     }
 
@@ -2873,7 +2875,7 @@ impl Ai {
     }
 
     /// Nearest remembered coin, even behind him (0x445d40). The original adds 300
-    /// for another walk area. Placed props have no area, so locate it on his layer [inf].
+    /// for another walk area. Placed props have no area, so it is located on his layer [eng].
     fn next_coin(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let after_brawl = (BRAWL_REACTIONTIME..=BRAWL_RECOVERING).contains(&self.npcs[i].sub);
         self.halt(scene, i);
@@ -3100,7 +3102,8 @@ impl Ai {
         if s != SCRIPT_DRIVEN {
             self.script_hold.remove(&si);
         }
-        // Stands for `EVENT-ENTER-SWORDFIGHT` / `QUIT` (P0 = the opponent); the verdict is not used [inf].
+        // Stands for `EVENT-ENTER-SWORDFIGHT` / `QUIT` (P0 = the opponent); the verdict is not used [eng]: the
+        // fight is on already.
         match (old == SWORDFIGHT, s == SWORDFIGHT) {
             (false, true) => _ = self.allow(i, target, event::ENTER_SWORDFIGHT),
             (true, false) => _ = self.allow(i, target, event::QUIT_SWORDFIGHT),
@@ -3142,7 +3145,7 @@ impl Ai {
 
     /// Script `SetAIState` (#125, `FUN_00575c80`): 1 = back to duty (`EVENT-RETURN-TO-DUTY` 0x15), 3 = search around
     /// himself (soldiers only), 5 = flee (`FUN_004132d0(7, 0, 2)`), 7 = wait for the script; others are script
-    /// errors [bin]. He stops where he is on 7 [inf].
+    /// errors [bin]. 7 only changes the state (`0x575dda`): he walks his way to its end and waits there [bin].
     pub fn script_set_state(&mut self, scene: &mut Scene, sprite: usize, state: i32, tick: u64) -> bool {
         let Some(i) = self.npc_of(sprite) else { return false };
         if !matches!(state, 1 | 3 | 5 | 7) || state == 3 && self.npcs[i].role == Role::Civilian {
@@ -3165,7 +3168,6 @@ impl Ai {
             5 => self.flee_from(scene, i, None, flee::SCRIPT_RUNS, tick),
             _ => {
                 self.release_seek_sprite(sprite);
-                self.halt(scene, i);
                 let n = &mut self.npcs[i];
                 n.prog.clear();
                 (n.tracking, n.head, n.target) = (false, 0.0, None);
@@ -3683,7 +3685,8 @@ impl Ai {
     }
 
     /// `a` and `b` can fight with swords (`FUN_0047c600`, `0x47dcc7..0x47dd7a`) [bin]: within the last reach of both,
-    /// on one walk area or at most 40 px apart in height. The free line is left to the chase [eng].
+    /// on one walk area or at most 40 px apart in height. The free line is left to the chase [eng], which
+    /// loses sight of him behind the same walls.
     fn can_cross_swords(&self, scene: &Scene, a: usize, b: usize) -> bool {
         let reach = |s: usize| scene.sword_of(s).map_or(NO_SWORD_LEASH, |p| f32::from(p.dist[3]));
         let area = |s: usize| scene.sprites[s].motion.as_deref().and_then(|m| m.area);
@@ -4567,7 +4570,8 @@ impl Ai {
         self.npcs[self.npc_of(sprite)?].path
     }
 
-    /// Script `SetPatrolPath` (#132): the soldier walks RAIL `path` from its nearest waypoint [inf].
+    /// Script `SetPatrolPath` (#132): the soldier walks RAIL `path` from its nearest waypoint, as on every return to
+    /// duty (`0x418620..0x41888a`) [bin].
     pub fn set_patrol_path(&mut self, scene: &Scene, sprite: usize, path: usize) -> bool {
         let Some(i) = self.npc_of(sprite) else { return false };
         if self.rails.get(path).is_none_or(|r| r.is_empty()) || self.npcs[i].path == Some(path) {
@@ -4871,7 +4875,8 @@ pub const PC_ZONE_MASK: i32 = 1;
 /// included, collects the zones its next move crosses from `0x4ecb50` with the walker's element type and steers
 /// around them like around another walker; the A* route itself does not know them (only `0x4ecb50` reads the zone
 /// list `+0x41b8`) [bin]. A goal inside such a zone cannot be reached: the anticollision stays blocked and drops the
-/// walk after 50 tries (`0x563e90`, "Anticollision error : Blocked") [bin], so the hero ends at its rim [inf].
+/// walk after 50 tries (`0x563e90`, "Anticollision error : Blocked") [bin], so the hero ends at its rim [eng]:
+/// planned at once instead of after 50 tries.
 pub(crate) fn keep_pc_out_of_repulsive_points(nav: &NavMesh, path: &mut Vec<PathPoint>, zones: &[(Vec2, f32, f32, i32)]) {
     let zone_of = |p: Vec2| {
         zones.iter().find(|&&(at, radius, _, flags)| {

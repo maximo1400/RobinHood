@@ -123,7 +123,8 @@ impl Ai {
     }
 
     /// 0x43ba21..0x43bc3c: try all 16 headings at the door, then at 30 px intervals
-    /// outwards. Infer the stored door (+0x1d0) from the nearest open soldier exit [inf].
+    /// outwards. The engine does not keep the door he came by (+0x1d0): the nearest open soldier
+    /// exit [eng].
     pub(super) fn house_formation(&self, scene: &Scene, i: usize, count: usize) -> Option<Formation> {
         let house = house_of(scene, self.npcs[i].sprite)?;
         let nav = scene.nav.as_ref()?;

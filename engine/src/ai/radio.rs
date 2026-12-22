@@ -98,12 +98,12 @@ pub const GROUP_MAX: usize = 20;
 /// The officer listens (`FUN_004436e0`), the group steps [bin].
 pub const OFFICER_REPORT_TICKS: u64 = 30;
 pub const GROUP_WAIT_TICKS: u64 = 20;
-/// Length of a report without bark [inf], and at most with one (`0x429625`) [bin].
+/// Length of a report without bark [eng], and at most with one (`0x429625`) [bin].
 pub const REPORT_TICKS: u64 = 30;
 pub const REPORT_BARK_TIMEOUT: u64 = 150;
 /// [`Npc::next_act`] of a man whose bark the talk waits for.
 pub(super) const TALKING: u64 = 1;
-/// Pointing anim (element `0x77`, `FUN_0048d1b0`) [bin], and the time without it [inf].
+/// Pointing anim (element `0x77`, `FUN_0048d1b0`) [bin], and the time without it [eng].
 pub const POINT_ANIM: u16 = 206;
 pub const POINT_TICKS: u64 = 40;
 pub const GATHER_MAX_TICKS: u64 = 400;
@@ -122,7 +122,7 @@ pub struct Radio {
     /// Reported point (`+0xd0`).
     pub pos: Vec2,
     pub kind: u8,
-    /// RAIL path of the missing comrade (`+0x2a4` → `+0x4cc`) [inf].
+    /// RAIL path of the missing comrade (`+0x2a4` → `+0x4cc`, `0x428d3f..0x428d63`) [bin].
     pub route: Option<usize>,
     /// Missing soldier (+0x2a4), even when he has no patrol route.
     pub missing: Option<usize>,

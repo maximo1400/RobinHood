@@ -264,7 +264,7 @@ impl Ai {
             return;
         };
         if dist(me, self.pos(scene, j)) > REPORT_DIST {
-            // A way that leads nowhere nearer ends the errand [eng].
+            // A way that leads nowhere nearer ends the errand [eng], or he would stand there for good.
             if !self.run_after(scene, i, j) || !self.moving(scene, i) {
                 self.drop_radio(scene, i);
             }
