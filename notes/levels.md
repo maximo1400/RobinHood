@@ -261,7 +261,7 @@ follows, FUN_00550f60), `u32 path_start` (+0x184, `0x4adab2` → `FUN_005505b0` 
 - `HOLE` (FUN_005223f0): `{s16 x, y, u16 area, u16 a, u16 b}`.
 - `BUSH` (FUN_005215f0): `{s16 x, s16 y, s16 area, u16 layer}`, bush hiding spots (up to 609 per mission).
 - `POW ` (FUN_004faaa0): `{s16 x, y, u32 dir, u32, u16, s16 area, u16 layer}`; the area must have flags 1|2 or the
-  engine warns (RHfastfindgrid.cpp); builds a 0xbc object (door-like, FUN_0051aa00) **[unk purpose]**.
+  engine warns (RHfastfindgrid.cpp); builds a 0xbc object (door-like, FUN_0051aa00): where men leave the map and [reinforcements](game-flow.md) come in **[bin]**.
 - `NLIP` (FUN_0057f360, RHsector.cpp class 0x84): archery paths: `s16 area, u16, poly`, `u16 n` × point
   (FUN_005225a0) `{u16 x, y, s16 area, u16, u8 shoot, u16}`; `shoot` marks shooting points ("Archery path with
   shooting point" warning if it is first/last).

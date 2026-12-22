@@ -331,8 +331,8 @@ patch on/off, door state and cart positions back, so the query natives see the s
   portrait (`+0x4ec`) is still listed (`+0xca9`) while the band holds an undeployed member
   (`+0x44 == 0`) of his profile (`FUN_00456ce0(+0x5fc)`): the reinforcement `FUN_004e2390` (game
   message kind 2 code `0x28`) could still replace him (details in `script::host::PcTest::NotOut`)
-  [bin]. Engine: no reinforcements, so only "alive" (on the map, not dead) [eng]; #255 `0x57a6d0` any PC with `+0x4e8`
-  (alive) [eng: on the map, not dead]. None tests `CharacterAvailable` (H10 duel fix).
+  [bin]. Engine: `crate::reinforce` lists them in `EngineHost::replaceable`; "alive" = on the map, not dead; #255 `0x57a6d0` any PC with `+0x4e8`
+  (alive). None tests `CharacterAvailable` (H10 duel fix).
 - **`Finalize(arg)`** (`FUN_00404480`) [bin]: from the end tally `FUN_004c6ef0`, `Finalize(0)` on a won
   mission (`+0x4a52`, `0x4c7036`), `Finalize(1)` on a lost one (`+0x4a54`, `0x4c70c5`). **[eng]**
   `ScriptRuntime::finalize` (once), called on a script defeat and from `GameFlow::finish_mission`.

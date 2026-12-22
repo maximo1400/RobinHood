@@ -104,10 +104,14 @@ There is no separate "battle mode". `game+0x4a50` is the **victory reached** fla
   (`0x545220`, also on `PIC 0xed`) whose `BTTN 0x91` (green check) and `BTTN 0x92` (red seal) carry
   tooltips `TEXT 0xf443b[330]` (`0x14a` `"Yes"`, `0x5454e6`) and `[331]` (`0x14b` `"No"`, `0x5454a9`)
   **[bin]**; `[236]` `"Quit"` / `[237]` `"Continue"` are unused by `0x5e23d0`.
-- Reinforcements (same handler, first jump table `0x4dcd2c` / index `0x4dcd84`, kind 2 code `0x28`
-  → `0x4dc956`, also console `0x45eb44`): `FUN_004e2390(pc)` brings in a random undeployed unnamed
-  band member (`FUN_00452130`, same profile first, band record `+0x44 = 1` = deployed) for a dead PC
-  and hides the dead PC's portrait (`FUN_004936a0(0)`) **[bin; unk: who posts 2/0x28]**.
+- **Reinforcements** **[bin]**: when an unnamed merry man dies (`RHPC::OnDie` `0x493c10`) and `FUN_00452130(profile)`
+  finds an unnamed member who is not in the mission (`+0x44 == 0`; one of the same profile if there is one, at random),
+  his portrait shows the button `BTTN 0xe0` in its middle (`0x5d9070`, `0x5da1f0`). A click (`0x5d8392`, kind 2 code
+  `0x27` → `0x4dc93a`) plays jingle 0 and sets `pc+0x5ec = 100`, counted down per tick (`0x49fbc0`); then code `0x28` →
+  `FUN_004e2390`: a member chosen the same way appears off the map behind a random `HIRN/POW ` point, walks in through it
+  and on to a free spot within ±50 px (10 tries, `0x4e25e0..0x4e2712`), and the dead man's portrait goes
+  (`FUN_004936a0(0)`). Without such a point there is only a log line. Engine: `crate::reinforce`. The new man's sprite is
+  the last of the scene; the offer is made once, at the death.
 - `FUN_004e3260` (`0x4e3260`) is the **one mission-end routine** for every end (party down
   `0x4c72eb`, script 2 `0x4c7201`, the two camera defeats `0x4c731f` / `0x4c73b7`, `+0x4a53`
   `0x4c708e`, the popup `0x4dcd0a`) **[bin]**:

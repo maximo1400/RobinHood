@@ -768,6 +768,38 @@ impl GameFlow {
         out
     }
 
+    /// Fallen merry men and their replacements (`crate::reinforce`), after the mission's ticks up to `tick`.
+    /// Returns whether somebody came.
+    pub fn step_reinforcements(&mut self, scene: &mut Scene, mut rt: Option<&mut ScriptRuntime>, gd: &crate::gamedata::GameData, tick: u64) -> bool {
+        if self.in_hq() || !self.in_campaign {
+            return false;
+        }
+        let shared = self.toto_shared_members(scene);
+        let Some(c) = self.campaign.as_mut() else { return false };
+        let paired: Vec<usize> = member_pairs(c, scene, false, |_| true).into_iter().map(|(_, b)| b).collect();
+        let mut deployed = c.team.clone();
+        deployed.extend(paired.iter().copied().chain(shared.into_iter().map(|(_, b)| b)));
+        crate::reinforce::note_deaths(c, &deployed, scene, rt.as_deref_mut());
+        let came = crate::reinforce::arrivals(c, &deployed, scene, rt, gd, tick);
+        for &(h, b) in &came {
+            // Members pair with sprites in team order (`member_for_hero`): he comes after those already here.
+            for b in paired.iter().copied().chain([b]) {
+                if !c.team.contains(&b) {
+                    c.team.push(b);
+                }
+            }
+            let m = &c.band[b];
+            scene.actions.experience.insert(h, m.experience());
+            if let Some(hero) = scene.actions.heroes.get_mut(&h) {
+                hero.health = i32::from(m.health).clamp(1, i32::from(hero.max_health));
+                if let Some(ammo) = m.ammo.or_else(|| hero.stats.as_ref().map(|st| st.ammo.map(|a| crate::campaign::max_slot_ammo(a, c.difficulty)))) {
+                    hero.ammo = ammo;
+                }
+            }
+        }
+        !came.is_empty()
+    }
+
     /// Heal the shared members (`0x4a1079`) once the mission is loaded [bin].
     pub fn heal_toto_members(&mut self, scene: &Scene) {
         let shared = self.toto_shared_members(scene);

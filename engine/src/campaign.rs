@@ -1189,6 +1189,11 @@ impl Campaign {
         self.offer = cand;
     }
 
+    /// `rand() % n`.
+    pub(crate) fn random(&mut self, n: usize) -> usize {
+        self.rng.next() as usize % n.max(1)
+    }
+
     pub fn next(&self) -> Option<&CampaignMission> {
         self.offer.first().map(|&i| &self.missions[i])
     }

@@ -1179,6 +1179,24 @@ impl Actions {
         self.actor_ranged.insert(i, index);
     }
 
+    fn attach_hero(&mut self, i: usize, stem: &str, stats: &Stats) {
+        let st = stats.pc(stem).cloned();
+        if let Some(pc) = &st {
+            self.attach_pc(i, pc, true);
+        }
+        let hero = Hero {
+            ammo: st.as_ref().map_or([0; 3], |p| p.ammo),
+            health: HERO_HEALTH as i32,
+            max_health: HERO_HEALTH,
+            ko_period: st.as_ref().map_or(PC_KO_PERIOD, |p| p.ko_period),
+            state: Some(NpcState::Active),
+            sword: sword_index(st.as_ref().map(|p| p.sword), self.swords.len()),
+            stats: st,
+            ..Hero::default()
+        };
+        self.heroes.insert(i, hero);
+    }
+
     fn attach_pc(&mut self, i: usize, pc: &PcStats, hero: bool) {
         self.attach_ranged(i, pc.ranged);
         self.pc_skills.insert(i, pc.melee_skill);
@@ -1208,6 +1226,17 @@ impl Actions {
     }
 }
 
+/// [`attach`] for a hero added to a running mission.
+pub(crate) fn attach_joined_hero(scene: &mut Scene, gd: &GameData, i: usize) {
+    match Stats::open_game(gd) {
+        Ok(stats) => {
+            let stem = hero_stem(&scene.sprites[i]).to_string();
+            scene.actions.attach_hero(i, &stem, &stats);
+        }
+        Err(e) => scene.warnings.push(format!("action stats not read: {e:#}")),
+    }
+}
+
 pub fn attach(scene: &mut Scene, gd: &GameData) {
     let stats = Stats::open_game(gd).unwrap_or_else(|e| {
         scene.warnings.push(format!("action stats not read: {e:#}"));
@@ -1224,25 +1253,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
     for (i, s) in scene.sprites.iter().enumerate() {
         match s.kind {
             SpriteKind::Hero if s.motion.is_some() => {
-                let stem = hero_stem(s);
-                let st = stats.pc(stem).cloned();
-                let ammo = st.as_ref().map_or([0; 3], |p| p.ammo);
-                let sword = sword_idx(st.as_ref().map(|p| p.sword));
-                let ko_period = st.as_ref().map_or(PC_KO_PERIOD, |p| p.ko_period);
-                if let Some(pc) = &st {
-                    a.attach_pc(i, pc, true);
-                }
-                let hero = Hero {
-                    stats: st,
-                    ammo,
-                    health: HERO_HEALTH as i32,
-                    max_health: HERO_HEALTH,
-                    ko_period,
-                    state: Some(NpcState::Active),
-                    sword,
-                    ..Hero::default()
-                };
-                a.heroes.insert(i, hero);
+                a.attach_hero(i, hero_stem(s), &stats);
             }
             SpriteKind::Actor => {
                 let actor = scene.actor_of_sprite(i);

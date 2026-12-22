@@ -479,6 +479,17 @@ impl World {
         }
     }
 
+    /// A PC who joins the running mission is last of all actors and PCs.
+    pub(crate) fn add_hero(&mut self, scene: &Scene, sprite: usize) -> usize {
+        let s = &scene.sprites[sprite];
+        let e = self.entities.len();
+        let (dir, layer) = s.motion.as_deref().map_or((0, 0), |m| (m.dir, m.layer));
+        let profile = Some(s.label.clone());
+        self.entities.push(Entity { dir, layer, profile, sprite: Some(sprite), ..Entity::new(EntityKind::Hero, s.pos) });
+        self.pcs.push(e);
+        e
+    }
+
     pub fn entity(&self, h: u32) -> Option<&Entity> {
         self.entities.get(unhandle(h, tag::ACTOR)?)
     }

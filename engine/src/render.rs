@@ -569,6 +569,12 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Self::with_filter(creator, bank, scene, ScaleMode::Linear)
     }
 
+    /// After `Scene::add_hero`.
+    pub fn sprite_added(&mut self, scene: &Scene) {
+        self.info = sprite_infos(scene);
+        self.places = crate::draw_order::places(scene);
+    }
+
     fn with_filter(
         creator: &'tc TextureCreator<C>,
         bank: &'tc SpriteBank,

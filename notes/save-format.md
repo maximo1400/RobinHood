@@ -113,6 +113,7 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
    - (v37) `Option<String>` with the mission campaign snapshot (§3.1).
 
    - `team: Vec<String>` — `.rhs` hero stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
+   - v60 appends the reinforcements: `seen`, `offered` (hero sprites), `called` `(hero, tick)`, `joined` `(rhs, sprite, fallen)`. The men who joined are added to the scene and script before the state is read. Older saves read none.
 2. **`SessionState`**:
    - `time_bits: u64`, `sim_tick: u64`
    - Camera `(cam_x, cam_y, cam_zoom)`, `script_focus: Option<(f32, f32)>`

@@ -62,7 +62,7 @@ pub enum SoundEvent {
     RestartAmbient,
     /// 0xc0 = scroll taken.
     Effect { id: u32, pos: Option<(f32, f32)> },
-    /// `FUN_005a88e0(n)`: `jingle_{n:02}.wav`.
+    /// `FUN_005a88e0(n)`: `Jingle_0(n+1).wav`.
     Jingle(u8),
 }
 
@@ -272,6 +272,8 @@ pub struct EngineHost {
     /// Running bouts by PC entity **[eng]**.
     pub spars: BTreeMap<usize, Spar>,
     pub map_displayed: Option<i32>,
+    /// Fallen merry men a reinforcement could still replace (`crate::reinforce`), for #253.
+    pub replaceable: Vec<usize>,
     logged_record_actions: BTreeSet<i32>,
     /// #186..#189: (gate, flag, value).
     pub gate_flag_ops: Vec<(usize, usize, bool)>,
@@ -1110,12 +1112,14 @@ impl EngineHost {
                 i32::from(pc.is_some_and(|e| self.pc_has_action(e, i[1])))
             }
             // Some PC (`game +0x493c`) with skill/item `action + 1` (`FUN_0049d4f0` / `FUN_0049d560`) [bin]:
-            // #210 (`0x57a4c0`) in any state; #253 (`0x57b800`) not dead, or dead but replaceable by the
-            // reinforcement `FUN_004e2390`, which the engine lacks [eng]; #255 (`0x57a6d0`) alive (`+0x4e8`) [inf].
+            // #210 (`0x57a4c0`) in any state; #253 (`0x57b800`) not dead, or dead but replaceable by a
+            // reinforcement (`FUN_004e2390`); #255 (`0x57a6d0`) alive (`+0x4e8`).
             // None looks at `CharacterAvailable` (#38): H10 relies on it.
             210 | 253 | 255 => i32::from(w.pcs.iter().any(|&e| {
                 let en = &w.entities[e];
-                (index == 210 || en.active && !en.removed && !en.dead) && self.pc_has_action(e, i[0])
+                let there = en.active && !en.removed && !en.dead;
+                let there = there || index == 210 || index == 253 && self.replaceable.contains(&e);
+                there && self.pc_has_action(e, i[0])
             })),
             211 => actor(self.living_pcs().next().or_else(|| w.pcs.first().copied())),
             213 => match (w.location_pos_area_layer(h[0]), w.location_pos(h[1])) {

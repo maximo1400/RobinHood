@@ -32,6 +32,7 @@ pub mod nav;
 pub mod occlusion;
 pub mod orders;
 pub mod playthrough;
+pub mod reinforce;
 pub mod render;
 pub mod save;
 pub mod scene;

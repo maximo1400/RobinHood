@@ -48,8 +48,9 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 54 whom a daze awaits after the get-up.
 /// 55 falls after a crossing, the input lock; script steps: turning actors, entering walks, camera ramp and serial,
 /// cancelled orders.
-/// 57 the heroes' last steps, for the lead of arrows, and the door outline. 56 belongs to another branch.
-pub const SAVE_VERSION: u16 = 57;
+/// 57 the heroes' last steps, for the lead of arrows, and the door outline. 56, 58 and 59 belong to other branches.
+/// 60 reinforcements for fallen merry men.
+pub const SAVE_VERSION: u16 = 60;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +188,7 @@ fn encode_with(
 ) -> Result<Vec<u8>> {
     pw.since(37, |w| w.opt(campaign, |w, c| w.str(&encode_mission_campaign(c))));
     pw.vec(team, |w, s| w.str(s));
+    pw.since(60, |w| w.put(&scene.reinforce));
     pw.put(session);
     write_scene(&mut pw, scene);
     pw.opt(script.as_ref(), |w, rt| write_script(w, rt));
@@ -265,6 +267,8 @@ pub struct DecodedSave {
     /// Deployed hero `.rhs` stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
     pub team: Vec<String>,
     pub campaign: Option<MissionCampaign>,
+    /// Men who joined since the mission began: `crate::reinforce::restore` puts them back before [`Self::restore`].
+    pub reinforce: crate::reinforce::Reinforcements,
     state_offset: usize,
     payload: Vec<u8>,
 }
@@ -302,8 +306,9 @@ pub fn decode_mission_save(bytes: &[u8]) -> Result<DecodedSave> {
         bail!("campaign does not match mission header");
     }
     let team = pr.vec(|r| r.str())?;
+    let reinforce = pr.since(60, |r| r.get())?.unwrap_or_default();
     let state_offset = payload.len() - pr.remaining();
-    Ok(DecodedSave { header, team, campaign, state_offset, payload })
+    Ok(DecodedSave { header, team, campaign, reinforce, state_offset, payload })
 }
 
 impl DecodedSave {
@@ -328,6 +333,7 @@ impl DecodedSave {
         let mut r = BinReader::for_version(&self.payload[self.state_offset..], self.header.version);
         let session = r.get()?;
         read_scene(&mut r, scene)?;
+        scene.reinforce = self.reinforce.clone();
         let has_script = r.bool()?;
         match (has_script, script) {
             (true, Some(rt)) => {
@@ -478,6 +484,8 @@ impl Part for Sprite {
     }
 }
 
+record!(crate::reinforce::Reinforcements { seen, offered, called, joined });
+record!(crate::reinforce::Joined { rhs, sprite, fallen });
 record!(PathPoint { pos, area, layer, link });
 record!(Mover {
     pos, area, layer, dir, path, next, running, anim, group, frame, frame_tick, anim_start, ticks, crouched, climb,

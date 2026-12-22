@@ -286,6 +286,18 @@ impl ScriptRuntime {
         }
     }
 
+    pub(crate) fn add_hero(&mut self, scene: &Scene, sprite: usize) {
+        let e = self.host.world.add_hero(scene, sprite);
+        self.entity_class.push(None);
+        self.host.entity_class.push(None);
+        if let Some(h) = scene.actions.heroes.get(&sprite) {
+            if let Some(st) = &h.stats {
+                self.host.pc_tables.insert(e, (st.slots, st.skills));
+            }
+            self.host.world.entities[e].properties.insert(0, h.arrows() as i32);
+        }
+    }
+
     /// One scene step with the NPCs' `FilterAIEvent` handlers available to the AI; use it instead of
     /// `Scene::step` whenever a script runs.
     pub fn step_scene(&mut self, scene: &mut Scene, t: u64) {

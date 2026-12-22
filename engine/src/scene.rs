@@ -367,6 +367,8 @@ pub struct Scene {
     pub campaign_money: Option<i32>,
     /// [eng]
     pub timeless: bool,
+    /// Men called in for fallen merry men (`crate::reinforce`).
+    pub reinforce: crate::reinforce::Reinforcements,
 }
 
 impl Scene {
@@ -635,6 +637,7 @@ impl Scene {
             script_absent: Default::default(),
             campaign_money: None,
             timeless: false,
+            reinforce: Default::default(),
         };
         scene.ai = crate::ai::Ai::attach(&mut scene, &rhm);
         scene.world.targets.approach = scene.target_approaches();
@@ -643,6 +646,30 @@ impl Scene {
             crate::world::BeggarSystem::from_actors(&scene.actors, &scene.sprite_actor);
         crate::actions::attach(&mut scene, gd);
         Ok(scene)
+    }
+
+    /// A hero who joins while the mission runs (`crate::reinforce`). His sprite comes after all others, so no
+    /// index changes.
+    pub(crate) fn add_hero(
+        &mut self, gd: &GameData, stem: &str, pos: (f32, f32), (area, layer): (i32, u16), dir: u8,
+    ) -> Option<usize> {
+        let mut loader = RhsLoader { gd, mode: self.mission.mode, cache: HashMap::new() };
+        let label = format!("{stem} (reinforcement)");
+        let at = (pos.0.round() as i32, pos.1.round() as i32);
+        let action = anim::ids::STAND.into();
+        let req = CharReq { kind: SpriteKind::Hero, stem, label, pos: at, dir, action };
+        let mut s = character_sprite(&mut loader, &mut self.warnings, req)?;
+        // He stands off the map: the area is the one he walks into.
+        let flat = |n: &NavMesh| n.areas.iter().position(|a| !a.interior && i32::from(a.flat) == area);
+        let area = self.nav.as_ref().and_then(|n| flat(n).or_else(|| n.areas.iter().position(|a| !a.interior && a.layer == layer)));
+        s.motion = Some(Box::new(Mover::new(pos, area, layer, dir, s.anim, s.group)));
+        let i = self.sprites.len();
+        self.sprites.push(s);
+        self.blipped.push(false);
+        self.sprite_actor.push(None);
+        self.ambient_fx.push(None);
+        crate::actions::attach_joined_hero(self, gd, i);
+        Some(i)
     }
 
     pub fn heroes(&self) -> Vec<usize> {

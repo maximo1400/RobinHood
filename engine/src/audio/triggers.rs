@@ -444,6 +444,11 @@ impl GameplayAudio {
         }
     }
 
+    /// After `Scene::add_hero`: his voice and weapon.
+    pub fn sprite_added(&mut self, gd: &GameData, scene: &Scene) {
+        self.meta = resolve_scene_actor_meta(scene, Profiles::open_game(gd).ok().as_ref());
+    }
+
     pub fn set_seed(&mut self, seed: u64) {
         self.rng = if seed == 0 { 1 } else { seed };
     }

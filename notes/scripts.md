@@ -464,7 +464,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 248 | IsPCSelected | E | O | pc | bool | 1 | 0x57b4f0 | Returns 1 if PC actor is currently selected |
 | 249 | GetNumberOfSelectedPCs | E | O |  | int | 1 | 0x57b5e0 | Count of currently selected present PCs |
 | 250 | GetSelectedPC | E | O | int | pc | 13 | 0x57b5f0 | Returns kth (0-based) currently selected present PC, or NULL |
-| 251 | PlayJingle6 | I | I |  | void | 0 | 0x57b780 | FUN_005a88e0(6) |
+| 251 | PlayJingle6 | I | I |  | void | 0 | 0x57b780 | FUN_005a88e0(6): `Jingle_07.wav` ([audio](audio.md#4-playback)) |
 | 252 | MakePCCrouched | E | O | pc | void | 1 | 0x57b7a0 |  |
 | 253 | TestPCActionTable253 | E | O | action | bool | 7 | 0x57b800 | Returns 1 if a PC with action+1 in slots/skills is not dead (or a dead merry man could be replaced) |
 | 254 | SetPatchFlagC | I | ? | patch, bool | void | 3 | 0x57ba50 | Sets patch+0xc; unknown |

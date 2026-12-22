@@ -128,8 +128,8 @@ buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327
   (`FUN_00455650`: team `+0x1b4..` := gang `+0x118..`). The level loader (`FUN_00453e60`) then, for
   location 8 (`0x454290..`), puts each member with a remembered start point (`member+0x3c != -1`) on
   it, shuffles the SCOT records (100 random swaps), and places the other members; points left over
-  stay empty, and members with `+0x44` set are skipped by the placement list **[unk: when `+0x44` is
-  cleared]**.
+  stay empty, and members with `+0x44` set (already in this mission: cleared for the whole gang at each
+  level load, `0x450c10` from `0x4c2761`) are skipped by the placement list.
 
   `GameFlow::team_for_load(HQ_FILE)` = every band member's `.rhs` (band order, no remembered point,
   no shuffle **[eng]**); camp hero ↔ member pairing in band order (`Campaign::hq_member_for_hero`,
@@ -406,7 +406,7 @@ Rescues via #232: S01 (Stuteley), S02–S05, H04, H05, H07 (H07: two + `#241(3, 
 - **Named TOTO PC on an existing member** [bin]: `0x4a1053..0x4a10b3`: for a named profile the factory
   calls `FUN_00455ce0(profile)`; when found it writes `member+0x14 = 100` (health) and builds the PC on that member
   (`FUN_0048f280(member)`); a fresh member (`0x55bad0`) is registered with `0x455d40` otherwise. Both paths set
-  `member+0x44 = 1` **[unk: meaning]**. `+0x108` is a registry: only the campaign reset (`0x450613`) clears it,
+  `member+0x44 = 1` ("in this mission", also set by a SCOT point `0x455320` and a reinforcement `0x4e2523`). `+0x108` is a registry: only the campaign reset (`0x450613`) clears it,
   so lost members (`+0x128`) stay findable. Engine: `GameFlow::toto_shared_members` pairs each named TOTO PC
   (`PcStats::named`) with the band's first member of the *exact* profile (RobinTown ≠ RobinHood);
   `apply_campaign_to_scene` gives the PC that member's experience, `heal_toto_members` (fresh mission loads, not

@@ -210,6 +210,8 @@ pub struct HudHero {
     /// Where the enemy holding this lucky hero is (`Scene::lucky_captor`): the clover button then
     /// shows him instead (`0x5d8dfa..0x5d8eb2`).
     pub captor: Option<(f32, f32)>,
+    /// A fallen merry man whose place another one can take (`[portrait+0x7bc]`).
+    pub reinforcement: bool,
     /// Icon of each filled QuickAction slot (`DEFAULT.RES PICC 0x10` frame: the sub-type of the
     /// slot's marker titbit, `0x5c7fb0(+0x538[slot])`) [bin].
     pub quick_icon: [Option<u16>; 3],
@@ -347,7 +349,8 @@ enum Target {
     Minimap,
     /// Action slot `.1` of hero sprite `.0`.
     Slot(usize, usize),
-    /// Clover / show-captor button of portrait `.0` (`[portrait+0x5fc]` / `[portrait+0x6c8]`).
+    /// Clover / show-captor button of portrait `.0` (`[portrait+0x5fc]` / `[portrait+0x6c8]`), or the
+    /// reinforcement button (`[portrait+0x7bc]`).
     Clover(usize),
     /// QuickAction slot `.1` of portrait `.0` (`[portrait+0x97c + slot * 0x104]`).
     Quick(usize, usize),
@@ -631,7 +634,7 @@ impl Hud {
         std::mem::swap(&mut self.previous_heroes, &mut self.heroes);
         self.heroes.clear();
         let before = &self.previous_heroes;
-        for i in scene.heroes().into_iter().filter(|&i| scene.sprites[i].kind == SpriteKind::Hero) {
+        for i in scene.heroes().into_iter().filter(|&i| scene.sprites[i].kind == SpriteKind::Hero && !scene.reinforce.replaced(i)) {
             let (hp, max_hp) = before.iter().find(|h| h.sprite_idx == i).map_or((100.0, 100.0), |h| (h.hp, h.max_hp));
             let stats = scene.actions.heroes.get(&i).and_then(|h| h.stats.as_ref());
             let bow = stats.is_some_and(|st| st.slots.contains(&1));
@@ -643,6 +646,7 @@ impl Hud {
                 selected: selected_sprites.contains(&i),
                 lucky: scene.hero_lucky(i),
                 captor: scene.lucky_captor(i).map(|c| scene.feet_of(c)),
+                reinforcement: scene.reinforce.offered.contains(&i),
                 quick_icon: [None; 3],
                 world_pos: walk_pos(i),
                 levels: scene.actions.experience.get(&i).map(|e| (e.level[0], bow.then_some(e.level[1]))),
@@ -904,6 +908,9 @@ impl Hud {
             }
             Target::Clover(i) => {
                 let h = self.heroes.get(i)?;
+                if h.reinforcement {
+                    return Some(UiAction::CallReinforcement(h.sprite_idx));
+                }
                 // `[portrait+0x6c8]`: camera on the captor (`FUN_004c8120(pc+0x5e8)`).
                 return Some(h.captor.map_or(UiAction::CloverRevive(h.sprite_idx), |(x, y)| UiAction::MoveCamera(x, y)));
             }
@@ -1035,8 +1042,16 @@ impl Hud {
         self.portrait_scroll = [i, (i + n - (layout.cards.len() - 1)) % n].into_iter().min_by_key(turns).unwrap_or(i);
     }
 
-    fn clover_rect(card: RectI) -> RectI {
-        RectI::new(card.x + card.w - 28, card.y + 4, 24, 28)
+    /// The button over this portrait, if any: a lucky hero's clover, or the soldier holding him, or the call for
+    /// another merry man. All stand in the middle of the card (`0x5d9c30`, `0x5da1f0`) [bin].
+    fn card_button(hero: &HudHero, card: RectI) -> Option<(u32, RectI)> {
+        let (id, w, h) = match hero {
+            HudHero { reinforcement: true, .. } => (BTN_REINFORCEMENT, 94, 31),
+            HudHero { lucky: true, captor: Some(_), .. } => (BTN_CAPTOR, 27, 46),
+            HudHero { lucky: true, .. } => (BTN_CLOVER, 33, 39),
+            _ => return None,
+        };
+        Some((id, RectI::new(card.x + (card.w - w) / 2, card.y + (card.h - h) / 2, w, h)))
     }
 
     /// The QuickAction slots on the lower edge of the health plate **[eng: layout]**.
@@ -1049,7 +1064,7 @@ impl Hud {
     fn portrait_at(&self, x: f32, y: f32) -> Option<Target> {
         let (i, card) = self.portrait_rects().into_iter().find(|(_, r)| r.contains(x, y))?;
         let hero = &self.heroes[i];
-        if hero.lucky && Self::clover_rect(card).contains(x, y) {
+        if Self::card_button(hero, card).is_some_and(|(_, r)| r.contains(x, y)) {
             return Some(Target::Clover(i));
         }
         let open = |s: usize| hero.quick_icon[s].is_some() || (self.quick_planning.is_some() && hero.selected);
@@ -1303,18 +1318,14 @@ impl Hud {
                     ui.image(0x46, 0, dark, RectI::new(card.x + 106 - missing, card.y + 11, missing, 29))?;
                 }
             }
-            // `RHWidgetPortrait.cpp` `0x48fd19` / `0x5d8e14`; greyed while an enemy holds the hero: the
-            // art of "show him" (`[portrait+0x6c8]`) is not identified **[eng]**.
-            if hero.lucky {
+            if let Some((id, r)) = Self::card_button(hero, card) {
                 let target = Some(Target::Clover(slot));
-                let state = if hero.captor.is_some() {
-                    WidgetState::Disabled
-                } else if self.pressed == target {
+                let state = if self.pressed == target {
                     WidgetState::Pressed
                 } else {
                     WidgetState::of(self.hovered == target, false)
                 };
-                ui.bttn_in(BTN_CLOVER, state, Self::clover_rect(card))?;
+                ui.bttn(id, state, r.x, r.y)?;
             }
 
             // QuickAction slots (`[portrait+0x97c/0xa80/0xb84]`, shown when filled `0x5d90c0`; the one
@@ -1477,6 +1488,7 @@ impl Hud {
                 let count = s.count.map_or(String::new(), |(n, max)| format!(" ({n}/{max})"));
                 format!("{who}{name}{count}")
             }
+            Target::Clover(i) if self.heroes.get(i).is_some_and(|h| h.reinforcement) => "Send another merry man".into(),
             Target::Clover(i) if self.heroes.get(i).is_some_and(|h| h.captor.is_some()) => "Show the enemy holding him".into(),
             Target::Clover(_) => "Use the four-leaved clover".into(),
             Target::Quick(..) => menu_text(sys, if self.quick_planning.is_some() { 285 } else { 286 }).into(),

@@ -159,7 +159,7 @@ pub fn join_point(path: &ArcheryPath, from: Vec2, layer: u16, free: impl Fn(usiz
 
 /// Run target off the map behind `exit` (`FUN_004fc8f0`): against its facing to the map border, then on in 10 px
 /// steps until the box of a standing man (-50, -70, 50, 20) no longer touches the map [bin].
-fn exit_off_map(exit: ExitPoint, width: f32, height: f32) -> Vec2 {
+pub(crate) fn exit_off_map(exit: ExitPoint, width: f32, height: f32) -> Vec2 {
     let (fx, fy) = dir_vector((exit.dir % 16) as u8);
     let (dx, dy) = (-fx, -fy);
     let (x, y) = (f32::from(exit.x), f32::from(exit.y));

@@ -99,6 +99,14 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
 
 `Audio` supports SDL and offline WAV rendering. Update with camera centre and tick. Comment frequency: 0..=9. See [barks](barks.md) for situation IDs.
 
+- **Jingles** `FUN_005a88e0(n)` **[bin]**: file `Jingle_0(n+1).wav` (table `0x6b79ac`), FX volume, cuts the jingle before it.
+  0 reinforcement called (`0x4dc942`), 1 mission won (`0x50fdc9`) and 2 lost (`0x50fe46`), which stop the music, 3 the
+  band's money went up in a mission (`0x450bc7`, `0x452111`), 4 a QuickAction was asked for and none could start
+  (`0x51333c`), 6 native #251, 7 a hero's clover button came up (`0x5d9e28`); 5 is never played. Engine: `audio::jingle`.
+- **Sound scene** `FUN_005a7b40(mode)` **[bin]**: 2 = main menu, pause menu and mission statistics: every channel pauses and
+  `Musics/Menu.wav` loops; 3 = back in the mission: that track stops and the others go on; 0 / 1 = all channels pause / go
+  on, around a movie and while the window is in the background. The debriefing text (`0x529ab0`) comes before the switch,
+  so the jingle is heard there. Engine: `Audio::set_scene`; in the background it plays on **[eng]**, as the game does.
 - `triggers::GameplayAudio`: observes animation frame `flags`, AI state transitions, hero orders, and `ActionEvent`s to drive footsteps, combat/item SFX, and rate-limited voice barks.
 - `music::MissionMusic` (`engine/src/audio/music.rs`): resolves `CampaignMission::music` `[ambient, alarm, fight]` from `profile.cpf` (falling back per-slot via `level_music_tracks(level, mode)`) and drives dynamic mission crossfades between `Ambient` (`music[0]`), `Alarm` (`music[1]`, when active guards are `SEEKING` or an NPC is in `RUN_TO_ALERT_SOLDIERS`), and `Fight` (`music[2]`, when a hero is in swordfight or an active guard is `ATTACKING` / `MENACING`). Uses asymmetric hysteresis (`5` ticks / 0.2 s escalate, `125` ticks / 5.0 s de-escalate) and switch cooldowns (`25` ticks escalate, `75` ticks de-escalate) with `0.8 s` / `2.0 s` crossfades, avoids restarting identical tracks (e.g. `Sherwood`), and respects saved/restored tracks on mission load **[eng]**.
 
