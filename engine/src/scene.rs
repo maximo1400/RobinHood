@@ -326,20 +326,40 @@ struct Body {
     down: bool,
 }
 
-/// The circles walker `i` has to mind on his way.
-/// **[eng]** Not those his path ends in: whoever goes to somebody walks up to him.
-fn others_around(m: &Mover, i: usize, bodies: &[Option<Body>], melee: bool, load: Option<usize>) -> Vec<crate::avoid::Circle> {
+/// Who and what walker `i` has to mind on his way; `meant` = is the walk to that person?
+///
+/// The original leaves out only the person the walk goes to (`+0x120`, `0x5612e5..0x5612ed`). Orders carry no such
+/// person here **[eng]**: everybody at the end of the walk is left out, unless it is a walk to a place
+/// ([`crate::avoid::Avoid::to_place`]) or that of an NPC after somebody else.
+fn others_around(
+    m: &Mover,
+    i: usize,
+    bodies: &[Option<Body>],
+    melee: bool,
+    load: Option<usize>,
+    meant: impl Fn(usize, bool) -> bool,
+    carts: &[Vec<(f32, f32)>],
+) -> Vec<crate::avoid::Shape> {
+    use crate::avoid::{Circle, Shape};
     if m.climb.transit.is_some() || m.climb.at_link.is_some() || m.climb.shaft.is_some() {
         return Vec::new();
     }
     let Some(goal) = m.path.last().map(|p| p.pos) else { return Vec::new() };
-    bodies.iter().enumerate()
+    let people = bodies.iter().enumerate()
         .filter(|&(j, _)| j != i && Some(j) != load)
-        .filter_map(|(_, b)| b.as_ref())
-        .filter(|b| Some(b.area) == m.area && b.at != m.pos && !(melee && b.down))
-        .map(|b| crate::avoid::Circle::new(b.at, b.size))
-        .filter(|c| (c.at.0 - goal.0).hypot(c.at.1 - goal.1) > c.rim)
-        .collect()
+        .filter_map(|(j, b)| Some((j, b.as_ref()?)))
+        .filter(|(_, b)| Some(b.area) == m.area && b.at != m.pos && !(melee && b.down))
+        .map(|(j, b)| (meant(j, b.down), Circle::new(b.at, b.size)))
+        .filter(|(meant, c)| !meant || (c.at.0 - goal.0).hypot(c.at.1 - goal.1) > c.rim)
+        .map(|(_, c)| Shape::Round(c));
+    // `0x4ecc60`: the footprints within reach (`[0x677554]`).
+    let near = |p: &&Vec<(f32, f32)>| {
+        let off = |v: fn(&(f32, f32)) -> f32, at: f32| {
+            p.iter().map(v).fold(f32::MAX, f32::min) <= at + 64.0 && p.iter().map(v).fold(f32::MIN, f32::max) >= at - 64.0
+        };
+        off(|q| q.0, m.pos.0) && off(|q| q.1, m.pos.1)
+    };
+    people.chain(carts.iter().filter(near).flat_map(|p| Shape::cart(p))).collect()
 }
 
 fn element_sort_y(e: &Element, obj: &RhsObject) -> i32 {
@@ -933,6 +953,17 @@ impl Scene {
         self.move_group(who, exit_area, exit_pos, run, Some((enter_link, exit_link)))
     }
 
+    /// A walk to a place, not up to somebody: who stands there is in the way ([`crate::avoid::Avoid::to_place`]).
+    fn order_go(&mut self, who: &[usize], ta: usize, tp: (f32, f32), run: bool) -> usize {
+        let n = self.order_move_into(who, ta, tp, run);
+        for &i in who {
+            if let Some(m) = self.sprites[i].motion.as_deref_mut() {
+                m.avoid.to_place = m.is_moving();
+            }
+        }
+        n
+    }
+
     pub fn order_move(&mut self, who: &[usize], target: (f32, f32), run: bool) -> usize {
         let Some(nav) = self.nav.as_ref() else {
             return 0;
@@ -941,7 +972,7 @@ impl Scene {
         let Some((ta, tp)) = nav.resolve(target, None, 32) else {
             return 0;
         };
-        self.order_move_into(who, ta, tp, run)
+        self.order_go(who, ta, tp, run)
     }
 
     /// `FUN_004debf0` (`0x4dec92..0x4decb6`) -> `FUN_004e9920` [bin]: move with "Go behind house"
@@ -953,7 +984,7 @@ impl Scene {
         let Some((ta, tp)) = nav.resolve_below_top(target, 32) else {
             return 0;
         };
-        self.order_move_into(who, ta, tp, run)
+        self.order_go(who, ta, tp, run)
     }
 
     /// [eng]
@@ -1148,6 +1179,14 @@ impl Scene {
             .map(|i| self.sprites[i].kind == SpriteKind::Hero && self.ai.has_opponents(self, i))
             .collect();
         let mut bodies: Vec<_> = (0..self.sprites.len()).map(|i| self.body(i)).collect();
+        let mut aims = vec![None; self.sprites.len()];
+        for n in &self.ai.npcs {
+            aims[n.sprite] = n.target;
+        }
+        let carts: Vec<_> = self.world.carts.carts.iter()
+            .filter(|c| !c.parts.iter().any(|p| self.sprites[p.sprite].hidden))
+            .map(|c| c.transformed_poly())
+            .collect();
         let mut unlocked = Vec::new();
         let mut landed = Vec::new();
         let mut waded = Vec::new();
@@ -1201,7 +1240,11 @@ impl Scene {
                 }
             }
             let own_gait = shield_walkers.contains_key(&i) || gaits.contains_key(&i) && m.climb.pick.is_none();
-            m.avoid.around = others_around(m, i, &bodies, melee[i], hero.and_then(|h| h.carrying));
+            let meant = |j: usize, down: bool| match hero {
+                Some(_) => !m.avoid.to_place,
+                None => down || aims[i] == Some(j),
+            };
+            m.avoid.around = others_around(m, i, &bodies, melee[i], hero.and_then(|h| h.carrying), meant, &carts);
             match shield_walkers.get(&i) {
                 // 0x496510
                 Some(&w) => crate::actions::shield::step_mover(m, obj, table, w),
@@ -1765,7 +1808,11 @@ impl Scene {
                 nav.resolve(target, layer, 96).map(|(_, p)| p)
             })
             .unwrap_or(target);
-        (self.order_move(&[hero], destination, false) > 0).then_some(false)
+        let walks = self.order_move(&[hero], destination, false) > 0;
+        if let Some(m) = self.sprites[hero].motion.as_deref_mut() {
+            m.avoid.to_place = false; // he has something to do there
+        }
+        walks.then_some(false)
     }
 
     pub fn set_patch_active(&mut self, patch_idx: usize, active: bool, tick: u64) -> bool {

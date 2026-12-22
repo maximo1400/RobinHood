@@ -97,6 +97,7 @@ impl Mover {
         }
         self.speed = SPEED;
         self.avoid.reset();
+        self.avoid.to_place = false;
         // [inf]
         let was_moving = self.is_moving();
         let was_picking = self.climb.pick.take().is_some();

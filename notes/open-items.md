@@ -6,7 +6,6 @@ notes; keep this list in sync when an item is closed or found.
 ## Gameplay not modelled
 - A placed walker replans from the new spot instead of walking on along its old waypoints (deliberate). → [script-runtime](script-runtime.md)
 - Marks over heads (stars, icons) are painted over everything, not right after their character (deliberate, for the far zoom). → [rendering](rendering.md)
-- Walkers go round each other, but wall corners and carts are plain obstacles to a detour, without the original's arcs. → [movement](movement.md)
 - Scripted moves are planned when they start, not when they are recorded (deliberate). → [script-runtime](script-runtime.md)
 - A get-off from a ladder or wall is masked from its lower end, not from the doorway (deliberate: by its code the original hides him for ~10 ticks). → [rendering](rendering.md)
 - An officer who loses heart does not fetch the soldiers inside a house (no mission starts with any). → [ai](ai.md#open-questions)

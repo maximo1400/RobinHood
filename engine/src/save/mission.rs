@@ -52,7 +52,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// 58 NPCs turning on the spot, the sight meter of objects.
 /// 61 places in a fight, the sword stance.
 /// 63 the drop off a ladder, walkers' detours round each other.
-pub const SAVE_VERSION: u16 = 63;
+/// 66 whether a walk is to a place only.
+pub const SAVE_VERSION: u16 = 66;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -492,10 +493,12 @@ impl Bin for crate::avoid::Avoid {
     fn write(&self, w: &mut BinWriter) {
         w.put(&(self.on, self.tries));
         w.put(&(self.seen, self.heading));
+        w.put(&self.to_place);
     }
     fn read(r: &mut BinReader<'_>) -> Result<Self> {
         let ((on, tries), (seen, heading)) = (r.get()?, r.get()?);
-        Ok(Self { on, tries, seen, heading, ..Default::default() })
+        let to_place = r.version() >= 66 && r.get()?;
+        Ok(Self { on, tries, seen, heading, to_place, ..Default::default() })
     }
 }
 

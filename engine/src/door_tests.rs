@@ -1067,4 +1067,13 @@ fn a_walker_steps_around_a_standing_man() {
     let m = s.sprites[walker].motion.as_deref().unwrap();
     assert!((7.0..20.0).contains(&nearest), "passed him at {nearest}");
     assert!(!m.is_moving() && (m.pos.0 - to.0).hypot(m.pos.1 - to.1) < 1.0, "{:?} instead of {to:?}", m.pos);
+
+    // `0x560673`: somebody on the end of the walk: he stops beside him.
+    assert_eq!(s.order_move(&[walker], mid, false), 1);
+    for t in 400..800 {
+        s.step(t);
+    }
+    let m = s.sprites[walker].motion.as_deref().unwrap();
+    let gap = (m.pos.0 - mid.0).hypot(m.pos.1 - mid.1);
+    assert!(!m.is_moving() && (4.0..16.0).contains(&gap), "stopped {gap} from him");
 }
