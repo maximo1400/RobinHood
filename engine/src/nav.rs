@@ -1258,6 +1258,21 @@ impl NavMesh {
         (0..self.areas.len()).filter(|&i| !self.areas[i].interior && self.areas[i].contains(p)).collect()
     }
 
+    /// The free spot nearest to `p` in the areas of `layer`, at most `within` ground pixels away.
+    pub fn spot_near(&self, p: Vec2, layer: u16, within: f32) -> Option<(usize, Vec2)> {
+        self.areas
+            .iter()
+            .enumerate()
+            .filter(|(_, ar)| ar.layer == layer)
+            .filter_map(|(a, ar)| {
+                let q = ar.nearest_free(p, self.half, 96)?;
+                let d = crate::actions::ground_dist(q, p);
+                (d <= within).then_some((d, a, q))
+            })
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|(_, a, q)| (a, q))
+    }
+
     /// Top-down layer scan (`FUN_004e9760`) [bin]: a preferred layer wins immediately, otherwise the
     /// first area on the highest layer containing `p`.
     pub fn locate(&self, p: Vec2, prefer_layer: Option<u16>) -> Option<usize> {
@@ -1440,6 +1455,32 @@ impl NavMesh {
         let tail = self.find_path_caps(exit.a.area, exit.a.pos, ta, to, caps)?;
         path.extend(tail);
         Some(path)
+    }
+
+    /// Whether links lead from area `from` to area `to`, not looking at the ground between them (quick enough for the
+    /// mouse cursor).
+    pub fn areas_linked(&self, from: usize, to: usize, caps: Caps) -> bool {
+        let mut seen = vec![false; self.areas.len()];
+        seen[from] = true;
+        let mut open = vec![from];
+        while let Some(area) = open.pop() {
+            if area == to {
+                return true;
+            }
+            for &li in &self.areas[area].links {
+                let l = &self.links[li];
+                if !self.is_link_open(li, caps.user) || !caps.allows(l.kind) {
+                    continue;
+                }
+                for (side, (e, other)) in [(&l.a, &l.b), (&l.b, &l.a)].into_iter().enumerate() {
+                    if e.area == area && !seen[other.area] && caps.can_enter(l, side) {
+                        seen[other.area] = true;
+                        open.push(other.area);
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn area_route(&self, fa: usize, from: Vec2, ta: usize, to: Vec2, banned: &HashSet<(usize, usize)>, caps: Caps) -> Option<Vec<Leg>> {

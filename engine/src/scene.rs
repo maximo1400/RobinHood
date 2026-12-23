@@ -1188,6 +1188,26 @@ impl Scene {
         sync_motion(s);
     }
 
+    /// Area and inside point of the building door nearest to `p`, within 300 px (`RecordEnterBuilding`, `0x574860`) [bin].
+    pub fn door_inside_near(&self, p: (f32, f32)) -> Option<(usize, (f32, f32))> {
+        let links = self.nav.as_ref()?.links.iter().filter(|l| l.kind == crate::nav::LinkKind::BuildingDoor);
+        let far = |l: &&crate::nav::Link| (l.a.pos.0 - p.0).hypot(l.a.pos.1 - p.1);
+        let door = links.min_by(|a, b| far(a).total_cmp(&far(b))).filter(|l| far(l) <= 300.0)?;
+        Some((door.b.area, door.b.pos))
+    }
+
+    /// Character `i` and `to` are on different walk areas with no way between them.
+    pub fn no_way_to(&self, i: usize, to: (f32, f32)) -> bool {
+        let way = || {
+            let (nav, m) = (self.nav.as_ref()?, self.sprites[i].motion.as_deref()?);
+            let (area, start) = m.plan_from();
+            let area = area.or_else(|| nav.resolve(start, Some(m.layer), 32).map(|r| r.0))?;
+            let (to_area, goal) = nav.resolve(to, None, 32)?;
+            Some(area == to_area || nav.find_path_caps(area, start, to_area, goal, self.caps_of(i)).is_some())
+        };
+        way() == Some(false)
+    }
+
     /// Puts the character of sprite `i` inside building `building` (`GetBuilding` index), at its first door's inside
     /// point: `PutActorInBuilding` (#156, `0x5781f0`) and the mission's house tenants (`0x57e680`) [bin].
     pub fn put_in_building(&mut self, i: usize, building: usize) -> bool {
@@ -1492,7 +1512,7 @@ impl Scene {
             self.cancel_actions(&[hero]);
             return self.world.scrolls.collect_now(hero, scroll_idx, &mut self.sprites).is_some();
         }
-        match self.order_walk_to_pickup(hero, target, 0.0, crate::world::SCROLL_PICKUP_REACH) {
+        match self.order_walk_to_pickup(hero, target, None, 0.0, crate::world::SCROLL_PICKUP_REACH) {
             Some(true) => self
                 .world
                 .scrolls
@@ -1538,7 +1558,18 @@ impl Scene {
             return false;
         }
         let target = (b.x as f32, b.y as f32);
-        match self.order_walk_to_pickup(hero, target, crate::world::BONUS_PICKUP_REACH, crate::world::BONUS_PICKUP_REACH) {
+        // From the floor it lies on: a hero on the wall does not reach the bag at its foot. Only a drop can lack a free
+        // spot there: it moves to the floor found instead [eng].
+        let mut layer = b.layer;
+        if let Some(nav) = self.nav.as_ref()
+            && nav.spot_near(target, layer, crate::world::BONUS_PICKUP_REACH).is_none()
+            && let Some((a, _)) = nav.resolve(target, None, 96)
+        {
+            layer = nav.areas[a].layer;
+            self.world.bonuses.bonuses[bonus_idx].layer = layer;
+        }
+        let reach = crate::world::BONUS_PICKUP_REACH;
+        match self.order_walk_to_pickup(hero, target, Some(layer), reach, reach) {
             Some(true) => self.start_pick_up(hero, bonus_idx),
             Some(false) => {
                 self.world.bonuses.order_pickup(hero, bonus_idx);
@@ -1637,7 +1668,7 @@ impl Scene {
             None => {
                 let t = &self.world.targets.targets[target_idx];
                 let target_pos = (t.x as f32, t.y as f32);
-                match self.order_walk_to_pickup(hero, target_pos, reach, reach) {
+                match self.order_walk_to_pickup(hero, target_pos, None, reach, reach) {
                     Some(true) => interact_now(self),
                     Some(false) => self.world.targets.order_walk_to_interact_kind(hero, target_idx, kind),
                     None => false,
@@ -1751,7 +1782,7 @@ impl Scene {
         let Some(ns) = self.sprites.get(npc) else { return Err("not a character") };
         let target = ns.motion.as_deref().map_or((ns.pos.0 as f32, ns.pos.1 as f32), |m| m.pos);
         let hero_pos = self.feet_of(hero);
-        match self.order_walk_to_pickup(hero, target, crate::world::NPC_SCROLL_REACH, crate::world::NPC_SCROLL_SLACK) {
+        match self.order_walk_to_pickup(hero, target, None, crate::world::NPC_SCROLL_REACH, crate::world::NPC_SCROLL_SLACK) {
             Some(true) => {
                 self.world.beggars.take_pending = None;
                 let mut ai = std::mem::take(&mut self.ai);
@@ -1872,9 +1903,10 @@ impl Scene {
 
     /// `Some(true)` if `hero` is already within `reach` of `target`, `Some(false)` if walking
     /// toward `target` started, or `None` if `hero` cannot walk there.
-    /// `approach`: how far from `target` an approach point in the hero's own walk area may lie
+    /// `layer`: the floor he has to be on, by default his own if it comes near.
+    /// `approach`: how far from `target` an approach point on that floor may lie
     /// (the arrival check must accept a stopped hero that far away).
-    fn order_walk_to_pickup(&mut self, hero: usize, target: (f32, f32), reach: f32, approach: f32) -> Option<bool> {
+    fn order_walk_to_pickup(&mut self, hero: usize, target: (f32, f32), layer: Option<u16>, reach: f32, approach: f32) -> Option<bool> {
         let Some(hs) = self.sprites.get(hero) else {
             return None;
         };
@@ -1885,26 +1917,15 @@ impl Scene {
             .motion
             .as_deref()
             .map_or((hs.pos.0 as f32, hs.pos.1 as f32), |m| m.pos);
-        if crate::actions::ground_dist(hpos, target) <= reach {
+        let hlayer = hs.motion.as_deref().map(|m| m.layer);
+        let here = layer.is_none_or(|l| hlayer.is_none_or(|h| h == l));
+        if here && crate::actions::ground_dist(hpos, target) <= reach {
             self.cancel_actions(&[hero]);
             return Some(true);
         }
-        let own = hs.motion.as_deref().and_then(|m| {
-            let nav = self.nav.as_ref()?;
-            nav.areas
-                .iter()
-                .enumerate()
-                .filter(|(_, ar)| ar.layer == m.layer)
-                .filter_map(|(a, ar)| {
-                    let q = ar.nearest_free(target, nav.half, 96)?;
-                    let d = crate::actions::ground_dist(q, target);
-                    (d <= approach).then_some((d, a, q))
-                })
-                .min_by(|x, y| x.0.total_cmp(&y.0))
-                .map(|(_, a, q)| (a, q))
-        });
+        let own = hlayer.and_then(|h| self.nav.as_ref()?.spot_near(target, layer.unwrap_or(h), approach));
         if let Some((a, q)) = own {
-            if (q.0 - hpos.0).hypot(q.1 - hpos.1) < 2.0 {
+            if here && (q.0 - hpos.0).hypot(q.1 - hpos.1) < 2.0 {
                 self.cancel_actions(&[hero]);
                 return Some(true);
             }
@@ -1914,8 +1935,7 @@ impl Scene {
             .nav
             .as_ref()
             .and_then(|nav| {
-                let layer = hs.motion.as_deref().map(|m| m.layer);
-                nav.resolve(target, layer, 96).map(|(_, p)| p)
+                nav.resolve(target, layer.or(hlayer), 96).map(|(_, p)| p)
             })
             .unwrap_or(target);
         let walks = self.order_move(&[hero], destination, false) > 0;
@@ -2765,6 +2785,7 @@ mod tests {
             let m = s2.sprites[robin].motion.as_deref_mut().unwrap();
             m.pos = bp;
             m.area = ba;
+            m.layer = bonus.layer;
         }
         s2.sprites[robin].pos = (bonus.x as i32, bonus.y as i32);
         let slot = s2.actions.heroes[&robin]
@@ -2782,6 +2803,31 @@ mod tests {
             s2.step(t);
         }
         assert!(s2.actions.heroes[&robin].arrows() > 2);
+    }
+
+    /// Playtest: the bag at the foot of the wall is not taken from the wall walk above it.
+    #[test]
+    fn a_bag_is_taken_from_its_own_floor() {
+        let Some(mut s) = Scene::test_load("H02_Not_EC") else { return };
+        s.ai.enabled = false;
+        let bonus = s.world.bonuses.bonuses.iter().position(|b| (b.x, b.y) == (2066, 1997)).unwrap();
+        let at = (2066.0, 1997.0);
+        let nav = s.nav.as_ref().unwrap();
+        let (wall, p) = nav.spot_near(at, 2, 48.0).expect("the wall walk passes over it on screen");
+        let h = s.heroes().into_iter().find(|&h| s.can_collect_bonus(h, bonus)).unwrap();
+        let m = s.sprites[h].motion.as_deref_mut().unwrap();
+        (m.pos, m.area, m.layer) = (p, Some(wall), 2);
+        s.sprites[h].pos = (p.0 as i32, p.1 as i32);
+        assert!(s.order_collect_bonus(h, bonus));
+        assert!(s.sprites[h].motion.as_deref().unwrap().is_moving(), "he goes down for it");
+        for t in 1..4000 {
+            s.step(t);
+            if s.world.bonuses.bonuses[bonus].collected {
+                break;
+            }
+        }
+        assert!(s.world.bonuses.bonuses[bonus].collected);
+        assert_eq!(s.sprites[h].motion.as_deref().unwrap().layer, 0);
     }
 
     #[test]

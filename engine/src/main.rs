@@ -1172,10 +1172,28 @@ impl<'tc, C> Session<'tc, C> {
         self.script.as_ref().is_some_and(|rt| rt.host.user_locked)
     }
 
+    /// An armed action goes with the hero it was armed for: selecting another one, or him again, puts it away [eng].
     fn select_hero(&mut self, h: usize, add: bool, tick: u64) {
-        if self.sel.pick(h, add) {
+        let picked = self.sel.pick(h, add);
+        if !(add && picked) {
+            self.disarm();
+        }
+        if picked {
             self.gameplay_audio.on_hero_selected(&self.scene, h, tick);
         }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = None;
+        self.hud.shield_aim = None;
+    }
+
+    /// `h` himself has the armed action, and cannot be its target.
+    fn armed_on(&self, h: usize) -> bool {
+        self.armed.is_some_and(|o| {
+            self.scene.armed_hero(&self.sel.heroes, o) == Some(h)
+                && !(o == Order::Heal && self.scene.can_order(h, o, h).is_ok())
+        })
     }
 
     fn select_all(&mut self, tick: u64) {
@@ -1189,6 +1207,8 @@ impl<'tc, C> Session<'tc, C> {
         use UiAction::*;
 
         match *a {
+            // His portrait again only puts the action away.
+            SelectHero(h) if !add && self.armed_on(h) => self.disarm(),
             MoveCamera(x, y) => self.cam = game::camera_on(&self.scene, view, self.cam.zoom, (x, y)),
             ZoomDelta(d) => self.zoom_by(view, None, 1.0 + d),
             SelectHero(h) if self.armed == Some(Order::Shield) && self.hud.shield_aim.is_none() => {
@@ -1341,22 +1361,40 @@ impl<'tc, C> Session<'tc, C> {
             let x = self.sel.heroes.remove(pos);
             self.sel.heroes.insert(0, x);
         } else {
-            self.sel.heroes.insert(0, h);
+            // His panel, his action: the others are let go [eng].
+            self.sel.heroes = vec![h];
         }
         self.sel.cancel_drag();
         self.hud.shield_aim = None;
         self.armed = Some(order);
     }
 
+    /// A stroke begun on an enemy, or right beside him, opens the fight: the first selected hero who can strike him, and
+    /// him. Any other drag stays a pan or a formation line [eng].
+    fn opening_stroke(&self, p: (f32, f32), tick: u64) -> Option<(usize, usize)> {
+        const BESIDE: f32 = 20.0;
+        let foe = |v: usize| self.scene.is_hostile_npc(v) && !self.scene.is_down(v) && !self.scene.is_blipped(v);
+        let v = game::pick_npc(&self.scene, p, tick).filter(|&v| foe(v)).or_else(|| {
+            let near = game::character_near(&self.scene, p, BESIDE, tick)?;
+            foe(near).then_some(near)
+        })?;
+        let h = self.sel.heroes.iter().copied().find(|&h| self.scene.can_order(h, Order::Sword, v).is_ok())?;
+        Some((h, v))
+    }
+
     // 0x4e1a8d..0x4e1edf classifies the same stroke for each selected
     // fighter, using that actor's facing and first opponent.
-    fn combat_stroke(&mut self, points: &[(f32, f32)], tick: u64) -> bool {
+    // `opens`: the enemy the stroke was begun on outside a fight [eng].
+    fn combat_stroke(&mut self, points: &[(f32, f32)], opens: Option<usize>, tick: u64) -> bool {
         use rhviewer::actions::sword::{SwordDrag, combat_drag};
         let mut consumed = false;
         for &hero in &self.sel.heroes {
-            let Some(target) = self.scene.ai.first_opponent(&self.scene, hero) else { continue };
+            let opponent = self.scene.ai.first_opponent(&self.scene, hero);
+            let Some(target) = opponent.or(opens.filter(|&v| self.scene.can_order(hero, Order::Sword, v).is_ok())) else { continue };
             let Some(motion) = self.scene.sprites[hero].motion.as_deref() else { continue };
-            match combat_drag(points, rhviewer::anim::dir_vector(motion.dir)) {
+            // He turns to a new enemy first.
+            let dir = if opponent.is_some() { motion.dir } else { self.scene.facing_to(hero, target) };
+            match combat_drag(points, rhviewer::anim::dir_vector(dir)) {
                 SwordDrag::Click => continue,
                 SwordDrag::Ignore => {}
                 SwordDrag::Strike(slot) => {
@@ -1825,7 +1863,11 @@ impl<'tc, C> Session<'tc, C> {
                     a if a.hero_index().is_some() => {
                         let heroes = self.scene.heroes();
                         if let Some(&h) = a.hero_index().and_then(|i| heroes.get(i)) {
-                            self.select_hero(h, add, tick);
+                            if !add && self.armed_on(h) {
+                                self.disarm();
+                            } else {
+                                self.select_hero(h, add, tick);
+                            }
                         }
                     }
                     BindAction::CrouchDown | BindAction::GetUp => {
@@ -1954,7 +1996,11 @@ impl<'tc, C> Session<'tc, C> {
                 // Outside a fight a drag is no sword stroke (0x4e1aa1..0x4e1aa9).
                 self.sel.combat_drag = self.sel.heroes.iter().copied().filter(|_| self.armed.is_none()).find(|&h| {
                     self.scene.ai.first_opponent(&self.scene, h).is_some_and(|v| self.scene.can_order(h, Order::Sword, v).is_ok())
-                }).map(|hero| CombatDrag { hero, points: vec![(x, y)] });
+                }).map(|hero| CombatDrag { hero, opens: None, points: vec![(x, y)] });
+                if self.sel.combat_drag.is_none() && self.armed.is_none() && self.quick_actions.planning().is_none() {
+                    self.sel.combat_drag = self.opening_stroke(self.to_map(x, y), tick)
+                        .map(|(hero, v)| CombatDrag { hero, opens: Some(v), points: vec![(x, y)] });
+                }
                 // Right-drag over empty ground with a group lays out a formation line (playtest:
                 // left drag box-selects, right drag forms up); otherwise it pans.
                 let p = self.to_map(x, y);
@@ -1997,8 +2043,8 @@ impl<'tc, C> Session<'tc, C> {
                     {
                         drag.points.push((x, y));
                     }
-                    if self.scene.ai.has_opponents(&self.scene, drag.hero) {
-                        if self.combat_stroke(&drag.points, tick) {
+                    if drag.opens.is_some() || self.scene.ai.has_opponents(&self.scene, drag.hero) {
+                        if self.combat_stroke(&drag.points, drag.opens, tick) {
                             self.sel.pan_from = None;
                             return None;
                         }
@@ -4325,6 +4371,38 @@ mod tests {
         assert_eq!((s.cam.x, s.cam.y), (focus.x, focus.y));
     }
 
+    /// An armed action belongs to one hero: his portrait or anybody else's puts it away, and arming one selects him.
+    #[test]
+    fn an_armed_action_goes_with_its_hero() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H02_Not_EC");
+        play(&mut s, 0.5);
+        let view = (1024, 768);
+        let archer = |s: &TestSession, h: usize| (0..3).find(|&k| s.scene.slot_order(h, k) == Some(Order::Shoot));
+        let heroes = s.scene.heroes();
+        let (a, slot) = heroes.iter().find_map(|&h| Some((h, archer(&s, h)?))).unwrap();
+        let b = *heroes.iter().find(|&&h| h != a).unwrap();
+        let arm = UiAction::ArmHeroSlot(a, slot);
+
+        s.sel.heroes = vec![b];
+        s.apply_hud(&arm, view, false);
+        assert_eq!((&s.sel.heroes[..], s.armed), (&[a][..], Some(Order::Shoot)));
+        let cam = (s.cam.x, s.cam.y);
+        s.apply_hud(&UiAction::SelectHero(a), view, false);
+        assert_eq!((&s.sel.heroes[..], s.armed), (&[a][..], None));
+        assert_eq!((s.cam.x, s.cam.y), cam);
+
+        s.apply_hud(&arm, view, false);
+        s.apply_hud(&UiAction::SelectHero(b), view, false);
+        s.apply_hud(&UiAction::SelectHero(a), view, false);
+        assert_eq!((&s.sel.heroes[..], s.armed), (&[a][..], None));
+
+        // In a group he takes the lead and the others stay.
+        s.sel.heroes = vec![b, a];
+        s.apply_hud(&arm, view, false);
+        assert_eq!((&s.sel.heroes[..], s.armed), (&[a, b][..], Some(Order::Shoot)));
+    }
+
     #[test]
     fn clicking_the_bow_slot_button_arms_the_bow() {
         let Some((game, mut sys)) = TestGame::new() else { return };
@@ -4485,7 +4563,7 @@ mod tests {
             s.script.as_mut().unwrap().host.victory.prompt = modal;
             s.sel.press = Some((1.0, 2.0, 3.0, 4.0));
             s.sel.pan_from = Some((1.0, 2.0));
-            s.sel.combat_drag = Some(CombatDrag { hero: 0, points: vec![(1.0, 2.0)] });
+            s.sel.combat_drag = Some(CombatDrag { hero: 0, opens: None, points: vec![(1.0, 2.0)] });
             s.go_behind_house_held = true;
             s.clicks = ClickTracker::default();
             assert!(!s.clicks.click(0, 1.0, 2.0));
@@ -5187,16 +5265,16 @@ mod tests {
             s.scene.ai.fights.insert((h, target));
         }
         s.quick_actions.plan_slot(0);
-        assert!(s.combat_stroke(&[(0., 0.), (0., 60.), (0., 125.)], s.tick()));
+        assert!(s.combat_stroke(&[(0., 0.), (0., 60.), (0., 125.)], None, s.tick()));
         assert!(!s.quick_actions.any_first());
         for h in fighters {
             assert!(s.scene.actions.heroes[&h].busy());
         }
     }
 
-    /// `0x4e1aa1..0x4e1aa9`: only a fighter with an opponent takes the stroke; otherwise the same drag strikes nobody.
+    /// `0x4e1aa1..0x4e1aa9`: in a fight any drag is a stroke. Before one, only a drag begun on an enemy.
     #[test]
-    fn right_drag_strikes_only_during_a_fight() {
+    fn right_drag_strikes_in_a_fight_or_opens_one() {
         use rhviewer::actions::sword::{SwordDrag, anim_of_strike, combat_drag};
 
         let Some((game, mut sys)) = TestGame::new() else { return };
@@ -5246,14 +5324,21 @@ mod tests {
         let pts = [at, (at.0 + 45.0, at.1), (at.0 + 90.0, at.1), (at.0 + 135.0, at.1)];
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
-        for fighting in [false, true] {
+        let busy = |s: &TestSession| s.scene.actions.heroes[&robin].busy();
+        for (off, fighting, strikes) in [(200.0, false, false), (0.0, false, true), (200.0, true, true)] {
+            s.scene.cancel_actions(&[robin]);
             if fighting {
                 s.scene.ai.fights.insert((robin, v));
             }
+            s.cam.y = p.1 - 360.0 + off;
             let cam0 = (s.cam.x, s.cam.y);
             let [down, _] = click(MouseButton::Right, pts[0]);
             s.input(&down, &sys, &mut dbg, &bindings);
-            assert_eq!(s.sel.combat_drag.is_some(), fighting);
+            assert_eq!(s.sel.combat_drag.is_some(), strikes);
+            if !strikes {
+                s.sel.cancel_drag();
+                continue;
+            }
             for &(mx, my) in &pts[1..] {
                 s.input(&motion(mx, my), &sys, &mut dbg, &bindings);
             }
@@ -5261,7 +5346,7 @@ mod tests {
             s.input(&up, &sys, &mut dbg, &bindings);
             assert!(s.sel.combat_drag.is_none());
             assert_eq!((s.cam.x, s.cam.y), cam0, "a stroke must not pan the camera");
-            assert_eq!(s.scene.actions.heroes[&robin].busy(), fighting);
+            assert!(busy(&s));
         }
         let dir = rhviewer::anim::dir_vector(s.scene.sprites[robin].motion.as_deref().unwrap().dir);
         let SwordDrag::Strike(slot) = combat_drag(&pts, dir) else { panic!("no stroke") };
@@ -5454,6 +5539,8 @@ fn playing_shortcut<C>(session: Option<&mut Session<'_, C>>, ev: &Event, flow: &
 
 struct CombatDrag {
     hero: usize,
+    /// Begun on this enemy outside a fight.
+    opens: Option<usize>,
     points: Vec<(f32, f32)>,
 }
 
@@ -5666,8 +5753,8 @@ fn draw_throw_arc<T: RenderTarget>(canvas: &mut Canvas<T>, cam: &Camera, arc: &r
 }
 
 /// Walk-up preview of an armed bow over a character out of range ([`game::shoot_walk_preview`])
-/// **[eng]**: the shooter's bow range as a dashed amber ellipse (`bow_dist`: `x` radius =
-/// range, `y` radius = range / 1.33), a dashed amber line from the shooter's feet to the
+/// **[eng]**: the shooter's bow range on the floor of the target as a dashed amber ellipse
+/// ([`Scene::bow_circle`]; `y` radius = range / 1.33), a dashed amber line from the shooter's feet to the
 /// estimated stop with a ring there, and a thin green line from the stop to the target (the
 /// shot). Lines double to 2 px when zoomed out ([`Camera::marker_scale`] above the zoom).
 fn draw_shoot_walk_preview<T: RenderTarget>(
@@ -5685,7 +5772,8 @@ fn draw_shoot_walk_preview<T: RenderTarget>(
         let f = scene.feet_of(v);
         cam.to_screen(f.0, f.1)
     });
-    let range = scene.shoot_range_at(h, v);
+    let (middle, range) = scene.bow_circle(h, v);
+    let o = cam.to_screen(middle.0, middle.1);
     let (rx, ry) = (range * cam.zoom, range / rhviewer::actions::THROW_Y_STRETCH * cam.zoom);
     canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
     // Range ellipse: 72 arcs, every other one drawn, 2 px light over a dark shadow.
@@ -5693,7 +5781,7 @@ fn draw_shoot_walk_preview<T: RenderTarget>(
     for k in (0..n).step_by(2) {
         let p = |k: usize, d: f32| {
             let ang = k as f32 / n as f32 * std::f32::consts::TAU;
-            FPoint::new(a.x + rx * ang.cos(), a.y + ry * ang.sin() + d)
+            FPoint::new(o.x + rx * ang.cos(), o.y + ry * ang.sin() + d)
         };
         canvas.set_draw_color(Color::RGBA(30, 18, 0, 140));
         stroke(canvas, &[p(k, 2.0), p(k + 1, 2.0)])?;

@@ -60,6 +60,11 @@ impl Beggar {
     pub fn remaining(&self) -> impl Iterator<Item = usize> + '_ {
         self.info.iter().take(BEGGAR_MAX_PAYMENTS).skip(self.paid).flatten().map(|&i| i as usize)
     }
+
+    /// The lists paid for.
+    pub fn sold(&self) -> impl Iterator<Item = usize> + '_ {
+        self.info.iter().take(self.paid).flatten().map(|&i| i as usize)
+    }
 }
 
 /// Something a beggar did.

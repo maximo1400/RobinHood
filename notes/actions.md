@@ -426,8 +426,9 @@ Keyset1 (Level.res TEXT [151..178]):
     with the walk sandal `CUR 0x3a` drawn at 0.75 scale over its lower-left corner (`CursorKind::badge`,
     `UiTextures::draw_cursor_badge`; composite of existing art, no new files). In range: the plain green `Target`;
     `BOOM` targets keep Game.exe's red `TargetRed` out of range. While hovering, `main.rs::draw_shoot_walk_preview`
-    draws, from `game::shoot_walk_preview` → `Scene::shoot_walk_stop`: the shooter's bow range as a dashed (2 px)
-    amber ellipse around the feet (x radius = range, y radius = range / 1.33, the `bow_dist` metric), a dashed amber
+    draws, from `game::shoot_walk_preview` → `Scene::shoot_walk_stop`: the shooter's bow range on the target's floor as a dashed
+    (2 px) amber ellipse (`Scene::bow_circle`: y radius = range / 1.33, the `bow_dist` metric; from a wall 160 px high
+    its middle lies 160 px down the screen, and the range grows by 0.31 px per px of height, `0x47b8a0`), a dashed amber
     line (dark shadow) from the feet to the estimated stop, a ring at the stop (`Camera::marker_scale`, 2 px when
     zoomed out) and a thin green line from the stop to the target. The stop is the straight-line estimate at
     `shoot_walk_reach` from the target; the real walk follows the nav path (and may pick a stand-off point around

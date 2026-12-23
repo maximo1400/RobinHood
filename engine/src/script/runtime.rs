@@ -7,7 +7,7 @@
 
 use super::host::{EngineHost, Outcome, SoundEvent, UiEvent, WALK_SPEED, WorldOp};
 use super::player::{Player, anim_ticks, arrive, place_entering, step_movement};
-use super::world::{AnimMode, AnimState, Entity, EntityKind, LocationKind, World, handle, tag, unhandle};
+use super::world::{AnimMode, AnimState, Arrival, Entity, EntityKind, LocationKind, Movement, World, handle, tag, unhandle};
 use crate::actions::NpcState;
 use crate::actions::stats::Stats;
 use crate::ai::filter::EventFilter;
@@ -1391,10 +1391,16 @@ impl ScriptRuntime {
                     (mv.pos, mv.area) = (e.pos, None);
                 }
             }
-            if scene.order_move(&[si], m.target, m.speed > WALK_SPEED) > 0
-                && let Some(m) = e.moving.as_mut()
+            let run = m.speed > WALK_SPEED;
+            let inside = (m.arrival == Arrival::EnterBuilding).then(|| scene.door_inside_near(m.target)).flatten();
+            if inside.is_some_and(|(area, at)| scene.order_move_into(&[si], area, at, run) > 0)
+                || scene.order_move(&[si], m.target, run) > 0
             {
-                m.delegated = true;
+                e.moving = Some(Movement { delegated: true, ..m });
+            } else if self.host.messages.is_empty() && scene.no_way_to(si, m.target) {
+                // A walk without a way is not even recorded (`0x582640` → 0): H02's Marian, still in the castle, does
+                // not come on foot to where a message of the next step puts her (`SetActorLocation`, still queued here) [bin].
+                e.moving = None;
             }
         }
     }

@@ -101,6 +101,11 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - `HoverUi`: `0x5d` (`hot = (1, 1)`)
 - `SelectHero(0..=4)`: `0xca..=0xce` (`hot = (17, 40)`)
 - `Walk`: `0x3a` (`hot = (10, 31)`); no separate run cursor in the engine (`0x112` is the boot of a kick target)
+- Game.exe shows the cross over every area without a door (`area+0x64`), so over roofs only jumps lead to **[bin]**. Walks
+  here take the jumps, so the cross shows only where no way leads (`NavMesh::areas_linked`) **[eng]**.
+- An armed action goes with its hero: selecting him again or another one puts it away; arming one of a hero who is not
+  selected selects him alone **[eng]**.
+- Scrolls sold by a beggar stay on the minimap until read (`Hud::sold_scrolls`); the original only flashes them **[eng]**.
 - `Blocked` `0x23`, `Climb` `0x24`, `Melee` `0x40`, `Behind` `0x1c` / `0x1d` **[bin]**: when, see movement.md §1
 - `GiveMoney` / `GiveMoneyShort`: `0x67` / `0x68` (`24×22`, hand holding out a purse; pay a beggar / purse under 50,
   `FUN_00470f70`) **[obs]**

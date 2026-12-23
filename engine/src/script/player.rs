@@ -262,7 +262,7 @@ impl Player {
             return None;
         }
         en.moving = Some(Movement { near, ..Movement::new(to, style, arrival) });
-        (en.scripted, en.turn_to) = (true, None);
+        (en.scripted, en.turn_to, en.building) = (true, None, None);
         en.active |= en.removed;
         en.removed = false;
         Some(Wait::Move(e))
@@ -633,7 +633,8 @@ pub fn arrive(en: &mut Entity, msgs: &mut Vec<Message>) {
     match m.arrival {
         Arrival::Stand => {}
         Arrival::Face(d) => en.turn_to = Some(d),
-        Arrival::EnterBuilding => en.building = Some(usize::MAX),
+        // Through the door he is in the building's own area; else he only goes out of sight [eng].
+        Arrival::EnterBuilding => en.building = en.area_building.is_none().then_some(usize::MAX),
         Arrival::Message(target, msg, a1, a2) => msgs.push(Message { target, msg, a1, a2 }),
     }
 }

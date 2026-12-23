@@ -2010,9 +2010,22 @@ impl Scene {
     /// FUN_0047b8a0 [bin] 0x677b68 0x677b60
     pub fn target_in_bow_range(&self, h: usize, target: usize) -> bool {
         let (a, b) = (self.arrow_aim(h), self.range_point(target));
+        bow_dist((a.0, a.1), (b.0, b.1)) < self.bow_reach(h, target)
+    }
+
+    /// Range of `h` against `target`, longer the higher `h` stands above him.
+    fn bow_reach(&self, h: usize, target: usize) -> f32 {
+        let (a, b) = (self.arrow_aim(h), self.range_point(target));
         let range = self.shoot_range_at(h, target);
         let bonus = BOW_DOWNHILL_SLOPE.tan() * (a.2 - b.2).max(0.0) * range / self.shoot_range_of(h).max(1.0);
-        bow_dist((a.0, a.1), (b.0, b.1)) < range + bonus
+        range + bonus
+    }
+
+    /// That range as it lies on the floor of `target`: map point of the middle, and the radius. From a wall 160 px
+    /// high the middle is 160 px further down the screen than the shooter.
+    pub fn bow_circle(&self, h: usize, target: usize) -> ((f32, f32), f32) {
+        let (a, floor) = (self.arrow_aim(h), self.foot3(target).2);
+        ((a.0, a.1 - floor), self.bow_reach(h, target))
     }
 
     /// 0x48f9b0 0x4a1cc0 0x438710 FUN_0047ebc0 [bin]

@@ -135,6 +135,11 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
     searched while he walks (`0x4c6ef0` → `0x5532a0` → `0x5547c0`). An actor's first `RecordMove` plans from where he stands,
     later ones from the last recorded destination (`0x574690`) **[bin]**. Engine: `Running::held`; the way is planned when the
     move starts. All 2047 scripted walks of the missions take the same crossings either way **[data]**.
+  - A `RecordMove` without a way is not recorded (`0x582640` returns 0) **[bin]**. H02's confession: Marian, still in the
+    castle hall, gets a walk to the church before a message of the next step puts her there. The engine marched her
+    through the walls, then she came in again. Engine: `delegate_moves` drops the walk (`Scene::no_way_to`) unless a
+    message is still queued. `RecordEnterBuilding` ends inside, through the nearest building door within 300 px
+    (`0x574860`, `Scene::door_inside_near`); it had only hidden the actor, so Robin never came out **[bin]**.
   - Once a second `Hourglass` runs before the queue (`0x4c71af`, `0x4c7619`): a timer it records starts in that tick.
   PlayAnim on a BOOM target completes at once (`0x4bc33f..0x4bc362`: SetAnimation, then vfunc+0xc(0,1)) **[bin]**,
   so EmbTut's chariot crash timers run from the anim start. Sequences recorded by a zone event in

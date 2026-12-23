@@ -476,7 +476,7 @@ impl Scene {
             pos,
             beggar_ignored: p.beggar_ignored,
         });
-        self.world.bonuses.spawn_coin_drop(p.sprite, pos, COIN_VALUE as u16);
+        self.world.bonuses.spawn_coin_drop(p.sprite, pos, self.top_layer(pos), COIN_VALUE as u16);
     }
 
     /// 0x4b0a90 FUN_004b0e50 0x4b09f0 [bin] 0x4b1064..0x4b10ba 0x4b11b0 0x4a5690 0x4a5680 0x4b0f70..0x4b0f9e
@@ -584,10 +584,16 @@ impl Scene {
         });
     }
 
+    /// The floor a thing thrown to `pos` lies on: the topmost there.
+    fn top_layer(&self, pos: (f32, f32)) -> u16 {
+        self.nav.as_ref().and_then(|n| Some(n.areas[n.resolve(pos, None, 32)?.0].layer)).unwrap_or(0)
+    }
+
     /// A net stays on the ground: its update `0x4b0a90` never ends it [bin].
     /// 0x4b14a0 0x47854c
     fn net_lies(&mut self, sprite: usize, pos: (f32, f32)) {
         if sprite != usize::MAX {
+            let layer = self.top_layer(pos);
             if let Some(b) = self
                 .world
                 .bonuses
@@ -597,8 +603,9 @@ impl Scene {
             {
                 b.x = pos.0.round().clamp(0.0, u16::MAX as f32) as u16;
                 b.y = pos.1.round().clamp(0.0, u16::MAX as f32) as u16;
+                b.layer = layer;
             } else {
-                self.world.bonuses.spawn_item_drop(NET_BONUS, sprite, pos);
+                self.world.bonuses.spawn_item_drop(NET_BONUS, sprite, pos, layer);
             }
         }
     }
@@ -1159,7 +1166,8 @@ impl Scene {
         self.actions.items.ales.push(Placed { sprite, pos, beggar_ignored: false });
         // Ale stays until a soldier drinks it (update `0x4a6060`) or a hero with the ale slot and room
         // takes it back (`0x4b26a0`, `FUN_004b2420`) [bin].
-        self.world.bonuses.spawn_item_drop(ALE_BONUS, sprite, pos);
+        let layer = self.sprites[h].motion.as_deref().map_or(0, |m| m.layer);
+        self.world.bonuses.spawn_item_drop(ALE_BONUS, sprite, pos, layer);
     }
 
     /// 0x489b30 [bin]

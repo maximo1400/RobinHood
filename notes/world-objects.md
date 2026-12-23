@@ -425,6 +425,9 @@ Tags: **[obs]** / **[bin]** observed in Game.exe or game files, **[data]** count
     layer, so a hero under a Sherwood treehouse deck read its scroll from the ground. Engine:
     `ScrollSystem::{approach, approach_of, in_reach}` and `Scene::scroll_approaches`. A moved scroll (NPC drop) has
     no walk point and keeps the 48 px rule, on the scroll's layer only **[eng]**.
+  - A bonus is taken from its own floor (`BonusItem::layer`): from a wall walk the hero goes down for the bag at its
+    foot. Every placed bonus of the missions has a free spot of its layer within the 48 px **[data]**. Drops lie on
+    the topmost floor of the spot, ale on that of the hero **[eng]**.
   - A walk to a scroll or a `BOOM` target no longer drops when the hero is hidden inside a building door on the way
     (Sherwood huts between the treehouses and the ground). Only a hidden hero who has stopped cancels it **[eng]**.
   - The Sherwood production report (`Production_Rapport`, area 27, layer 1) is reachable only by PPPP jump link 12

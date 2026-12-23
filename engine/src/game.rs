@@ -1867,9 +1867,7 @@ pub fn near_pick(scene: &Scene, p: (f32, f32), tick: u64) -> Option<NearPick> {
     let fs = &scene.frame_sizes;
     if slack.character > 0.0 {
         for i in pickable_characters(scene) {
-            let feet = scene.feet_of(i);
-            let head = scene.head_point(i, tick).unwrap_or((feet.0, feet.1 - crate::scene::HEAD_Z_STANDING));
-            let d = segment_distance(p, feet, head);
+            let d = body_distance(scene, i, p, tick);
             if d <= slack.character {
                 offer(d, 0, NearPick::Character(i));
             }
@@ -1929,6 +1927,22 @@ pub fn near_pick(scene: &Scene, p: (f32, f32), tick: u64) -> Option<NearPick> {
         }
     }
     best.map(|b| b.2)
+}
+
+/// Distance from `p` to the line from the feet of character `i` to his head.
+fn body_distance(scene: &Scene, i: usize, p: (f32, f32), tick: u64) -> f32 {
+    let feet = scene.feet_of(i);
+    let head = scene.head_point(i, tick).unwrap_or((feet.0, feet.1 - crate::scene::HEAD_Z_STANDING));
+    segment_distance(p, feet, head)
+}
+
+/// The character nearest to `p`, at most `within` px from it.
+pub fn character_near(scene: &Scene, p: (f32, f32), within: f32, tick: u64) -> Option<usize> {
+    pickable_characters(scene)
+        .map(|i| (body_distance(scene, i, p, tick), i))
+        .filter(|c| c.0 <= within)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|c| c.1)
 }
 
 /// Centre of `poly`'s bounding box.
@@ -2213,9 +2227,12 @@ fn ground_cursor(scene: &Scene, selected: &[usize], to: Option<usize>) -> Cursor
     let (Some(nav), Some(to)) = (&scene.nav, to) else { return CursorKind::Blocked };
     let from = scene.sprites[selected[0]].motion.as_deref().and_then(|m| m.area);
     if from != Some(to) {
-        // Areas without a door (`area+0x64`) are out of reach, whatever jumps lead there.
+        // Areas without a door (`area+0x64`) are out of reach, whatever jumps lead there [bin]. Walks here do take the
+        // jumps, so there the way decides: no cross where the click sends somebody [eng].
         let has_door = |a: usize| nav.areas[a].links.iter().any(|&l| !matches!(nav.links[l].kind, LinkKind::Jump { .. }));
-        if !has_door(to) || !from.is_some_and(has_door) {
+        if (!has_door(to) || !from.is_some_and(has_door))
+            && !from.is_some_and(|a| selected.iter().any(|&h| nav.areas_linked(a, to, scene.caps_of(h))))
+        {
             return CursorKind::Blocked;
         }
         match nav.areas[to].lift {
@@ -2945,6 +2962,35 @@ mod tests {
                     "{c:?}"
                 );
             }
+        }
+    }
+
+    /// Over the roofs, which only jumps lead to, the cross shows exactly where a walk is refused.
+    #[test]
+    fn the_cursor_agrees_with_the_way_over_the_roofs() {
+        let gd = game_data!();
+        let mut scene = Scene::load(&gd, "H02_Not_EC").unwrap();
+        let robin = scene.heroes().into_iter().find(|&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+        let nav = scene.nav.as_ref().unwrap();
+        let from = scene.sprites[robin].motion.as_deref().unwrap().area.unwrap();
+        let mut roofs = Vec::new();
+        for (a, ar) in nav.areas.iter().enumerate() {
+            let jumps = |l: &usize| matches!(nav.links[*l].kind, crate::nav::LinkKind::Jump { .. });
+            if ar.links.iter().all(jumps) && let Some(l) = ar.links.first().map(|&l| &nav.links[l]) {
+                roofs.push((a, if l.a.area == a { l.a.pos } else { l.b.pos }));
+            }
+        }
+        assert!(roofs.len() > 20);
+        for &(a, p) in &roofs {
+            let linked = scene.nav.as_ref().unwrap().areas_linked(from, a, scene.caps_of(robin));
+            assert_eq!(linked, scene.can_walk_to(robin, a, p), "roof {a}");
+            assert_eq!(ground_cursor(&scene, &[robin], Some(a)) == CursorKind::Blocked, !linked, "roof {a}");
+        }
+        // A hero who cannot jump gets the cross.
+        let h = scene.heroes().into_iter().find(|&h| !scene.caps_of(h).jump);
+        if let Some(h) = h {
+            scene.sprites[h].motion.as_deref_mut().unwrap().area = Some(from);
+            assert!(roofs.iter().all(|&(a, _)| ground_cursor(&scene, &[h], Some(a)) == CursorKind::Blocked));
         }
     }
 

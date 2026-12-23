@@ -1,4 +1,4 @@
-# Robin Hood: The Legend of Sherwood — open-source engine reimplementation
+# rhtlos-rs — Robin Hood: The Legend of Sherwood, open-source engine reimplementation
 
 A clean-room reimplementation of the engine of *Robin Hood: The Legend of Sherwood* (Spellbound, 2002),
 written in Rust + SDL3, together with the reverse-engineering notes and tools it is built from.
@@ -16,7 +16,7 @@ Work in progress, but playable from the main menu to the end of the campaign:
 - **Missions:** mission scripts run.
 - **Campaign:** Sherwood, the campaign map (including strategic defences, coats of arms and ambushes), team selection and save/load work.
 - **Heroes** can be moved RTS-style, climb ladders and stairs, jump gaps, sneak, fight with swords
-  (context melee with optional auto-continue, and right-drag sword strokes during a fight), punch, shoot,
+  (context melee with optional auto-continue, and right-drag sword strokes, which also open one), punch, shoot,
   carry and tie up bodies, revive and heal each other, free netted teammates, launch saved QuickActions
   from the HUD Horn or hotkeys, and use their items: purse (scatters coins), apple, catapult, whistle,
   meat, net, wasps' nest, ale and strangle, with thrown missiles drawn in flight.

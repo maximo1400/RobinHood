@@ -297,8 +297,7 @@ impl BonusSystem {
     /// sprite count and all other indices stay stable across mission saves [eng].
     pub fn reveal_clover(&mut self, scroll: &mut super::Scroll, sprites: &mut [Sprite]) {
         let Some(si) = scroll.sprite.take() else { return };
-        let i = self.spawn_item_drop(10, si, (scroll.x as f32, scroll.y as f32));
-        self.bonuses[i].layer = scroll.layer;
+        self.spawn_item_drop(10, si, (scroll.x as f32, scroll.y as f32), scroll.layer);
         self.bind_clover(&mut sprites[si]);
         sprites[si].hidden = false;
     }
@@ -455,16 +454,16 @@ impl BonusSystem {
     }
 
     /// A dropped coin sprite as a pickup (`0x497a07`) [bin].
-    pub fn spawn_coin_drop(&mut self, sprite: usize, pos: (f32, f32), value: u16) -> usize {
-        self.spawn_drop(COIN_BONUS_KIND, value, sprite, pos)
+    pub fn spawn_coin_drop(&mut self, sprite: usize, pos: (f32, f32), layer: u16, value: u16) -> usize {
+        self.spawn_drop(COIN_BONUS_KIND, value, sprite, pos, layer)
     }
 
     /// Register a net or ale lying on the map as a pickup of one charge (bonus kind `kind`) [bin].
-    pub fn spawn_item_drop(&mut self, kind: u16, sprite: usize, pos: (f32, f32)) -> usize {
-        self.spawn_drop(kind, 1, sprite, pos)
+    pub fn spawn_item_drop(&mut self, kind: u16, sprite: usize, pos: (f32, f32), layer: u16) -> usize {
+        self.spawn_drop(kind, 1, sprite, pos, layer)
     }
 
-    fn spawn_drop(&mut self, kind: u16, value: u16, sprite: usize, pos: (f32, f32)) -> usize {
+    fn spawn_drop(&mut self, kind: u16, value: u16, sprite: usize, pos: (f32, f32), layer: u16) -> usize {
         self.remove_coin_drop(sprite);
         let index = self.bonuses.len();
         self.bonuses.push(BonusItem {
@@ -474,7 +473,7 @@ impl BonusSystem {
             x: pos.0.round().clamp(0.0, u16::MAX as f32) as u16,
             y: pos.1.round().clamp(0.0, u16::MAX as f32) as u16,
             facing: 0,
-            layer: 0,
+            layer,
             area: -1,
             collected: false,
             sprite: Some(sprite),
@@ -600,11 +599,11 @@ impl BonusSystem {
         pending.retain(|&(hero, bonus_idx)| {
             let Some(b) = self.bonuses.get(bonus_idx).filter(|b| !b.collected) else { return false };
             let Some(hs) = sprites.get(hero).filter(|hs| !hs.hidden) else { return false };
-            let (hx, hy, moving) = hs
+            let (hx, hy, moving, here) = hs
                 .motion
                 .as_deref()
-                .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false), |m| (m.pos.0, m.pos.1, m.is_moving()));
-            if crate::actions::ground_dist((hx, hy), (b.x as f32, b.y as f32)) <= BONUS_PICKUP_REACH {
+                .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false, true), |m| (m.pos.0, m.pos.1, m.is_moving(), m.layer == b.layer));
+            if here && crate::actions::ground_dist((hx, hy), (b.x as f32, b.y as f32)) <= BONUS_PICKUP_REACH {
                 self.arrived.push((hero, bonus_idx));
                 return false;
             }

@@ -14,10 +14,12 @@
 //! shoulder, `--drop HERO@T` lays it down, `--hover WHO` outlines a character as if under the cursor,
 //! `--pointer X,Y` puts the mouse there (`--bow`: with the bow armed; `--behind`: with "Go behind house" held),
 //! (its cursor is drawn there),
-//! `--kill HERO@T` strikes a hero dead, `--attack HERO:SOLDIER@T` draws the sword on a soldier, `--apple SOLDIER@T` marks
+//! `--global N=VALUE@T` sets a script global, `--cutaway N@T` opens a cutaway, `--kill HERO@T` strikes a hero dead, `--attack HERO:SOLDIER@T` draws the sword on a soldier, `--apple SOLDIER@T` marks
 //! him as hit by an apple, `--no-background` turns "Background animations" off.
 //! `--walk-from X,Y` runs the mission to --time, places Robin (or the starting hero) and draws the Tab
 //! overlay. Add `--cursor X,Y` to show the context cursor or `--unlock` to clear door locks.
+//! `--save FILE` starts the scripted run from a mission save (seconds count from there); `--areas` draws the walk
+//! areas on its stills and lists the characters.
 //! `--cones` draws the enemy view cones on every still.
 //! `--patch N` opens a cutaway.
 //!
@@ -57,6 +59,8 @@ enum Event {
     Carry { hero: String, body: String },
     Drop { hero: String },
     Kill { hero: String },
+    Global { n: usize, value: i32 },
+    Cutaway { patch: usize },
     Attack { hero: String, soldier: String },
     Apple { soldier: String },
 }
@@ -72,6 +76,10 @@ struct Stills {
     armed: Option<Order>,
     behind: bool,
     background: bool,
+    /// A mission save to start from.
+    save: Option<PathBuf>,
+    /// Draw the walk areas, and list the characters at every still.
+    areas: bool,
 }
 
 fn parse_event(kind: &str, v: &str) -> Result<(f64, Event)> {
@@ -79,6 +87,11 @@ fn parse_event(kind: &str, v: &str) -> Result<(f64, Event)> {
     let time = || t.parse::<f64>().context("event time");
     match kind {
         "--select" => return Ok((time()?, Event::Select { who: what.into() })),
+        "--global" => {
+            let (n, v) = what.split_once('=').context("--global N=VALUE@T")?;
+            return Ok((time()?, Event::Global { n: n.parse()?, value: v.parse()? }));
+        }
+        "--cutaway" => return Ok((time()?, Event::Cutaway { patch: what.parse()? })),
         "--kill" => return Ok((time()?, Event::Kill { hero: what.into() })),
         "--apple" => return Ok((time()?, Event::Apple { soldier: what.into() })),
         "--drop" => return Ok((time()?, Event::Drop { hero: what.into() })),
@@ -123,7 +136,7 @@ fn main() -> Result<()> {
     let mut unlock = false;
     let mut cones = false;
     let mut hd: Option<PathBuf> = None;
-    let (mut hover, mut background) = (None, true);
+    let (mut hover, mut background, mut save, mut areas) = (None, true, None, false);
     let (mut pointer, mut armed, mut behind) = (None, None, false);
     let (mut script, mut log, mut times, mut events) = (false, false, Vec::new(), Vec::new());
     while let Some(a) = args.next() {
@@ -141,13 +154,15 @@ fn main() -> Result<()> {
                 time = times[0];
             }
             "--script" => script = true,
+            "--save" => save = Some(val()?.into()),
+            "--areas" => areas = true,
             "--log" => log = true,
             "--hover" => hover = Some(val()?),
             "--pointer" => pointer = Some(coords(&val()?)?),
             "--bow" => armed = Some(Order::Shoot),
             "--behind" => behind = true,
             "--no-background" => background = false,
-            "--use" | "--put" | "--walk" | "--order" | "--order-run" | "--select" | "--carry" | "--drop" | "--kill" | "--attack" | "--apple" => {
+            "--use" | "--put" | "--walk" | "--order" | "--order-run" | "--select" | "--carry" | "--drop" | "--global" | "--cutaway" | "--kill" | "--attack" | "--apple" => {
                 let v = val()?;
                 events.push(parse_event(&a, &v)?);
             }
@@ -168,7 +183,7 @@ fn main() -> Result<()> {
     let gd = GameData::new(data)?;
     let bank = SpriteBank::open_game(&gd)?;
     if script {
-        return scripted(&gd, &bank, &out, &pos, &times, &events, &Stills { zoom, size, log, hover, pointer, armed, behind, background });
+        return scripted(&gd, &bank, &out, &pos, &times, &events, &Stills { zoom, size, log, hover, pointer, armed, behind, background, save, areas });
     }
     let sys = cursor.map(|_| rhviewer::text::TextSystem::load(&gd)).transpose()?;
     let tick = (time / TICK_SECONDS) as u64;
@@ -329,7 +344,7 @@ fn scripted(
     missions: &[String],
     times: &[f64],
     events: &[(f64, Event)],
-    &Stills { zoom, size, log, ref hover, pointer, armed, behind, background }: &Stills,
+    &Stills { zoom, size, log, ref hover, pointer, armed, behind, background, ref save, areas }: &Stills,
 ) -> Result<()> {
     let ticks = |s: f64| (s / TICK_SECONDS).round() as u64;
     let last = times.iter().copied().fold(0.0, f64::max);
@@ -338,16 +353,28 @@ fn scripted(
         let (m, at) = arg.split_once('@').context("--script needs MISSION@X,Y")?;
         let fixed = coords(at).ok();
         let name = at.replace(',', "_");
-        let mut scene = Scene::load(gd, m)?;
+        let saved = save.as_deref().map(rhviewer::save::load_mission_from).transpose()?;
+        let mut scene = match &saved {
+            Some(d) => Scene::load_with_team(gd, m, d.team_for_load())?,
+            None => Scene::load(gd, m)?,
+        };
         scene.background_animations = background;
         let mut highlights = rhviewer::highlight::Highlights::default();
         let mut selected = Vec::new();
         let mut rt = ScriptRuntime::load(gd, &scene)?.context("mission has no script")?;
         rt.popup_auto_close = Some(5);
         rt.host.hq.in_hq = m.eq_ignore_ascii_case("Sherwood");
-        rt.start(&scene);
-        rt.apply(&mut scene);
-        for t in 1..=ticks(last) {
+        let mut before = 0;
+        if let Some(d) = &saved {
+            rhviewer::reinforce::restore(&d.reinforce, &mut scene, Some(&mut rt), gd)?;
+            let st = d.restore(&mut scene, Some(&mut rt))?;
+            (before, selected) = (st.sim_tick, st.selected_heroes);
+        } else {
+            rt.start(&scene);
+            rt.apply(&mut scene);
+        }
+        for t in before + 1..=before + ticks(last) {
+            let ticks = |s: f64| before + ticks(s);
             for (_, ev) in events.iter().filter(|(s, _)| ticks(*s) == t) {
                 match ev {
                     Event::Select { who } => selected = who.split('+').map(|w| Ok(resolve(&scene, &rt, w)?.1)).collect::<Result<_>>()?,
@@ -397,11 +424,26 @@ fn scripted(
                         highlights.pointed = rhviewer::highlight::pointed(&scene, &selected, cursor, p);
                     }
                     shown = Some((p, if behind { rhviewer::game::behind_cursor(&scene, &selected, p, cursor) } else { cursor }));
+                    if let Some((h, v)) = rhviewer::game::shoot_walk_pair(&scene, &selected, armed, p, t) {
+                        eprintln!("  t{t} bow {:?} -> {:?}: in range {}, walks to {:?}", scene.foot3(h), scene.foot3(v),
+                            scene.target_in_bow_range(h, v), scene.shoot_walk_stop(h, v));
+                    }
                     eprintln!("  t{t} pointer {p:?}: {cursor:?}, {:?}, outline {:?}", highlights.pointed, highlights.hover);
                 }
                 r.highlights = highlights.clone();
                 let mut ui = Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys: &sys };
                 rhviewer::render::draw_scene(&mut r, &mut ui, &scene, Some(&rt), &cam, t, DrawOptions::default())?;
+                if areas {
+                    rhviewer::render::draw_accessible_overlay(ui.canvas, &scene, &cam, &selected)?;
+                    for (i, s) in scene.sprites.iter().enumerate() {
+                        let Some(m) = s.motion.as_deref() else { continue };
+                        println!("t{t} {i} e{:?} {} {:.0},{:.0} area {:?} layer {} anim {}{}{}", rt.host.world.entity_of_sprite(i), s.label, m.pos.0, m.pos.1,
+                            m.area, m.layer, m.anim, if s.hidden { " hidden" } else { "" }, if scene.npc_disabled(i) { " off" } else { "" });
+                        if let Some(n) = scene.ai.npcs.iter().find(|n| n.sprite == i) {
+                            println!("    ai {:#x}/{:#x} until {} goal {:?} target {:?} lost {} fails {} next {}/{}", n.main, n.sub, n.until as i64, n.goal, n.target, n.lost, n.fails, m.next, m.path.len());
+                        }
+                    }
+                }
                 if let Some((p, kind)) = shown {
                     let at = cam.to_screen(p.0, p.1);
                     eprintln!("  cursor {kind:?} ({:#x})", kind.cur_id());
@@ -450,6 +492,8 @@ fn apply_event(scene: &mut Scene, rt: &mut ScriptRuntime, ev: &Event) -> Result<
             eprintln!("{who} to {to:?}: {going} on the way");
         }
         Event::Select { .. } => {}
+        Event::Cutaway { patch } => { scene.activate_patch(*patch, 0).context("unknown patch")?; }
+        Event::Global { n, value } => rt.host.globals[*n] = *value,
         Event::Carry { hero, body } => {
             let (h, b) = (resolve(scene, rt, hero)?.1, resolve(scene, rt, body)?.1);
             let n = scene.actions.npcs.get_mut(&b).context("no such body")?;

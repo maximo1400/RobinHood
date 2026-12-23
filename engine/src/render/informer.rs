@@ -42,12 +42,11 @@ pub fn informer_targets(scene: &Scene) -> Vec<(usize, bool)> {
 pub fn draw_informer_marks<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, cam: &Camera, tick: u64) -> Result<()> {
     let (vw, vh) = canvas.output_size()?;
     canvas.set_blend_mode(BlendMode::None);
-    let k = cam.marker_scale();
     for (i, alarmed) in informer_targets(scene) {
         let Some(head) = scene.head_point(i, tick) else { continue };
         let c = cam.to_screen(head.0, head.1);
-        let (x, y) = (c.x, c.y - LIFT * k);
-        let (w, h) = (HALF_W * k, HALF_H * k);
+        let (x, y) = (c.x, cam.icon_y(c.y, LIFT, 2.0 * HALF_H));
+        let (w, h) = (HALF_W, HALF_H);
         if x + w < 0.0 || y + h < 0.0 || x - w > vw as f32 || y - h > vh as f32 {
             continue;
         }
@@ -56,7 +55,7 @@ pub fn draw_informer_marks<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scen
             true if (tick / BLINK_TICKS).is_multiple_of(2) => ALARMED,
             true => ALARMED_DIM,
         };
-        let rim = 1.5 * k;
+        let rim = 1.5;
         lens(canvas, x, y, w + rim, h + rim, DARK)?;
         lens(canvas, x, y, w, h, color)?;
         disc(canvas, x, y, h * 0.62, DARK)?;

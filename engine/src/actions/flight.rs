@@ -284,7 +284,7 @@ impl Scene {
         (p.0 + o.0 + out.0, p.1 + o.1 + out.1, p.2 + up)
     }
 
-    pub(crate) fn facing_to(&self, i: usize, t: usize) -> u8 {
+    pub fn facing_to(&self, i: usize, t: usize) -> u8 {
         let (a, b) = (self.feet_of(i), self.feet_of(t));
         if (a.0 - b.0).abs() + (a.1 - b.1).abs() < 1.0 {
             sprite_dir(&self.sprites[i])

@@ -652,7 +652,7 @@ fn bonus_gold_credits_purse_and_preserves_action_effect_queue() {
     // A dropped coin gives gold but no coffer score.
     let coffer = m.rt.counters.coffer_score;
     assert!(coffer > 0);
-    let coin = m.scene.world.bonuses.spawn_coin_drop(m.scene.sprites.len() - 1, m.scene.feet_of(hero), 10);
+    let coin = m.scene.world.bonuses.spawn_coin_drop(m.scene.sprites.len() - 1, m.scene.feet_of(hero), 0, 10);
     assert!(m.scene.world.bonuses.collect_now(hero, coin, &mut m.scene.sprites).is_some());
     m.rt.tick(&mut m.scene);
     assert_eq!(m.rt.host.purse, script_purse + gold + 10);
@@ -2963,4 +2963,35 @@ fn h10_hall_door_sends_a_hero_out_once() {
     m.run(100);
     assert!(!m.rt.host.user_locked);
     assert!(dist(m.scene.feet_of(h), (2511.0, 593.0)) < 5.0, "outside at {:?}", m.scene.feet_of(h));
+}
+
+/// Playtest: after the confession Robin stayed in the church, and Marian had come in twice. She comes
+/// once, from where a way leads there, and Robin steps out when she has gone.
+#[test]
+fn the_confession_scene_lets_robin_out() {
+    let Some(mut m) = running("H02_Not_EC", 60) else { return };
+    let who = |m: &Run, n: &str| m.scene.sprites.iter().position(|s| s.label.trim().starts_with(n)).unwrap();
+    let (robin, marian) = (who(&m, "RobinHood"), who(&m, "LadyMarian"));
+    m.scene.activate_patch(0, 60);
+    m.place(robin, (2090.0, 985.0), 0);
+    let (mut entered, mut was_in, mut robin_in) = (0, false, false);
+    for t in 0..700 {
+        if t < 60 {
+            m.rt.host.globals[1] = 1;
+        }
+        if t == 30 {
+            m.scene.order_move(&[robin], (2150.0, 965.0), false);
+        }
+        m.tick();
+        let church = m.scene.nav.as_ref().unwrap().locate((2150.0, 967.0), Some(0));
+        let inside = !m.scene.sprites[marian].hidden && m.scene.sprites[marian].motion.as_deref().unwrap().area == church;
+        entered += usize::from(inside && !was_in);
+        was_in = inside;
+        robin_in |= m.scene.sprites[robin].hidden;
+    }
+    assert!(robin_in, "the scene did not start");
+    assert_eq!(entered, 1);
+    assert!(!m.scene.sprites[robin].hidden);
+    let p = m.scene.feet_of(robin);
+    assert!((p.0 - 2150.0).hypot(p.1 - 967.0) < 30.0, "{p:?}");
 }

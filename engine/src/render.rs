@@ -99,11 +99,17 @@ impl Camera {
         (self.x + view.0 as f32 / self.zoom / 2.0, self.y + view.1 as f32 / self.zoom / 2.0)
     }
 
-    /// Scale of screen-space markers (selection rings, overhead titbits, QuickAction icons)
+    /// Scale of the rings and lines round characters
     /// **[eng]**: they follow the zoom in, but never shrink below [`MARKER_MIN_SCALE`] when
     /// zoomed out, so they stay readable from afar.
     pub fn marker_scale(&self) -> f32 {
         self.zoom.max(MARKER_MIN_SCALE)
+    }
+
+    /// Screen y of the centre of an icon `h` px high over the map point at screen y `y`, `lift` map px above it by its
+    /// centre. Icons over the map keep their size at every zoom, their bottom edge its place over the head **[eng]**.
+    pub fn icon_y(&self, y: f32, lift: f32, h: f32) -> f32 {
+        y - (lift - h * 0.5) * self.zoom - h * 0.5
     }
 }
 
@@ -1326,7 +1332,8 @@ pub fn head_icons(scene: &Scene, tick: u64) -> Vec<(usize, u32, usize, usize, f3
         .iter()
         .filter(|n| {
             let i = n.sprite;
-            !scene.npc_disabled(i) && !scene.sprites[i].hidden && !scene.is_blipped(i)
+            // The parchment over his head takes their place: both sit at the same spot [eng].
+            !scene.npc_disabled(i) && !scene.sprites[i].hidden && !scene.is_blipped(i) && !shows_scroll(scene, i)
         })
         .filter_map(|n| {
             let (kind, level) = match n.head_icon(tick)? {
@@ -1360,6 +1367,10 @@ const FLIES_PICC: u32 = 0xdc;
 const SCROLL_PICC: u32 = 0xdd;
 const UNSEEN_PICC: u32 = 0xfa;
 
+fn shows_scroll(scene: &Scene, i: usize) -> bool {
+    scene.world.beggars.held_scroll(i).is_some() && scene.actions.npcs.get(&i).is_some_and(|n| !n.down() && n.netted.is_none())
+}
+
 /// Those three: sprite, `PICC`, first frame and frame count, px above the head point.
 fn state_icons(scene: &Scene, tick: u64) -> Vec<(usize, u32, usize, usize, f32)> {
     let mut out = Vec::new();
@@ -1371,7 +1382,7 @@ fn state_icons(scene: &Scene, tick: u64) -> Vec<(usize, u32, usize, usize, f32)>
         if n.apple_until > tick {
             out.push((i, FLIES_PICC, 0, usize::MAX, TITBIT_ABOVE_HEAD));
         }
-        if scene.world.beggars.held_scroll(i).is_some() {
+        if shows_scroll(scene, i) {
             out.push((i, SCROLL_PICC, 0, usize::MAX, TITBIT_ABOVE_HEAD));
         }
     }
@@ -1394,7 +1405,7 @@ fn portrait(label: &str) -> usize {
 
 /// The marks over heads: KO stars, melee exhaustion, napping, the state and soldiers' head icons and the camp's work
 /// icons. Each is drawn right after its character, so who stands in front covers it (depth + 0.01, `0x5c33a5`) [bin].
-/// Zoomed out, where they are drawn larger to stay readable, they go on top of everything **[eng]**.
+/// They keep their size at every zoom ([`Camera::icon_y`]); zoomed far out they go on top of everything **[eng]**.
 #[derive(Default)]
 pub struct HeadMarks {
     marks: std::collections::BTreeMap<usize, Vec<HeadMark>>,
@@ -1427,9 +1438,9 @@ impl HeadMarks {
         Self { marks }
     }
 
-    /// Draws and takes away the marks of character `i`; at a zoom where they are enlarged they wait for [`Self::rest`].
+    /// Draws and takes away the marks of character `i`; zoomed far out they wait for [`Self::rest`].
     pub fn after<T: RenderTarget>(&mut self, ui: &mut Ui<T>, scene: &Scene, cam: &Camera, tick: u64, i: usize) -> Result<()> {
-        if cam.marker_scale() != cam.zoom {
+        if cam.zoom < MARKER_MIN_SCALE {
             return Ok(());
         }
         self.marks.remove(&i).map_or(Ok(()), |m| draw_head_marks(ui, scene, cam, tick, i, &m))
@@ -1453,12 +1464,10 @@ fn draw_head_marks<T: RenderTarget>(ui: &mut Ui<T>, scene: &Scene, cam: &Camera,
             continue;
         }
         let k = first + ((tick / KO_STAR_FRAME_TICKS) as usize + i) % count;
-        // Readable when zoomed out [eng]: they keep at least `MARKER_MIN_SCALE` of their size and of their lift.
-        let ms = cam.marker_scale();
-        let (w, h) = (f32::from(frames[k].width) * ms, f32::from(frames[k].height) * ms);
+        let (w, h) = (f32::from(frames[k].width), f32::from(frames[k].height));
         // `FUN_005c3fc0` cases 1/2: centre (half the frame, `0.5`) on (x, y − z − 10) of the head point.
         let c = cam.to_screen(head.0, head.1);
-        let dst = FRect::new(c.x - w * 0.5, c.y - lift * ms - h * 0.5, w, h);
+        let dst = FRect::new(c.x - w * 0.5, cam.icon_y(c.y, lift, h) - h * 0.5, w, h);
         if dst.x <= vw as f32 && dst.y <= vh as f32 && dst.x + dst.w >= 0.0 && dst.y + dst.h >= 0.0 {
             ui.image(id, k as u8, &frames[k], dst)?;
         }
@@ -2048,6 +2057,22 @@ mod tests {
         let of = |s: &Scene, tick| state_icons(s, tick).iter().map(|i| (i.0, i.1)).collect::<Vec<_>>();
         assert_eq!(of(&s, 9), [(guard, FLIES_PICC), (guard, SCROLL_PICC)]);
         assert_eq!(of(&s, 10), [(guard, SCROLL_PICC)]);
+        // The parchment stands in the place of `?` and `!`.
+        let k = s.ai.npcs.iter().position(|n| n.sprite == guard).unwrap();
+        s.ai.npcs[k].meter = 100.0;
+        let marked = |s: &Scene| head_icons(s, 0).iter().any(|i| i.0 == guard);
+        assert!(!marked(&s));
+        s.world.beggars.held.clear();
+        assert!(marked(&s));
+    }
+
+    #[test]
+    fn icons_keep_their_size_and_their_place_over_the_head() {
+        for zoom in [0.4, 1.0, 2.5] {
+            let cam = Camera { x: 0.0, y: 0.0, zoom };
+            let bottom = cam.icon_y(100.0, 10.0, 12.0) + 6.0;
+            assert!((100.0 - bottom - 4.0 * zoom).abs() < 1e-3, "zoom {zoom}: {bottom}");
+        }
     }
 
     #[test]

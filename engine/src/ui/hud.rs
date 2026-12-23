@@ -536,6 +536,8 @@ pub struct Hud {
     /// Whether the minimap was shown at the last draw, and the tick it last changed.
     minimap_seen: Option<(bool, Option<u64>)>,
     pub reveal: MinimapReveal,
+    /// Places of the scrolls sold by beggars and not read yet.
+    sold_scrolls: Vec<(f32, f32)>,
     /// Short caption for the spoken reply, including with voices muted [eng].
     beggar_caption: Option<(String, u32)>,
     pub crouching: bool,
@@ -707,6 +709,15 @@ impl Hud {
                 e.pos = (sc.x as f32, sc.y as f32);
             }
         }
+
+        // The scrolls a beggar sold stay marked until somebody has read them [eng]: the original only flashes them.
+        let queued = |i: usize| self.reveal.entries.iter().any(|e| e.scroll == i);
+        self.sold_scrolls = scene.world.beggars.beggars.iter().flat_map(|b| b.sold())
+            .filter(|&i| !queued(i))
+            .filter_map(|i| scene.world.scrolls.scrolls.get(i))
+            .filter(|s| s.status == 1 && !s.collected && s.sprite.is_some_and(|si| !scene.sprites[si].hidden))
+            .map(|s| (s.x as f32, s.y as f32))
+            .collect();
 
         self.actor_dots.clear();
         if !self.show_minimap || self.minimap.is_none() {
@@ -1171,10 +1182,9 @@ impl Hud {
     ) -> Result<()> {
         use quick::{MARKER_ABOVE_FEET, MARKER_SHADOW_DX, MarkerAnchor, PICC_QUICK_ICONS};
         let (vw, vh) = ui.view();
-        let ms = cam.marker_scale();
         for m in quick.markers(scene, selected, self.quick_preview(), tick) {
             let Some(img) = ui.sys.picc_frame(PICC_QUICK_ICONS, m.icon as usize) else { continue };
-            let (w, h) = (img.width as f32 * ms, img.height as f32 * ms);
+            let (w, h) = (img.width as f32, img.height as f32);
             let (x, y) = match m.anchor {
                 MarkerAnchor::Point(x, y) => {
                     let p = cam.to_screen(x, y);
@@ -1183,13 +1193,13 @@ impl Hud {
                 MarkerAnchor::Sprite(i) => {
                     let f = scene.feet_of(i);
                     let p = cam.to_screen(f.0, f.1);
-                    (p.x - w * 0.5, p.y - MARKER_ABOVE_FEET * ms - h)
+                    (p.x - w * 0.5, p.y - MARKER_ABOVE_FEET * cam.zoom - h)
                 }
             };
             if x > vw as f32 || y > vh as f32 || x + w < 0.0 || y + h < 0.0 {
                 continue;
             }
-            let copies = if m.shadow { &[MARKER_SHADOW_DX * ms, 0.0][..] } else { &[0.0] };
+            let copies = if m.shadow { &[MARKER_SHADOW_DX, 0.0][..] } else { &[0.0] };
             for dx in copies {
                 ui.image(PICC_QUICK_ICONS, m.icon as u8, img, FRect::new(x + dx, y, w, h))?;
             }
@@ -1493,8 +1503,9 @@ impl Hud {
         }
         // Scrolls a beggar revealed (`FUN_0054b490` → `FUN_0054b5e0(pos, 0x12)`), centred [obs].
         if let Some(img) = ui.sys.picc_frame(0x1e, 0x12) {
-            for e in self.reveal.entries.iter().filter(|e| e.shown) {
-                let (x, y) = place(e.pos, 0.0, 0);
+            let shown = self.reveal.entries.iter().filter(|e| e.shown).map(|e| e.pos);
+            for pos in shown.chain(self.sold_scrolls.iter().copied()) {
+                let (x, y) = place(pos, 0.0, 0);
                 let (w, h) = (img.width as f32, img.height as f32);
                 // Keep the small parchment legible among actor dots [eng].
                 let marker = FRect::new((x - w / 2.0).round() - 2.0, (y - h / 2.0).round() - 2.0, w + 4.0, h + 4.0);
@@ -1760,6 +1771,25 @@ mod tests {
         assert_ne!(shown, pixels(&mut hud, &sys, caption));
         hud.beggar_reply(&scene, &[], 100);
         assert!(!hud.show_minimap && hud.beggar_caption.as_ref().unwrap().0.contains("more"));
+    }
+
+    /// A scroll bought from a beggar stays on the minimap until it is read.
+    #[test]
+    fn sold_scrolls_stay_marked() {
+        let Some((sys, mut scene, mut hud)) = load("H02_Not_EC", (1024, 768)) else { return };
+        let b = scene.world.beggars.beggars.iter().position(|b| b.info.first().is_some_and(|l| l.contains(&8))).unwrap();
+        let sync = |hud: &mut Hud, scene: &Scene| {
+            hud.sync_from_scene(scene, &[], 0);
+            hud.sold_scrolls.clone()
+        };
+        assert!(sync(&mut hud, &scene).is_empty());
+        scene.world.beggars.beggars[b].paid = 1;
+        assert!(sync(&mut hud, &scene).is_empty(), "not laid out yet");
+        scene.world.scrolls.set_status(8, 1, &mut scene.sprites);
+        assert_eq!(sync(&mut hud, &scene), [(942.0, 1778.0)]);
+        scene.world.scrolls.set_status(8, 3, &mut scene.sprites);
+        assert!(sync(&mut hud, &scene).is_empty(), "read");
+        let _ = sys;
     }
 
     #[test]

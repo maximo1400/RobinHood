@@ -215,11 +215,11 @@ Engine extra, not original parity: the player can play from higher up.
   scrolling; only below 1:1, which the original does not have. FACE masks and outlines are baked into the frame textures, so they stay
   aligned at fractional zooms. Tiles share rounded corners to avoid seams.
 
-- **Screen-space markers**: `Camera::marker_scale() = max(zoom, MARKER_MIN_SCALE = 0.8)` sizes the
-  selection ellipses (doubled to a 2-px ring when zoomed out), KO / exhaustion stars (size and the
-  10-px lift above the head) and QuickAction icons (size, the 50-px lift above the feet, the
-  cross-layer shadow offset), so they never shrink below 80 % when zoomed out. (The engine has no
-  on-map health bars or alert `!`/`?` icons; health is on the portraits.)
+- **Screen-space markers** **[eng]**: `Camera::marker_scale() = max(zoom, MARKER_MIN_SCALE = 0.8)` sizes the selection
+  ellipses (doubled to a 2-px ring when zoomed out). Icons over the map (KO stars, `?` / `!`, parchment, informers'
+  eye, QuickAction icons) keep their size on screen at every zoom; their bottom edge stays at the same place over the
+  head (`Camera::icon_y`). Below 0.8× they are drawn over everything, else right after their character.
+- A character showing the parchment (`PICC 0xdd`) shows no `?` / `!`: both sit at the same spot **[eng]**.
 - **Occluded-enemy outline** (`SceneRenderer::occluded_outlines`, on with the "Display
   outlines" option, enabled by default): animated tree canopies (bank frames 8793-8864, 8866-8929,
 
