@@ -373,7 +373,12 @@ mod tests {
             let robin = scene.heroes().into_iter().find(|&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
             let hud = Hud::new(&gd, &sys, &scene).unwrap();
             let feet = scene.feet_of(b);
-            let p = (0..60).map(|dy| (feet.0, feet.1 - dy as f32)).find(|&p| pick_npc(&scene, p, t) == Some(b)).expect("hover the beggar");
+            let over = |scene: &Scene| (0..60).map(|dy| (feet.0, feet.1 - dy as f32)).find(|&p| pick_npc(scene, p, t) == Some(b));
+            // Unseen, he does not give himself away.
+            scene.set_blipped(b, true);
+            assert_eq!(over(&scene), None);
+            scene.set_blipped(b, false);
+            let p = over(&scene).expect("hover the beggar");
             let cursor = context_cursor(&scene, &hud, &[robin], None, p, t);
             let robin_at = scene.feet_of(robin);
             // Scroll 12 (SKRO flag 0) is not on the map until the beggar tells where it is.
@@ -442,6 +447,7 @@ mod tests {
         let robin = scene.heroes().into_iter().find(|&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
         let hud = Hud::new(&gd, &sys, &scene).unwrap();
         let feet = scene.feet_of(b);
+        scene.set_blipped(b, false);
         let p = (0..60).map(|dy| (feet.0, feet.1 - dy as f32)).find(|&p| pick_npc(&scene, p, t) == Some(b)).unwrap();
         assert_eq!(context_cursor(&scene, &hud, &[robin], None, p, t), CursorKind::GiveMoneyShort);
         assert_eq!(scene.order_beggar_or_scroll(robin, b, false), Some(Ok(())));

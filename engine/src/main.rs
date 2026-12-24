@@ -2196,9 +2196,8 @@ impl<'tc, C> Session<'tc, C> {
                     }
                 }
             }
-            MouseMotion { xrel, yrel, mousestate, .. }
-                if (self.sel.pan_from.is_some() && mousestate.right()) || (self.sel.middle_pan && mousestate.middle()) =>
-            {
+            // The press decides, not the buttons the motion reports: SDL counts those per device.
+            MouseMotion { xrel, yrel, .. } if self.sel.pan_from.is_some() || self.sel.middle_pan => {
                 self.cam.x -= xrel / self.cam.zoom;
                 self.cam.y -= yrel / self.cam.zoom;
                 if let Some(p) = self.sel.pan_from.as_mut() {
@@ -4215,6 +4214,24 @@ mod tests {
     fn motion(x: f32, y: f32) -> Event {
         let mousestate = sdl3::mouse::MouseState::from_sdl_state(0);
         Event::MouseMotion { timestamp: 0, window_id: 0, which: 0, mousestate, x, y, xrel: 0.0, yrel: 0.0 }
+    }
+
+    #[test]
+    fn middle_drag_pans() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
+        play(&mut s, 1.0);
+        let (bindings, mut dbg) = (InputBindings::wasd(), Debug::default());
+        let mut drag = motion(600.0, 300.0);
+        if let Event::MouseMotion { xrel, yrel, .. } = &mut drag {
+            (*xrel, *yrel) = (-30.0, 12.0);
+        }
+        let [down, up] = click(MouseButton::Middle, (630.0, 288.0));
+        let (x, y, z) = (s.cam.x, s.cam.y, s.cam.zoom);
+        for ev in [&drag, &down, &drag, &up, &drag] {
+            s.input(ev, &sys, &mut dbg, &bindings);
+        }
+        assert!((s.cam.x - x - 30.0 / z).abs() < 0.01 && (s.cam.y - y + 12.0 / z).abs() < 0.01);
     }
 
     fn click(btn: MouseButton, (x, y): (f32, f32)) -> [Event; 2] {

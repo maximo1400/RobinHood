@@ -1743,6 +1743,8 @@ pub fn on_body(scene: &Scene, i: usize, p: (f32, f32), tick: u64) -> bool {
     (p.0 - f.0).abs() <= hw && p.1 >= f.1 - above && p.1 <= f.1 + below
 }
 
+/// Characters the mouse finds. Somebody of no side whom no hero has seen yet offers nothing: the filters refuse a
+/// blipped beggar or civilian (`0x470d00`, `0x48b1d4`) [bin]; an unseen enemy can still be attacked.
 fn pickable_characters(scene: &Scene) -> impl Iterator<Item = usize> + '_ {
     scene
         .actions
@@ -1752,6 +1754,7 @@ fn pickable_characters(scene: &Scene) -> impl Iterator<Item = usize> + '_ {
         .copied()
         .filter(|&i| !scene.actions.npcs.get(&i).is_some_and(|n| n.carried_by.is_some()))
         .filter(|&i| scene.sprites.get(i).is_some_and(|s| !s.hidden))
+        .filter(|&i| !scene.is_blipped(i) || scene.is_hostile_npc(i))
 }
 
 /// Highest [`pick_tier`], then front-most, among the characters drawn at `p`.
