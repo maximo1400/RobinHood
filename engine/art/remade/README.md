@@ -35,7 +35,9 @@ To try others without a build: `RH_REMADE_DIR=/folder/with/ArbreNN.png rhviewer 
 `ground/NAME.jpg` replaces the whole backdrop `NAME.map`, at twice its size (`src/render/remade/ground.rs`). Painted with
 GPT Astra in overlapping tiles straight over the original, then warped back into place, its large-scale light taken from
 the original, and joined along quiet seams. Everything must stay within a pixel or two: paths, masks and see-through
-trees keep the original's outlines. The three pictures moved at most 1 px.
+trees keep the original's outlines. The four pictures moved at most 1 px.
+`Sherwood` keeps the original's unfinished places under the crowns, but for a smooth patch by the wasps' nest tree,
+which shows beside the new crown and was filled with leaf litter.
 `tools/art/repaint_ground.py` cuts the tiles and puts the painted ones together (the prompt is in it).
 
 ## Interface

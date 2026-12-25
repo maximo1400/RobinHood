@@ -79,7 +79,8 @@ def main():
     what, original, folder = sys.argv[1:4]
     cols, rows, size = map(int, sys.argv[4:7]) if len(sys.argv) > 6 else (3, 2, 1088)
     im = Image.open(original).convert('RGB')
-    im = im.resize((im.width * 2, im.height * 2), Image.LANCZOS)
+    if '2x' not in os.path.basename(original):  # a file named so is at twice the size already
+        im = im.resize((im.width * 2, im.height * 2), Image.LANCZOS)
     def starts(length, n):
         return [round((length - size) * i / max(n - 1, 1)) for i in range(n)]
     xs, ys = starts(im.width, cols), starts(im.height, rows)

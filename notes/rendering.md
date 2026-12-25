@@ -611,7 +611,7 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   frames (bending on the CPU cost ~50 ms per crown and frame). Loaded with the scene, about 18 MB. Halved to the original's size at zoom ≤ 1.
   Depth, picking, hidden-character outlines and coverage tests still use the original frame.
 - **Crossroads** [data]: the 25 `Treecr0N` canopies clear every other pixel (50 % checker) over a canopy that is *also*
-  painted in the backdrop. On a map in `GROUNDS` (`render/remade/ground.rs`: all three crossroads) the whole backdrop is a new
+  painted in the backdrop. On a map in `GROUNDS` (`render/remade/ground.rs`: all three crossroads, and Sherwood by day) the whole backdrop is a new
   2× picture (half size at zoom ≤ 1; it goes before an HD pack), and the canopies are cut from it along the sprites' outlines.
   Each is bent by the wind twice, opaque on the ground and 50 % at the sprite's depth, so leaves never show double. Still
   sprites that match the backdrop (a trunk before the characters) are cut anew as well. ~0.2 s when the map loads.

@@ -289,8 +289,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     /// Draw a placed frame's new picture. `false`: it has none.
     pub(super) fn draw_remade<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera) -> Result<bool> {
         let Some(remade) = &self.remade else { return Ok(false) };
-        if let Some(ground) = &remade.ground {
-            return ground.draw_piece(canvas, p, cam);
+        if remade.ground.as_ref().map_or(Ok(false), |g| g.draw_piece(canvas, p, cam))? {
+            return Ok(true);
         }
         let Some((i, phase)) = find(p.bank_frame) else { return Ok(false) };
         // At the original's size when not enlarged, so that it is as sharp as what is around it.

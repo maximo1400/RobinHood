@@ -16,11 +16,12 @@ use std::path::Path;
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
-/// By the backdrop's file name; its size.
-const GROUNDS: [(&str, (u32, u32), &[u8]); 3] = [
+/// By the name of the daylight backdrop; its size.
+const GROUNDS: [(&str, (u32, u32), &[u8]); 4] = [
     ("Croisement01", (1408, 960), include_bytes!("../../../art/remade/ground/Croisement01.jpg")),
     ("Croisement02", (1792, 1152), include_bytes!("../../../art/remade/ground/Croisement02.jpg")),
     ("Croisement03", (1408, 960), include_bytes!("../../../art/remade/ground/Croisement03.jpg")),
+    ("Sherwood", (1920, 1088), include_bytes!("../../../art/remade/ground/Sherwood.jpg")),
 ];
 
 /// A picture without holes, RGBA.
@@ -176,7 +177,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     pub(super) fn load_ground(&self, scene: &Scene, dir: Option<&Path>) -> Result<Option<Ground<'tc>>> {
         let name = scene.backdrop_path.file_stem().unwrap_or_default().to_string_lossy();
         let size = (scene.backdrop.width, scene.backdrop.height);
-        let Some((name, _, jpeg)) = GROUNDS.iter().find(|g| g.0.eq_ignore_ascii_case(&name) && g.1 == size) else { return Ok(None) };
+        // The outro's camp at night is another picture of the same name.
+        let day = scene.backdrop_path.parent().and_then(Path::file_name).is_some_and(|d| d.eq_ignore_ascii_case("Day"));
+        let Some((name, _, jpeg)) = GROUNDS.iter().find(|g| g.0.eq_ignore_ascii_case(&name) && g.1 == size && day) else { return Ok(None) };
         let full = match dir {
             Some(dir) => Rgb::decode(&std::fs::read(dir.join(format!("{name}.jpg")))?)?,
             None => Rgb::decode(jpeg)?,
@@ -278,7 +281,7 @@ mod tests {
     use sdl3::surface::Surface;
 
     /// A mission on each map, and the pieces of its ground that stand still.
-    const MISSIONS: [(&str, usize); GROUNDS.len()] = [("Tac01_FoA_MP", 1), ("Tac02_FoB_EC", 0), ("Tac03_FoC_MP", 1)];
+    const MISSIONS: [(&str, usize); GROUNDS.len()] = [("Tac01_FoA_MP", 1), ("Tac02_FoB_EC", 0), ("Tac03_FoC_MP", 1), ("Sherwood", 0)];
 
     #[test]
     fn new_grounds_lie_where_the_old_ones_did() {
@@ -312,7 +315,12 @@ mod tests {
             }
             let pieces = &r.remade.as_ref().unwrap().ground.as_ref().unwrap().pieces;
             // Every see-through tree is cut anew.
-            let trees = scene.sprites.iter().filter(|s| s.object().name.contains("Arbre") && s.group().frames.len() > 1).count();
+            let see_through = |s: &&crate::scene::Sprite| {
+                let (w, _, px) = bank.decode_565(s.group().frames[0].bank_frame).unwrap();
+                s.object().name.contains("Arbre") && is_checkered(&px, w as usize, 1)
+            };
+            let trees = scene.sprites.iter().filter(see_through).count();
+            assert_eq!(trees, if *name == "Sherwood" { 0 } else { 8 });
             assert_eq!(pieces.iter().filter(|p| p.wind.is_some()).count(), trees, "{name}");
             let others: Vec<_> = pieces.iter().filter(|p| p.wind.is_none()).map(|p| (&scene.sprites[p.sprite].object().name, p.world)).collect();
             assert_eq!(others.len(), *still, "{name}: {others:?}");
