@@ -2,7 +2,8 @@
 //!
 //! `rhshots OUT_DIR MISSION[@X,Y]... [--data DIR] [--zoom Z] [--size WxH] [--time S] [--hd PACK_ROOT] [--remade]`
 //! (`@X,Y` = view centre; `--hd` also writes `<mission>_hd.png` with the HD packs, `--remade`
-//! `<mission>_remade.png` with the remade textures, and the HD characters if `--hd` is given).
+//! `<mission>_remade.png` with the remade textures, and the HD characters if `--hd` is given; both
+//! `<mission>_hd_remade.png`).
 //!
 //! `--script` plays the mission with its script instead, as the game loop does, and writes
 //! `<mission>_<x>_<y>_t<S>.png` at every `--time S` (comma-separated seconds). Events, applied at second `T`:
@@ -290,6 +291,9 @@ fn main() -> Result<()> {
         if remade {
             variants.push(("remade", true, false));
         }
+        if remade && hd.is_some() {
+            variants.push(("hd_remade", true, false));
+        }
         for (suffix, on, outline) in variants {
             let surface = Surface::new(size.0, size.1, PixelFormat::RGBA32)?;
             let mut canvas = Canvas::from_surface(surface)?;
@@ -299,12 +303,13 @@ fn main() -> Result<()> {
             r.lighting = on;
             r.stronger_shadows = suffix == "strong";
             r.outlines = outline;
-            r.occluded_outlines = outline || suffix == "remade";
-            r.set_remade_art(suffix == "remade", &scene);
-            if suffix == "hd" || suffix == "remade" && hd.is_some() {
+            let remade = suffix.ends_with("remade");
+            r.occluded_outlines = outline || remade;
+            r.set_remade_art(remade, &scene);
+            if suffix.starts_with("hd") || remade && hd.is_some() {
                 r.set_hd_characters(true, hd.as_deref());
             }
-            if suffix == "hd" {
+            if suffix.starts_with("hd") {
                 eprintln!("  {}", r.set_hd_backgrounds(true, hd.as_deref()));
                 let t = std::time::Instant::now();
                 let n = r.preload_hd();

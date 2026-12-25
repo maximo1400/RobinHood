@@ -910,14 +910,14 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Ok(())
     }
 
-    /// Whether the frame is an animal whose looks are mended.
-    fn is_new_animal(&self, key: FrameKey) -> bool {
-        self.remade.is_some() && matches!(key.style, Style::ElementSoft | Style::ElementHard) && remade::animals::has(key.frame)
+    /// Whether the frame is an animal, flag, cart or the like, whose looks are mended.
+    fn is_mended(&self, key: FrameKey) -> bool {
+        self.remade.is_some() && matches!(key.style, Style::ElementSoft | Style::ElementHard) && remade::moving::has(key.frame)
     }
 
     fn build(&self, key: FrameKey, masks: &[usize]) -> Option<FrameTex<'tc>> {
-        if self.is_new_animal(key)
-            && let Some(frame) = remade::animals::doubled(self.bank, key.frame)
+        if self.is_mended(key)
+            && let Some(frame) = remade::moving::doubled(self.bank, key.frame)
         {
             return self.upload_frame::<2>(key, masks, frame);
         }
@@ -932,7 +932,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             return None;
         }
         let lighting = key.lighting;
-        if let Some(t) = occlusion::tint_for_mode(self.mode).filter(|_| key.tinted || self.is_new_animal(key) && remade::animals::by_day(key.frame)) {
+        if let Some(t) = occlusion::tint_for_mode(self.mode).filter(|_| key.tinted || self.is_mended(key) && remade::moving::by_day(key.frame)) {
             px.iter_mut().for_each(|c| *c = occlusion::tint_pixel(*c, t));
         }
         if let Some((fx, fy, _, outline, outlines_enabled)) = key.masked {
@@ -969,7 +969,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let any_color = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
         if any_color && self.filter == ScaleMode::Linear {
             bleed_transparent_rgb(&mut rgba, w, h);
-            if SCALE == 2 && (matches!(key.style, Style::Character | Style::Target) || self.is_new_animal(key)) {
+            if SCALE == 2 && (matches!(key.style, Style::Character | Style::Target) || self.is_mended(key)) {
                 characters::soften_edges(&mut rgba, &mut shadow, w as usize);
             }
         }

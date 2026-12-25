@@ -626,7 +626,7 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   in all frames. `*_ombre` and `hidden archer03o` are copies of the old ground, darkened [data]: their brightness against the
   backdrop, smoothed over 1.5 px, becomes black with opacity over the new one, made when a frame is first drawn.
   The camp fire (`5708`–`5727`) had the old ground in its frames; the new one is see-through.
-- **Animals** (`render/remade/animals.rs`) [data]: 3,900 frames of butterflies, hens, cows and their flies, ducks, pigs, pigeons, frogs and crows,
+- **What moves** (`render/remade/moving.rs`) [data]: flags, carts, rolling logs, falling rocks, and 3,900 frames of butterflies, hens, cows and their flies, ducks, pigs, pigeons, frogs and crows,
   from the HD pack if it has them (even with *HD scenery* off), outline softened (`soften_edges`); else the original's. Where a
   town has only daylight animals (Nottingham's cow, York's crows) the original draws them so in fog and at night too; here they get
   the people's tint.
@@ -646,6 +646,8 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   lives 2.4 s, rapids (to 52 px/s, about the original's foam) 0.6 s in a second set. Then the still ground, clear where water shows.
   The time is the scene tick's. With all of Sherwood's stream in
   view a frame costs about 0.1–0.15 ms more (`--bench`, zoom 1), half of that at zoom 2; the map loads about 15 MB of textures more.
+- **Towns** keep the original's backdrop (or its HD pack). New leaves for their trees were tried twice (branches `remake-town-trees`,
+  `remake-town-trees-2`): sharp close by, but harsher than the original beside its walls.
 - **Interface**: `TextSystem::set_remade` swaps the 11 bitmap fonts for `text/lettering.rs`: outlines (New Rocker, Pirata
   One) filled 4 × 4 finer, in the original's line height, capital height, average width and row colours. Tails and accents
   that leave the line are pressed together; the centring height is that of the new capitals, so labels sit in the middle of
