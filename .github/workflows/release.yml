@@ -1,0 +1,70 @@
+name: Release
+
+# Push a tag such as v0.1.0 to build per-OS engine binaries and attach them to a GitHub release.
+# The archives contain only the engine; bring your own game data.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux-x86_64 }
+          - { os: windows-latest, name: windows-x86_64 }
+          - { os: macos-latest, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install SDL3 build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev \
+            libdrm-dev libgbm-dev libgl1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libdbus-1-dev libudev-dev
+
+      - name: Build
+        working-directory: engine
+        run: cargo build --release --locked --features sdl3-from-source --bin rhviewer --bin rhhdpack
+
+      - name: Package
+        shell: bash
+        run: |
+          name="rhtlos-rs-${GITHUB_REF_NAME//\//-}-${{ matrix.name }}"
+          mkdir "$name"
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=".exe"
+          cp "engine/target/release/rhviewer$ext" "engine/target/release/rhhdpack$ext" "$name/"
+          cp README.md "$name/README.md"
+          cp engine/README.md "$name/ENGINE.md"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "$name.zip" "$name" >/dev/null; echo "ASSET=$name.zip" >> "$GITHUB_ENV"
+          else
+            tar czf "$name.tar.gz" "$name"; echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ env.ASSET }}
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "Engine binaries only; no game data." || true
+          gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber

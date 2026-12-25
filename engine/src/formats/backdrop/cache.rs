@@ -15,8 +15,13 @@ fn root() -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
     };
+    #[cfg(target_os = "windows")]
+    let base = absolute("LOCALAPPDATA")?;
+    #[cfg(target_os = "macos")]
+    let base = absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|p| p.join("Library").join("Caches")))?;
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let base = absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|p| p.join(".cache")))?;
-    Some(base.join("robinhood/rgb565-v1"))
+    Some(base.join("robinhood").join("rgb565-v1"))
 }
 
 pub(super) fn load(path: &Path, data: &[u8]) -> Result<Vec<Image565>> {
