@@ -273,9 +273,10 @@ impl<'tc, C> UiTextures<'tc, C> {
             return Ok(t);
         }
         let (w, h, own) = (u32::from(img.width), u32::from(img.height), id & !CB_CURSOR);
-        if remade && slot & RAW == 0 && super::icons::has(own, slot, w, h) {
+        let place = slot & !RAW;
+        if remade && super::icons::has(own, place, w, h) {
             let t = self.get(Key::Icon(id, slot), PixelFormat::RGBA32, 2 * w, 2 * h, || {
-                let mut px = super::icons::pixels(own, slot).with_context(|| format!("new picture {own:#x} {slot}"))?;
+                let mut px = super::icons::pixels(own, place).with_context(|| format!("new picture {own:#x} {place}"))?;
                 if id & CB_CURSOR != 0 {
                     remap_cursor_rgba(&mut px);
                 }

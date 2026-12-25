@@ -6,6 +6,8 @@ make_ui.py HD_FOLDER OUTDIR [GROUP...]     (run from the project's root; needs n
 HD_FOLDER holds the pictures `rhhdpack --interface` made (Interface/WxH-CRC.rhi). Each is freed of the 16-bit grain with
 its edges kept, brought back to the original's light, and cut out along a smooth outline with the colours running on
 under it. What two states of a widget share is taken from the first. The wax seals are drawn anew (seals.py).
+The pictures in the message scrolls (scenes, figures, heads) come from Level.res: the heads lose their square of paper
+(cut_faces.py), the figures' patch of sand fades out.
 A group becomes GROUP.jpg (colours), GROUP.png (opacity) and GROUP.txt: a line `id slot x y w h` per picture (id in hex,
 the place in the sheet, the original's size). Always the same result.
 """
@@ -14,10 +16,11 @@ import zlib
 from pathlib import Path
 import numpy as np
 from PIL import Image
-from scipy.ndimage import binary_opening, distance_transform_edt, gaussian_filter as g, maximum_filter
+from scipy.ndimage import binary_dilation, binary_erosion, binary_opening, distance_transform_edt, gaussian_filter as g, label, maximum_filter
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 from rhres import load_res
 from seals import seal
+import cut_faces
 
 SHADOW = 110
 WIDTH = 1024
@@ -137,7 +140,7 @@ def states(images, strength, folder):
         yield slot, old, new
 
 
-def sheet(pictures, out, name):
+def sheet(pictures, out, name, quality=93):
     """Rows of pictures, a rim of their own edge round each so that the JPEG blocks of two never mix."""
     place, spots, lines, x, y, row = {}, [], [], 0, 0, 0
     for rid, slot, old, new in sorted(pictures, key=lambda p: -p[3].shape[0]):
@@ -154,10 +157,72 @@ def sheet(pictures, out, name):
     whole = np.zeros((y + row, WIDTH, 4), np.uint8)
     for x, y, px in spots:
         whole[y:y + px.shape[0], x:x + px.shape[1]] = px
-    Image.fromarray(whole[..., :3]).save(out / f'{name}.jpg', quality=93, subsampling=0, optimize=True)
+    Image.fromarray(whole[..., :3]).save(out / f'{name}.jpg', quality=quality, subsampling=0, optimize=True)
     Image.fromarray(whole[..., 3]).save(out / f'{name}.png', optimize=True)
     text = ''.join(f'{i:x} {" ".join(map(str, rest))}\n' for i, *rest in sorted(lines))
     (out / f'{name}.txt').write_text(text)
+
+
+# Another paper behind one of the heads: x, y, w, h.
+SCRAP = {0xf42d6: (58, 18, 32, 56)}
+
+
+def standing(old, new):
+    """A smooth outline, and the sand under the figure's feet fading out to its rim."""
+    r, gr, b = g(old[..., :3].astype(float), (.8, .8, 0)).transpose(2, 0, 1)
+    solid = old[..., 3] == 255
+    big = lambda m: m.repeat(2, 0).repeat(2, 1).astype(float)
+    # Spears and swords, not the corners of the outline.
+    parts, _ = label(solid & ~binary_opening(solid, np.ones((3, 3))), np.ones((3, 3)))
+    size = np.bincount(parts.ravel())
+    size[0] = 0
+    thin = size[parts] > 9
+    edge = np.clip((g(big(solid), 1.9) - .5) * 3 + .5, 0, 1)
+    a = np.maximum(edge, np.where(g(big(thin), 1) > .15, new[..., 3] / 255, 0))
+    low = np.arange(len(old))[:, None] > .8 * len(old)
+    tan = solid & low & (r > 125) & (gr > 95) & (b > 60) & (r > b + 22) & (r < b + 110)
+    sand = binary_opening(tan, np.ones((2, 2)))
+    parts, _ = label(sand)
+    size = np.bincount(parts.ravel())
+    size[0] = 0
+    sand = size[parts] > 40
+    # Its darker rim goes with it.
+    rim_ = solid & ~binary_erosion(np.pad(solid, 2), np.ones((3, 3)), 2)[2:-2, 2:-2]
+    sand |= rim_ & low & binary_dilation(sand, np.ones((3, 3)), 3) & (r > 95)
+    share = np.clip(g(big(sand), 1.2) * 1.7 - .35, 0, 1)
+    rim = np.clip((g(big(distance_transform_edt(np.pad(solid, 1))[1:-1, 1:-1]), 2) - 1) / 6, 0, 1)
+    new[..., 3] = 255 * a * (1 - share * (1 - .75 * rim * rim * (3 - 2 * rim)))
+    return new
+
+
+def messages(folder):
+    """The pictures of the message scrolls: scenes, figures, heads."""
+    entries = load_res('game/2047/data/Text/Level.res')
+    entries = entries[0] if isinstance(entries, tuple) else entries
+    images = [(e.id, k, rgba(im)) for e in entries if e.tag == 'PIC ' for k, im in e.images]
+    size = cut_faces.H, cut_faces.W
+    heads = {a.tobytes(): a[..., :3].astype(float) for _, _, a in images if a.shape[:2] == size and (a[..., 3] == 255).all()}
+    paper = cut_faces.paper_of(list(heads.values()))
+    out, done = {'scenes': [], 'figures': [], 'heads': []}, {}
+    for rid, slot, old in images:
+        key = old.tobytes()
+        kind = 'heads' if key in heads else 'figures' if old.shape[:2] == size else 'scenes'
+        if key not in done:
+            new = picture(old, enlarged(folder, old), 12)
+            if kind == 'heads':
+                if rid in SCRAP:
+                    x, y, w, h = SCRAP[rid]
+                    part = heads[key][y:y + h, x:x + w]
+                    part[g(part.min(2), 1) > 95] = paper[y:y + h, x:x + w][g(part.min(2), 1) > 95]
+                new[..., 3] = 255 * cut_faces.cover([heads[key]], paper, 0)
+            elif kind == 'figures':
+                new = standing(old, new)
+            else:
+                # Drawn at a third of its size in small windows.
+                new[..., :3] = g(new[..., :3], (.6, .6, 0))
+            done[key] = new
+        out[kind].append((rid, slot, old, done[key]))
+    return out
 
 
 def main():
@@ -166,6 +231,10 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     entries = load_res('game/DATA/Interface/DEFAULT.RES')
     entries = entries[0] if isinstance(entries, tuple) else entries
+    if not only or 'messages' in only:
+        for name, pictures in messages(folder).items():
+            sheet(pictures, out, name, 88)
+            print(name, len(pictures), sum((out / f'{name}.{x}').stat().st_size for x in ('jpg', 'png', 'txt')) // 1024, 'KB')
     for name, (strength, ids) in GROUPS.items():
         if only and name not in only:
             continue

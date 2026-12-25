@@ -4,7 +4,9 @@
 //! caches. A cold miss reads only the displayed pose (typically a few KiB).
 
 use super::{FastMap, FrameKey, FrameTex, SceneRenderer, Style};
+use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
 use crate::hdcharacters;
+use crate::text::lettering::blurred;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -60,6 +62,23 @@ pub(super) fn soften_edges(rgba: &mut [u8], shadow: &mut [u8], w: usize) {
             }
         }
     }
+}
+
+/// The shadow of a frame at `k` times its size, without steps: silhouettes of people not seen yet are nothing else.
+/// It goes on a little under the body, which is drawn over it, so that no light shows between them.
+pub(super) fn smooth_shadow(px: &[u16], w: usize, k: usize, shade: u8) -> Vec<u8> {
+    let (h, dark) = (px.len() / w, |c: u16| c == KEY_SHADOW);
+    let body = |c: u16| !matches!(c, KEY_SHADOW | KEY_TRANSPARENT | KEY_TRANSPARENT_ALT);
+    let reach = 4 / k;
+    let near = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        (y.saturating_sub(reach)..(y + reach + 1).min(h)).any(|y| px[y * w..][x.saturating_sub(reach)..(x + reach + 1).min(w)].iter().any(|&c| dark(c)))
+    };
+    let mask: Vec<bool> = px.iter().enumerate().map(|(i, &c)| dark(c) || body(c) && near(i)).collect();
+    let big: Vec<f32> = (0..h * k * w * k).map(|i| f32::from(u8::from(mask[i / (w * k) / k * w + i % (w * k) / k]))).collect();
+    let soft = blurred(&big, w * k, 1.3);
+    let light = |v: f32| 255. - (255. - f32::from(shade)) * ((v - 0.5) * 1.8 + 0.5).clamp(0., 1.);
+    soft.iter().flat_map(|&v| [light(v) as u8, light(v) as u8, light(v) as u8, 255]).collect()
 }
 
 impl<'tc, C> SceneRenderer<'tc, C> {
@@ -147,6 +166,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn smooth_shadows_keep_the_shape() {
+        // Shadow on the left, body in the middle, nothing on the right.
+        let px: Vec<u16> = (0..12 * 12).map(|i| if i % 12 < 4 { KEY_SHADOW } else if i % 12 < 8 { 9 } else { KEY_TRANSPARENT }).collect();
+        for k in [1, 2] {
+            let out = smooth_shadow(&px, 12, k, 100);
+            assert_eq!(out.len(), 4 * 144 * k * k);
+            let at = |x: usize| out[(6 * k * 12 * k + x * k) * 4];
+            assert_eq!((at(1), at(4), at(10)), (100, 100, 255));
+        }
+    }
+
+    #[test]
     fn soft_edges_keep_the_shape() {
         // A square of 4 in a frame of 8, with shadow on its right.
         let inside = |i: usize| (2..6).contains(&(i % 8)) && (2..6).contains(&(i / 8));
@@ -162,7 +193,6 @@ mod tests {
     }
 
     use crate::formats::bank::SpriteBank;
-    use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT};
     use crate::gamedata::test_game_data;
     use crate::hdcharacters::{GROUP, Group, source_crc};
     use crate::render::{Camera, DrawOptions};

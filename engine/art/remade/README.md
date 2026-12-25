@@ -36,6 +36,8 @@ off; while they roll or fall the original's frames are drawn). `tools/art/remake
 all of them again: places, colours and outlines from the original, leaves, bark and stone from the pictures in
 `ground/`. A hero hidden in a leaf
 pile is a sprite of its own, tinted like the hero's clothes; those piles are here too. A player must find a pit or a hiding place as easily as before, so keep them as bright as the original.
+Moss that hangs from a branch is painted strand by strand; rocks take the original's light and a painted boulder's grain.
+`tools/art/fire.py` makes the 20 frames of Sherwood's camp fire (5708 to 5727): flames alone, clear around, a loop.
 The shadows of logs and rocks (`..._ombre`) need no picture: the engine darkens the new ground as much as they darken the old.
 
 ## Pickups and targets
@@ -88,7 +90,9 @@ The white rims round the stones of `Croisement03` were toned down once in the gr
 - `ui/`: hero cards, action icons, HUD buttons and leaves, seals, cursors, signs over heads and menu pieces, every state
   and frame (`src/ui/icons.rs`). `tools/art/make_ui.py HD_FOLDER engine/art/remade/ui [GROUP...]` makes them from the
   upscaled originals: grain filtered out, brightness taken back from the original, a smooth outline instead of the key
-  colour's steps. The wax seals are drawn anew as a relief (`tools/art/seals.py`). A group is a sheet of colours (`.jpg`),
+  colour's steps. The wax seals are drawn anew as a relief (`tools/art/seals.py`).
+  `scenes`, `figures` and `heads` are the pictures in message scrolls (group `messages`, from the game's `Level.res`);
+  figures and heads are cut out of their sand and paper. A group is a sheet of colours (`.jpg`),
   one of opacity (`.png`) and a list (`.txt`: id, slot, place, original size); a picture not listed stays the original.
 
 `fonts/`: the lettering (`src/text/lettering.rs`) is drawn from two typefaces under the SIL Open Font License (texts

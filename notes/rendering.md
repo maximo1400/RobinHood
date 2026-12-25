@@ -232,7 +232,8 @@ Engine extra, not original parity: the player can play from higher up.
   hidden — by his FACE masks or by opaque pixels of elements / patches / carts drawn after him; a
   sample counts as hidden when it or its right neighbour is covered, so a full canopy checker counts
   as 100 % (`hidden_share`) — gets a ring around his whole silhouette in his outline colour (red, or
-  purple for armoured / VIP) with one dark edge pixel, drawn over everything. The ring is
+  purple for armoured / VIP) with one dark edge pixel, drawn over everything but the bow
+  targets (`BOW_TARGET`), at 190/255 opacity (`HIDDEN_ENEMY_ALPHA`), down to half that when more than six show. The ring is
   `ring_width(zoom) = clamp(round(1.6 / zoom), 1, 4)` sprite pixels (≈1.6–2 screen px from 0.4× to
   2×). Heroes get the same ring in green, and
   their own uncut frame at 190/255 opacity under it (`VEILED_HERO_ALPHA`), so one sees who it is and what he does; not in ambush, where his portrait shows. Bodies and ring textures are cached
@@ -620,10 +621,16 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   Elsewhere `smooth_checker` averages each pixel half and half with its four
   neighbours: exactly even 50 % opacity, same colour and see-through, no dots. Any element frame that `is_checkered`
   gets it, HD packs' too.
-- **Props** [data]: 84 pictures by bank frame (`render/remade/props.rs`, `art/remade/props/`) for the crossroads' bushes with
+- **Props** [data]: 104 pictures by bank frame (`render/remade/props.rs`, `art/remade/props/`) for the crossroads' bushes with
   hidden archers, `hole`, `hiding Pc`, nets (`piegeNNh`, and `g` once sprung), `buche` and `rocher`: the still states only, the bushes
   in all frames. `*_ombre` and `hidden archer03o` are copies of the old ground, darkened [data]: their brightness against the
   backdrop, smoothed over 1.5 px, becomes black with opacity over the new one, made when a frame is first drawn.
+  The camp fire (`5708`–`5727`) had the old ground in its frames; the new one is see-through.
+- **Animals** (`render/remade/animals.rs`) [data]: 3,900 frames of butterflies, hens, cows and their flies, ducks, pigs, pigeons, frogs and crows,
+  from the HD pack if it has them (even with *HD scenery* off), outline softened (`soften_edges`); else the original's. Where a
+  town has only daylight animals (Nottingham's cow, York's crows) the original draws them so in fog and at night too; here they get
+  the people's tint.
+- **People's shadows** and the dark silhouettes of those not seen yet are smoothed at 2× (`characters::smooth_shadow`).
 - **Pickups and targets** [data]: 33 sheets, 549 frames (`render/remade/pickups.rs`, `art/remade/pickups/`, made by
   `tools/art/pickups.py`): `BONUS_*`, `RELIC_*` and `TG_BowTarget`, on every map. Found by bank frame alone and read when first
   drawn, so what is dropped or thrown later has them too. The frames turn on the spot by 22.5° (the shield by 11.25°), seen from 30°
@@ -646,7 +653,7 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   cut to length, not stretched; new pictures are `REMADE` in `ui/paint.rs`.
 - **Small pictures** (`ui/icons.rs`, `art/remade/ui/`, made by `tools/art/make_ui.py`): `UiTextures::picture` takes the new picture
   of an id and slot when there is one of the original's size; so everything drawn through `Ui::image` gets it, marks over heads
-  too. Colour-blind cursors are the new ones remapped (`CB_CURSOR`, a bit of the id: slots are frame numbers, up to 127 in
+  too, and the pictures in message scrolls (`Level.res`, ids from `0xf4240`; slots marked `RAW`). Colour-blind cursors are the new ones remapped (`CB_CURSOR`, a bit of the id: slots are frame numbers, up to 127 in
   `PICC 0x36`). A sheet is unpacked when its first picture is drawn. Not replaced: the camp map's towns and armies, film
   stills, the minimap, `PIC 0x46` and what `render.rs` draws itself (splashes, circles, the ghost).
 - Try other pictures: `RH_REMADE_DIR=DIR`; `rhshots ... --remade` writes `<mission>_remade.png`.

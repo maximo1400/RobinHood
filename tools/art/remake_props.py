@@ -9,7 +9,7 @@ quilted like the crowns (quilt_crowns.py), pits, piles and nets are strewn with 
 import sys
 from pathlib import Path
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 from scipy.ndimage import gaussian_filter as g, map_coordinates
 from litter import Sheet, leaf, painted, twig
 from quilt_crowns import blur, donors, enlarge, painted_leaves, quilt, SpriteBank
@@ -22,6 +22,8 @@ WOOD = [7601, 7647, 8240, 8276, 8693, 8729]
 STONE = [7648, 7700, 8168, 8203, 8601, 8646]
 # Nets under leaves, set and sprung: the row where the leaves begin, below the rope.
 NETS = {7384: 262, 7507: 185, 7826: 148, 8092: 183, 8402: 188, 8525: 146, 7383: 0, 7506: 0, 7825: 0, 8091: 0, 8401: 0, 8524: 0}
+# Two hang from a sawn-off bough hidden in moss: down to which row, by the row where their leaves begin.
+MOSS = {262: 55, 185: 64}
 PILES, PILE_ENDS = [7259, 8308, 8761], [7274, 8323, 8776]
 # The same pile with a hero under it, in the colours of their clothes: Tuck, Marian, John, merry men A to C, Robin, Stuteley, Will.
 HIDDEN = [98725, 185398, 191111, 213992, 219689, 228570, 293527, 384712, 398710]
@@ -157,6 +159,9 @@ def net(im, row):
         return sheet.rgba()
     above = np.arange(len(mask))[:, None] < 2 * row
     sheet.over(np.dstack([scene / 255, np.where(above, mask, 0)]), 0, 0)
+    if row in MOSS:
+        sheet.px[:2 * MOSS[row]] = 0
+        moss(sheet, np.where(np.arange(len(im))[:, None, None] < MOSS[row], im, 0))
     bed = im * 1
     bed[:row, :, 3] = 0
     a = bed[..., 3:] / 255
@@ -238,12 +243,71 @@ def wood(im):
     return np.dstack([rgb, cover * 255])
 
 
+def calm(im, reach, step):
+    """Each pixel the mean of those around it that differ little in light: faces turn smooth, edges and cracks stay."""
+    light = g(im.mean(2), 1)
+    out, sum_ = np.zeros_like(im), 0
+    for dy in range(-2 * reach, 2 * reach + 1):
+        for dx in range(-2 * reach, 2 * reach + 1):
+            k = np.exp(-(dy * dy + dx * dx) / (2 * reach ** 2) - ((np.roll(light, (dy, dx), (0, 1)) - light) / step) ** 2 / 2)
+            out += k[..., None] * np.roll(im, (dy, dx), (0, 1))
+            sum_ += k
+    return out / sum_[..., None]
+
+
 def stone(im):
+    """Rocks: the light on the original's faces, with the stone and lichen of a painted boulder on it."""
     scene, mask, cover = solid(im)
-    smooth = along(scene, flow(scene.mean(2), mask, 2)[0], 3)
-    smooth = smooth + .4 * (smooth - blur(smooth, 2.5))
-    marks = spread(grain('Croisement01', 1455, 855, 116, 116), mask.shape, .3, 1.2)
-    return np.dstack([smooth * (1 + .4 * (marks[..., None] - 1)), cover * 255])
+    faces = blur(calm(calm(scene, 2, 14), 2, 10), .5)
+    faces = faces + .7 * (faces - blur(faces, 3))
+    # Rims catch the light above and lose it below.
+    depth = g(mask, 3)
+    faces = faces * (1 + 1.6 * np.clip(np.gradient(depth, axis=0), -.12, .12))[..., None]
+    boulder = grain('Croisement01', 2235, 1400, 210, 130)
+    marks = spread(boulder, mask.shape, .3, 1.15) * (.6 + .4 * spread(boulder, mask.shape, 1.9, 2.1))
+    # Cracks: the boulder's darkest lines, wider apart.
+    marks *= 1 - .55 * np.clip(.78 - spread(boulder, mask.shape, 1.1, .8), 0, .3) / .3
+    marks /= g(marks, 12)
+    rough = g(rng_for(im).normal(size=mask.shape), 5) * 5 * 3.5
+    lichen = np.clip(rough - .5, 0, 1)[..., None] * np.clip(faces.mean(2, keepdims=True) / 90, 0, 1)
+    rgb = np.clip(faces, 0, 255) * np.clip(1 + .95 * (marks[..., None] - 1), .25, 1.9)
+    rgb = rgb + .5 * (rgb - blur(rgb, 1.3))
+    cover = np.clip((g(mask, .9) - .5) * 3.4 + .5, 0, 1)
+    rgb = rgb * (1 - .3 * lichen) + lichen * .3 * rgb.mean(2, keepdims=True) * (1.05, 1.15, .6)
+    return np.dstack([rgb, cover * 255])
+
+
+def moss(sheet, im):
+    """Beards of moss, thread by thread from the back to the front, over what they hang from."""
+    rng = rng_for(im)
+    a = im[..., 3:] / 255
+    light = blur(im[..., :3] * a, 2.2) / np.maximum(blur(a, 2.2), .02)
+    inside = im[..., 3] > 0
+    H, W = inside.shape
+    K = 4   # samples of an original pixel
+    over = Image.new('RGBA', (W * K, H * K))
+    draw = ImageDraw.Draw(over)
+    # Dark under the threads, so that no gaps show.
+    near = Image.fromarray((np.clip(g(a[..., 0], .8) * 2 - .6, 0, 1) * 255).astype('uint8')).resize(over.size, Image.BICUBIC)
+    over.paste(Image.fromarray((np.clip(light * .38, 0, 255)).astype('uint8')).resize(over.size, Image.BICUBIC), (0, 0), near)
+    ys, xs = np.nonzero(inside)
+    for i in np.argsort(ys + rng.uniform(-5, 5, len(ys))):
+        if rng.random() > .75:
+            continue
+        y, x = ys[i] + rng.random(), xs[i] + rng.random()
+        c = light[ys[i], xs[i]] * rng.uniform(.5, 1.75) * (1, rng.uniform(.92, 1.1), rng.uniform(.7, 1))
+        c = tuple(int(v) for v in np.clip(c, 0, 255))
+        length, bend, phase = rng.uniform(4, 13), rng.uniform(.2, .8), rng.uniform(0, 6)
+        last = (x, y)
+        for t in np.arange(.5, length, .5):
+            now = (x + bend * np.sin(t * .5 + phase) - bend * np.sin(phase), y + t)
+            if not (0 <= int(now[1]) < H and 0 <= int(now[0]) < W and inside[int(now[1]), int(now[0])]):
+                break
+            draw.line([tuple(v * K for v in last), tuple(v * K for v in now)], fill=c + (255,), width=max(1, round(K * .5 * (1 - .5 * t / length))))
+            last = now
+    small = over.resize((W * 2, H * 2), Image.LANCZOS)
+    out = np.asarray(small, np.float32) / 255
+    sheet.over(out, 0, 0)
 
 
 def main():

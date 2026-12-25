@@ -273,6 +273,11 @@ struct Veiled {
 
 /// Opacity of a hidden hero's picture over what hides him **[eng]**.
 const VEILED_HERO_ALPHA: u8 = 190;
+/// Opacity of the outline of a hidden enemy, when there are few of them **[eng]**.
+const HIDDEN_ENEMY_ALPHA: usize = 190;
+
+/// Bank frames of the discs over what can be shot at.
+const BOW_TARGET: std::ops::RangeInclusive<u32> = 6041..=6061;
 
 /// Per-frame buffers kept between frames so drawing does not allocate.
 #[derive(Default)]
@@ -283,6 +288,8 @@ struct Scratch {
     masks: Vec<usize>,
     veiled: Vec<Veiled>,
     scenery: Vec<(usize, Placement)>,
+    /// Targets for the bow.
+    marks: Vec<(FrameKey, Placement, FRect)>,
 }
 
 /// Optional higher-contrast shadow modulate value (~45 % brightness, 55 % shadow vs original 40 %) **[eng]**.
@@ -842,6 +849,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if self.hidden.len() > HIDDEN_CACHE_LIMIT {
             self.hidden.clear();
         }
+        // One soldier stands out; the outlines of a whole troop would hide the scenery.
+        let troop = veiled.iter().filter(|v| v.ghost.is_none()).count();
+        let faint = (HIDDEN_ENEMY_ALPHA * 6 / troop.max(6)).max(HIDDEN_ENEMY_ALPHA / 2) as u8;
         for Veiled { order, at: p, masks, colour, ghost } in veiled {
             let Some(body) = self.body(p.bank_frame) else { continue };
             let (x0, y0, x1, y1) = (p.x, p.y, p.x + body.w, p.y + body.h);
@@ -888,16 +898,29 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
             let key = (p.bank_frame, r, *colour);
             self.add_ring(key, &body);
-            if let Some(Some(ring)) = self.rings.get(&key) {
+            if let Some(Some(ring)) = self.rings.get_mut(&key) {
                 let dst = cam.rect((p.x - ring.pad) as f32, (p.y - ring.pad) as f32, ring.w as f32, ring.h as f32);
-                canvas.copy(&ring.tex, None, dst).map_err(|e| anyhow!("{e}"))?;
+                ring.tex.set_alpha_mod(if ghost.is_some() { 255 } else { faint });
+                let drawn = canvas.copy(&ring.tex, None, dst);
+                ring.tex.set_alpha_mod(255);
+                drawn.map_err(|e| anyhow!("{e}"))?;
                 profile::copies(1);
             }
         }
         Ok(())
     }
 
+    /// Whether the frame is an animal whose looks are mended.
+    fn is_new_animal(&self, key: FrameKey) -> bool {
+        self.remade.is_some() && matches!(key.style, Style::ElementSoft | Style::ElementHard) && remade::animals::has(key.frame)
+    }
+
     fn build(&self, key: FrameKey, masks: &[usize]) -> Option<FrameTex<'tc>> {
+        if self.is_new_animal(key)
+            && let Some(frame) = remade::animals::doubled(self.bank, key.frame)
+        {
+            return self.upload_frame::<2>(key, masks, frame);
+        }
         let frame = self.bank.decode_565(key.frame).map_err(|e| eprintln!("warning: frame {}: {e:#}", key.frame)).ok()?;
         self.upload_frame::<1>(key, masks, frame)
     }
@@ -909,7 +932,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             return None;
         }
         let lighting = key.lighting;
-        if let Some(t) = occlusion::tint_for_mode(self.mode).filter(|_| key.tinted) {
+        if let Some(t) = occlusion::tint_for_mode(self.mode).filter(|_| key.tinted || self.is_new_animal(key) && remade::animals::by_day(key.frame)) {
             px.iter_mut().for_each(|c| *c = occlusion::tint_pixel(*c, t));
         }
         if let Some((fx, fy, _, outline, outlines_enabled)) = key.masked {
@@ -946,11 +969,17 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let any_color = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
         if any_color && self.filter == ScaleMode::Linear {
             bleed_transparent_rgb(&mut rgba, w, h);
-            if SCALE == 2 && matches!(key.style, Style::Character | Style::Target) {
+            if SCALE == 2 && (matches!(key.style, Style::Character | Style::Target) || self.is_new_animal(key)) {
                 characters::soften_edges(&mut rgba, &mut shadow, w as usize);
             }
         }
-        let upload = |bytes: &[u8], mode: BlendMode| -> Option<Texture<'tc>> {
+        let mut shadow_size = (w, h);
+        if any_shadow && self.remade.is_some() && self.filter == ScaleMode::Linear && key.style == Style::Character {
+            let k = 2 / SCALE as usize;
+            shadow = characters::smooth_shadow(&px, w as usize, k, shade);
+            shadow_size = (w * k as u32, h * k as u32);
+        }
+        let upload = |bytes: &[u8], (w, h): (u32, u32), mode: BlendMode| -> Option<Texture<'tc>> {
             let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok()?;
             t.update(None, bytes, (w * 4) as usize).ok()?;
             profile::texture(bytes.len());
@@ -960,8 +989,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         };
         Some(FrameTex {
             src: FRect::new(0.0, 0.0, w as f32, h as f32),
-            color: if any_color { Some(upload(&rgba, BlendMode::Blend)?) } else { None },
-            shadow: if any_shadow { Some(upload(&shadow, BlendMode::Mod)?) } else { None },
+            color: if any_color { Some(upload(&rgba, (w, h), BlendMode::Blend)?) } else { None },
+            shadow: if any_shadow { Some(upload(&shadow, shadow_size, BlendMode::Mod)?) } else { None },
         })
     }
 
@@ -1062,6 +1091,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         // and the scenery drawn after them, in draw order.
         sc.veiled.clear();
         sc.scenery.clear();
+        sc.marks.clear();
         fills.retain(|f| f.after.is_none_or(|(s, always)| always || !scene.sprites[s].hidden));
         // On the ground when its sprite is off the screen: some are a single pixel far from their zone.
         for f in &mut fills {
@@ -1161,8 +1191,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 Some(&self.frames[&key])
             };
             // Shadow and colour pixels are disjoint, so the two passes equal the original single blit.
-            for (t, src) in tex.iter().flat_map(|x| [&x.shadow, &x.color].into_iter().flatten().map(|t| (t, x.src))) {
-                canvas.copy(t, Some(src), dst).map_err(|e| anyhow!("{e}"))?;
+            for t in tex.iter().flat_map(|x| [&x.shadow, &x.color].into_iter().flatten()) {
+                canvas.copy(t, None, dst).map_err(|e| anyhow!("{e}"))?;
                 profile::copies(1);
             }
             self.draw_leaves_over_water(canvas, scene, &p, cam, tick)?;
@@ -1181,6 +1211,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                     sc.veiled.push(Veiled { order, at: p, masks: sc.masks.clone(), colour: outline_color, ghost });
                 } else if matches!(si.style, Style::ElementSoft | Style::ElementHard) && !sc.veiled.is_empty() {
                     sc.scenery.push((order, p));
+                } else if BOW_TARGET.contains(&p.bank_frame) && !sc.veiled.is_empty() {
+                    sc.marks.push((key, p, dst));
                 }
             }
         }
@@ -1192,6 +1224,14 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         }
         if !sc.veiled.is_empty() {
             self.draw_occluded_outlines(canvas, cam, &sc.veiled, &sc.scenery)?;
+            // The outlines must not hide what is to be shot at.
+            for (key, p, dst) in &sc.marks {
+                if !self.draw_remade(canvas, p, cam, tick)?
+                    && let Some(FrameTex { src, color: Some(t), .. }) = self.frames.get(key)
+                {
+                    canvas.copy(t, Some(*src), *dst).map_err(|e| anyhow!("{e}"))?;
+                }
+            }
         }
         Ok(())
     }

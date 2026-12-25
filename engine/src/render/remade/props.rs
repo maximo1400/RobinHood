@@ -45,6 +45,15 @@ const PROPS: [Prop; 93] = props![
     (228570, 52, 33), (293527, 52, 33), (384712, 52, 33), (398710, 52, 33),
 ];
 
+/// The camp fire of Sherwood. The originals hold a square of the old ground, these are flames alone.
+#[rustfmt::skip]
+const FIRE: [Prop; 20] = props![
+    (5708, 36, 27), (5709, 36, 27), (5710, 36, 27), (5711, 36, 27), (5712, 36, 27),
+    (5713, 36, 27), (5714, 36, 27), (5715, 36, 27), (5716, 36, 27), (5717, 36, 27),
+    (5718, 36, 27), (5719, 36, 27), (5720, 36, 27), (5721, 36, 27), (5722, 36, 27),
+    (5723, 36, 27), (5724, 36, 27), (5725, 36, 27), (5726, 36, 27), (5727, 36, 27),
+];
+
 /// Sprites that only darken the ground: those of logs and rocks, and the bank behind a bush of the first map.
 fn is_shade(name: &str) -> bool {
     name.ends_with("ombre") || name.ends_with("hidden archer03o")
@@ -86,7 +95,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         };
         // Another edition of the game may number its frames differently.
         let same = |p: &Prop| self.bank.frame(p.0).is_some_and(|f| (u32::from(f.width), u32::from(f.height)) == p.1);
-        let pictures = PROPS.iter().filter(|p| used.contains(&p.0) && same(p));
+        let pictures = PROPS.iter().chain(&FIRE).filter(|p| used.contains(&p.0) && same(p));
         let pictures = pictures.filter_map(|p| Some((p.0, load(p).map_err(|e| eprintln!("warning: repainted prop {}: {e:#}", p.0)).ok()?))).collect();
         let shades = scene.sprites.iter().filter(|s| is_shade(&s.object().name)).flat_map(|s| &s.object().groups).flat_map(|g| &g.frames);
         let shades = RefCell::new(shades.map(|f| (f.bank_frame, None)).collect());
@@ -145,6 +154,18 @@ mod tests {
                 let b = new.px.iter().map(|p| p[c]).sum::<f32>() / covered;
                 assert!((a - b).abs() < 26., "{frame} colour {c}: {a} became {b}");
             }
+        }
+    }
+
+    /// The fire burns on the new ground: no frame has a square around it, and each differs a little from the one before.
+    #[test]
+    fn the_camp_fire_is_flames_alone() {
+        let light = |p: &Picture| p.px.iter().map(|p| p[0] * p[3] / 255.).sum::<f32>();
+        let frames: Vec<_> = FIRE.iter().map(|Prop(f, size, png)| Picture::load(&f.to_string(), *size, png, None).unwrap()).collect();
+        for (a, b) in frames.iter().zip(frames.iter().cycle().skip(1)) {
+            let rim = (0..a.px.len()).filter(|i| i / a.w == 0 || i % a.w == 0 || i % a.w == a.w - 1);
+            assert!(rim.into_iter().all(|i| a.px[i][3] < 60.));
+            assert!(a.px != b.px && (light(a) / light(b) - 1.).abs() < 0.25, "{} {}", light(a), light(b));
         }
     }
 

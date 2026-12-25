@@ -1,4 +1,5 @@
 //! The interface's small pictures at twice the size **[eng]** (Options → *Remade textures*, `tools/art/make_ui.py`):
+//! and those of the message scrolls, from `Level.res`:
 //! sheets of colours (JPEG) and opacity (PNG), with a list of what lies where.
 
 use anyhow::{Result, ensure};
@@ -26,7 +27,7 @@ macro_rules! sheets {
     };
 }
 
-static SHEETS: [Sheet; 8] = sheets!["cards" "actions" "hud" "leaves" "seals" "cursors" "signs" "menu"];
+static SHEETS: [Sheet; 11] = sheets!["cards" "actions" "hud" "leaves" "seals" "cursors" "signs" "menu" "scenes" "figures" "heads"];
 
 /// A picture's sheet, its place there and the size of the original.
 #[derive(Clone, Copy)]
@@ -84,6 +85,9 @@ mod tests {
         Some(ResArchive::parse(&gd.read(&["DATA", "Interface", "DEFAULT.RES"]).unwrap()).unwrap())
     }
 
+    /// Ids of `Level.res` begin here.
+    const LEVEL: u32 = 0xf4240;
+
     /// Mean colour of what is opaque, and the mean opacity in percent.
     fn mean(px: &[u8]) -> [f32; 4] {
         let mut sum = [0.; 4];
@@ -109,7 +113,7 @@ mod tests {
     #[test]
     fn every_state_has_the_size_and_colours_of_the_original() {
         let Some(res) = originals() else { return };
-        let ids: std::collections::BTreeSet<u32> = PLACES.keys().map(|k| k.0).collect();
+        let ids: std::collections::BTreeSet<u32> = PLACES.keys().map(|k| k.0).filter(|id| *id < LEVEL).collect();
         for id in ids {
             let mut old_light = Vec::new();
             for (slot, img) in res.get(id).unwrap_or_else(|| panic!("no {id:#x}")).body.images() {
@@ -130,6 +134,31 @@ mod tests {
             for w in old_light.windows(2).filter(|w| (w[1].0 - w[0].0).abs() > 24.) {
                 assert_eq!(w[1].0 > w[0].0, w[1].1 > w[0].1, "{id:#x}");
             }
+        }
+    }
+
+    /// Every picture a message can show has a new one, with the original's colours where it is opaque.
+    #[test]
+    fn messages_have_new_pictures() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let res = ResArchive::parse(&gd.read(&["2047", "data", "Text", "Level.res"]).unwrap()).unwrap();
+        let ids: std::collections::BTreeSet<u32> = PLACES.keys().map(|k| k.0).filter(|id| *id >= LEVEL).collect();
+        assert_eq!(ids.len(), 160);
+        for id in ids {
+            let img = res.pic(id).unwrap_or_else(|| panic!("no {id:#x}"));
+            let (w, h) = (usize::from(img.width), usize::from(img.height));
+            assert!(has(id, 0, w as u32, h as u32), "{id:#x}");
+            let (old, new) = (img.decode_rgba().unwrap(), pixels(id, 0).unwrap());
+            let (mut sum, mut n) = ([0.; 3], 0.);
+            for (i, p) in old.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] == 255) {
+                let q = &new[4 * (2 * (i / w) * 2 * w + 2 * (i % w))..][..4];
+                if q[3] == 255 {
+                    n += 1.;
+                    (0..3).for_each(|c| sum[c] += f32::from(p[c]) - f32::from(q[c]));
+                }
+            }
+            assert!(n > 0.1 * (w * h) as f32, "{id:#x}: {n} opaque");
+            assert!(sum.iter().all(|s| (s / n).abs() < 6.), "{id:#x}: {sum:?} over {n}");
         }
     }
 

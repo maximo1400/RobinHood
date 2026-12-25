@@ -1,9 +1,11 @@
 //! Repainted sprites **[eng]**: newly painted art drawn instead of an original sprite. One still
 //! picture per object, twice the original's size with real opacity; the original's sway is made from it.
 //! The crossroads have a whole new ground picture (`ground.rs`), on which the water runs (`water.rs`).
-//! What lies on them, bushes, pits and logs, is in `props.rs`, what can be taken or shot at in `pickups.rs`.
+//! What lies on them, bushes, pits and logs, is in `props.rs`, what can be taken or shot at in `pickups.rs`,
+//! animals in `animals.rs`.
 //! `art/remade/README.md` tells how the pictures were made. `$RH_REMADE_DIR` reads them from a folder instead.
 
+pub(super) mod animals;
 mod ground;
 mod pickups;
 mod props;

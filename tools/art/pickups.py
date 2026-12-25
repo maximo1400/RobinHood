@@ -176,17 +176,21 @@ def clover(place, k):
 
 
 def meat(place, k):
-    knuckle = np.array([0, -5.4, -7.4])
+    knuckle = np.array([0, -3., -8.6])
 
     def body(p):
-        d = smin(stick(p, (0, 1.2, 4.2), (0, -1.6, -2.2), 6.3, 4.), stick(p, (0, -1.6, -2), knuckle * .85, 3.4, 1.5), 2.5)
-        d = smax(d, p @ np.array([.12, .3, .95]) - 6.2, 2.6)     # the flat end where it was cut from the back
+        # A round haunch, bulging behind and narrowing to the shank.
+        d = smin(stick(p, (0, .3, 3.6), (0, -1.2, -2.6), 5.9, 3.7), stick(p, (0, -1.2, -2), knuckle * .85, 3.3, 1.5), 2.5)
+        d = smin(d, length(p - np.array([.6, 1.6, 2.2])) - 4.7, 2.)
+        d = d + .22 * noise(p, 2.6)
         return smax(d, p @ CUT - 3.1, .5)
 
     def paint(p, n):
         skin = mix((232, 140, 22), (150, 66, 10), np.clip(.35 + .5 * noise(p, 1.9) + .35 * noise(p, .8) - .08 * p[..., 2], 0, 1))
-        skin = mix(skin, (255, 206, 96), np.maximum(step(noise(p + 7, 1.2), .5, 1.1) * .5, step(-np.abs(p @ np.array([.12, .3, .95]) - 4.9), -.5, -.1) * .35))
-        skin = skin * (1 - .45 * step(p @ np.array([.12, .3, .95]), 4.9, 5.9))[..., None]
+        skin = mix(skin, (255, 206, 96), step(noise(p + 7, 1.2), .5, 1.1) * .5)
+        # The seam of crisp fat along the cut, and a darker shank.
+        skin = mix(skin, (255, 214, 120), step(p @ CUT, 1.5, 2.3) * .6)
+        skin = skin * (1 - .3 * step(-p[..., 2], .5, 6.))[..., None]
         r = length(p - (p @ CUT)[..., None] * CUT - np.array([0, .3, 1.5]))
         flesh = mix((206, 104, 100), (232, 150, 140), np.clip(.5 + .7 * noise(p, (1.6, 1.6, .7)), 0, 1))
         flesh = mix(flesh, (250, 226, 200), step(r, 4.6, 5.2))
@@ -817,7 +821,7 @@ THINGS = {
     'apples': ('BONUS_Apples', 0, apples, (-2.454, -.043, 9.146, 1.029, .099, -.084)),
     'arrows': ('BONUS_Arrows', 0, arrows, (-2.435, .377, 11.713, 1.097, -.043, .285)),
     'clover': ('BONUS_FourLeavedClover', 0, clover, (-2.385, .585, 12.449, .948, 0, -3.2, 1.796)),
-    'meat': ('BONUS_LegOfLamb', 0, meat, (-.84, .26, 10.7, .97, 0, .8)),
+    'meat': ('BONUS_LegOfLamb', 0, meat, (-.84, .1, 10.1, .92, 0, .3)),
     'purse': ('BONUS_MoneyBag', 0, purse, (-1.383, .045, 8.33, .935, -.192, .394)),
     'net': ('BONUS_Nets', 0, net, (-.813, 1.239, 9.746, 1.087, -.168, -.102)),
     'plants': ('BONUS_Plants', 0, plants, (.785, 0, 5.6, 1., 0, 0, 20., 4., 1.02, .75)),
