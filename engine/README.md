@@ -67,6 +67,28 @@ Debug keys (F12 toggles them, `--debug` starts with them on): F1 overlay, Shift+
 L hero labels, O occlusion outlines, M wall masks, N night/fog tint, Space freezes time, F7 / F8
 force victory / defeat.
 
+### Local HD character packs
+
+Build from your own game data. The [HD instructions](../README.md#optional-hd-backgrounds)
+cover the Real-ESRGAN download, Vulkan requirement and pack directory. From `engine/` run
+
+```sh
+target/release/rhhdpack --data /path/to/game --characters heroes --list
+target/release/rhhdpack --data /path/to/game --characters "RobinHood,Guard A00,Blip00" --upscaler builtin
+target/release/rhhdpack --data /path/to/game --characters heroes --upscaler /path/to/realesrgan-ncnn-vulkan
+```
+
+Select `heroes`, `all` or comma-separated `DATA/Characters/*.rhs` stems. The separate
+`--all` switch still selects backdrops only. `--list` reports unique bank frames, existing
+coverage across models and remaining atlas pixels. The built-in bicubic scaler is a fast
+non-AI preview. Real-ESRGAN uses the backdrop tool's model, GPU, tile and colour correction
+options. Restart with the same command after an interruption. Each finished group is saved
+independently, and changing model replaces only the selected frames.
+
+Enable Options → Graphics → *HD characters*. If you built with `--out DIR`, set
+`RH_HD_DIR=DIR` for the viewer. Reload the mission or cycle the option after adding frames.
+Missing or stale frames fall back individually. All packs are local. Do not distribute them.
+
 ### Headless long-session check
 
 Run `target/release/rhsmoke --soak` from `engine/` after a release build. It plays
@@ -100,6 +122,14 @@ rhviewer MISSION --screenshot full.png --full [--zoom 0.5] [--overlay]
 ```sh
 rhviewer --screenshot menu.png --ui menu --size 1024x768
 rhviewer H01_Lin_VL --screenshot hud.png --ui hud --time 8 --mouse 700,330
+```
+
+To compare character sprites independently of the saved options, use a plain mission shot.
+`--no-script` keeps the opening story popup out of the way.
+
+```sh
+target/release/rhviewer H01_Lin_VL --data /path/to/game --screenshot original.png --zoom 2 --no-script
+target/release/rhviewer H01_Lin_VL --data /path/to/game --screenshot hd.png --zoom 2 --no-script --hd-characters
 ```
 
 This draws one frame into an offscreen SDL surface with the software renderer and does not open a window.
