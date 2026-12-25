@@ -113,6 +113,8 @@ video + RGBA conversion ~225–240 fps (9× real time), audio 110–180× real t
   - `rhvideo Intro` — interactive SDL3 window with audio and Esc/Space/Return/click skip
   - `rhvideo Intro --frames ../extracted/round6 --at 5,10,20` — headless PNG frame dump (`video_intro_5s.png`, etc.)
   - `rhvideo Intro --bench` — decode the whole movie as fast as possible and report the speed
+  - `--hd DIR` with any of these — show, dump or time the HD copy (`DIR/Cinematics/Intro.rhm`, from `tools/colab/video.py`).
+    The whole intro (4,292 frames at 1280×640, 551 MB) decodes at 126 fps on one laptop thread, 5× real time
 
 ## 6. Credits screen
 

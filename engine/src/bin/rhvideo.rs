@@ -11,9 +11,10 @@ use rhviewer::gamedata::GameData;
 use rhviewer::video::bink::audio::AudioDecoder;
 use rhviewer::video::bink::video::VideoDecoder;
 use rhviewer::video::bink::{BinkFile, load_tables, resolve_cinematic_path};
+use rhviewer::video::hd::HdMovie;
 use rhviewer::video::{Cinematic, VideoTexture, write_frame_png};
 use sdl3::event::Event;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,7 @@ usage: rhvideo [--data DIR] MOVIE
   --data DIR       game directory containing DATA/ (default ../game or ./game)
   --frames OUTDIR  headless mode: dump PNG frames at --at timestamps and exit
   --at T1,T2,...   comma-separated timestamps in seconds (default 5,10,20)
+  --hd DIR         HD pack root; its copy of the movie is shown, or timed with --bench
   --bench          decode the whole movie (video to RGBA, and audio) as fast as possible
                    on one thread and report the speed";
 
@@ -35,6 +37,7 @@ struct Args {
     frames_dir: Option<PathBuf>,
     at: Vec<f64>,
     bench: bool,
+    hd: Option<PathBuf>,
 }
 
 fn default_data_dir() -> PathBuf {
@@ -70,6 +73,7 @@ fn parse_args() -> Result<Args> {
     let mut frames_dir: Option<PathBuf> = None;
     let mut at: Option<Vec<f64>> = None;
     let mut bench = false;
+    let mut hd = None;
 
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -83,6 +87,7 @@ fn parse_args() -> Result<Args> {
             "--frames" => frames_dir = Some(val()?.into()),
             "--at" => at = Some(parse_at_list(&val()?)?),
             "--bench" => bench = true,
+            "--hd" => hd = Some(PathBuf::from(val()?)),
             s if s.starts_with('-') => bail!("unknown option {s}\n\n{USAGE}"),
             s if movie.is_none() => movie = Some(s.to_string()),
             s => bail!("unexpected argument {s}\n\n{USAGE}"),
@@ -96,6 +101,7 @@ fn parse_args() -> Result<Args> {
         frames_dir,
         at: at.unwrap_or_else(|| vec![5.0, 10.0, 20.0]),
         bench,
+        hd,
     })
 }
 
@@ -107,8 +113,8 @@ fn format_secs(t: f64) -> String {
     }
 }
 
-fn run_headless(gd: &GameData, movie: &str, out_dir: &std::path::Path, at: &[f64]) -> Result<()> {
-    let mut cin = Cinematic::open(gd, movie)?;
+fn run_headless(gd: &GameData, movie: &str, out_dir: &Path, at: &[f64], hd: Option<&Path>) -> Result<()> {
+    let mut cin = Cinematic::open_with_audio(gd, movie, None, hd)?;
     let info = cin.info().clone();
     println!(
         "{}: {}x{} @ {:.3} fps, {} frames ({:.2}s), audio={}",
@@ -175,7 +181,7 @@ fn run_headless(gd: &GameData, movie: &str, out_dir: &std::path::Path, at: &[f64
     Ok(())
 }
 
-fn run_window(gd: &GameData, movie: &str) -> Result<()> {
+fn run_window(gd: &GameData, movie: &str, hd: Option<&Path>) -> Result<()> {
     let sdl = sdl3::init().map_err(|e| anyhow::anyhow!("SDL init failed: {e}"))?;
     let audio = match Audio::with_sdl(&sdl, gd) {
         Ok(a) => Some(a),
@@ -184,7 +190,7 @@ fn run_window(gd: &GameData, movie: &str) -> Result<()> {
             None
         }
     };
-    let mut cin = Cinematic::open_with_audio(gd, movie, audio.as_ref(), None)?;
+    let mut cin = Cinematic::open_with_audio(gd, movie, audio.as_ref(), hd)?;
     let info = cin.info().clone();
     println!(
         "{}: {}x{} @ {:.3} fps, {} frames ({:.2}s), audio={}",
@@ -240,8 +246,26 @@ fn run_window(gd: &GameData, movie: &str) -> Result<()> {
     Ok(())
 }
 
-fn run_bench(gd: &GameData, movie: &str) -> Result<()> {
-    let file = BinkFile::open(&resolve_cinematic_path(gd, movie)?)?;
+fn run_bench(gd: &GameData, movie: &str, hd: Option<&Path>) -> Result<()> {
+    let path = resolve_cinematic_path(gd, movie)?;
+    let file = BinkFile::open(&path)?;
+    if let Some(root) = hd {
+        let pack = HdMovie::open(root, &path, file.frame_count())?;
+        let n = file.frame_count();
+        let t0 = Instant::now();
+        for i in 0..n {
+            pack.frame(i)?;
+        }
+        let t = t0.elapsed().as_secs_f64();
+        let fps = n as f64 / t;
+        println!(
+            "{movie}: {n} HD frames {}x{}: {fps:.0} fps ({:.1}x real time)",
+            pack.width,
+            pack.height,
+            fps / file.header.fps()
+        );
+        return Ok(());
+    }
     let tables = Arc::new(load_tables(gd)?);
     let (w, h) = (file.header.width as usize, file.header.height as usize);
     let mut video = VideoDecoder::new(tables, w, h)?;
@@ -283,11 +307,12 @@ fn run_bench(gd: &GameData, movie: &str) -> Result<()> {
 fn main() -> Result<()> {
     let args = parse_args()?;
     let gd = GameData::new(&args.data)?;
+    let hd = args.hd.as_deref();
     if args.bench {
-        return run_bench(&gd, &args.movie);
+        return run_bench(&gd, &args.movie, hd);
     }
     match args.frames_dir {
-        Some(dir) => run_headless(&gd, &args.movie, &dir, &args.at),
-        None => run_window(&gd, &args.movie),
+        Some(dir) => run_headless(&gd, &args.movie, &dir, &args.at, hd),
+        None => run_window(&gd, &args.movie, hd),
     }
 }
