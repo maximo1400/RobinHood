@@ -114,6 +114,9 @@ cargo run --release --bin rhhdpack -- --characters heroes --upscaler /path/to/re
 cargo run --release --bin rhhdpack -- --characters "RobinHood,Guard A00,Blip00" --list
 ```
 
+`--characters scenery` builds the map animations, opened-up buildings, drawbridges, trees, carts and animals
+(17,794 frames, about 320 MB). They are switched with *HD backgrounds*, so they match what is around them.
+
 Use comma-separated file names from `DATA/Characters/` without `.rhs`. `Blip00` is the silhouette
 used for unrevealed enemies. The builder skips completed poses on reruns. Missing poses draw
 normally, and picking always uses the original art. For a quick non-AI trial use

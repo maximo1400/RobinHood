@@ -482,7 +482,8 @@ get-off 129 keeps it until `FUN_005b8050` returns 3, the animation's end, `0x498
 ## HD backgrounds (optional AI-upscaled backdrops) [eng]
 Not in Game.exe. Options → *HD backgrounds* (`MenuSettings::hd_backgrounds`, `settings.toml` v7, default
 off) draws the level backdrop from a 2× upscaled pack that the player builds locally with `rhhdpack`
-(README). Character packs have their own switch below. Map elements, patches and scenery animations stay original.
+(README). Character packs have their own switch below. Map elements, patches, carts and scenery animations come from the
+same sprite packs as characters (`--characters scenery`) but follow this option.
 
 **What is "the background"** [data + code]. A level backdrop is one opaque RGB565 image per lighting mode,
 `Levels/<ModeDir>/<level>.map` (`formats/backdrop.rs`: `u16 w, u16 h, u32 codec (2 = bzip2, 1 = zlib),
@@ -528,8 +529,7 @@ Use HD only at `cam.zoom > 1`. Tiles still loading, missing or above
 came near the view (full Lincoln 98 MB, Nottingham ≈ 130 MB; one 2052² tile 16.8 MB); turning the option
 off frees them. `rhshots ... --hd ROOT` writes `<mission>_hd.png` next to the other shots.
 
-**Open**: animated map elements and patches drawn over the backdrop stay 1× and can look softer than the
-HD scenery around them; x4plus renders foliage slightly "painterly"; no mipmaps, so the pack is not used
+**Open**: x4plus renders foliage slightly "painterly"; no mipmaps, so the pack is not used
 below zoom 1.
 
 ## HD characters [eng]
@@ -539,8 +539,10 @@ local sprite packs independently of the backdrop. Use `rhhdpack --characters her
 `--characters all` or a comma-separated list of stems such as `"RobinHood,Guard A00,Blip00"`.
 The six heroes are RobinHood, LittleJohn, LadyMarian, Friar Tuck, Stuteley and WillScarlet.
 `all` scans every object and group in the 117 files under `DATA/Characters/`, including
-silhouettes, accessories and bonuses. Selection is by unique bank ID. Map animation
-sets and raw building patches are outside this selection.
+silhouettes, accessories and bonuses. `scenery` scans `DATA/Animations/{Day,Fog,Night}`: map elements,
+building patches, carts and targets (17,794 frames, 192 source Mpx, 253 atlas Mpx, 320 MB). Selection is
+by unique bank ID. At drawing time elements, patches and carts follow *HD backgrounds* (`set_hd_scenery`);
+targets, scrolls and bonuses follow *HD characters*.
 
 **Build** (`bin/rhhdpack/characters.rs`). Decode with the original RGB565 bank decoder.
 Pack rows tallest first in atlases up to 1024² source pixels. Grow solid colours six pixels
@@ -571,7 +573,7 @@ the group being built. No upscaled art is part of the repository.
 pose on first use. Validate against the original frame and bound decompression by its
 dimensions. Missing, stale or unreadable poses use the normal renderer. Cache misses and
 textures for this scene until disabled, evicting least recently used textures in batches
-at 64 MiB or 4096 placements. Both resolutions use the same destination rectangle, tint,
+at 192 MiB or 4096 placements. Both resolutions use the same destination rectangle, tint,
 lit-zone check and shadow passes. Each FACE mask bit covers 2×2 texels and the outline
 test looks one map pixel to the right at either resolution. The coverage tests, hover
 outlines, pick tests and simulation continue to use the original bank. Hidden enemies

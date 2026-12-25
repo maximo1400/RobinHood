@@ -1,18 +1,23 @@
+//! HD sprites: characters, and map elements, building patches and carts ("scenery"), from the same packs.
+//! Characters follow the "HD characters" option, scenery the "HD backgrounds" one it has to blend into.
 //! The HD texture cache is separate so switching zoom never poisons the original
 //! caches. A cold miss reads only the displayed pose (typically a few KiB).
 
-use super::{FastMap, FrameKey, FrameTex, SceneRenderer};
+use super::{FastMap, FrameKey, FrameTex, SceneRenderer, Style};
 use crate::hdcharacters;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-const BUDGET: usize = 64 * 1024 * 1024;
+/// One opened-up building is up to 10 MB, so leave room for several and their animations.
+const BUDGET: usize = 192 * 1024 * 1024;
 /// Also bound fully occluded placements, which have no textures.
 const FRAME_LIMIT: usize = 4096;
 
 #[derive(Default)]
 pub(super) struct Cache<'tc> {
     root: PathBuf,
+    characters: bool,
+    scenery: bool,
     missing: HashSet<u32>,
     pub(super) frames: FastMap<FrameKey, (FrameTex<'tc>, u64, Vec<usize>)>,
     pub(super) bytes: usize,
@@ -23,11 +28,24 @@ fn size(tex: &FrameTex<'_>) -> usize {
 }
 
 impl<'tc, C> SceneRenderer<'tc, C> {
-    /// Enable character packs independently of the backdrop. Turning off releases all HD poses.
+    /// Enable character packs independently of the backdrop. Turning both off releases all HD poses.
     pub fn set_hd_characters(&mut self, on: bool, root: Option<&Path>) {
-        if !on {
+        let scenery = self.hd_characters.as_ref().is_some_and(|c| c.scenery);
+        self.set_hd_sprites(on, scenery, root);
+    }
+
+    /// The same for map elements, building patches and carts, switched with the backdrop.
+    pub(super) fn set_hd_scenery(&mut self, on: bool, root: Option<&Path>) {
+        let characters = self.hd_characters.as_ref().is_some_and(|c| c.characters);
+        self.set_hd_sprites(characters, on, root);
+    }
+
+    fn set_hd_sprites(&mut self, characters: bool, scenery: bool, root: Option<&Path>) {
+        if !characters && !scenery {
             self.hd_characters = None;
-        } else if let Some(root) = root.map(Path::to_path_buf).or_else(crate::hdpack::default_root)
+            return;
+        }
+        if let Some(root) = root.map(Path::to_path_buf).or_else(crate::hdpack::default_root)
             && self.hd_characters.as_ref().is_none_or(|c| c.root != root)
         {
             self.hd_characters = root.join("Characters").is_dir().then(|| Cache {
@@ -35,12 +53,22 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 ..Cache::default()
             });
         }
+        if let Some(c) = &mut self.hd_characters {
+            (c.characters, c.scenery) = (characters, scenery);
+        }
     }
 
     pub(super) fn prepare_hd_character(&mut self, key: FrameKey, masks: &[usize]) -> bool {
         let Some(cache) = &mut self.hd_characters else {
             return false;
         };
+        let on = match key.style {
+            Style::Character | Style::Target => cache.characters,
+            Style::ElementSoft | Style::ElementHard => cache.scenery,
+        };
+        if !on {
+            return false;
+        }
         if cache.missing.contains(&key.frame) {
             return false;
         }
@@ -163,6 +191,36 @@ mod tests {
         assert!(original == draw(false, 2.));
         std::fs::write(&path, b"RHCHAR01").unwrap();
         assert!(original == draw(true, 2.), "truncated pack");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scenery_follows_the_backdrop_option() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let root = std::env::temp_dir().join(format!("rh-hd-scenery-{}", std::process::id()));
+        let mut canvas = Canvas::from_surface(Surface::new(320, 240, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut r = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+        let i = r.info.iter().position(|s| s.style == Style::ElementSoft).unwrap();
+        let p = scene.sprite_placement_at(i, 0).unwrap();
+        let (w, h, src) = bank.decode_565(p.bank_frame).unwrap();
+        let path = hdcharacters::path(&root, p.bank_frame);
+        let frames = [(p.bank_frame, (source_crc(w, h, &src), vec![0xf81f; src.len() * 4]))].into();
+        Group::open(&path).unwrap().update(&path, p.bank_frame / GROUP * GROUP, 1, &frames).unwrap();
+        let cam = Camera::centered_on((p.x as f32 + w as f32 / 2., p.y as f32 + h as f32 / 2.), (320, 240), 2.);
+        let mut draws_hd = |characters, backgrounds| {
+            r.set_hd_characters(characters, Some(&root));
+            r.set_hd_backgrounds(backgrounds, Some(&root));
+            r.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
+            r.hd_characters.as_ref().is_some_and(|c| c.frames.keys().any(|k| k.frame == p.bank_frame))
+        };
+        assert!(!draws_hd(false, false));
+        assert!(!draws_hd(true, false), "a map element is not a character");
+        assert!(draws_hd(true, true));
+        assert!(!draws_hd(false, false), "off frees the textures");
+        assert!(draws_hd(false, true));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

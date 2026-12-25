@@ -665,6 +665,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     /// Returns a one-line status for logs.
     pub fn set_hd_backgrounds(&mut self, on: bool, root: Option<&Path>) -> String {
         self.hd_requested = on;
+        self.set_hd_scenery(on, root);
         if !on {
             self.hd = None;
             return "HD backgrounds off".to_string();
@@ -1102,9 +1103,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 lighting: self.lighting,
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, outline_color, self.outlines)),
             };
-            let tex = if cam.zoom > 1.0 && matches!(si.style, Style::Character | Style::Target)
-                && self.prepare_hd_character(key, &sc.masks)
-            {
+            let tex = if cam.zoom > 1.0 && self.prepare_hd_character(key, &sc.masks) {
                 &self.hd_characters.as_ref().unwrap().frames[&key].0
             } else if key.masked.is_some() {
                 if self.masked.get(&key).is_none_or(|e| e.2 != sc.masks) {

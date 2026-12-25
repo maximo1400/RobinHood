@@ -265,7 +265,7 @@ const TOGGLES: [OptionRow<bool>; 12] = [
     ),
     OptionRow(
         NO_TEXT, "HD backgrounds", |s| &mut s.hd_backgrounds,
-        "Sharper backgrounds when zoomed in, from an upscaled pack you build with rhhdpack (see README).",
+        "Sharper scenery when zoomed in, from an upscaled pack you build with rhhdpack (see README).",
     ),
     OptionRow(
         NO_TEXT, "HD characters", |s| &mut s.hd_characters,

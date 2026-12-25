@@ -26,11 +26,22 @@ const SIDE: usize = 1024;
 fn selected(gd: &GameData, names: &[String]) -> Result<Vec<u32>> {
     let mut paths = BTreeSet::new();
     for name in names {
-        if name.eq_ignore_ascii_case("all") {
-            for file in std::fs::read_dir(gd.require(&["DATA", "Characters"])?)? {
-                let path = file?.path();
-                if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("rhs")) {
-                    paths.insert(path);
+        let folders: &[[&str; 2]] = if name.eq_ignore_ascii_case("all") {
+            &[["Characters", ""]]
+        } else if name.eq_ignore_ascii_case("scenery") {
+            &[["Animations", "Day"], ["Animations", "Fog"], ["Animations", "Night"]]
+        } else {
+            &[]
+        };
+        if !folders.is_empty() {
+            for [kind, mode] in folders {
+                let dir = gd.require(&["DATA", kind])?;
+                let dir = if mode.is_empty() { dir } else { gd.require(&["DATA", kind, mode])? };
+                for file in std::fs::read_dir(dir)? {
+                    let path = file?.path();
+                    if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("rhs")) {
+                        paths.insert(path);
+                    }
                 }
             }
         } else {
