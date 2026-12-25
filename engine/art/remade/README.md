@@ -1,8 +1,8 @@
-# Repainted scenery
+# Remade textures
 
 New art, made for this engine. The three big crowns follow the original's layout and colours leaf by leaf; the smaller
 trees only its outline and style. `src/render/remade.rs` draws one
-picture per object in place of the original sprite (Options → Game → *Repainted trees*).
+picture per object in place of the original sprite (Options → Game → *Remade textures*).
 
 | Object (Sherwood) | Bank frames | Picture | In use |
 | --- | --- | --- | --- |
@@ -29,3 +29,18 @@ The three big crowns also hide unfinished backdrop (sawn-off trunks, a floating 
 picture must be dense wherever the original was, clear over the huts and bridges, and run right off the map's edge.
 To try others without a build: `RH_REMADE_DIR=/folder/with/ArbreNN.png rhviewer ...`, or
 `rhshots OUT Sherwood@770,800 --zoom 2 --remade`.
+
+## Interface
+
+`src/ui/paint.rs` (`REMADE`) draws these at twice the size of the pictures of `DEFAULT.RES` they stand for.
+
+- `astra/scroll.png`, 992×2000, for the scrolls `PIC 0xa2` and `0x93`: painted with GPT Astra. The last 96 rows are the
+  lower roll; what is above can be cut at any height, so a message of any length gets a scroll that is not stretched.
+- `astra/map.png`, 1258×960, for the campaign map `PIC 0x7b`: painted with GPT Astra, every place where it was, since
+  markers and buttons lie over it. Towns with a mission light up in this map's own drawing.
+
+`fonts/`: the lettering (`src/text/lettering.rs`) is drawn from two typefaces under the SIL Open Font License (texts
+beside them): Fondamento by Astigmatic for the calligraphic hand, Pirata One by Rodrigo Fuenzalida and Nicolas Massi for
+titles. Size, average width and colours are measured from the game's own bitmap fonts when it starts.
+
+Look at them: `rhui --remade --out-dir DIR` (menus, HUD, map), `rhtext MISSION --show-text 0 --remade --out FILE`.

@@ -10,9 +10,11 @@
 
 use super::reader::{Reader, latin1};
 use super::rgb565_to_rgb888;
+use crate::text::lettering::Letters;
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::Arc;
 
 /// Single glyph entry inside an [`BitmapFont`] atlas strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub struct BitmapFont {
     /// Row-major RGBA8888 pixels of the horizontal glyph strip (`strip_width * height * 4`).
     pub strip_rgba: Vec<u8>,
     glyphs: HashMap<char, Glyph>,
+    /// Drawn from outlines, at this scale **[eng]**.
+    letters: Option<(Arc<Letters>, f32)>,
 }
 
 fn read_strip(r: &mut Reader, label: &str) -> Result<(u32, u32, Vec<u16>)> {
@@ -134,7 +138,22 @@ impl BitmapFont {
             strip_width: cw,
             strip_rgba,
             glyphs,
+            letters: None,
         })
+    }
+
+    /// A font of [`Letters`], its strip still to be drawn.
+    pub(crate) fn remade(
+        name: String, height: u32, baseline: u32, strip_width: u32, glyphs: HashMap<char, Glyph>, letters: (Arc<Letters>, f32),
+    ) -> Self {
+        Self {
+            version: 2, name, style: 0, height, unk: 0, baseline, spacing: 0, strip_width, strip_rgba: Vec::new(), glyphs, letters: Some(letters),
+        }
+    }
+
+    /// The strip with `k` times the pixels each way, of a font that can be drawn at any size.
+    pub fn fine_strip(&self, k: u32) -> Option<Vec<u8>> {
+        self.letters.as_ref().map(|(l, scale)| l.strip(self, *scale, k))
     }
 
     pub fn glyph_count(&self) -> usize {
@@ -176,6 +195,9 @@ impl BitmapFont {
     pub fn scaled(&self, scale: f32) -> Self {
         if (scale - 1.0).abs() < 0.01 || scale <= 0.0 {
             return self.clone();
+        }
+        if let Some((letters, own)) = &self.letters {
+            return letters.at(own * scale);
         }
         let scale_pct = (scale * 100.0).round() as u32;
         let dst_h = ((self.height as f32 * scale).round() as u32).max(1);
@@ -269,6 +291,7 @@ impl BitmapFont {
             strip_width,
             strip_rgba,
             glyphs,
+            letters: None,
         }
     }
 }

@@ -23,12 +23,14 @@ fn main() -> Result<()> {
     let mut out_dir: Option<PathBuf> = None;
     let mut day_mission = String::from("H01_Lin_VL");
     let mut night_mission = String::from("H05_Lin_EC");
+    let mut remade = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data" => data_arg = Some(PathBuf::from(args.next().context("--data value")?)),
             "--out-dir" => out_dir = Some(PathBuf::from(args.next().context("--out-dir value")?)),
+            "--remade" => remade = true,
             "--day" => day_mission = args.next().context("--day value")?,
             "--night" => night_mission = args.next().context("--night value")?,
             other => bail!("unknown argument {other:?}"),
@@ -53,6 +55,7 @@ fn main() -> Result<()> {
 
     let gd = GameData::new(data_root)?;
     let mut sys = TextSystem::load(&gd)?;
+    sys.set_remade(remade);
     let bank = SpriteBank::open_game(&gd)?;
 
     // Ensure night_mission really uses Night lighting; fall back cleanly if customized

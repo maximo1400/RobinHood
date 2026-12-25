@@ -3073,6 +3073,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     tex.color_palette = menu.settings.color_palette;
     tex.set_hd(menu.settings.hd_backgrounds, None);
     tex.reduced_flashes = menu.settings.reduced_flashes;
+    sys.set_remade(menu.settings.remade_art);
     let bindings_set = KeyBindingSet::load(gd);
     let mut audio = warn("audio disabled", Audio::with_sdl(&sdl, gd));
     let mut dbg = Debug { keys: args.debug, opts: DrawOptions { overlay: args.overlay, ..Default::default() }, graph: args.graph, frozen: false };
@@ -3505,6 +3506,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     apply_settings(&s, audio.as_mut(), &mut dbg.opts);
                     tex.color_palette = s.color_palette;
                     tex.set_hd(s.hd_backgrounds, None);
+                    sys.set_remade(s.remade_art);
                     tex.reduced_flashes = s.reduced_flashes;
                     sync_difficulty(&mut flow, s.difficulty);
                     if let Some(x) = session.as_mut() {

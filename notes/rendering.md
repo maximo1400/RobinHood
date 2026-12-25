@@ -600,9 +600,9 @@ unmeasured. No Vulkan upscaler was installed for this test. The x4plus column pr
 the backdrop Iris Xe rate of 11 kpx/s onto padded atlas area. Model startup per atlas
 and differences between GPUs can materially change these estimates.
 
-## Repainted trees [eng]
+## Remade textures [eng]
 
-Options → Game → *Repainted trees* (`remade_art`, settings v11, on), `render/remade.rs`. Needs no pack and works at every zoom.
+Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render/remade.rs`. Needs no pack and works at every zoom.
 
 - **Sherwood** [data]: the backdrop has bare, partly unfinished trunks and the canopies are opaque `shertree.rhs` elements, 9 frames played to
   and fro. All six, `Arbre01`–`06` (bank 5554, 5563, 5572, 5581, 5590, 5599), are drawn from one new RGBA picture each (`engine/art/remade/`), 2× the
@@ -614,6 +614,11 @@ Options → Game → *Repainted trees* (`remade_art`, settings v11, on), `render
   painted in the backdrop, so a repaint would need both. `smooth_checker` averages each pixel half and half with its four
   neighbours: exactly even 50 % opacity, same colour and see-through, no dots. Any element frame that `is_checkered`
   gets it, HD packs' too.
+- **Interface**: `TextSystem::set_remade` swaps the 11 bitmap fonts for `text/lettering.rs`: outlines (Fondamento, Pirata
+  One) filled 4 × 4 finer, in the original's line height, capital height, average width and row colours. Tails and accents
+  that leave the line are pressed together; the centring height is that of the new capitals, so labels sit in the middle of
+  buttons. `BitmapFont::scaled` draws them anew instead of enlarging, and `Ui::scaled` uses its 2× layer. The parchment is
+  cut to length, not stretched; new pictures are `REMADE` in `ui/paint.rs`.
 - Try other pictures: `RH_REMADE_DIR=DIR`; `rhshots ... --remade` writes `<mission>_remade.png`.
 
 ## HD interface and cutscenes [eng]

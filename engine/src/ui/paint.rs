@@ -1,6 +1,6 @@
 //! [`Ui`]: everything the screens draw with (canvas, texture cache, fonts and DEFAULT.RES art).
 
-use super::assets::{CUR_DEFAULT, PIC_WIDE_SCROLL, RectI, SLID_OPTIONS, WidgetState, find_slot, slot_for_bttn};
+use super::assets::{CUR_DEFAULT, PIC_CAMPAIGN_SCROLL, PIC_PAUSE_SCROLL, PIC_WIDE_SCROLL, RectI, SLID_OPTIONS, WidgetState, find_slot, slot_for_bttn};
 use super::dagger;
 use super::loading::fit_rect;
 use crate::accessibility::{ColorPalette, remap_cursor_rgba};
@@ -9,7 +9,7 @@ use crate::formats::bfn::BitmapFont;
 use crate::formats::sres::{ResBody, ResImage};
 use crate::hdinterface::opaque_rgba;
 use crate::text::{Popup, TextSystem, block_height, wrap_text, write_rgba_png};
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureAccess, TextureCreator};
 use sdl3::sys::{blendmode::SDL_BLENDMODE_BLEND_PREMULTIPLIED, render::SDL_SetTextureBlendMode};
@@ -52,6 +52,16 @@ const CB_CURSOR: u8 = 0x40;
 /// Height of one GPU texture of a tall picture, below every hardware limit.
 const STRIP_H: usize = 1024;
 
+/// New art at twice the size **[eng]** (Options → *Remade textures*, `art/remade/README.md`), with that size.
+const REMADE: [(u32, (u32, u32), &[u8]); 2] = [
+    (PIC_CAMPAIGN_SCROLL, (629, 480), include_bytes!("../../art/remade/astra/map.png")),
+    (PIC_WIDE_SCROLL, (496, 1000), include_bytes!("../../art/remade/astra/scroll.png")),
+];
+/// Rows at the foot of the new scroll that hold its lower roll; what is above can be cut anywhere.
+const SCROLL_FOOT: i32 = 48;
+/// Pixels round a town of the new map over which its light fades.
+const TOWN_RIM: i32 = 8;
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     /// Resource id and slot (or frame).
@@ -61,6 +71,8 @@ enum Key {
     /// Warm highlight mask matching the opaque silhouette of resource `(id, slot)`.
     Shine(u32, u8),
     Image(String),
+    /// New art that stands for a picture ([`REMADE`]).
+    Remade(u32),
     /// Font name and strip size; `true` = its drop shadow.
     Font(String, u32, u32, bool),
 }
@@ -247,6 +259,51 @@ impl<'tc, C> UiTextures<'tc, C> {
         })
     }
 
+    /// Picture `slot` of `id`, the new one if there is one and `remade` asks for it.
+    fn picture(&mut self, remade: bool, id: u32, slot: u8, img: &ResImage) -> Result<&mut Tex<'tc>> {
+        if remade && slot == 0 && id == PIC_CAMPAIGN_SCROLL { self.remade(id) } else { self.res(id, slot, img) }
+    }
+
+    /// The new picture that stands for `id`.
+    fn remade(&mut self, id: u32) -> Result<&mut Tex<'tc>> {
+        let &(_, (w, h), file) = REMADE.iter().find(|r| r.0 == id).context("no new picture")?;
+        let t = self.get(Key::Remade(id), PixelFormat::RGBA32, 2 * w, 2 * h, || remade_pixels(file, w, h))?;
+        (t.w, t.h, t.k) = (w as i32, h as i32, 2);
+        t.tex.set_scale_mode(ScaleMode::Linear);
+        Ok(t)
+    }
+
+    /// The part of the new campaign map at `at` in gold, under the soft outline of the original's town button `img`.
+    fn town(&mut self, id: u32, img: &ResImage, at: (i32, i32)) -> Result<&mut Tex<'tc>> {
+        let (w, h) = (i32::from(img.width) + 2 * TOWN_RIM, i32::from(img.height) + 2 * TOWN_RIM);
+        let t = self.get(Key::Remade(id), PixelFormat::RGBA32, 2 * w as u32, 2 * h as u32, || {
+            let &(_, (mw, mh), file) = REMADE.iter().find(|r| r.0 == PIC_CAMPAIGN_SCROLL).context("no new map")?;
+            let map = remade_pixels(file, mw, mh)?;
+            let button = img.decode_rgba()?;
+            let (bw, bh) = (i32::from(img.width), i32::from(img.height));
+            let solid: Vec<f32> = (0..4 * w * h).map(|i| {
+                let (x, y) = (i % (2 * w) / 2 - TOWN_RIM, i / (2 * w) / 2 - TOWN_RIM);
+                let inside = (0..bw).contains(&x) && (0..bh).contains(&y);
+                if inside && button[4 * (y * bw + x) as usize + 3] > 0 { 1. } else { 0. }
+            }).collect();
+            let soft = crate::text::lettering::blurred(&solid, 2 * w as usize, 5.);
+            let mut out = Vec::with_capacity(soft.len() * 4);
+            for (i, a) in soft.iter().enumerate() {
+                let (x, y) = (i as i32 % (2 * w) + 2 * (at.0 - TOWN_RIM), i as i32 / (2 * w) + 2 * (at.1 - TOWN_RIM));
+                let (x, y) = (x.clamp(0, 2 * mw as i32 - 1), y.clamp(0, 2 * mh as i32 - 1));
+                let p = &map[4 * (y * 2 * mw as i32 + x) as usize..][..4];
+                let light = (f32::from(p[0]) * 0.35 + f32::from(p[1]) * 0.5 + f32::from(p[2]) * 0.15) / 170.;
+                let gold = [255., 200., 70.].map(|c: f32| c * light.powf(1.35));
+                out.extend([0, 1, 2].map(|c| (0.25 * f32::from(p[c]) + 0.75 * gold[c]).min(255.) as u8));
+                out.push((a * 1.4 * 255.).min(255.) as u8);
+            }
+            Ok(out)
+        })?;
+        (t.w, t.h, t.k) = (w, h, 2);
+        t.tex.set_scale_mode(ScaleMode::Linear);
+        Ok(t)
+    }
+
     fn glow(&mut self, id: u32, slot: u8, img: &ResImage, pad: u8) -> Result<&mut Tex<'tc>> {
         let p = u32::from(pad);
         let (w, h) = (u32::from(img.width), u32::from(img.height));
@@ -284,12 +341,37 @@ impl<'tc, C> UiTextures<'tc, C> {
 
     fn font(&mut self, font: &BitmapFont, shadow: bool) -> Result<&mut Tex<'tc>> {
         let key = Key::Font(font.name.clone(), font.strip_width, font.height, shadow);
+        let cached = self.cache.contains_key(&(key.clone(), self.hd_on));
+        if let Some(mut px) = (self.hd_on && !cached).then(|| font.fine_strip(2)).flatten() {
+            let (w, h) = (font.strip_width, font.height);
+            if shadow {
+                shade(&mut px);
+            }
+            let t = self.get(key, PixelFormat::RGBA32, 2 * w, 2 * h, || Ok(px))?;
+            (t.w, t.h, t.k) = (w as i32, h as i32, 2);
+            t.tex.set_scale_mode(ScaleMode::Linear);
+            return Ok(t);
+        }
         self.art(key, font.strip_width, font.height, || Ok(font.strip_rgba.clone()), |px| {
             if shadow {
-                px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [0, 0, 0, p[3] / 3]);
+                shade(px);
             }
         })
     }
+}
+
+/// The pixels of new art made for a picture of `w` x `h`.
+fn remade_pixels(file: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info()?;
+    let mut px = vec![0; reader.output_buffer_size().context("png too large")?];
+    reader.next_frame(&mut px)?;
+    ensure!(px.len() == (16 * w * h) as usize, "not {}x{} RGBA", 2 * w, 2 * h);
+    Ok(px)
+}
+
+/// Lettering turned into its drop shadow.
+fn shade(rgba: &mut [u8]) {
+    rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [0, 0, 0, p[3] / 3]);
 }
 
 /// Remove stray near-pure-green anti-aliased key pixels (corners of compressed pictures).
@@ -476,10 +558,21 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         Ok(block_height(font, lines.len(), gap))
     }
 
+    /// The new parchment as large as `r`: the upper part as long as needed, then the foot. Nothing is stretched.
+    fn remade_scroll(&mut self, r: RectI, scale: f32) -> Result<()> {
+        self.tex.count_draws(2);
+        let t = self.tex.remade(PIC_WIDE_SCROLL)?;
+        let foot = SCROLL_FOOT as f32;
+        let (w, h, own) = (t.w as f32, r.h as f32 - foot * scale, t.h as f32 - foot);
+        let r = FRect::from(r);
+        self.canvas.copy(&t.tex, t.src(FRect::new(0., 0., w, (h / scale).min(own))), FRect::new(r.x, r.y, r.w, h))?;
+        Ok(self.canvas.copy(&t.tex, t.src(FRect::new(0., own, w, foot)), FRect::new(r.x, r.y + h, r.w, foot * scale))?)
+    }
+
     /// Image `slot` of resource `id` over `dst`.
     pub fn image(&mut self, id: u32, slot: u8, img: &ResImage, dst: impl Into<FRect>) -> Result<()> {
         self.tex.count_draws(1);
-        Ok(self.canvas.copy(&self.tex.res(id, slot, img)?.tex, None, dst.into())?)
+        Ok(self.canvas.copy(&self.tex.picture(self.sys.remade(), id, slot, img)?.tex, None, dst.into())?)
     }
 
     /// [`Self::image`] at its own size.
@@ -490,13 +583,17 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     /// The part `src` of an image.
     pub fn image_part(&mut self, id: u32, slot: u8, img: &ResImage, src: FRect, dst: FRect) -> Result<()> {
         self.tex.count_draws(1);
-        let t = self.tex.res(id, slot, img)?;
+        let t = self.tex.picture(self.sys.remade(), id, slot, img)?;
         Ok(self.canvas.copy(&t.tex, t.src(src), dst)?)
     }
 
     /// Picture `id` at its own size (nothing when there is none).
     pub fn pic(&mut self, id: u32, x: i32, y: i32) -> Result<()> {
-        self.sys.pic(id).map_or(Ok(()), |img| self.image_at(id, 0, img, x, y))
+        let Some(img) = self.sys.pic(id) else { return Ok(()) };
+        if self.sys.remade() && id == PIC_PAUSE_SCROLL {
+            return self.remade_scroll(RectI::new(x, y, img.width.into(), img.height.into()), 1.);
+        }
+        self.image_at(id, 0, img, x, y)
     }
 
     /// Picture `id` drawn smoothly into `dst` (linear filtering when scaled).
@@ -504,7 +601,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         let Some(img) = self.sys.pic(id) else { return Ok(()) };
         self.tex.count_draws(1);
         let dst = dst.into();
-        let t = self.tex.res(id, 0, img)?;
+        let t = self.tex.picture(self.sys.remade(), id, 0, img)?;
         let scaled = (dst.w - t.w as f32).abs() > 0.5 || (dst.h - t.h as f32).abs() > 0.5;
         if scaled {
             t.tex.set_scale_mode(ScaleMode::Linear);
@@ -578,6 +675,25 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         }
     }
 
+    /// Town button `id` at `(x, y)`, which is `at` on the campaign map, `shine` brighter than at rest. On the new
+    /// map its own drawing of the town lights up; the original's buttons are pictures of the old one.
+    pub fn town(&mut self, id: u32, at: (i32, i32), (x, y): (i32, i32), shine: u8) -> Result<()> {
+        let Some((_, img)) = self.sys.default_res.get(id).and_then(|e| slot_for_bttn(e, WidgetState::Normal)) else { return Ok(()) };
+        self.tex.count_draws(2);
+        let t = self.tex.town(id, img, at)?;
+        let dst = FRect::from(RectI::new(x - TOWN_RIM, y - TOWN_RIM, t.w, t.h));
+        self.canvas.copy(&t.tex, None, dst)?;
+        if shine > 0 {
+            t.tex.set_blend_mode(BlendMode::Add);
+            t.tex.set_alpha_mod(shine);
+            let res = self.canvas.copy(&t.tex, None, dst);
+            t.tex.set_alpha_mod(255);
+            t.tex.set_blend_mode(BlendMode::Blend);
+            res?;
+        }
+        Ok(())
+    }
+
     /// A button stretched over `r`; a wide one keeps its ends.
     pub fn bttn_in(&mut self, id: u32, state: WidgetState, r: RectI) -> Result<()> {
         let Some((slot, img)) = self.sys.default_res.get(id).and_then(|e| slot_for_bttn(e, state)) else { return Ok(()) };
@@ -599,7 +715,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     /// Image `slot` of resource `id` over `dst`, optionally with linear filtering.
     fn image_filtered(&mut self, id: u32, slot: u8, img: &ResImage, dst: impl Into<FRect>, linear: bool) -> Result<()> {
         self.tex.count_draws(1);
-        let t = self.tex.res(id, slot, img)?;
+        let t = self.tex.picture(self.sys.remade(), id, slot, img)?;
         if linear {
             t.tex.set_scale_mode(ScaleMode::Linear);
         }
@@ -613,7 +729,11 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     /// The parchment `PIC 0xa2`, stretched downwards between its rolled ends.
     pub fn parchment(&mut self, x: i32, y: i32, h: i32) -> Result<()> {
         let Some(img) = self.sys.pic(PIC_WIDE_SCROLL) else { return Ok(()) };
-        self.three_slices(PIC_WIDE_SCROLL, 0, img, RectI::new(x, y, img.width.into(), h.max(96)), 40, true)
+        let r = RectI::new(x, y, img.width.into(), h.max(96));
+        if self.sys.remade() {
+            return self.remade_scroll(r, 1.);
+        }
+        self.three_slices(PIC_WIDE_SCROLL, 0, img, r, 40, true)
     }
 
     /// The parchment `PIC 0xa2` scaled by `scale` across `r`, preserving rolled end proportions **[eng]**.
@@ -622,11 +742,14 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
             return self.parchment(r.x, r.y, r.h);
         }
         let Some(img) = self.sys.pic(PIC_WIDE_SCROLL) else { return Ok(()) };
+        if self.sys.remade() {
+            return self.remade_scroll(r, scale);
+        }
         let cap_src = 40;
         let cap_dst = ((cap_src as f32 * scale).round() as i32).min(r.h / 2);
         let linear = scale.fract() != 0.0;
         self.tex.count_draws(3);
-        let t = self.tex.res(PIC_WIDE_SCROLL, 0, img)?;
+        let t = self.tex.picture(self.sys.remade(), PIC_WIDE_SCROLL, 0, img)?;
         if linear {
             t.tex.set_scale_mode(ScaleMode::Linear);
         }
@@ -655,7 +778,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     /// An image whose ends of `cap` pixels keep their size while the middle is stretched.
     fn three_slices(&mut self, id: u32, slot: u8, img: &ResImage, r: RectI, cap: i32, down: bool) -> Result<()> {
         self.tex.count_draws(3);
-        let t = self.tex.res(id, slot, img)?;
+        let t = self.tex.picture(self.sys.remade(), id, slot, img)?;
         let (len, out) = if down { (t.h, r.h) } else { (t.w, r.w) };
         for (from, from_len, to, to_len) in [(0, cap, 0, cap), (cap, len - 2 * cap, cap, out - 2 * cap), (len - cap, cap, out - cap, cap)] {
             let (src, dst) = if down {
@@ -881,7 +1004,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     /// screen, then stretched over the view. Pointer coordinates must be divided by `scale` too
     /// ([`super::assets::ui_point`]). The layer is composited with premultiplied alpha (what drawing
     /// onto transparent black leaves), so translucent UI keeps its look; whole scales stay crisp.
-    /// With the HD interface the layer has two pixels per layout pixel, which is what its art is made for.
+    /// With the HD interface or the new lettering the layer has two pixels per layout pixel, which is what its art is made for.
     pub fn scaled<R>(&mut self, scale: f32, draw: impl FnOnce(&mut Ui<'_, 'tc, T>) -> Result<R>) -> Result<R> {
         let start = self.tex.profile.as_ref().map(|_| Instant::now());
         let result = self.draw_scaled(scale, draw);
@@ -896,7 +1019,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
             return draw(&mut Ui { canvas: self.canvas, tex: self.tex, sys: self.sys });
         }
         let (w, h) = self.canvas.output_size()?;
-        let hd = self.tex.hd.is_some();
+        let hd = self.tex.hd.is_some() || self.sys.remade();
         let k = if hd { 2 } else { 1 };
         let size = [w, h].map(|v| ((v as f32 / scale).round() as u32).max(1) * k).into();
         let nearest = if hd { scale == 2.0 } else { scale.fract() == 0.0 };

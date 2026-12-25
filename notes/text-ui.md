@@ -45,6 +45,7 @@ Bind the mission first. H01_Lin_VL uses RHLevelHA.red for hints below 1000. Popu
 
 - `TextRenderer::draw_line(canvas, font, text, x, y)` and `TextRenderer::draw_wrapped(canvas, font, text, (x, y, w, h), line_gap)` draw arbitrary strings with any `.bfn` font.
 - `TextSystem::export_cursors_and_hud(&out_dir)` exports all 79 cursors (101 frames) and 13 HUD frame slot images as RGBA PNGs.
+- With *Remade textures* on, `text/lettering.rs` stands in for every `.bfn`: see `rendering.md`, "Remade textures".
 
 ## Mission texts
 

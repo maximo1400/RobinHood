@@ -2,7 +2,7 @@
 //!
 //! Usage:
 //!   rhtext [MISSION] --show-text ID [--speaker NAME] [--line N] [--out OUT.png]
-//!          [--data DIR] [--size WxH] [--zoom Z] [--hud] [--export-ui DIR]
+//!          [--data DIR] [--size WxH] [--zoom Z] [--hud] [--remade] [--export-ui DIR]
 
 use anyhow::{Context, Result, bail};
 use rhviewer::formats::bank::SpriteBank;
@@ -40,6 +40,7 @@ struct Args {
     speaker: Option<String>,
     line: Option<usize>,
     hud: bool,
+    remade: bool,
     out: PathBuf,
     size: (u32, u32),
     zoom: f32,
@@ -68,6 +69,7 @@ fn parse_args() -> Result<Args> {
         speaker: None,
         line: None,
         hud: false,
+        remade: false,
         out: PathBuf::from("text_popup.png"),
         size: (1024, 768),
         zoom: 1.5,
@@ -87,6 +89,7 @@ fn parse_args() -> Result<Args> {
             "--speaker" => a.speaker = Some(val()?),
             "--line" => a.line = Some(val()?.parse()?),
             "--hud" => a.hud = true,
+            "--remade" => a.remade = true,
             "--out" => a.out = val()?.into(),
             "--size" => a.size = parse_size(&val()?)?,
             "--zoom" => a.zoom = val()?.parse()?,
@@ -122,6 +125,7 @@ fn main() -> Result<()> {
     let args = parse_args()?;
     let gd = GameData::new(&args.data)?;
     let mut sys = TextSystem::load(&gd)?;
+    sys.set_remade(args.remade);
 
     if let Some(dir) = &args.export_ui {
         let stats = sys.export_cursors_and_hud(dir)?;

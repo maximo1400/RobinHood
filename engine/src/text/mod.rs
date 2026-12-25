@@ -1,6 +1,7 @@
 //! Bitmap fonts, .red briefings and timed popups from DEFAULT.RES and Level.res.
 
 pub mod layout;
+pub mod lettering;
 
 pub use layout::{block_height, wrap_text};
 
@@ -52,6 +53,8 @@ pub struct TextSystem {
     /// Lower-case font role → lower-case file.
     roles: HashMap<String, String>,
     fonts: HashMap<String, BitmapFont>,
+    /// New lettering by the file it stands for; empty when switched off **[eng]**.
+    remade: HashMap<String, BitmapFont>,
     briefings: HashMap<String, BriefingRecord>,
     pub active_briefing: Option<String>,
 }
@@ -121,13 +124,29 @@ impl TextSystem {
             }
         }
 
-        let sys = Self { default_res, level_res, roles, fonts, briefings, active_briefing: None };
+        let sys = Self { default_res, level_res, roles, fonts, remade: HashMap::new(), briefings, active_briefing: None };
         ensure!(sys.find_font("PopupScroll").is_some(), "no font for PopupScroll");
         Ok(sys)
     }
 
     fn find_font(&self, role: &str) -> Option<&BitmapFont> {
-        self.fonts.get(self.roles.get(&role.to_ascii_lowercase())?)
+        let file = self.roles.get(&role.to_ascii_lowercase())?;
+        self.remade.get(file).or_else(|| self.fonts.get(file))
+    }
+
+    /// Are the new lettering and interface pictures wanted?
+    pub fn remade(&self) -> bool {
+        !self.remade.is_empty()
+    }
+
+    /// Use the new [`lettering`] instead of the original bitmap fonts.
+    pub fn set_remade(&mut self, on: bool) {
+        if !on {
+            self.remade.clear();
+        } else if self.remade.is_empty() {
+            let new = |(file, font): (&String, &BitmapFont)| Some((file.clone(), lettering::Letters::like(file, font)?));
+            self.remade = self.fonts.iter().filter_map(new).collect();
+        }
     }
 
     /// The font of a `manager.cfg` role, else that of `PopupScroll`.

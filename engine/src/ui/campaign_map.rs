@@ -328,13 +328,22 @@ pub fn draw_campaign_map<T: RenderTarget>(
         let bounds = drawn_mr.map_or(br, |mr| br.union(mr));
         // On the last turn of an offer the town lights up every other second (`0x527c68`, `0x528bfc`) [bin].
         let bttn_state = WidgetState::of(picked || hover || (mk.last_turn && blink), picked);
-        if picked {
+        let town = ui.sys.remade() && s.banner.is_some();
+        if town {
+            let lit = mk.last_turn && blink;
+            let shine = if picked { shine_alpha } else if hover || lit { 70 } else { 0 };
+            ui.town(s.bttn, s.at, (br.x, br.y), shine)?;
+        } else if picked {
             ui.bttn_glow(s.bttn, WidgetState::Pressed, br.x, br.y, 12, glow_alpha)?;
         } else if hover {
             ui.bttn_glow(s.bttn, WidgetState::Hover, br.x, br.y, 8, 155)?;
         }
-        ui.bttn(s.bttn, bttn_state, br.x, br.y)?;
-        if picked {
+        if !town {
+            ui.bttn(s.bttn, bttn_state, br.x, br.y)?;
+        }
+        if town {
+            // Lit above.
+        } else if picked {
             ui.bttn_shine(s.bttn, WidgetState::Pressed, br.x, br.y, shine_alpha)?;
         } else if hover {
             ui.bttn_shine(s.bttn, WidgetState::Hover, br.x, br.y, 60)?;

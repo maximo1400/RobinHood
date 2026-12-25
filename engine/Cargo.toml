@@ -18,6 +18,7 @@ png = "0.18"
 zune-jpeg = "0.5"
 rhvm = { path = "../rhvm" }
 sdl3 = "0.23"
+ab_glyph = "0.2.33"
 
 [features]
 # Build SDL3 from the bundled source and link it statically (needs CMake and a C compiler).

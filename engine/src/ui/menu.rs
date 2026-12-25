@@ -301,8 +301,8 @@ const TOGGLES: [OptionRow<bool>; 13] = [
         "Play with a controller: left stick cursor, A select, X or RT order, B cancel (see README). Off: pads are ignored.",
     ),
     OptionRow(
-        NO_TEXT, "Repainted trees", |s| &mut s.remade_art,
-        "Newly painted trees in Sherwood, and smooth instead of dotted leaves at the crossroads. Needs no HD packs.",
+        NO_TEXT, "Remade textures", |s| &mut s.remade_art,
+        "New trees, message scrolls, campaign map and sharp lettering in the original's style. Needs no HD packs.",
     ),
 ];
 

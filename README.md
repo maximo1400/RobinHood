@@ -101,11 +101,12 @@ upscaler you download yourself; nothing upscaled ships with this project.
    different version of a game file are rebuilt).
 3. Turn on Options → *HD scenery and menus*. Levels without a pack keep the original backdrop.
 
-### Repainted trees
+### Remade textures
 
-Options → Game → *Repainted trees* (on by default) replaces Sherwood's six animated trees with newly painted ones and
-turns the dotted see-through leaves of the crossroads maps into smooth ones. It needs no pack. The pictures and how
-they were made: [`engine/art/remade`](engine/art/remade/README.md).
+Options → Game → *Remade textures* (on by default) draws new art in the original's style in place of the parts that look
+worst when enlarged: Sherwood's six animated trees, the dotted see-through leaves of the crossroads maps, the parchment
+behind messages and the pause menu, the campaign map, and all interface lettering, which is now sharp at any size. It
+needs no pack. The pictures and how they were made: [`engine/art/remade`](engine/art/remade/README.md).
 
 ### Optional: HD characters
 
