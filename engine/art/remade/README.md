@@ -37,6 +37,15 @@ all of them again: places, colours and outlines from the original, leaves, bark 
 `ground/`. A player must find a pit or a hiding place as easily as before, so keep them as bright as the original.
 The shadows of logs and rocks (`..._ombre`) need no picture: the engine darkens the new ground as much as they darken the old.
 
+## Pickups and targets
+
+`pickups/NAME.png`, drawn by `src/render/remade/pickups.rs`: all frames of what can be picked up, of the relics, and of the
+targets for the bow. Enlarging their few pixels did not help, so each is a small solid model that
+`tools/art/pickups.py engine/art/remade/pickups` renders at every angle (`march.py` is its renderer), standing where the
+original stands. A sheet has the frames by bank frame, eight in a row, in cells of twice the largest frame's size and four
+pixels; below them, in the same order, their shadows, black where the ground is dark. How dark is up to the engine
+(fog, *Stronger shadows*). They must stay as bright and as easy to spot as the originals.
+
 ## Ground pictures
 
 `ground/NAME.jpg` replaces the whole backdrop `NAME.map`, at twice its size (`src/render/remade/ground.rs`). Painted with

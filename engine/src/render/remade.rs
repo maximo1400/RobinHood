@@ -1,10 +1,11 @@
 //! Repainted sprites **[eng]**: newly painted art drawn instead of an original sprite. One still
 //! picture per object, twice the original's size with real opacity; the original's sway is made from it.
 //! The crossroads have a whole new ground picture (`ground.rs`), on which the water runs (`water.rs`).
-//! What lies on them, bushes, pits and logs, is in `props.rs`.
+//! What lies on them, bushes, pits and logs, is in `props.rs`, what can be taken or shot at in `pickups.rs`.
 //! `art/remade/README.md` tells how the pictures were made. `$RH_REMADE_DIR` reads them from a folder instead.
 
 mod ground;
+mod pickups;
 mod props;
 mod water;
 
@@ -248,6 +249,7 @@ pub(super) struct Remade<'tc> {
     objects: HashMap<usize, [Texture<'tc>; 2]>,
     ground: Option<ground::Ground<'tc>>,
     props: props::Props<'tc>,
+    pickups: pickups::Pickups<'tc>,
 }
 
 impl<'tc, C> SceneRenderer<'tc, C> {
@@ -274,6 +276,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             Remade {
                 objects: objects.filter_map(|(i, o)| Some((i, load(o).map_err(|e| eprintln!("warning: repainted {}: {e:#}", o.name)).ok()?))).collect(),
                 props: self.load_props(scene, ground.is_some(), dir.as_ref()),
+                pickups: pickups::Pickups::new(dir),
                 ground,
             }
         });
@@ -294,6 +297,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             return Ok(true);
         }
         if self.draw_prop(&remade.props, canvas, p, cam)? {
+            return Ok(true);
+        }
+        if self.draw_pickup(&remade.pickups, canvas, p, cam)? {
             return Ok(true);
         }
         let Some((i, phase)) = find(p.bank_frame) else { return Ok(false) };
