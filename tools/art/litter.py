@@ -55,8 +55,14 @@ class Sheet:
     def __init__(self, h, w):
         self.px = np.zeros((h, w, 4))
 
-    def lay(self, thing, x, y, shadow=.55, opacity=1.):
+    def lay(self, thing, x, y, shadow=.55, opacity=1., whole=False):
+        """whole: moved inwards where the picture's edge would cut it."""
         h, w = thing.shape[:2]
+        if whole:
+            H, W = self.px.shape[:2]
+            j, i = np.nonzero(thing[..., 3] > .15)
+            x = min(max(x, w / 2 - i.min() + 1), W + w / 2 - i.max() - 3)
+            y = min(max(y, h / 2 - j.min() + 1), H + h / 2 - j.max() - 4)
         pad = 4
         thing = np.pad(thing, ((pad, pad), (pad, pad), (0, 0)))
         x, y = int(round(x - w / 2)) - pad, int(round(y - h / 2)) - pad

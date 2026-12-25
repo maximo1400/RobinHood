@@ -18,8 +18,9 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
   down. Scripts and the trial pack (`hd/`, used through `RH_HD_DIR`) are in `~/.cache/robinhood-rs/remake/robin`; the
   real HD pack is unchanged. His other animations are still the upscaled ones, so he changes look between them.
   Film a walk with `rhshots --script --order ... --hd PACK`.
-- Waiting for the same reason: trees of the towns, third try (branch `remake-town-trees-3`), and a check of the upscaled
-  characters on the remade ground.
+- Waiting (the computer was overloaded): trees of the towns, third try (branch `remake-town-trees-3`).
+- Checked (2026-12-25) with the finished HD pack: upscaled characters sit well on the remade ground of Sherwood and the
+  crossroads. It showed the leaf piles and pits cut straight at their frame; fixed.
 - Done: built-in Bink decoder, no ffmpeg (`engine/src/video/bink/`; reads its tables from the game's `binkw32.dll`).
 - Done: CI on Linux, Windows and macOS, release workflow on `v*` tags (its publish step and the Windows / macOS binaries with game data are untried).
 - Done: Options → Accessibility (colour-blind-safe colours, voice captions, sight key hold / toggle, reduced flashes).

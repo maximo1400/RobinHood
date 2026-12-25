@@ -87,7 +87,7 @@ def lay_leaves(sheet, im, leaves, rng, size=2.2):
     seen = colours(im)
     for x, y, length in leaves:
         c = seen[min(int(y), im.shape[0] - 1), min(int(x), im.shape[1] - 1)]
-        sheet.lay(leaf(CUTS, size * length, rng.uniform(0, 7), c * 1.04, rng), 2 * x + 1, 2 * y + 1)
+        sheet.lay(leaf(CUTS, size * length, rng.uniform(0, 7), c * 1.04, rng), 2 * x + 1, 2 * y + 1, whole=True)
 
 
 def pit(im):
@@ -134,13 +134,13 @@ def strew(sheet, im, length, rng, dim=1., inside=0., limit=.35, seen=None):
         found.append((j + rng.uniform(-1.5, 1.5) * length / 7, i, j, size))
     for _, i, j, size in sorted(found):
         c = np.clip(seen[j, i] * dim * rng.uniform(.8, 1.2), 0, 255)
-        sheet.lay(leaf(CUTS, 2.1 * size, rng.uniform(0, 7), c, rng), 2 * i + 1, 2 * j + 1, shadow=.45)
+        sheet.lay(leaf(CUTS, 2.1 * size, rng.uniform(0, 7), c, rng), 2 * i + 1, 2 * j + 1, shadow=.45, whole=True)
 
 
 def pile(im, limit):
     rng = rng_for(im)
     sheet = Sheet(2 * im.shape[0], 2 * im.shape[1])
-    strew(sheet, im, 7.5, rng, dim=1.08, limit=limit)
+    strew(sheet, im, 7.5, rng, dim=1.2, limit=limit)
     return sheet.rgba()
 
 
