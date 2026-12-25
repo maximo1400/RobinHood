@@ -34,6 +34,34 @@ impl Cache<'_> {
     }
 }
 
+/// A pack knows only solid and empty texels, which shows as steps on the finer ground. Let the outline fade over two
+/// texels instead, and the shadow (if any) reach under it. The empty texels must have their neighbours' colours.
+pub(super) fn soften_edges(rgba: &mut [u8], shadow: &mut [u8], w: usize) {
+    let (px, shadow) = (rgba.as_chunks_mut::<4>().0, shadow.as_chunks_mut::<4>().0);
+    let solid: Vec<bool> = px.iter().map(|p| p[3] != 0).collect();
+    let dark: Vec<Option<u8>> = shadow.iter().map(|s| (s[0] != 255).then_some(s[0])).collect();
+    let h = px.len() / w;
+    for (i, p) in px.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let (mut sum, mut near) = (0, None);
+        for (dy, ky) in [(0, 1), (1, 2), (2, 1)] {
+            for (dx, kx) in [(0, 1), (1, 2), (2, 1)] {
+                // Beyond the frame lies what is at its border.
+                let j = (y + dy).clamp(1, h) - 1;
+                let j = j * w + (x + dx).clamp(1, w) - 1;
+                sum += ky * kx * i32::from(solid[j]);
+                near = near.or(dark.get(j).copied().flatten());
+            }
+        }
+        if (1..16).contains(&sum) {
+            p[3] = ((sum - 8) * 26 + 128).clamp(0, 255) as u8;
+            if let (true, Some(s)) = (solid[i], near) {
+                shadow[i] = [s, s, s, 255];
+            }
+        }
+    }
+}
+
 impl<'tc, C> SceneRenderer<'tc, C> {
     /// Enable character packs independently of the backdrop. Turning both off releases all HD poses.
     pub fn set_hd_characters(&mut self, on: bool, root: Option<&Path>) {
@@ -117,6 +145,22 @@ impl<'tc, C> SceneRenderer<'tc, C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soft_edges_keep_the_shape() {
+        // A square of 4 in a frame of 8, with shadow on its right.
+        let inside = |i: usize| (2..6).contains(&(i % 8)) && (2..6).contains(&(i / 8));
+        let mut rgba: Vec<u8> = (0..64).flat_map(|i| [9, 9, 9, if inside(i) { 255 } else { 0 }]).collect();
+        let mut shadow: Vec<u8> = (0..64).flat_map(|i| [if i % 8 >= 6 { 150 } else { 255 }; 3].into_iter().chain([255])).collect();
+        soften_edges(&mut rgba, &mut shadow, 8);
+        let alpha = |x: usize, y: usize| rgba[(y * 8 + x) * 4 + 3];
+        assert_eq!((alpha(3, 3), alpha(0, 0), alpha(0, 4)), (255, 0, 0));
+        assert!(alpha(2, 4) > 200 && (1..60).contains(&alpha(1, 4)), "{} {}", alpha(2, 4), alpha(1, 4));
+        assert!(alpha(2, 2) < alpha(2, 4), "corners are rounded");
+        let s = |x: usize| shadow[(4 * 8 + x) * 4];
+        assert_eq!((s(4), s(5), s(6)), (255, 150, 150), "no light gap between body and shadow");
+    }
+
     use crate::formats::bank::SpriteBank;
     use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT};
     use crate::gamedata::test_game_data;

@@ -946,6 +946,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let any_color = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
         if any_color && self.filter == ScaleMode::Linear {
             bleed_transparent_rgb(&mut rgba, w, h);
+            if SCALE == 2 && matches!(key.style, Style::Character | Style::Target) {
+                characters::soften_edges(&mut rgba, &mut shadow, w as usize);
+            }
         }
         let upload = |bytes: &[u8], mode: BlendMode| -> Option<Texture<'tc>> {
             let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok()?;
@@ -1137,7 +1140,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 lighting: self.lighting,
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, outline_color, self.outlines)),
             };
-            let tex = if !character && self.draw_remade(canvas, &p, cam, tick)? {
+            // Of characters, only a hero under a leaf pile has a new picture.
+            let tex = if (!character || sc.masks.is_empty()) && self.draw_remade(canvas, &p, cam, tick)? {
                 None
             } else if cam.zoom > 1.0 && self.prepare_hd_character(key, &sc.masks) {
                 Some(&self.hd_characters.as_ref().unwrap().frames[&key].0)

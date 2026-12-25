@@ -25,7 +25,7 @@ macro_rules! props {
 }
 
 #[rustfmt::skip]
-const PROPS: [Prop; 84] = props![
+const PROPS: [Prop; 93] = props![
     (7251, 132, 148), (7252, 136, 143), (7253, 140, 138), (7254, 144, 142), (7255, 172, 164), (7256, 176, 160),
     (7257, 176, 156), (7258, 176, 152), (7259, 52, 33), (7274, 92, 51), (7275, 68, 42), (7305, 76, 58),
     (7383, 172, 105), (7384, 124, 325), (7506, 140, 128), (7507, 112, 250), (7552, 100, 148), (7553, 104, 143),
@@ -40,6 +40,9 @@ const PROPS: [Prop; 84] = props![
     (8761, 52, 33), (8776, 92, 51), (8777, 120, 110), (8778, 124, 110), (8779, 128, 109), (8780, 132, 109),
     (8781, 148, 66), (8782, 152, 63), (8783, 160, 60), (8784, 164, 58), (8785, 148, 79), (8786, 152, 75),
     (8787, 156, 73), (8788, 164, 71), (8789, 128, 96), (8790, 132, 94), (8791, 136, 91), (8792, 140, 91),
+    // Heroes under a leaf pile.
+    (98725, 52, 33), (185398, 52, 33), (191111, 52, 33), (213992, 52, 33), (219689, 52, 33),
+    (228570, 52, 33), (293527, 52, 33), (384712, 52, 33), (398710, 52, 33),
 ];
 
 /// Sprites that only darken the ground: those of logs and rocks, and the bank behind a bush of the first map.
@@ -142,6 +145,24 @@ mod tests {
                 let b = new.px.iter().map(|p| p[c]).sum::<f32>() / covered;
                 assert!((a - b).abs() < 26., "{frame} colour {c}: {a} became {b}");
             }
+        }
+    }
+
+    #[test]
+    fn a_hero_under_leaves_has_the_new_pile() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
+        let scene = Scene::load(&gd, "Tac03_FoC_MP").unwrap();
+        let canvas = Canvas::from_surface(Surface::new(40, 40, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut r = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+        r.set_remade_art(true, &scene);
+        let props = &r.remade.as_ref().unwrap().props.pictures;
+        let piles: Vec<_> = PROPS.iter().map(|p| p.0).filter(|f| *f > 90_000).collect();
+        for h in scene.heroes() {
+            let s = &scene.sprites[h];
+            let mut frames = s.object().groups.iter().flat_map(|g| &g.frames);
+            assert!(frames.any(|f| piles.contains(&f.bank_frame) && props.contains_key(&f.bank_frame)), "{}", s.label);
         }
     }
 

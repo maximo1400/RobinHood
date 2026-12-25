@@ -23,6 +23,8 @@ STONE = [7648, 7700, 8168, 8203, 8601, 8646]
 # Nets under leaves, set and sprung: the row where the leaves begin, below the rope.
 NETS = {7384: 262, 7507: 185, 7826: 148, 8092: 183, 8402: 188, 8525: 146, 7383: 0, 7506: 0, 7825: 0, 8091: 0, 8401: 0, 8524: 0}
 PILES, PILE_ENDS = [7259, 8308, 8761], [7274, 8323, 8776]
+# The same pile with a hero under it, in the colours of their clothes: Tuck, Marian, John, merry men A to C, Robin, Stuteley, Will.
+HIDDEN = [98725, 185398, 191111, 213992, 219689, 228570, 293527, 384712, 398710]
 
 # Where the original's pit has its leaves: middle and length; its twigs, from the thick end;
 # and the leaves around the open pit.
@@ -246,7 +248,7 @@ def stone(im):
 
 def main():
     out, bank = Path(sys.argv[1]), SpriteBank()
-    frames = [int(f) for f in sys.argv[2:]] or BUSHES + PITS + PIT_ENDS + PILES + PILE_ENDS + WOOD + STONE + [*NETS]
+    frames = [int(f) for f in sys.argv[2:]] or BUSHES + PITS + PIT_ENDS + PILES + PILE_ENDS + HIDDEN + WOOD + STONE + [*NETS]
     CUTS.extend(painted(list(donors(bank))))
     leaves = painted_leaves() if set(frames) & set(BUSHES) else None
     for f in frames:
@@ -264,7 +266,7 @@ def main():
         elif f in STONE:
             rgba = stone(im)
         else:
-            rgba = pile(im, .35 if f in PILES else .25)
+            rgba = pile(im, .35 if f in PILES + HIDDEN else .25)
         Image.fromarray(np.clip(np.where(rgba[..., 3:] < .5, 0, rgba) + .5, 0, 255).astype('uint8')).save(out / f'{f}.png', optimize=True)
 
 

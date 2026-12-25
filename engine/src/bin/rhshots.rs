@@ -2,7 +2,7 @@
 //!
 //! `rhshots OUT_DIR MISSION[@X,Y]... [--data DIR] [--zoom Z] [--size WxH] [--time S] [--hd PACK_ROOT] [--remade]`
 //! (`@X,Y` = view centre; `--hd` also writes `<mission>_hd.png` with the HD packs, `--remade`
-//! `<mission>_remade.png` with the repainted trees).
+//! `<mission>_remade.png` with the remade textures, and the HD characters if `--hd` is given).
 //!
 //! `--script` plays the mission with its script instead, as the game loop does, and writes
 //! `<mission>_<x>_<y>_t<S>.png` at every `--time S` (comma-separated seconds). Events, applied at second `T`:
@@ -301,9 +301,11 @@ fn main() -> Result<()> {
             r.outlines = outline;
             r.occluded_outlines = outline || suffix == "remade";
             r.set_remade_art(suffix == "remade", &scene);
+            if suffix == "hd" || suffix == "remade" && hd.is_some() {
+                r.set_hd_characters(true, hd.as_deref());
+            }
             if suffix == "hd" {
                 eprintln!("  {}", r.set_hd_backgrounds(true, hd.as_deref()));
-                r.set_hd_characters(true, hd.as_deref());
                 let t = std::time::Instant::now();
                 let n = r.preload_hd();
                 if let Some((up, all, bytes)) = r.hd_stats() {

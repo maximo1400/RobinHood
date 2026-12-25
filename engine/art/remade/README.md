@@ -34,7 +34,8 @@ To try others without a build: `RH_REMADE_DIR=/folder/with/ArbreNN.png rhviewer 
 (at rest and the three frames in which they open), pits, leaf piles, nets under leaves, logs and rocks (at rest and set
 off; while they roll or fall the original's frames are drawn). `tools/art/remake_props.py engine/art/remade/props` makes
 all of them again: places, colours and outlines from the original, leaves, bark and stone from the pictures in
-`ground/`. A player must find a pit or a hiding place as easily as before, so keep them as bright as the original.
+`ground/`. A hero hidden in a leaf
+pile is a sprite of its own, tinted like the hero's clothes; those piles are here too. A player must find a pit or a hiding place as easily as before, so keep them as bright as the original.
 The shadows of logs and rocks (`..._ombre`) need no picture: the engine darkens the new ground as much as they darken the old.
 
 ## Ground pictures
@@ -46,6 +47,7 @@ trees keep the original's outlines. The four pictures moved at most 1 px.
 `Sherwood` keeps the original's unfinished places under the crowns, but for a smooth patch by the wasps' nest tree,
 which shows beside the new crown and was filled with leaf litter.
 `tools/art/repaint_ground.py` cuts the tiles and puts the painted ones together (the prompt is in it).
+A town needs painting only by day: `repaint_ground.py light` puts the original's fog or night on it.
 
 ## Running water
 

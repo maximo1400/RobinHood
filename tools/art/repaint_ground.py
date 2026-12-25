@@ -3,8 +3,9 @@
 repaint_ground.py cut  ORIGINAL.png DIR [COLS ROWS TILE]   writes DIR/inN.png, overlapping crops of the original at 2x
    ... repaint each inN.png straight over itself with a generator, as DIR/genN.png (any size) ...
 repaint_ground.py join ORIGINAL.png DIR [COLS ROWS TILE]   writes DIR/ground.png
+repaint_ground.py light DAY.png NIGHT.png PAINTED OUT.png  writes the painted day in the light of the original's night or fog
 
-`join` warps every painting back onto its crop, takes the large-scale light from the original, and joins the tiles
+`light` spares painting a town three times. It only suits places that differ in light alone. `join` warps every painting back onto its crop, takes the large-scale light from the original, and joins the tiles
 along the quietest seams. Defaults: 3 2 1088, for a 1408x960 backdrop; 3 2 1280 suits 1792x1152. Method and
 registration by GPT Astra. Needs numpy, pillow and scipy.
 
@@ -74,8 +75,21 @@ def join(a,b,n):
     mask=blur((np.arange(n)>seam[:,None]).astype('f'),5)[:,:,None]
     return np.concatenate([a[:,:-n],left*(1-mask)+right*mask,b[:,n:]],1)
 
+def light(day, other, painted):
+    """How the original's colours change from day to `other`, on the painting: sharper at lamps and windows, with
+    the wider light mixed in so that the original's grain does not come along."""
+    def change(s):
+        return np.clip((blur(other, s) + 6) / (blur(day, s) + 6), 0, 4)
+    return painted * (.6 * change(3) + .4 * change(9))
+
 
 def main():
+    if sys.argv[1] == 'light':
+        painted = Image.open(sys.argv[4]).convert('RGB')
+        day, other = (np.asarray(Image.open(f).convert('RGB').resize(painted.size, Image.LANCZOS), np.float32) for f in sys.argv[2:4])
+        out = light(day, other, np.asarray(painted, np.float32))
+        Image.fromarray(np.clip(out + .5, 0, 255).astype('uint8')).save(sys.argv[5])
+        return
     what, original, folder = sys.argv[1:4]
     cols, rows, size = map(int, sys.argv[4:7]) if len(sys.argv) > 6 else (3, 2, 1088)
     im = Image.open(original).convert('RGB')
