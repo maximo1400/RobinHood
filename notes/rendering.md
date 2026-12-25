@@ -604,12 +604,12 @@ and differences between GPUs can materially change these estimates.
 
 Options → Game → *Repainted trees* (`remade_art`, settings v11, on), `render/remade.rs`. Needs no pack and works at every zoom.
 
-- **Sherwood** [data]: the backdrop has bare trunks and the canopies are opaque `shertree.rhs` elements, 9 frames played to
-  and fro. `Arbre04`–`06` (bank 5581, 5590, 5599) are drawn from one new RGBA picture each (`engine/art/remade/`), 2× the
+- **Sherwood** [data]: the backdrop has bare, partly unfinished trunks and the canopies are opaque `shertree.rhs` elements, 9 frames played to
+  and fro. All six, `Arbre01`–`06` (bank 5554, 5563, 5572, 5581, 5590, 5599), are drawn from one new RGBA picture each (`engine/art/remade/`), 2× the
   first frame's size, on the first frame's rectangle: the original's per-frame corner shifts are taken back out. Sway:
-  `sway()` displaces the picture up to `SWAY` = 1.6 px, nothing at the trunk. Halved to the original's size at zoom ≤ 1.
-  Depth, picking, hidden-character outlines and coverage tests still use the original frame. `Arbre01`–`03` (the big
-  crowns along the top edge) are still the original art.
+  `mesh()` bends it on the GPU, 12-px cells, up to `SWAY` = 1.6 px, nothing at the trunk, so one texture does for all
+  frames (bending on the CPU cost ~50 ms per crown and frame). Loaded with the scene, about 18 MB. Halved to the original's size at zoom ≤ 1.
+  Depth, picking, hidden-character outlines and coverage tests still use the original frame.
 - **Crossroads** [data]: the 25 `Treecr0N` canopies clear every other pixel (50 % checker) over a canopy that is *also*
   painted in the backdrop, so a repaint would need both. `smooth_checker` averages each pixel half and half with its four
   neighbours: exactly even 50 % opacity, same colour and see-through, no dots. Any element frame that `is_checkered`

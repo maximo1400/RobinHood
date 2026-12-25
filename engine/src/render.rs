@@ -1109,10 +1109,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, outline_color, self.outlines)),
             };
             if matches!(si.style, Style::ElementSoft | Style::ElementHard)
-                && let Some((tex, dst)) = self.remade_frame(&p, cam)
+                && self.draw_remade(canvas, &p, cam)?
             {
-                canvas.copy(tex, None, dst).map_err(|e| anyhow!("{e}"))?;
-                profile::copies(1);
                 continue;
             }
             let tex = if cam.zoom > 1.0 && self.prepare_hd_character(key, &sc.masks) {

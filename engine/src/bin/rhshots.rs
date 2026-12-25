@@ -299,7 +299,7 @@ fn main() -> Result<()> {
             r.stronger_shadows = suffix == "strong";
             r.outlines = outline;
             r.occluded_outlines = outline;
-            r.set_remade_art(suffix == "remade");
+            r.set_remade_art(suffix == "remade", &scene);
             if suffix == "hd" {
                 eprintln!("  {}", r.set_hd_backgrounds(true, hd.as_deref()));
                 r.set_hd_characters(true, hd.as_deref());

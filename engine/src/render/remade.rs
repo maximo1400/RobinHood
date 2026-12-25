@@ -1,14 +1,14 @@
-//! Sprites repainted from scratch **[eng]**: new art of our own drawn instead of an original sprite. One still
+//! Repainted sprites **[eng]**: newly painted art drawn instead of an original sprite. One still
 //! picture per object, twice the original's size with real opacity; the original's sway is made from it.
 //! The crossroads' trees keep their art, but lose the checkerboard that stood for half-transparent leaves.
 //! `art/remade/README.md` tells how the pictures were made. `$RH_REMADE_DIR` reads them from a folder instead.
 
 use super::{Camera, SceneRenderer};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
-use crate::scene::Placement;
+use crate::scene::{Placement, Scene};
 use anyhow::{Context, Result, ensure};
-use sdl3::pixels::PixelFormat;
-use sdl3::render::{BlendMode, FRect, Texture};
+use sdl3::pixels::{FColor, PixelFormat};
+use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, Texture, Vertex};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -16,6 +16,8 @@ use std::path::PathBuf;
 const PHASES: usize = 9;
 /// How far the leaves swing between the first and the last frame, in original pixels.
 const SWAY: f32 = 1.6;
+/// Size of the cells the wind bends, in original pixels: small against its waves.
+const CELL: u32 = 12;
 
 struct Object {
     name: &'static str,
@@ -29,7 +31,31 @@ struct Object {
     root: (f32, f32),
 }
 
-const OBJECTS: [Object; 3] = [
+const OBJECTS: [Object; 6] = [
+    Object {
+        name: "Arbre01",
+        png: include_bytes!("../../art/remade/guided/Arbre01.png"),
+        frame: 5554,
+        size: (672, 341),
+        shift: [(0, 0), (0, 0), (0, 0), (3, 0), (-1, 0), (-2, 0), (-2, 0), (-2, 0), (-2, 0)],
+        root: (400., 120.),
+    },
+    Object {
+        name: "Arbre02",
+        png: include_bytes!("../../art/remade/guided/Arbre02.png"),
+        frame: 5563,
+        size: (728, 274),
+        shift: [(0, 0); PHASES],
+        root: (205., 60.),
+    },
+    Object {
+        name: "Arbre03",
+        png: include_bytes!("../../art/remade/guided/Arbre03.png"),
+        frame: 5572,
+        size: (464, 490),
+        shift: [(0, 0); PHASES],
+        root: (320., 230.),
+    },
     Object {
         name: "Arbre04",
         png: include_bytes!("../../art/remade/astra/Arbre04.png"),
@@ -55,6 +81,42 @@ const OBJECTS: [Object; 3] = [
         root: (145., 131.),
     },
 ];
+
+impl Object {
+    /// How far the wind has moved the leaves at a point of the picture, in original pixels. Neighbours lean
+    /// together, those further out swing more.
+    fn lean(&self, phase: usize, (u, v): (f32, f32)) -> (f32, f32) {
+        let lean = 0.5 - 0.5 * (std::f32::consts::PI * phase as f32 / (PHASES - 1) as f32).cos();
+        let far = ((u - self.root.0).hypot(v - self.root.1) / 60.).min(1.);
+        let k = SWAY * lean * far;
+        (k * (0.45 + 0.55 * (u / 23. + (v / 31.).sin()).sin()), k * 0.5 * (v / 27. + 1.3 * (u / 37.).cos()).sin())
+    }
+
+    /// The picture on `dst`, bent. The mesh stays put and its texture moves, held at the border: a crown cut by the
+    /// map's edge stays on it, the others are clear there.
+    fn mesh(&self, phase: usize, dst: FRect) -> (Vec<Vertex>, Vec<u32>) {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let (nx, ny) = (self.size.0.div_ceil(CELL), self.size.1.div_ceil(CELL));
+        let mut vertices = Vec::with_capacity(((nx + 1) * (ny + 1)) as usize);
+        let mut indices = Vec::with_capacity((nx * ny * 6) as usize);
+        for j in 0..=ny {
+            for i in 0..=nx {
+                let (fx, fy) = (i as f32 / nx as f32, j as f32 / ny as f32);
+                let (dx, dy) = self.lean(phase, (fx * w, fy * h));
+                vertices.push(Vertex {
+                    position: FPoint::new(dst.x + fx * dst.w, dst.y + fy * dst.h),
+                    color: FColor::RGBA(1., 1., 1., 1.),
+                    tex_coord: FPoint::new((fx - dx / w).clamp(0., 1.), (fy - dy / h).clamp(0., 1.)),
+                });
+                if i < nx && j < ny {
+                    let a = j * (nx + 1) + i;
+                    indices.extend([a, a + 1, a + nx + 1, a + 1, a + nx + 2, a + nx + 1]);
+                }
+            }
+        }
+        (vertices, indices)
+    }
+}
 
 /// The object and sway phase a bank frame belongs to.
 fn find(frame: u32) -> Option<(usize, usize)> {
@@ -97,37 +159,6 @@ impl Picture {
             [f32::from(r) * k, f32::from(g) * k, f32::from(b) * k, f32::from(a)]
         });
         Ok(Self { w: 2 * o.size.0 as usize, h: 2 * o.size.1 as usize, px: px.collect() })
-    }
-
-    /// Bent by the wind: neighbouring leaves lean together, those further out swing more.
-    fn sway(&self, o: &Object, phase: usize) -> Self {
-        if phase == 0 {
-            return Self { px: self.px.clone(), ..*self };
-        }
-        let lean = 0.5 - 0.5 * (std::f32::consts::PI * phase as f32 / (PHASES - 1) as f32).cos();
-        let at = |x: isize, y: isize| {
-            if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h { [0.; 4] } else { self.px[y as usize * self.w + x as usize] }
-        };
-        let mut px = Vec::with_capacity(self.px.len());
-        for y in 0..self.h {
-            for x in 0..self.w {
-                let (u, v) = (x as f32 / 2., y as f32 / 2.);
-                let far = ((u - o.root.0).hypot(v - o.root.1) / 60.).min(1.);
-                let k = 2. * SWAY * lean * far;
-                let dx = k * (0.45 + 0.55 * (u / 23. + (v / 31.).sin()).sin());
-                let dy = k * 0.5 * (v / 27. + 1.3 * (u / 37.).cos()).sin();
-                // The bottom row of a tree cut by the map's edge stays on it.
-                let (sx, sy) = (x as f32 - dx, (y as f32 - dy).min(self.h as f32 - 1.));
-                let (x0, y0) = (sx.floor(), sy.floor());
-                let (fx, fy) = (sx - x0, sy - y0);
-                let (x0, y0) = (x0 as isize, y0 as isize);
-                let (a, b, c, d) = (at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1));
-                px.push(std::array::from_fn(|i| {
-                    (a[i] * (1. - fx) + b[i] * fx) * (1. - fy) + (c[i] * (1. - fx) + d[i] * fx) * fy
-                }));
-            }
-        }
-        Self { px, ..*self }
     }
 
     fn half(&self) -> Self {
@@ -195,60 +226,58 @@ pub(super) fn smooth_checker(rgba: &mut [u8], w: usize, scale: usize) {
     }
 }
 
-/// The repainted objects in use. Textures are made when first seen.
-#[derive(Default)]
-pub(super) struct Remade<'tc> {
-    dir: Option<PathBuf>,
-    /// `None`: unusable, the original is drawn.
-    pictures: HashMap<usize, Option<Picture>>,
-    /// By object, phase and whether at half size.
-    textures: HashMap<(usize, usize, bool), Texture<'tc>>,
-}
+/// The repainted objects of a scene, each at twice the original's size and at that size.
+pub(super) struct Remade<'tc>(HashMap<usize, [Texture<'tc>; 2]>);
 
 impl<'tc, C> SceneRenderer<'tc, C> {
     /// Draw the repainted trees instead of the originals, and smooth checkered leaves. Off frees them.
-    pub fn set_remade_art(&mut self, on: bool) {
-        if on != self.remade.is_some() {
-            self.remade = on.then(|| Remade { dir: std::env::var_os("RH_REMADE_DIR").map(PathBuf::from), ..Remade::default() });
-            self.frames.clear();
-            if let Some(hd) = &mut self.hd_characters {
-                hd.clear();
-            }
+    pub fn set_remade_art(&mut self, on: bool, scene: &Scene) {
+        if on == self.remade.is_some() {
+            return;
         }
+        self.frames.clear();
+        if let Some(hd) = &mut self.hd_characters {
+            hd.clear();
+        }
+        self.remade = on.then(|| {
+            let dir = std::env::var_os("RH_REMADE_DIR").map(PathBuf::from);
+            let used = |o: &Object| scene.sprites.iter().any(|s| s.group().frames.first().is_some_and(|f| f.bank_frame == o.frame));
+            // Another edition of the game may number its frames differently.
+            let same = |o: &Object| self.bank.frame(o.frame).is_some_and(|f| (u32::from(f.width), u32::from(f.height)) == o.size);
+            let load = |o| {
+                let full = Picture::load(o, dir.as_ref())?;
+                Ok::<_, anyhow::Error>([self.picture_texture(&full)?, self.picture_texture(&full.half())?])
+            };
+            let objects = OBJECTS.iter().enumerate().filter(|(_, o)| used(o) && same(o));
+            Remade(objects.filter_map(|(i, o)| Some((i, load(o).map_err(|e| eprintln!("warning: repainted {}: {e:#}", o.name)).ok()?))).collect())
+        });
     }
 
-    /// The texture to draw for a placed frame, and where; `None` when the original has to do.
-    pub(super) fn remade_frame(&mut self, p: &Placement, cam: &Camera) -> Option<(&Texture<'tc>, FRect)> {
-        let remade = self.remade.as_mut()?;
-        let (i, phase) = find(p.bank_frame)?;
-        let o = &OBJECTS[i];
+    fn picture_texture(&self, p: &Picture) -> Result<Texture<'tc>> {
+        let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, p.w as u32, p.h as u32)?;
+        t.update(None, &p.rgba(), p.w * 4)?;
+        t.set_blend_mode(BlendMode::Blend);
+        t.set_scale_mode(self.filter);
+        Ok(t)
+    }
+
+    /// Draw a placed frame's new picture. `false`: it has none.
+    pub(super) fn draw_remade<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera) -> Result<bool> {
+        let Some(remade) = &self.remade else { return Ok(false) };
+        let Some((i, phase)) = find(p.bank_frame) else { return Ok(false) };
         // At the original's size when not enlarged, so that it is as sharp as what is around it.
-        let half = cam.zoom <= 1.;
-        let key = (i, phase, half);
-        if !remade.textures.contains_key(&key) {
-            let bank = self.bank;
-            let dir = remade.dir.as_ref();
-            let picture = remade.pictures.entry(i).or_insert_with(|| {
-                // Another edition of the game may number its frames differently.
-                let first = bank.frame(o.frame)?;
-                if (u32::from(first.width), u32::from(first.height)) != o.size {
-                    return None;
-                }
-                Picture::load(o, dir).map_err(|e| eprintln!("warning: repainted {}: {e:#}", o.name)).ok()
-            });
-            let mut picture = picture.as_ref()?.sway(o, phase);
-            if half {
-                picture = picture.half();
-            }
-            let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, picture.w as u32, picture.h as u32).ok()?;
-            t.update(None, &picture.rgba(), picture.w * 4).ok()?;
-            t.set_blend_mode(BlendMode::Blend);
-            t.set_scale_mode(self.filter);
-            remade.textures.insert(key, t);
-        }
+        let Some(tex) = remade.0.get(&i).map(|t| &t[usize::from(cam.zoom <= 1.)]) else { return Ok(false) };
+        let o = &OBJECTS[i];
         let (dx, dy) = o.shift[phase];
         let dst = cam.rect((p.x - dx) as f32, (p.y - dy) as f32, o.size.0 as f32, o.size.1 as f32);
-        Some((&remade.textures[&key], dst))
+        if phase == 0 {
+            canvas.copy(tex, None, dst)?;
+        } else {
+            let (vertices, indices) = o.mesh(phase, dst);
+            canvas.render_geometry(&vertices, Some(tex), &indices[..])?;
+        }
+        super::profile::copies(1);
+        Ok(true)
     }
 }
 
@@ -258,25 +287,30 @@ mod tests {
     use crate::formats::bank::SpriteBank;
     use crate::gamedata::test_game_data;
     use crate::render::DrawOptions;
-    use crate::scene::Scene;
-    use sdl3::render::Canvas;
     use sdl3::surface::Surface;
 
     #[test]
     fn pictures_load_and_sway_around_the_trunk() {
         for o in &OBJECTS {
             let p = Picture::load(o, None).unwrap();
-            let cover = |p: &Picture| p.px.iter().map(|p| p[3]).sum::<f32>() / p.px.len() as f32 / 255.;
-            assert!((0.25..0.6).contains(&cover(&p)), "{}: {}", o.name, cover(&p));
-            let bent = p.sway(o, PHASES - 1);
-            assert!((cover(&bent) - cover(&p)).abs() < 0.01);
-            assert!(bent.px != p.px);
-            let (x, y) = (2 * o.root.0 as usize, (2 * o.root.1 as usize).min(p.h - 1));
-            if 2. * o.root.1 < p.h as f32 {
-                assert_eq!(bent.px[y * p.w + x], p.px[y * p.w + x]);
-            }
-            let half = bent.half();
+            let cover = p.px.iter().map(|p| p[3]).sum::<f32>() / p.px.len() as f32 / 255.;
+            assert!((0.25..0.6).contains(&cover), "{}: {cover}", o.name);
+            let half = p.half();
             assert_eq!((half.w as u32, half.h as u32), o.size);
+
+            assert_eq!(o.lean(PHASES - 1, o.root), (0., 0.));
+            let dst = FRect::new(10., 20., o.size.0 as f32, o.size.1 as f32);
+            let (still, _) = o.mesh(0, dst);
+            let (bent, indices) = o.mesh(PHASES - 1, dst);
+            assert!(indices.iter().all(|&i| (i as usize) < bent.len()));
+            let mut most = 0f32;
+            for (a, b) in still.iter().zip(&bent) {
+                assert_eq!((a.position.x, a.position.y), (b.position.x, b.position.y));
+                most = most.max((a.tex_coord.x - b.tex_coord.x).abs() * dst.w);
+            }
+            assert!((1. ..SWAY + 0.01).contains(&most), "{}: {most}", o.name);
+            let last = still.last().unwrap();
+            assert_eq!((last.position.x, last.position.y, last.tex_coord.x), (dst.x + dst.w, dst.y + dst.h, 1.));
         }
     }
 
@@ -316,14 +350,16 @@ mod tests {
             }
             let p = scene.sprite_placement_at(i, 0).unwrap();
             let at = (p.x as f32 + o.size.0 as f32 / 2., p.y as f32 + o.size.1 as f32 / 2.);
-            for (zoom, half) in [(2., false), (1., true), (0.5, true)] {
+            for (zoom, tick) in [(2., 0), (1., 0), (2., 20), (0.5, 20)] {
                 let cam = Camera::centered_on(at, (320, 240), zoom);
-                r.set_remade_art(false);
-                assert!(r.remade_frame(&p, &cam).is_none());
-                r.set_remade_art(true);
-                r.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
-                let i = OBJECTS.iter().position(|x| x.name == o.name).unwrap();
-                assert!(r.remade.as_ref().unwrap().textures.contains_key(&(i, 0, half)));
+                let mut shot = |on| {
+                    r.set_remade_art(on, &scene);
+                    let p = scene.sprite_placement_at(i, tick).unwrap();
+                    assert_eq!(r.draw_remade(&mut canvas, &p, &cam).unwrap(), on);
+                    r.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default()).unwrap();
+                    canvas.read_pixels(None).unwrap().with_lock(|px| px.to_vec())
+                };
+                assert!(shot(false) != shot(true), "{} at {zoom}", o.name);
             }
         }
     }

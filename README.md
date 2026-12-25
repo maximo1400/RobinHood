@@ -103,7 +103,7 @@ upscaler you download yourself; nothing upscaled ships with this project.
 
 ### Repainted trees
 
-Options → Game → *Repainted trees* (on by default) replaces three of Sherwood's trees with newly painted ones and
+Options → Game → *Repainted trees* (on by default) replaces Sherwood's six animated trees with newly painted ones and
 turns the dotted see-through leaves of the crossroads maps into smooth ones. It needs no pack. The pictures and how
 they were made: [`engine/art/remade`](engine/art/remade/README.md).
 
