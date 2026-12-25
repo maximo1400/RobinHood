@@ -624,6 +624,12 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   hidden archers, `hole`, `hiding Pc`, nets (`piegeNNh`, and `g` once sprung), `buche` and `rocher`: the still states only, the bushes
   in all frames. `*_ombre` and `hidden archer03o` are copies of the old ground, darkened [data]: their brightness against the
   backdrop, smoothed over 1.5 px, becomes black with opacity over the new one, made when a frame is first drawn.
+- **Pickups and targets** [data]: 33 sheets, 549 frames (`render/remade/pickups.rs`, `art/remade/pickups/`, made by
+  `tools/art/pickups.py`): `BONUS_*`, `RELIC_*` and `TG_BowTarget`, on every map. Found by bank frame alone and read when first
+  drawn, so what is dropped or thrown later has them too. The frames turn on the spot by 22.5° (the shield by 11.25°), seen from 30°
+  above, with the shadow straight below. Of the shield's 92 frames the file plays 58921–58952 (number 1); 58953–59012 are
+  numbers 2 to 5, 15 frames each, at the angles of frames 7 to 21. 6061 is an empty frame. Shadows lie in the same
+  sheet and are drawn first, as dark as `upload_frame` makes the original's.
 - **Running water** (`render/remade/water.rs`, `engine/art/remade/water/`, made by `tools/art/make_water.py`) [data]: the maps' `Riviere`
   sprites, 2 on Croisement03 (5 frames of 3 ticks) and 10 in Sherwood (10 frames of 1 tick), are opaque pieces of the
   backdrop's water with stones left out; Croisement01 and 02 have no water. Drawn instead, at the sprites' own depth: the
