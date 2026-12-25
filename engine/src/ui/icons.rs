@@ -27,7 +27,7 @@ macro_rules! sheets {
     };
 }
 
-static SHEETS: [Sheet; 11] = sheets!["cards" "actions" "hud" "leaves" "seals" "cursors" "signs" "menu" "scenes" "figures" "heads"];
+static SHEETS: [Sheet; 14] = sheets!["cards" "actions" "hud" "leaves" "seals" "cursors" "signs" "map" "films" "marks" "menu" "scenes" "figures" "heads"];
 
 /// A picture's sheet, its place there and the size of the original.
 #[derive(Clone, Copy)]
@@ -114,6 +114,8 @@ mod tests {
     fn every_state_has_the_size_and_colours_of_the_original() {
         let Some(res) = originals() else { return };
         let ids: std::collections::BTreeSet<u32> = PLACES.keys().map(|k| k.0).filter(|id| *id < LEVEL).collect();
+        // The splashes' opacity lies in their blue; the crossroads' arrows and the armies lost the old map round them.
+        let free = |id: u32| matches!(id, 0x21 | 0x82..=0x84 | 0xe3..=0xea);
         for id in ids {
             let mut old_light = Vec::new();
             for (slot, img) in res.get(id).unwrap_or_else(|| panic!("no {id:#x}")).body.images() {
@@ -125,13 +127,13 @@ mod tests {
                 let (old, new) = (mean(&img.decode_rgba().unwrap()), mean(&pixels(id, slot).unwrap()));
                 // Soft edges weigh more in a sign of a few pixels; the seals lost the opaque rim of paper round them.
                 let limit = if img.width.max(img.height) <= 24 { 28. } else { 20. };
-                for (a, b) in old.iter().zip(new) {
+                for (a, b) in old.iter().zip(new).filter(|_| !free(id)) {
                     assert!((a - b).abs() < limit, "{id:#x} {slot}: {old:?} became {new:?}");
                 }
                 old_light.push((old[..3].iter().sum::<f32>(), new[..3].iter().sum::<f32>()));
             }
             // A brighter state stays the brighter one.
-            for w in old_light.windows(2).filter(|w| (w[1].0 - w[0].0).abs() > 24.) {
+            for w in old_light.windows(2).filter(|w| !free(id) && (w[1].0 - w[0].0).abs() > 24.) {
                 assert_eq!(w[1].0 > w[0].0, w[1].1 > w[0].1, "{id:#x}");
             }
         }

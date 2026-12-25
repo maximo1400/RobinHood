@@ -212,6 +212,19 @@ fn main() -> Result<()> {
         save_canvas_png(&canvas, &path)?;
         println!("wrote {}", path.display());
     }
+    // The armies on their way, with the town they go to.
+    for (level, town) in [(1, 5), (7, 9)] {
+        let attack = |m: &rhviewer::campaign::CampaignMission| m.location_id == town && m.kind.strategic();
+        let Some(i) = campaign.missions.iter().position(attack) else { continue };
+        (campaign.level, campaign.offer) = (Some(level), vec![i]);
+        let mut canvas = Canvas::from_surface(Surface::new(size.0 as u32, size.1 as u32, PixelFormat::ABGR8888)?)?;
+        let tc = canvas.texture_creator();
+        let mut ui = Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&tc), sys: &sys };
+        draw_campaign_map(&mut ui, &campaign, None, true, None, (16.0, 16.0), 12)?;
+        let path = out_dir.join(format!("ui_campaign_army{level}.png"));
+        save_canvas_png(&canvas, &path)?;
+        println!("wrote {}", path.display());
+    }
 
     // In-mission scroll/hint message box at 800x600 and a large window (1920x1080), plus dialogue buttons.
     for (size, with_buttons, name) in [

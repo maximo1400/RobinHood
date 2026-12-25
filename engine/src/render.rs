@@ -426,6 +426,15 @@ fn bleed_transparent_rgb(rgba: &mut [u8], w: u32, h: u32) {
 /// Called right after a character is drawn, with his sprite.
 type After<'a, T> = dyn FnMut(&mut Canvas<T>, usize) -> Result<()> + 'a;
 
+#[derive(Default)]
+struct MarkArt<'tc> {
+    /// Frames of a splash on water.
+    splash: Vec<(f32, f32, Texture<'tc>)>,
+    /// The cross on a spot to hold, and Little John's ghost.
+    cross: Option<(f32, f32, Texture<'tc>)>,
+    ghost: Option<(f32, f32, Texture<'tc>)>,
+}
+
 pub struct SceneRenderer<'tc, C> {
     creator: &'tc TextureCreator<C>,
     bank: &'tc SpriteBank,
@@ -446,11 +455,8 @@ pub struct SceneRenderer<'tc, C> {
     masked: FastMap<FrameKey, (FrameTex<'tc>, u64, Vec<usize>)>,
     info: Vec<SpriteInfo>,
     places: Vec<Option<crate::draw_order::Place>>,
-    /// Frames of a splash on water.
-    splash: Vec<(f32, f32, Texture<'tc>)>,
-    /// The cross on a spot to hold, and Little John's ghost.
-    cross: Option<(f32, f32, Texture<'tc>)>,
-    ghost: Option<(f32, f32, Texture<'tc>)>,
+    /// What lies among the characters: the original's pictures, and the new ones.
+    marks: [MarkArt<'tc>; 2],
     masks: Vec<Option<DecodedMask>>,
     /// Grid over the level's FACE masks (`masks_hiding` per character without scanning them all).
     mask_index: MaskIndex,
@@ -660,9 +666,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             masked: FastMap::default(),
             info: sprite_infos(scene),
             places: crate::draw_order::places(scene),
-            splash: Vec::new(),
-            cross: None,
-            ghost: None,
+            marks: Default::default(),
             masks,
             mask_index: MaskIndex::new(&scene.level),
             draws: 0,
@@ -998,31 +1002,48 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     /// pixel's own blue as its opacity, and the marks on the ground [bin].
     pub fn set_mark_art(&mut self, res: &crate::formats::sres::ResArchive) -> Result<()> {
         let (creator, filter) = (self.creator, self.filter);
-        let load = |im: &crate::formats::sres::ResImage, alpha: &dyn Fn(&[u8; 4]) -> u8| -> Result<_> {
-            let (w, h) = (u32::from(im.width), u32::from(im.height));
-            let mut rgba = im.decode_rgba()?;
-            for px in rgba.as_chunks_mut::<4>().0 {
-                px[3] = if px[3] == 255 { alpha(px) } else { 0 };
-            }
-            let mut tex = creator.create_texture_static(PixelFormat::RGBA32, w, h)?;
-            tex.update(None, &rgba, w as usize * 4)?;
-            tex.set_blend_mode(BlendMode::Blend);
-            tex.set_scale_mode(filter);
-            Ok((w as f32, h as f32, tex))
-        };
-        let splash = res.picc(crate::scene::SPLASH_PICC).unwrap_or_default();
-        self.splash = splash.iter().map(|im| load(im, &|px| px[2] & 0xf8)).collect::<Result<_>>()?;
-        let one = |id, frame: usize, alpha: u8| res.picc(id).and_then(|f| f.get(frame)).map(|im| load(im, &|_| alpha)).transpose();
-        self.cross = one(CROSS_PICC, 0, 255)?;
-        self.ghost = one(GHOST_PICC, GHOST_FRAME, GHOST_ALPHA)?;
+        for new in [false, true] {
+            let load = |id: u32, frame: usize, alpha: &dyn Fn(&[u8; 4]) -> u8| -> Result<_> {
+                let Some(im) = res.picc(id).and_then(|f| f.get(frame)) else { return Ok(None) };
+                let (w, h) = (u32::from(im.width), u32::from(im.height));
+                let new = new && crate::ui::icons::has(id, frame as u8, w, h);
+                let mut rgba = match crate::ui::icons::pixels(id, frame as u8).filter(|_| new) {
+                    Some(px) => px,
+                    None => im.decode_rgba()?,
+                };
+                for px in rgba.as_chunks_mut::<4>().0 {
+                    // A new picture has its own soft edge, and a new splash its opacity.
+                    px[3] = match (new, px[3]) {
+                        (true, a) if id == crate::scene::SPLASH_PICC => a,
+                        (true, a) => (u16::from(a.saturating_sub(110)) * 255 / 145 * u16::from(alpha(px)) / 255) as u8,
+                        (false, 255) => alpha(px),
+                        _ => 0,
+                    };
+                }
+                let k = if new { 2 } else { 1 };
+                let mut tex = creator.create_texture_static(PixelFormat::RGBA32, k * w, k * h)?;
+                tex.update(None, &rgba, (k * w) as usize * 4)?;
+                tex.set_blend_mode(BlendMode::Blend);
+                tex.set_scale_mode(if new { ScaleMode::Linear } else { filter });
+                Ok(Some((w as f32, h as f32, tex)))
+            };
+            let frames = res.picc(crate::scene::SPLASH_PICC).map_or(0, |f| f.len());
+            let splash = (0..frames).filter_map(|i| load(crate::scene::SPLASH_PICC, i, &|px| px[2] & 0xf8).transpose());
+            self.marks[usize::from(new)] = MarkArt {
+                splash: splash.collect::<Result<_>>()?,
+                cross: load(CROSS_PICC, 0, &|_| 255)?,
+                ghost: load(GHOST_PICC, GHOST_FRAME, &|_| GHOST_ALPHA)?,
+            };
+        }
         Ok(())
     }
 
     fn draw_mark<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, cam: &Camera, at: (f32, f32), mark: Mark) -> Result<()> {
+        let marks = &self.marks[usize::from(self.remade.is_some())];
         let art = match mark {
-            Mark::Splash(frame) => self.splash.get(frame),
-            Mark::Cross => self.cross.as_ref(),
-            Mark::Ghost => self.ghost.as_ref(),
+            Mark::Splash(frame) => marks.splash.get(frame),
+            Mark::Cross => marks.cross.as_ref(),
+            Mark::Ghost => marks.ghost.as_ref(),
         };
         if let Some((w, h, tex)) = art {
             // The ghost stands on its point (`0x5c65c8`), the others are centred on it (`0x5c64f5`) [bin].

@@ -6,7 +6,7 @@ pub mod campaign_map;
 pub mod cheats;
 pub mod dialogue;
 mod faces;
-mod icons;
+pub(crate) mod icons;
 mod glyphs;
 pub mod hud;
 pub mod leave_prompt;

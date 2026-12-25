@@ -20,6 +20,7 @@ from scipy.ndimage import binary_dilation, binary_erosion, binary_opening, dista
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 from rhres import load_res
 from seals import seal
+import campaign
 import cut_faces
 
 SHADOW = 110
@@ -35,8 +36,13 @@ GROUPS = {
     'leaves': (5, [*range(0x2e, 0x34)]),
     'seals': (14, [0x91, 0x92, 0x115, 0x116, 0x119, 0x11a, 0xd3]),
     'cursors': (18, 'CUR '),
-    'signs': (16, [*range(0x9, 0xe), 0x10, 0x1e, *range(0x36, 0x3a), *range(0x76, 0x7b), 0x8e, 0xdc, 0xdd, 0xee, 0xef, 0xf2, 0xf3, 0xf9, 0xfa,
+    'signs': (16, [*range(0x9, 0xe), 0x10, 0x1e, *range(0x36, 0x3a), *range(0x76, 0x7b), 0x8e, 0xdc, 0xdd, 0xf2, 0xf3, 0xf9, 0xfa,
                    *range(0x11c, 0x128)]),
+    # On the campaign map (campaign.py).
+    'map': (14, [*campaign.CROSSROADS, *campaign.SHIELDS, *campaign.ARMIES]),
+    'films': (10, [0x129, 0x12a]),
+    # On the ground: splashes, the ghost of a QuickAction.
+    'marks': (10, [0x21, 0xd0]),
     'menu': (14, [0xbe, 0xbf, 0xc9, 0xb8, 0xb9, 0xe0, 0xe1, 0x11b]),
 }
 # The minimap's dots are drawn by the engine; only its scroll is a picture.
@@ -140,6 +146,13 @@ def states(images, strength, folder):
         yield slot, old, new
 
 
+def splash(old, big):
+    """A splash covers as much as it is blue; new[..., 3] says so."""
+    new, old = smoothed(big[..., :3].astype(float), 24, 2, 4.), old[..., :3].astype(float)
+    new = np.maximum(new + doubled(old - halved(new)), 0)
+    return np.dstack([new, new[..., 2]]).clip(0, 255)
+
+
 def sheet(pictures, out, name, quality=93):
     """Rows of pictures, a rim of their own edge round each so that the JPEG blocks of two never mix."""
     place, spots, lines, x, y, row = {}, [], [], 0, 0, 0
@@ -235,6 +248,8 @@ def main():
         for name, pictures in messages(folder).items():
             sheet(pictures, out, name, 88)
             print(name, len(pictures), sum((out / f'{name}.{x}').stat().st_size for x in ('jpg', 'png', 'txt')) // 1024, 'KB')
+    ground = next(rgba(e.images[0][1]) for e in entries if e.id == campaign.MAP)
+    ground, new_map = enlarged(folder, ground), np.asarray(Image.open('engine/art/remade/astra/map.png').convert('RGB'))
     for name, (strength, ids) in GROUPS.items():
         if only and name not in only:
             continue
@@ -246,6 +261,14 @@ def main():
             if e.id in SEALS:
                 blob, sign, dy = SEALS[e.id]
                 new = [(k, a, seal(a, blob, sign or CHECK.get(k, ''), dy)) for k, a in images]
+            elif e.id in campaign.SHIELDS:
+                new = [(k, a, campaign.shield(*a.shape[:2])) for k, a in images]
+            elif e.id in campaign.CROSSROADS:
+                new = [(k, a, campaign.crossroads(*a.shape[:2], k)) for k, a in images]
+            elif e.id in campaign.ARMIES:
+                new = [(k, a, campaign.army(e.id, a, enlarged(folder, a), ground, new_map, smoothed)) for k, a in images]
+            elif e.id == 0x21:
+                new = [(k, a, splash(a, enlarged(folder, a))) for k, a in images]
             else:
                 new = states(images, strength, folder)
             pictures += [(e.id, *p) for p in new]

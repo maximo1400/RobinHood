@@ -83,7 +83,8 @@ The white rims round the stones of `Croisement03` were toned down once in the gr
 - `astra/map.png`, 1258×960, for the campaign map `PIC 0x7b`: painted with GPT Astra, every place where it was, since
   markers and buttons lie over it. Towns with a mission light up in this map's own drawing.
 
-- `astra/scroll.png` has a paper's grain laid on it by `tools/art/paper_grain.py`, two fifths as strong as the original's.
+- The paper of both has the grain of the original it stands for (combed fibres, leathery dents), three quarters as
+  strong, laid on by `tools/art/paper_grain.py`; the map's towns and trees keep their own surface.
 - `faces/ID.jpg` and `ID.png`: the speakers' portraits (`src/ui/faces.rs`), cut out of their square of paper by
   `tools/art/cut_faces.py` from the upscaled originals of `rhhdpack --interface`.
 
@@ -92,7 +93,9 @@ The white rims round the stones of `Croisement03` were toned down once in the gr
   upscaled originals: grain filtered out, brightness taken back from the original, a smooth outline instead of the key
   colour's steps. The wax seals are drawn anew as a relief (`tools/art/seals.py`).
   `scenes`, `figures` and `heads` are the pictures in message scrolls (group `messages`, from the game's `Level.res`);
-  figures and heads are cut out of their sand and paper. A group is a sheet of colours (`.jpg`),
+  figures and heads are cut out of their sand and paper. `map` (`tools/art/campaign.py`): shields and crossroads' arrows
+  drawn anew, and the armies' men, taken off the old map by comparing it with their picture, on new arrows; `films`: the
+  stills of the two films; `marks`: splashes and the ghost of a QuickAction. A group is a sheet of colours (`.jpg`),
   one of opacity (`.png`) and a list (`.txt`: id, slot, place, original size); a picture not listed stays the original.
 
 `fonts/`: the lettering (`src/text/lettering.rs`) is drawn from two typefaces under the SIL Open Font License (texts

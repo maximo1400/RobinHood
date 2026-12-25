@@ -658,8 +658,11 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
 - **Small pictures** (`ui/icons.rs`, `art/remade/ui/`, made by `tools/art/make_ui.py`): `UiTextures::picture` takes the new picture
   of an id and slot when there is one of the original's size; so everything drawn through `Ui::image` gets it, marks over heads
   too, and the pictures in message scrolls (`Level.res`, ids from `0xf4240`; slots marked `RAW`). Colour-blind cursors are the new ones remapped (`CB_CURSOR`, a bit of the id: slots are frame numbers, up to 127 in
-  `PICC 0x36`). A sheet is unpacked when its first picture is drawn. Not replaced: the camp map's towns and armies, film
-  stills, the minimap, `PIC 0x46` and what `render.rs` draws itself (splashes, circles, the ghost).
+  `PICC 0x36`). A sheet is unpacked when its first picture is drawn. On the campaign map the shields
+  and the crossroads' arrows are drawn anew and the armies march on new arrows, free of the old map they were painted on
+  (`tools/art/campaign.py`); glow and shine follow the new outline. Splashes and the QuickAction ghost (`marks`, in
+  `set_mark_art`) are twice as fine; a new splash brings its opacity instead of taking it from its blue. Not replaced:
+  the minimap, the title picture, the credits, the menu column and what is drawn as lines (circles).
 - Try other pictures: `RH_REMADE_DIR=DIR`; `rhshots ... --remade` writes `<mission>_remade.png`.
 
 ## HD interface and cutscenes [eng]

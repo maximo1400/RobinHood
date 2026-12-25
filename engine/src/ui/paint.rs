@@ -67,9 +67,9 @@ enum Key {
     /// Resource id and slot (or frame).
     Res(u32, u8),
     /// Soft golden silhouette aura around resource `(id, slot)`, padded by `pad` pixels.
-    Glow(u32, u8, u8),
+    Glow(u32, u8, u8, bool),
     /// Warm highlight mask matching the opaque silhouette of resource `(id, slot)`.
-    Shine(u32, u8),
+    Shine(u32, u8, bool),
     Image(String),
     /// New art that stands for a picture ([`REMADE`]).
     Remade(u32),
@@ -329,23 +329,35 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok(t)
     }
 
-    fn glow(&mut self, id: u32, slot: u8, img: &ResImage, pad: u8) -> Result<&mut Tex<'tc>> {
-        let p = u32::from(pad);
-        let (w, h) = (u32::from(img.width), u32::from(img.height));
-        let tex = self.get(Key::Glow(id, slot, pad), PixelFormat::RGBA32, w + 2 * p, h + 2 * p, || {
-            let mut rgba = img.decode_rgba()?;
-            clean_green(&mut rgba);
-            Ok(silhouette_glow(&rgba, w as i32, h as i32, i32::from(pad)))
+    /// The pixels that glow and shine: those of the new picture, twice the size, if there is one.
+    fn lit_pixels(remade: bool, id: u32, slot: u8, img: &ResImage) -> Result<Vec<u8>> {
+        let new = remade && super::icons::has(id, slot, img.width.into(), img.height.into());
+        if let Some(px) = new.then(|| super::icons::pixels(id, slot)).flatten() {
+            return Ok(px);
+        }
+        let mut rgba = img.decode_rgba()?;
+        clean_green(&mut rgba);
+        Ok(rgba)
+    }
+
+    fn glow(&mut self, remade: bool, id: u32, slot: u8, img: &ResImage, pad: u8) -> Result<&mut Tex<'tc>> {
+        let new = remade && super::icons::has(id, slot, img.width.into(), img.height.into());
+        let k = if new { 2 } else { 1 };
+        let (w, h, p) = (k * u32::from(img.width), k * u32::from(img.height), k * u32::from(pad));
+        let tex = self.get(Key::Glow(id, slot, pad, new), PixelFormat::RGBA32, w + 2 * p, h + 2 * p, || {
+            let rgba = Self::lit_pixels(remade, id, slot, img)?;
+            Ok(silhouette_glow(&rgba, w as i32, h as i32, p as i32))
         })?;
         tex.tex.set_scale_mode(ScaleMode::Linear);
         Ok(tex)
     }
 
-    fn shine(&mut self, id: u32, slot: u8, img: &ResImage) -> Result<&mut Tex<'tc>> {
-        let (w, h) = (u32::from(img.width), u32::from(img.height));
-        let tex = self.get(Key::Shine(id, slot), PixelFormat::RGBA32, w, h, || {
-            let mut rgba = img.decode_rgba()?;
-            clean_green(&mut rgba);
+    fn shine(&mut self, remade: bool, id: u32, slot: u8, img: &ResImage) -> Result<&mut Tex<'tc>> {
+        let new = remade && super::icons::has(id, slot, img.width.into(), img.height.into());
+        let k = if new { 2 } else { 1 };
+        let (w, h) = (k * u32::from(img.width), k * u32::from(img.height));
+        let tex = self.get(Key::Shine(id, slot, new), PixelFormat::RGBA32, w, h, || {
+            let mut rgba = Self::lit_pixels(remade, id, slot, img)?;
             for px in rgba.as_chunks_mut::<4>().0 {
                 if px[3] > 0 {
                     // Weight by luminance so dark ink outlines stay sharp while bright walls and
@@ -645,7 +657,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         let dst = dst.into();
         let p = f32::from(pad);
         let out = FRect::new(dst.x - p, dst.y - p, dst.w + 2.0 * p, dst.h + 2.0 * p);
-        let t = self.tex.glow(id, 0, img, pad)?;
+        let t = self.tex.glow(self.sys.remade(), id, 0, img, pad)?;
         t.tex.set_alpha_mod(alpha);
         let res = self.canvas.copy(&t.tex, None, out);
         t.tex.set_alpha_mod(255);
@@ -660,7 +672,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         self.tex.count_draws(1);
         let p = i32::from(pad);
         let dst = RectI::new(x - p, y - p, i32::from(img.width) + 2 * p, i32::from(img.height) + 2 * p);
-        let t = self.tex.glow(id, slot, img, pad)?;
+        let t = self.tex.glow(self.sys.remade(), id, slot, img, pad)?;
         t.tex.set_alpha_mod(alpha);
         let res = self.canvas.copy(&t.tex, None, FRect::from(dst));
         t.tex.set_alpha_mod(255);
@@ -674,7 +686,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         };
         self.tex.count_draws(1);
         let dst = RectI::new(x, y, i32::from(img.width), i32::from(img.height));
-        let t = self.tex.shine(id, slot, img)?;
+        let t = self.tex.shine(self.sys.remade(), id, slot, img)?;
         t.tex.set_alpha_mod(alpha);
         let res = self.canvas.copy(&t.tex, None, FRect::from(dst));
         t.tex.set_alpha_mod(255);
