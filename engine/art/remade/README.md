@@ -28,6 +28,15 @@ picture must be dense wherever the original was, clear over the huts and bridges
 To try others without a build: `RH_REMADE_DIR=/folder/with/ArbreNN.png rhviewer ...`, or
 `rhshots OUT Sherwood@770,800 --zoom 2 --remade`.
 
+## Props of the crossroads
+
+`props/FRAME.png`, by bank frame and twice its size, drawn by `src/render/remade/props.rs`: the bushes archers hide in
+(at rest and the three frames in which they open), pits, leaf piles, nets under leaves, logs and rocks (at rest and set
+off; while they roll or fall the original's frames are drawn). `tools/art/remake_props.py engine/art/remade/props` makes
+all of them again: places, colours and outlines from the original, leaves, bark and stone from the pictures in
+`ground/`. A player must find a pit or a hiding place as easily as before, so keep them as bright as the original.
+The shadows of logs and rocks (`..._ombre`) need no picture: the engine darkens the new ground as much as they darken the old.
+
 ## Ground pictures
 
 `ground/NAME.jpg` replaces the whole backdrop `NAME.map`, at twice its size (`src/render/remade/ground.rs`). Painted with

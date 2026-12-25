@@ -1,9 +1,11 @@
 //! Repainted sprites **[eng]**: newly painted art drawn instead of an original sprite. One still
 //! picture per object, twice the original's size with real opacity; the original's sway is made from it.
 //! The crossroads have a whole new ground picture (`ground.rs`).
+//! What lies on them, bushes, pits and logs, is in `props.rs`.
 //! `art/remade/README.md` tells how the pictures were made. `$RH_REMADE_DIR` reads them from a folder instead.
 
 mod ground;
+mod props;
 
 use super::{Camera, SceneRenderer};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
@@ -153,23 +155,18 @@ struct Picture {
 }
 
 impl Picture {
-    fn load(o: &Object, dir: Option<&PathBuf>) -> Result<Self> {
-        let file;
-        let bytes = match dir {
-            Some(dir) => {
-                file = std::fs::read(dir.join(format!("{}.png", o.name)))?;
-                &file[..]
-            }
-            None => o.png,
-        };
+    /// `png`, or the file of this name in `dir`, for a sprite of `size`.
+    fn load(name: &str, size: (u32, u32), png: &[u8], dir: Option<&PathBuf>) -> Result<Self> {
+        let file = dir.map(|d| d.join(format!("{name}.png"))).filter(|f| f.exists()).map(std::fs::read).transpose()?;
+        let bytes = file.as_deref().unwrap_or(png);
         let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info()?;
         let info = reader.info();
         ensure!(
-            info.size() == (2 * o.size.0, 2 * o.size.1)
+            info.size() == (2 * size.0, 2 * size.1)
                 && (info.color_type, info.bit_depth) == (png::ColorType::Rgba, png::BitDepth::Eight),
             "expected {}x{} 8-bit RGBA",
-            2 * o.size.0,
-            2 * o.size.1
+            2 * size.0,
+            2 * size.1
         );
         let mut buf = vec![0; reader.output_buffer_size().context("png too large")?];
         reader.next_frame(&mut buf)?;
@@ -177,7 +174,7 @@ impl Picture {
             let k = f32::from(a) / 255.;
             [f32::from(r) * k, f32::from(g) * k, f32::from(b) * k, f32::from(a)]
         });
-        Ok(Self { w: 2 * o.size.0 as usize, h: 2 * o.size.1 as usize, px: px.collect() })
+        Ok(Self { w: 2 * size.0 as usize, h: 2 * size.1 as usize, px: px.collect() })
     }
 
     fn half(&self) -> Self {
@@ -249,6 +246,7 @@ pub(super) fn smooth_checker(rgba: &mut [u8], w: usize, scale: usize) {
 pub(super) struct Remade<'tc> {
     objects: HashMap<usize, [Texture<'tc>; 2]>,
     ground: Option<ground::Ground<'tc>>,
+    props: props::Props<'tc>,
 }
 
 impl<'tc, C> SceneRenderer<'tc, C> {
@@ -266,14 +264,16 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let used = |o: &Object| scene.sprites.iter().any(|s| s.group().frames.first().is_some_and(|f| f.bank_frame == o.frame));
             // Another edition of the game may number its frames differently.
             let same = |o: &Object| self.bank.frame(o.frame).is_some_and(|f| (u32::from(f.width), u32::from(f.height)) == o.size);
-            let load = |o| {
-                let full = Picture::load(o, dir.as_ref())?;
+            let load = |o: &Object| {
+                let full = Picture::load(o.name, o.size, o.png, dir.as_ref())?;
                 Ok::<_, anyhow::Error>([self.picture_texture(&full)?, self.picture_texture(&full.half())?])
             };
             let objects = OBJECTS.iter().enumerate().filter(|(_, o)| used(o) && same(o));
+            let ground = self.load_ground(scene, dir.as_deref()).map_err(|e| eprintln!("warning: repainted ground: {e:#}")).ok().flatten();
             Remade {
                 objects: objects.filter_map(|(i, o)| Some((i, load(o).map_err(|e| eprintln!("warning: repainted {}: {e:#}", o.name)).ok()?))).collect(),
-                ground: self.load_ground(scene, dir.as_deref()).map_err(|e| eprintln!("warning: repainted ground: {e:#}")).ok().flatten(),
+                props: self.load_props(scene, ground.is_some(), dir.as_ref()),
+                ground,
             }
         });
     }
@@ -290,6 +290,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     pub(super) fn draw_remade<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera) -> Result<bool> {
         let Some(remade) = &self.remade else { return Ok(false) };
         if remade.ground.as_ref().map_or(Ok(false), |g| g.draw_piece(canvas, p, cam))? {
+            return Ok(true);
+        }
+        if self.draw_prop(&remade.props, canvas, p, cam)? {
             return Ok(true);
         }
         let Some((i, phase)) = find(p.bank_frame) else { return Ok(false) };
@@ -320,7 +323,7 @@ mod tests {
     #[test]
     fn pictures_load_and_sway_around_the_trunk() {
         for o in &OBJECTS {
-            let p = Picture::load(o, None).unwrap();
+            let p = Picture::load(o.name, o.size, o.png, None).unwrap();
             let cover = p.px.iter().map(|p| p[3]).sum::<f32>() / p.px.len() as f32 / 255.;
             assert!((0.25..0.6).contains(&cover), "{}: {cover}", o.name);
             let half = p.half();

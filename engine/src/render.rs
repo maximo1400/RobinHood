@@ -1108,13 +1108,10 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 lighting: self.lighting,
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, outline_color, self.outlines)),
             };
-            if matches!(si.style, Style::ElementSoft | Style::ElementHard)
-                && self.draw_remade(canvas, &p, cam)?
-            {
-                continue;
-            }
-            let tex = if cam.zoom > 1.0 && self.prepare_hd_character(key, &sc.masks) {
-                &self.hd_characters.as_ref().unwrap().frames[&key].0
+            let tex = if !character && self.draw_remade(canvas, &p, cam)? {
+                None
+            } else if cam.zoom > 1.0 && self.prepare_hd_character(key, &sc.masks) {
+                Some(&self.hd_characters.as_ref().unwrap().frames[&key].0)
             } else if key.masked.is_some() {
                 if self.masked.get(&key).is_none_or(|e| e.2 != sc.masks) {
                     let Some(tex) = self.build(key, &sc.masks) else { continue };
@@ -1122,17 +1119,17 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 }
                 let e = self.masked.get_mut(&key).expect("inserted");
                 e.1 = self.draws;
-                &e.0
+                Some(&e.0)
             } else {
                 if !self.frames.contains_key(&key) {
                     let Some(tex) = self.build(key, &[]) else { continue };
                     self.frames.insert(key, tex);
                 }
-                &self.frames[&key]
+                Some(&self.frames[&key])
             };
             // Shadow and colour pixels are disjoint, so the two passes equal the original single blit.
-            for t in [&tex.shadow, &tex.color].into_iter().flatten() {
-                canvas.copy(t, Some(tex.src), dst).map_err(|e| anyhow!("{e}"))?;
+            for (t, src) in tex.iter().flat_map(|x| [&x.shadow, &x.color].into_iter().flatten().map(|t| (t, x.src))) {
+                canvas.copy(t, Some(src), dst).map_err(|e| anyhow!("{e}"))?;
                 profile::copies(1);
             }
             self.draw_leaves_over_water(canvas, scene, &p, cam, tick)?;
