@@ -520,8 +520,8 @@ outputs are reused. Upscaler from `--upscaler` / `$RH_UPSCALER` / `PATH`, models
 - *Texture* (`--texture`, default 0.45, `bin/rhhdpack/texture.rs`): grain finer than the original's pixels. Where the
   result's finest detail is weaker than 0.45 × the original's own (3×3 high-pass, mean over 7×7 original pixels), the
   shortfall is filled with 16-px patches of the original's detail from the same spot at half size. Sharp edges and plain
-  surfaces stay. Share of the textured area below 0.4 × the original, before → after: backdrops (Lincoln, Sherwood)
-  7.3 → 2.3 %, scenery 8.1 → 3.6 %, heroes 8.3 → 4.7 %, interface 15.2 → 6.8 %. From 0.6 a weave shows. Cutscenes are
+  surfaces stay. Share of the textured area below 0.4 × the original, before → after: backdrops
+  6.2 → 2.5 %, scenery 8.1 → 3.6 %, characters 8.0 → 4.7 %, interface 15.2 → 6.8 %. From 0.6 a weave shows. Cutscenes are
   left out: their finest detail is mostly compression noise.
 - *Seams*: the 2 border columns of a tile against the first 2 of its neighbour differ by 0.5 % mean
   (≈1.3/255), against 4.3 % between ordinary adjacent columns: invisible at zoom 2.
@@ -571,7 +571,7 @@ and nudge any accidental key in solid RGB565 output by one blue step.
 box reduction; colour correction, masks and packing stay local. A character group is stored
 only when all its atlases are back, because a partial group would be packed differently next time.
 A Colab T4 does about 0.17 source Mpx/s. Measured for everything (x4plus,
-`--detail 1`): 2,845 character atlases took about 4 h and 5 units; the packs are 4.2 GB in all (characters and scenery
+`--detail 1`): 2,845 character atlases took about 4 h and 5 units; the packs are 4.4 GB in all (characters and scenery
 2.3 GB, cutscenes 0.85 GB, backdrops and interface the rest).
 
 **Storage** (`hdcharacters.rs`). Each `<root>/Characters/NNNNN.rhc` covers 128 consecutive
