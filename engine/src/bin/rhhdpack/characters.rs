@@ -1,5 +1,5 @@
 //! Character selection, padded colour atlases and a separate categorical Scale2x mask.
-use super::{Args, box_down, color_fix, run_model, upscaler};
+use super::{Args, batch_image, box_down, color_fix, run_model, upscaler};
 use anyhow::{Context, Result, ensure};
 use rhviewer::formats::bank::SpriteBank;
 use rhviewer::formats::rhs::Rhs;
@@ -186,9 +186,19 @@ fn upscale(
     rgb: &[u8],
     w: usize,
     h: usize,
-) -> Result<Vec<u8>> {
+) -> Result<Option<Vec<u8>>> {
+    if let Some(batch) = &a.batch {
+        let (w, h) = (w as u32, h as u32);
+        let Some(mut hd) = batch_image(batch, &a.model, w, h, rgb)? else {
+            return Ok(None);
+        };
+        if !a.no_color_fix {
+            color_fix(&mut hd, rgb, w, h, 2);
+        }
+        return Ok(Some(hd));
+    }
     let Some(tool) = tool else {
-        return Ok(builtin(rgb, w, h));
+        return Ok(Some(builtin(rgb, w, h)));
     };
     let work = root.join("Characters/work");
     std::fs::create_dir_all(&work)?;
@@ -208,19 +218,19 @@ fn upscale(
         std::fs::remove_file(input)?;
         std::fs::remove_file(output)?;
     }
-    Ok(hd)
+    Ok(Some(hd))
 }
 
 pub(super) fn run(a: &Args, gd: &GameData, root: &Path) -> Result<()> {
     let start = Instant::now();
     let bank = SpriteBank::open_game(gd)?;
     let ids = selected(gd, &a.characters)?;
-    let tool = if a.list || a.upscaler.as_deref() == Some(Path::new("builtin")) {
+    let tool = if a.list || a.batch.is_some() || a.upscaler.as_deref() == Some(Path::new("builtin")) {
         None
     } else {
         Some(upscaler(a)?)
     };
-    let name = if tool.is_some() {
+    let name = if tool.is_some() || a.batch.is_some() {
         format!("{}-{}-fix={}", a.model, a.model_scale, !a.no_color_fix)
     } else {
         "builtin".into()
@@ -231,6 +241,7 @@ pub(super) fn run(a: &Args, gd: &GameData, root: &Path) -> Result<()> {
     let mut present = 0;
     let mut bytes = 0;
     let mut built = 0;
+    let mut queued = 0;
     let mut model_time = 0.0;
     let groups = ids.chunk_by(|a, b| a / GROUP == b / GROUP);
     for group in groups {
@@ -261,6 +272,7 @@ pub(super) fn run(a: &Args, gd: &GameData, root: &Path) -> Result<()> {
         todo.sort_by_key(|f| std::cmp::Reverse(f.h));
         let mut remaining = todo.as_mut_slice();
         let mut frames = BTreeMap::new();
+        let mut waiting = 0;
         while !remaining.is_empty() {
             let (n, w, h) = place(remaining);
             let (batch, rest) = remaining.split_at_mut(n);
@@ -273,20 +285,31 @@ pub(super) fn run(a: &Args, gd: &GameData, root: &Path) -> Result<()> {
             for f in batch.iter() {
                 paint(f, &mut rgb, w);
             }
-            eprintln!(
-                "{name}: {} / {} frames ready, {n} in {w}x{h} atlas",
-                present + built,
-                ids.len()
-            );
+            if a.batch.is_none() {
+                eprintln!(
+                    "{name}: {} / {} frames ready, {n} in {w}x{h} atlas",
+                    present + built,
+                    ids.len()
+                );
+            }
             let t = Instant::now();
             let hd = upscale(a, tool.as_ref(), root, &rgb, w, h)?;
             model_time += t.elapsed().as_secs_f64();
+            let Some(hd) = hd else {
+                waiting += 1;
+                continue;
+            };
             for f in batch {
                 frames.insert(f.id, (f.crc, extract(f, &hd, w * 2)));
             }
             built += n;
         }
-        if !frames.is_empty() {
+        queued += waiting;
+        // Store a batch group only when it is complete: a partial one would repack its other
+        // frames into different atlases on the next run.
+        if waiting > 0 {
+            built -= frames.len();
+        } else if !frames.is_empty() {
             old.update(&path, first, tag, &frames)?;
         }
         bytes += std::fs::metadata(&path).map_or(0, |m| m.len());
@@ -302,6 +325,9 @@ pub(super) fn run(a: &Args, gd: &GameData, root: &Path) -> Result<()> {
         bank.frames.len(),
         if a.list { "remaining" } else { "processed" }
     );
+    if let Some(batch) = &a.batch {
+        println!("{queued} atlases waiting in {}", batch.join("in").display());
+    }
     println!(
         "{} bytes in matching group files, {:.2}s total, {:.2}s scaling",
         bytes,

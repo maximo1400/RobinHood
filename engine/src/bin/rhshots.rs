@@ -1,7 +1,7 @@
 //! Before/after screenshots for the FACE occlusion, tint and shadow work (`notes/rendering.md`).
 //!
 //! `rhshots OUT_DIR MISSION[@X,Y]... [--data DIR] [--zoom Z] [--size WxH] [--time S] [--hd PACK_ROOT]`
-//! (`@X,Y` = view centre; `--hd` also writes `<mission>_hd.png` with the HD backgrounds pack).
+//! (`@X,Y` = view centre; `--hd` also writes `<mission>_hd.png` with the HD packs).
 //!
 //! `--script` plays the mission with its script instead, as the game loop does, and writes
 //! `<mission>_<x>_<y>_t<S>.png` at every `--time S` (comma-separated seconds). Events, applied at second `T`:
@@ -295,6 +295,7 @@ fn main() -> Result<()> {
             r.occluded_outlines = outline;
             if suffix == "hd" {
                 eprintln!("  {}", r.set_hd_backgrounds(true, hd.as_deref()));
+                r.set_hd_characters(true, hd.as_deref());
                 let t = std::time::Instant::now();
                 let n = r.preload_hd();
                 if let Some((up, all, bytes)) = r.hd_stats() {

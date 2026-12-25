@@ -123,6 +123,25 @@ The six heroes need about 210 MB with the built-in scaler. `--characters all` in
 387,013 unique frames and may take about 40 hours on an Iris Xe, extrapolating from the
 backdrop benchmark. Allow several GB. See the [measurements and limitations](notes/rendering.md#hd-characters-eng).
 
+### Optional: build the HD packs on a Google Colab GPU
+
+A slow or missing GPU is no obstacle: [`tools/colab/upscale.py`](tools/colab/upscale.py) runs the same
+Real-ESRGAN model on Colab (Linux and macOS, through Google's official command-line tool).
+
+```sh
+uv tool install google-colab-cli && colab usage   # once: sign in; only the Colab permission is needed
+cd engine
+D=~/.cache/robinhood-rs/colab/heroes
+cargo run --release --bin rhhdpack -- --characters heroes --batch $D   # writes the images to upscale
+python3 ../tools/colab/upscale.py $D                                   # up, upscale, down
+cargo run --release --bin rhhdpack -- --characters heroes --batch $D   # builds the packs
+```
+
+`--batch` works for `--levels` and `--all` too. The images go only to your own private runtime, which is
+released (and so deleted) at the end, even after an error. Colab bills no overage: an account without
+compute units drops to the free limits, and buying more is always a manual step. The script also stops
+by itself when the balance reaches `--reserve` (5 units unless you say otherwise).
+
 ## Layout
 
 | Path | What |

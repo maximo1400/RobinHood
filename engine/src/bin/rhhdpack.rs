@@ -6,8 +6,12 @@
 //! rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|NAME,...] [--data GAME_DIR] [--out PACK_ROOT]
 //!          [--upscaler PATH] [--models DIR] [--model NAME] [--model-scale N]
 //!          [--tile N] [--gpu ID] [--margin PX] [--compression fast|balanced|high] [--keep-work]
-//!          [--no-color-fix] [--list]
+//!          [--no-color-fix] [--batch DIR] [--list]
 //! ```
+//!
+//! `--batch DIR` runs no upscaler. It writes the images the model still has to do to `DIR/in` and
+//! builds whatever already has its 2x result in `DIR/out` under the same name, so the model can run
+//! elsewhere (`tools/colab/`): run it, upscale `in` to `out`, run it again.
 //!
 //! A level entry is a backdrop (`Day/Lincoln`), a level name (`Lincoln`: every lighting variant)
 //! or a mission (`H01_Lin_VL`: the backdrop that mission loads). The upscaler is `--upscaler`, else
@@ -27,7 +31,8 @@ use rhviewer::formats::mission::Mission;
 use rhviewer::formats::rgb565_to_rgb888;
 use rhviewer::gamedata::GameData;
 use rhviewer::hdpack::{
-    self, HD_BORDER, HD_SCALE, Manifest, SourceId, TileRect, png_size, read_png_rgb, tile_grid, write_png_rgb,
+    self, HD_BORDER, HD_SCALE, Manifest, SourceId, TileRect, png_size, read_png_rgb, read_png_rgb_sized, tile_grid,
+    write_png_rgb,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -56,12 +61,13 @@ struct Args {
     keep_work: bool,
     no_color_fix: bool,
     list: bool,
+    batch: Option<PathBuf>,
 }
 
 fn usage() -> &'static str {
     "usage: rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|NAME,...] [--data GAME_DIR] [--out PACK_ROOT] [--upscaler PATH] \
      [--models DIR] [--model NAME] [--model-scale N] [--tile N] [--gpu ID] [--margin PX] \
-     [--compression fast|balanced|high] [--keep-work] [--no-color-fix] [--list]"
+     [--compression fast|balanced|high] [--keep-work] [--no-color-fix] [--batch DIR] [--list]"
 }
 
 fn parse_args() -> Result<Args> {
@@ -82,6 +88,7 @@ fn parse_args() -> Result<Args> {
         keep_work: false,
         no_color_fix: false,
         list: false,
+        batch: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -109,6 +116,7 @@ fn parse_args() -> Result<Args> {
             }
             "--keep-work" => a.keep_work = true,
             "--no-color-fix" => a.no_color_fix = true,
+            "--batch" => a.batch = Some(val()?.into()),
             "--list" => a.list = true,
             "-h" | "--help" => {
                 println!("{}", usage());
@@ -231,6 +239,26 @@ fn run_model(a: &Args, tool: &(PathBuf, PathBuf), input: &Path, output: &Path) -
     Ok(())
 }
 
+/// `--batch`: the finished 2x image for `rgb`, or `None` after queueing it in `DIR/in`. Files are
+/// named by content, so the second run finds them whatever else changed.
+fn batch_image(dir: &Path, model: &str, w: u32, h: u32, rgb: &[u8]) -> Result<Option<Vec<u8>>> {
+    let name = format!("{w}x{h}-{:08x}.png", crc32fast::hash(rgb));
+    let (input, output) = (dir.join("in").join(&name), dir.join("out").join(model).join(&name));
+    if output.is_file() {
+        let hd = read_png_rgb_sized(&output, (w * HD_SCALE, h * HD_SCALE))
+            .with_context(|| format!("batch result {}", output.display()))?;
+        return Ok(Some(hd));
+    }
+    if !input.is_file() {
+        std::fs::create_dir_all(dir.join("in"))?;
+        // Renamed when complete: an interrupted export must not leave half an image to upscale.
+        let part = input.with_extension("part");
+        write_png_rgb(&part, w, h, rgb, png::Compression::Fast)?;
+        std::fs::rename(&part, &input)?;
+    }
+    Ok(None)
+}
+
 /// Crop tile `t` plus `margin` pixels on every side (edge-replicated outside the map) as RGB.
 fn crop_rgb(img: &Image565, t: &TileRect, margin: u32) -> (u32, u32, Vec<u8>) {
     let (cw, ch) = (t.w + 2 * margin, t.h + 2 * margin);
@@ -350,6 +378,13 @@ fn mb(b: u64) -> f64 {
     b as f64 / (1024.0 * 1024.0)
 }
 
+/// Cut tile `t` and its border out of its finished 2x crop (`stride` pixels wide).
+fn write_tile(a: &Args, dir: &Path, t: &TileRect, hd: &[u8], stride: u32) -> Result<()> {
+    let off = a.margin * HD_SCALE - HD_BORDER;
+    let (w, h) = t.hd_size();
+    write_png_rgb(&dir.join(t.file_name()), w, h, &cut(hd, stride, off, off, w, h), a.compression)
+}
+
 struct Built {
     pixels: u64,
     upscaled_pixels: u64,
@@ -357,7 +392,7 @@ struct Built {
     bytes: u64,
 }
 
-fn build_one(a: &Args, tool: &(PathBuf, PathBuf), root: &Path, backdrop: &Path, label: &str) -> Result<Built> {
+fn build_one(a: &Args, tool: Option<&(PathBuf, PathBuf)>, root: &Path, backdrop: &Path, label: &str) -> Result<Built> {
     let t0 = Instant::now();
     let bytes = std::fs::read(backdrop).with_context(|| format!("reading {}", backdrop.display()))?;
     let id = SourceId::of(&bytes);
@@ -392,8 +427,24 @@ fn build_one(a: &Args, tool: &(PathBuf, PathBuf), root: &Path, backdrop: &Path, 
         todo.len(),
         dir.display()
     );
+    let mut queued = 0;
     let upscaled_pixels: u64 = todo.iter().map(|t| t.w as u64 * t.h as u64).sum();
-    if !todo.is_empty() {
+    if let Some(batch) = &a.batch {
+        for t in &todo {
+            let (cw, ch, orig) = crop_rgb(&img, t, a.margin);
+            let Some(mut hd) = batch_image(batch, &a.model, cw, ch, &orig)? else {
+                queued += 1;
+                continue;
+            };
+            if !a.no_color_fix {
+                color_fix(&mut hd, &orig, cw, ch, HD_SCALE);
+            }
+            write_tile(a, &dir, t, &hd, cw * HD_SCALE)?;
+        }
+        if queued > 0 {
+            eprintln!("{label}: {queued} crop(s) waiting in {}", batch.join("in").display());
+        }
+    } else if let (Some(tool), false) = (tool, todo.is_empty()) {
         let work = dir.join("work");
         let (win, wout) = (work.join("in"), work.join("out"));
         std::fs::create_dir_all(&win)?;
@@ -430,10 +481,7 @@ fn build_one(a: &Args, tool: &(PathBuf, PathBuf), root: &Path, backdrop: &Path, 
                 let (cw, ch, orig) = crop_rgb(&img, t, m);
                 color_fix(&mut down, &orig, cw, ch, HD_SCALE);
             }
-            let off = m * HD_SCALE - HD_BORDER;
-            let (tw, th) = t.hd_size();
-            let tile = cut(&down, dw, off, off, tw, th);
-            write_png_rgb(&dir.join(t.file_name()), tw, th, &tile, a.compression)?;
+            write_tile(a, &dir, t, &down, dw)?;
             if !a.keep_work {
                 let _ = std::fs::remove_file(&o);
                 let _ = std::fs::remove_file(win.join(crop_name(t)));
@@ -485,13 +533,13 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    let tool = upscaler(&a)?;
+    let tool = if a.batch.is_some() { None } else { Some(upscaler(&a)?) };
     eprintln!("pack root {}", root.display());
     let t0 = Instant::now();
     let mut done = Vec::new();
     for (i, p) in targets.iter().enumerate() {
         let label = format!("[{}/{}]", i + 1, targets.len());
-        done.push((hdpack::source_key(p), build_one(&a, &tool, &root, p, &label)?));
+        done.push((hdpack::source_key(p), build_one(&a, tool.as_ref(), &root, p, &label)?));
     }
     let (px, up, bytes): (u64, u64, u64) =
         done.iter().fold((0, 0, 0), |s, (_, b)| (s.0 + b.pixels, s.1 + b.upscaled_pixels, s.2 + b.bytes));
@@ -520,4 +568,26 @@ fn main() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_queues_then_reads_the_result() {
+        let dir = std::env::temp_dir().join(format!("rhhdpack-batch-{}", std::process::id()));
+        let rgb = [10, 20, 30, 40, 50, 60];
+        assert!(batch_image(&dir, "m", 2, 1, &rgb).unwrap().is_none());
+        let queued: Vec<_> = std::fs::read_dir(dir.join("in")).unwrap().flatten().collect();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(read_png_rgb(&queued[0].path()).unwrap(), (2, 1, rgb.to_vec()));
+        let out = dir.join("out/m");
+        std::fs::create_dir_all(&out).unwrap();
+        let hd = [7; 4 * 2 * 3];
+        write_png_rgb(&out.join(queued[0].file_name()), 4, 2, &hd, png::Compression::Fast).unwrap();
+        assert_eq!(batch_image(&dir, "m", 2, 1, &rgb).unwrap().unwrap(), hd);
+        assert!(batch_image(&dir, "other", 2, 1, &rgb).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

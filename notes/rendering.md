@@ -551,6 +551,13 @@ Catmull-Rom at 2× for testing without a model. Independently apply Scale2x to t
 labels (empty, shadow, solid) so every texel has exactly one class. Restore the two keys
 and nudge any accidental key in solid RGB565 output by one blue step.
 
+**Batch** (`--batch DIR`, characters and backdrops). No local model: each source image goes to
+`DIR/in/WxH-CRC32.png`, and its 2× result is read from `DIR/out/MODEL/` under the same name.
+`tools/colab/upscale.py` fills `out` on a Colab GPU with the PyTorch x4plus weights and the same
+box reduction; colour correction, masks and packing stay local. A character group is stored
+only when all its atlases are back, because a partial group would be packed differently next time.
+A Colab T4 does about 0.17 source Mpx/s.
+
 **Storage** (`hdcharacters.rs`). Each `<root>/Characters/NNNNN.rhc` covers 128 consecutive
 IDs, numbered by integer division. The `RHCHAR01` header precedes a sparse table of
 128 entries, four little-endian u32 values each (CRC-32 of decoded source dimensions
