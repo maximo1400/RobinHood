@@ -5,6 +5,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: [t3/cross-platform-ci-build]  # TEMP: verify packaging
   workflow_dispatch:
 
 permissions:
