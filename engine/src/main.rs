@@ -15,6 +15,7 @@ use rhviewer::game::{self, Command, GameFlow, OutcomeChoice, OutcomePage, State}
 use rhviewer::gamedata::GameData;
 use rhviewer::gamedata::GameData as Gd;
 use rhviewer::highlight::Pointed;
+use rhviewer::input::gamepad::{Gamepads, PadCommand, PadContext, PadOutput};
 use rhviewer::input::{BindAction, InputBindings, KeyBindingSet};
 use rhviewer::orders::ClickTracker;
 use rhviewer::render::profile::{self, Stage};
@@ -1629,6 +1630,71 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
+    /// A gamepad command (`input::gamepad`) **[eng]**. Gated like the keys it stands beside: nothing
+    /// under a popup (the pad's A / B work there as click / Esc), and under a script lock only pause
+    /// and the pause menu.
+    fn pad_command(&mut self, cmd: PadCommand) -> Option<UiAction> {
+        if self.popup_open() {
+            return None;
+        }
+        let tick = self.tick();
+        match cmd {
+            PadCommand::TogglePause => {
+                self.paused = !self.paused;
+                self.hud.paused = self.paused;
+            }
+            PadCommand::OpenPauseMenu => return Some(UiAction::OpenPauseMenu),
+            _ if self.input_locked() => {}
+            PadCommand::CycleHero(step) => self.cycle_hero(step, tick),
+            PadCommand::CycleActionSlot => self.cycle_action_slot(),
+            PadCommand::SelectAll => self.select_all(tick),
+            PadCommand::ToggleCrouch => {
+                let any_crouched = self.sel.heroes.iter().any(|&h| self.scene.crouched(h));
+                self.crouch(!any_crouched);
+            }
+            PadCommand::PlanQuickAction => {
+                self.quick_actions.plan_key(&self.sel.heroes);
+            }
+            PadCommand::LaunchQuickActions { all } => {
+                let lead = self.sel.heroes.first().copied().filter(|_| !all);
+                self.launch_quick_actions(lead, 0);
+            }
+            PadCommand::ClearQuickActions => self.quick_actions.clear_all(None),
+            PadCommand::Speed(step) => self.change_speed(step),
+            PadCommand::Rewind => return Some(UiAction::Rewind),
+        }
+        self.sel.append = false;
+        self.quick_actions.settle();
+        None
+    }
+
+    /// Select the hero before / after the lead selected one, alone (none selected: the first or last).
+    fn cycle_hero(&mut self, step: i32, tick: u64) {
+        let heroes = self.scene.heroes();
+        if heroes.is_empty() {
+            return;
+        }
+        let n = heroes.len() as i32;
+        let at = self.sel.heroes.first().and_then(|h| heroes.iter().position(|x| x == h));
+        let next = match at {
+            Some(i) => (i as i32 + step).rem_euclid(n),
+            None if step < 0 => n - 1,
+            None => 0,
+        };
+        self.select_hero(heroes[next as usize], false, tick);
+    }
+
+    /// Arm the next action slot (1..3) that the selection has after the armed one; past the last, disarm.
+    fn cycle_action_slot(&mut self) {
+        let slot_order = |s: &Self, slot| s.sel.heroes.iter().find_map(|&h| s.scene.slot_order(h, slot));
+        let current = self.armed.and_then(|o| (0..3).find(|&slot| slot_order(self, slot) == Some(o)));
+        let from = current.map_or(0, |c| c + 1);
+        self.disarm();
+        if let Some(slot) = (from..3).find(|&slot| slot_order(self, slot).is_some()) {
+            self.arm_slot(slot);
+        }
+    }
+
     // Focus changes and modal screens can take the release belonging to a map press.
     fn cancel_play_input(&mut self) {
         self.hud.cancel_mouse_press();
@@ -2978,6 +3044,13 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let mut report_buttons = Vec::new();
     let mut map_hits: Vec<campaign_map::Hit<MapHit>> = Vec::new();
     let mut team_hits: Vec<campaign_map::Hit<TeamHit>> = Vec::new();
+    // Hot-plugged pads (`GamepadAdded` / `GamepadRemoved`); without one nothing changes [eng].
+    let mut pads = Gamepads::new(&sdl, menu.settings.gamepad, menu.settings.gamepad_cursor_speed);
+    if let Ok((w, h)) = canvas.output_size() {
+        pads.mapper.mouse_moved(w as f32 / 2.0, h as f32 / 2.0);
+    }
+    let mut pad_carry: Vec<PadOutput> = Vec::new();
+    let mut pad_clock = Instant::now();
     'main: loop {
         let t_events = profile::start();
         let view = canvas.output_size()?;
@@ -2991,7 +3064,41 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         }
         let ui_tick = (start.elapsed().as_secs_f64() / TICK_SECONDS) as u64;
         let active_bindings = bindings_set.resolve(&menu.settings);
+        // The gamepad [eng]: its events become the mouse / keyboard events (and session commands)
+        // they stand for, in order; the left stick moves the cursor once a frame after them.
+        let s = &menu.settings;
+        if (pads.mapper.enabled, pads.mapper.cursor_speed) != (s.gamepad, s.gamepad_cursor_speed) {
+            pad_carry.extend(pads.mapper.configure(s.gamepad, s.gamepad_cursor_speed));
+        }
+        let pad_ctx = if flow.state == State::Playing { PadContext::Playing } else { PadContext::Menu };
+        let mut inputs = std::mem::take(&mut pad_carry);
         for ev in events.poll_iter() {
+            if let Some(out) = pads.handle(&ev, pad_ctx) {
+                inputs.extend(out);
+                continue;
+            }
+            if let Event::MouseMotion { x, y, .. } = ev {
+                pads.mapper.mouse_moved(x, y);
+            }
+            inputs.push(PadOutput::Event { ev, mods: Mod::NOMOD });
+        }
+        let pad_dt = pad_clock.elapsed().as_secs_f32().min(0.1);
+        pad_clock = Instant::now();
+        inputs.extend(pads.mapper.update(pad_dt, view, pad_ctx));
+        for input in inputs {
+            let (ev, pad_mods) = match input {
+                PadOutput::Event { ev, mods } => (ev, mods),
+                PadOutput::Command(cmd) => {
+                    if flow.state == State::Playing
+                        && !args.bench
+                        && let Some(s) = session.as_mut()
+                        && let Some(a) = s.pad_command(cmd)
+                    {
+                        pending.push(flow.on_ui(&a));
+                    }
+                    continue;
+                }
+            };
             // The benchmark plays itself (only closing the window stops it).
             if args.bench && !matches!(ev, Event::Quit { .. }) {
                 continue;
@@ -3147,7 +3254,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 State::Playing => {
                     if playing_shortcut(session.as_mut(), &ev, &mut flow, &mut dbg) {
                     } else if let Some(s) = session.as_mut()
-                        && let Some(a) = s.handle_event(&ev, &sys, &mut dbg, keyboard.mod_state(), start.elapsed().as_millis() as u64, view, &active_bindings)
+                        && let Some(a) = s.handle_event(&ev, &sys, &mut dbg, keyboard.mod_state() | pad_mods, start.elapsed().as_millis() as u64, view, &active_bindings)
                     {
                         pending.push(flow.on_ui(&a));
                     }
@@ -3420,8 +3527,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         {
             let ks = events.keyboard_state();
             s.fov_held = active_bindings.is_pressed(&ks, BindAction::DisplayFov);
-            s.shift_held = ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift);
-            s.ctrl_held = ks.is_scancode_pressed(Scancode::LCtrl) || ks.is_scancode_pressed(Scancode::RCtrl);
+            let pad_mods = pads.mapper.held_mods();
+            s.shift_held = ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift) || shift_held(pad_mods);
+            s.ctrl_held = ks.is_scancode_pressed(Scancode::LCtrl) || ks.is_scancode_pressed(Scancode::RCtrl) || ctrl_held(pad_mods);
             s.follow_script_zoom(view);
             s.step_zoom(view, dt as f32);
             if !s.popup_open() {
@@ -3435,8 +3543,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 let left = held(BindAction::ScrollLeft, Scancode::Left, Scancode::Kp4);
                 let down = held(BindAction::ScrollDown, Scancode::Down, Scancode::Kp2);
                 let up = held(BindAction::ScrollUp, Scancode::Up, Scancode::Kp8);
-                s.cam.x += step * (right - left) as f32;
-                s.cam.y += step * (down - up) as f32;
+                // The gamepad's right stick scrolls as well [eng].
+                let (px, py) = if locked { (0.0, 0.0) } else { pads.mapper.camera_scroll() };
+                s.cam.x += step * ((right - left) as f32 + px);
+                s.cam.y += step * ((down - up) as f32 + py);
                 if !dbg.frozen && !s.paused {
                     s.advance(dt, view);
                     s.step_reinforcements(&mut flow, gd);
@@ -5360,6 +5470,168 @@ mod tests {
         assert!(!s.paused);
         play(&mut s, 1.0);
         assert!(s.scene.feet_of(robin).0 > rf.0 + 10.0, "unpaused: the order runs");
+    }
+
+    /// The gamepad's outputs, dispatched as `run_game` does: events with the pad's modifiers, commands to the session.
+    fn pad_feed<C>(s: &mut Session<'_, C>, sys: &TextSystem, out: Vec<PadOutput>) -> Vec<UiAction> {
+        let mut actions = Vec::new();
+        for o in out {
+            let a = match o {
+                PadOutput::Event { ev, mods } => {
+                    s.handle_event(&ev, sys, &mut Debug::default(), mods, 0, (1280, 720), &InputBindings::wasd())
+                }
+                PadOutput::Command(c) => s.pad_command(c),
+            };
+            actions.extend(a);
+        }
+        actions
+    }
+
+    fn pad_button(m: &mut rhviewer::input::gamepad::GamepadMapper, b: sdl3::gamepad::Button, down: bool) -> Vec<PadOutput> {
+        let which = sdl3::joystick::JoystickId::new(1);
+        let ev = if down {
+            Event::GamepadButtonDown { timestamp: 0, which, button: b }
+        } else {
+            Event::GamepadButtonUp { timestamp: 0, which, button: b }
+        };
+        m.handle(&ev, PadContext::Playing).unwrap()
+    }
+
+    fn pad_axis(m: &mut rhviewer::input::gamepad::GamepadMapper, axis: sdl3::gamepad::Axis, v: f32) -> Vec<PadOutput> {
+        let ev = Event::GamepadAxisMotion { timestamp: 0, which: sdl3::joystick::JoystickId::new(1), axis, value: (v * 32767.0) as i16 };
+        m.handle(&ev, PadContext::Playing).unwrap()
+    }
+
+    /// A pad plays a mission through the same events as the mouse and keys **[eng]**: A + stick box-selects, X orders a
+    /// move, LT adds to the selection, the D-pad cycles heroes, Back pauses, LT + D-pad sets the speed, B deselects and
+    /// Start opens the pause menu.
+    #[test]
+    fn a_gamepad_plays_the_mission_through_mouse_and_key_events() {
+        use sdl3::gamepad::{Axis, Button};
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H02_Not_EC");
+        play(&mut s, 0.5);
+        let view = (1280, 720);
+        let heroes = s.scene.heroes();
+        let robin = heroes[0];
+        let mut pad = rhviewer::input::gamepad::GamepadMapper::new(true, 1.0);
+        pad.added(1);
+        let both = |m: &mut rhviewer::input::gamepad::GamepadMapper, b| {
+            let mut out = pad_button(m, b, true);
+            out.extend(pad_button(m, b, false));
+            out
+        };
+
+        // B = Esc: deselect.
+        assert!(!s.sel.heroes.is_empty());
+        pad_feed(&mut s, &sys, both(&mut pad, Button::East));
+        assert!(s.sel.heroes.is_empty());
+
+        // Hold A and push the stick down-right across Robin's feet: a box selection.
+        let feet = s.scene.feet_of(robin);
+        let at = s.cam.to_screen(feet.0 as f32, feet.1 as f32);
+        pad.mouse_moved(at.x - 30.0, at.y - 30.0);
+        pad_feed(&mut s, &sys, pad_button(&mut pad, Button::South, true));
+        pad_axis(&mut pad, Axis::LeftX, 0.8);
+        pad_axis(&mut pad, Axis::LeftY, 0.8);
+        while pad.cursor().0 < at.x + 20.0 || pad.cursor().1 < at.y + 20.0 {
+            let out = pad.update(1.0 / 60.0, view, PadContext::Playing);
+            assert!(!out.is_empty(), "the cursor moves");
+            pad_feed(&mut s, &sys, out);
+        }
+        pad_axis(&mut pad, Axis::LeftX, 0.0);
+        pad_axis(&mut pad, Axis::LeftY, 0.0);
+        pad_feed(&mut s, &sys, pad_button(&mut pad, Button::South, false));
+        assert!(s.sel.heroes.contains(&robin), "box select: {:?}", s.sel.heroes);
+        s.sel.heroes = vec![robin];
+
+        // X on open ground: Robin walks there.
+        let rf = s.scene.feet_of(robin);
+        let to = s.cam.to_screen(rf.0 as f32 + 60.0, rf.1 as f32);
+        pad.mouse_moved(to.x, to.y);
+        pad_feed(&mut s, &sys, both(&mut pad, Button::West));
+        play(&mut s, 1.0);
+        assert!(s.scene.feet_of(robin).0 > rf.0 + 10.0, "X orders a move");
+
+        // D-pad left / right: the previous / next hero alone.
+        assert!(heroes.len() > 1);
+        {
+            pad_feed(&mut s, &sys, both(&mut pad, Button::DPadRight));
+            assert_eq!(s.sel.heroes, [heroes[1]]);
+            pad_feed(&mut s, &sys, both(&mut pad, Button::DPadLeft));
+            pad_feed(&mut s, &sys, both(&mut pad, Button::DPadLeft));
+            assert_eq!(s.sel.heroes, [*heroes.last().unwrap()]);
+            // LT + A on a hero adds him (the Shift layer).
+            let other = heroes[1];
+            s.sel.heroes = vec![robin];
+            let f = s.scene.feet_of(other);
+            let p = s.cam.to_screen(f.0 as f32, f.1 as f32 - 20.0);
+            assert!((0.0..1280.0).contains(&p.x) && (0.0..600.0).contains(&p.y), "{p:?} on screen");
+            pad.mouse_moved(p.x, p.y);
+            pad_axis(&mut pad, Axis::TriggerLeft, 1.0);
+            pad_feed(&mut s, &sys, both(&mut pad, Button::South));
+            pad_axis(&mut pad, Axis::TriggerLeft, 0.0);
+            assert!(s.sel.heroes.contains(&robin) && s.sel.heroes.contains(&other), "{:?}", s.sel.heroes);
+        }
+        // D-pad down selects everyone.
+        pad_feed(&mut s, &sys, both(&mut pad, Button::DPadDown));
+        assert_eq!(s.sel.heroes, heroes);
+
+        // Back toggles the pause; LT + D-pad right / left steps the speed.
+        pad_feed(&mut s, &sys, both(&mut pad, Button::Back));
+        assert!(s.paused && s.hud.paused);
+        pad_feed(&mut s, &sys, both(&mut pad, Button::Back));
+        assert!(!s.paused);
+        pad_axis(&mut pad, Axis::TriggerLeft, 1.0);
+        pad_feed(&mut s, &sys, both(&mut pad, Button::DPadRight));
+        assert_eq!(s.speed, 2.0);
+        pad_feed(&mut s, &sys, both(&mut pad, Button::DPadLeft));
+        assert_eq!(s.speed, 1.0);
+        // LT + D-pad up: the rewind request.
+        assert_eq!(pad_feed(&mut s, &sys, both(&mut pad, Button::DPadUp)), [UiAction::Rewind]);
+        pad_axis(&mut pad, Axis::TriggerLeft, 0.0);
+
+        // R3 crouches the selection, again stands it up.
+        s.sel.heroes = vec![robin];
+        pad_feed(&mut s, &sys, both(&mut pad, Button::RightStick));
+        play(&mut s, 0.5);
+        assert!(s.scene.crouched(robin), "R3 crouches");
+        pad_feed(&mut s, &sys, both(&mut pad, Button::RightStick));
+        play(&mut s, 0.5);
+        assert!(!s.scene.crouched(robin), "R3 again stands up");
+
+        // Start: the pause menu, also with heroes selected (Esc would deselect first).
+        assert_eq!(pad_feed(&mut s, &sys, both(&mut pad, Button::Start)), [UiAction::OpenPauseMenu]);
+        assert_eq!(s.sel.heroes, [robin]);
+
+        // Under a story popup the commands do nothing; A closes it like a click.
+        s.script.as_mut().unwrap().host.open_popup(UiEvent::Popup { text: 0 });
+        assert!(s.popup_open());
+        pad_feed(&mut s, &sys, both(&mut pad, Button::Back));
+        assert!(!s.paused);
+        pad_feed(&mut s, &sys, both(&mut pad, Button::South));
+        assert!(!s.popup_open());
+    }
+
+    /// D-pad up arms the lead hero's action slots in turn, then disarms.
+    #[test]
+    fn the_dpad_cycles_the_action_slots() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let (mut s, robin, _, _) = shooting_session(&game, &mut sys);
+        s.sel.heroes = vec![robin];
+        s.armed = None;
+        let slots: Vec<Order> = (0..3).filter_map(|i| s.scene.slot_order(robin, i)).collect();
+        assert!(!slots.is_empty());
+        let mut seen = Vec::new();
+        for _ in 0..slots.len() {
+            s.pad_command(PadCommand::CycleActionSlot);
+            seen.extend(s.armed);
+        }
+        assert_eq!(seen, slots);
+        s.pad_command(PadCommand::CycleActionSlot);
+        assert_eq!(s.armed, None);
+        s.pad_command(PadCommand::CycleActionSlot);
+        assert_eq!(s.armed, Some(slots[0]));
     }
 
     #[test]
