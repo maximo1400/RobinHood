@@ -36,7 +36,7 @@ off; while they roll or fall the original's frames are drawn). `tools/art/remake
 all of them again: places, colours and outlines from the original, leaves, bark and stone from the pictures in
 `ground/`. A hero hidden in a leaf
 pile is a sprite of its own, tinted like the hero's clothes; those piles are here too. A player must find a pit or a hiding place as easily as before, so keep them as bright as the original.
-Moss that hangs from a branch is painted strand by strand; rocks take the original's light and a painted boulder's grain.
+Moss that hangs from a branch is painted strand by strand; rocks are painted boulders pulled into the outlines of the originals.
 `tools/art/fire.py` makes the 20 frames of Sherwood's camp fire (5708 to 5727): flames alone, clear around, a loop.
 The shadows of logs and rocks (`..._ombre`) need no picture: the engine darkens the new ground as much as they darken the old.
 

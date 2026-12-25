@@ -4,7 +4,7 @@ remake_props.py OUTDIR [FRAME...]     (run from the project's root; needs numpy,
 
 The places, colours and outlines are the original sprites', the detail comes from the painted grounds: bushes are
 quilted like the crowns (quilt_crowns.py), pits, piles and nets are strewn with single leaves cut from the trees
-(litter.py), logs and rocks are the original drawn finer, with painted bark and stone on them. Always the same result.
+(litter.py), logs are the original drawn finer with painted bark on them, rocks are painted boulders. Always the same result.
 """
 import sys
 from pathlib import Path
@@ -255,26 +255,112 @@ def calm(im, reach, step):
     return out / sum_[..., None]
 
 
-def stone(im):
-    """Rocks: the light on the original's faces, with the stone and lichen of a painted boulder on it."""
-    scene, mask, cover = solid(im)
-    faces = blur(calm(calm(scene, 2, 14), 2, 10), .5)
-    faces = faces + .7 * (faces - blur(faces, 3))
-    # Rims catch the light above and lose it below.
-    depth = g(mask, 3)
-    faces = faces * (1 + 1.6 * np.clip(np.gradient(depth, axis=0), -.12, .12))[..., None]
-    boulder = grain('Croisement01', 2235, 1400, 210, 130)
-    marks = spread(boulder, mask.shape, .3, 1.15) * (.6 + .4 * spread(boulder, mask.shape, 1.9, 2.1))
-    # Cracks: the boulder's darkest lines, wider apart.
-    marks *= 1 - .55 * np.clip(.78 - spread(boulder, mask.shape, 1.1, .8), 0, .3) / .3
-    marks /= g(marks, 12)
-    rough = g(rng_for(im).normal(size=mask.shape), 5) * 5 * 3.5
-    lichen = np.clip(rough - .5, 0, 1)[..., None] * np.clip(faces.mean(2, keepdims=True) / 90, 0, 1)
-    rgb = np.clip(faces, 0, 255) * np.clip(1 + .95 * (marks[..., None] - 1), .25, 1.9)
-    rgb = rgb + .5 * (rgb - blur(rgb, 1.3))
-    cover = np.clip((g(mask, .9) - .5) * 3.4 + .5, 0, 1)
-    rgb = rgb * (1 - .3 * lichen) + lichen * .3 * rgb.mean(2, keepdims=True) * (1.05, 1.15, .6)
-    return np.dstack([rgb, cover * 255])
+# Boulders of the painted grounds: picture, corner, and their outline from there.
+BOULDERS = {
+    'tent': ('Croisement01', 1410, 820, [(20, 137), (24, 95), (33, 65), (50, 47), (78, 19), (95, 24), (125, 42), (150, 58), (170, 92), (177, 110), (165, 130), (145, 145), (100, 135), (60, 137)]),
+    'slab': ('Croisement01', 460, 780, [(84, 38), (105, 18), (130, 14), (155, 20), (178, 50), (197, 85), (206, 110), (203, 150), (190, 185), (160, 208), (120, 225), (95, 200), (85, 150), (82, 100), (80, 65)]),
+    'egg': ('Croisement03', 1460, 395, [(21, 50), (35, 26), (70, 18), (100, 24), (150, 52), (178, 66), (182, 85), (166, 112), (135, 118), (97, 110), (60, 132), (30, 108)]),
+    'loaf': ('Croisement03', 1410, 1225, [(28, 50), (35, 32), (58, 20), (95, 27), (125, 47), (145, 75), (143, 96), (112, 104), (75, 112), (45, 100), (28, 80)]),
+    'layers': ('Croisement03', 1215, 450, [(20, 40), (45, 22), (70, 17), (110, 22), (145, 37), (163, 60), (170, 85), (171, 120), (155, 145), (130, 170), (108, 170), (95, 150), (57, 135), (42, 110), (22, 70)]),
+    'cracked': ('Croisement01', 590, 1095, [(35, 85), (45, 60), (75, 52), (110, 50), (150, 42), (180, 40), (203, 57), (223, 95), (230, 128), (212, 143), (165, 146), (110, 146), (58, 137), (52, 110)]),
+}
+# The stones in each frame from the back to the front, in the original's pixels: boulder, whether mirrored, outline, and
+# whether the original's grass and earth cover part of it.
+STONES = {
+    7648: [
+        ('loaf', 0, [(18, 16), (42, 16), (46, 34), (32, 40), (16, 34)], 0),
+        ('slab', 1, [(18, 8), (22, 1), (30, 0), (37, 3), (40, 10), (39, 20), (30, 27), (20, 24)], 0),
+        ('loaf', 0, [(43, 40), (54, 40), (54, 51), (50, 54), (45, 53)], 0),
+        ('cracked', 1, [(36, 16), (42, 9), (50, 6), (59, 4), (67, 7), (74, 14), (79, 20), (78, 30), (74, 38), (66, 45), (54, 46), (44, 45), (37, 34)], 0),
+        ('egg', 0, [(1, 24), (3, 13), (9, 6), (16, 3), (21, 6), (23, 18), (18, 28), (9, 33), (2, 31)], 0),
+        ('loaf', 1, [(24, 20), (26, 14), (31, 11), (33, 16), (29, 23)], 0),
+        ('layers', 1, [(1, 40), (4, 33), (12, 28), (20, 24), (28, 23), (36, 27), (41, 34), (44, 44), (43, 54), (36, 60), (24, 61), (14, 63), (5, 58), (1, 48)], 0)],
+    7700: [
+        ('loaf', 1, [(0, 6), (3, 1), (9, 0), (14, 4), (14, 9), (9, 13), (3, 11)], 0),
+        ('loaf', 0, [(34, 45), (38, 39), (46, 40), (49, 48), (44, 53), (38, 54), (34, 50)], 0),
+        ('egg', 1, [(51, 52), (57, 41), (64, 35), (74, 32), (84, 32), (90, 36), (97, 44), (99, 54), (93, 67), (75, 72), (56, 62)], 1),
+        ('tent', 0, [(21, 22), (26, 12), (31, 8), (37, 4), (44, 4), (50, 9), (58, 12), (65, 19), (67, 28), (64, 36), (56, 41), (46, 42), (36, 42), (28, 38), (22, 31)], 0),
+        ('cracked', 1, [(77, 22), (81, 14), (90, 8), (100, 6), (112, 7), (121, 11), (125, 22), (123, 33), (117, 43), (107, 48), (97, 46), (86, 40), (79, 32)], 0)],
+    8168: [
+        ('slab', 0, [(0, 22), (2, 10), (9, 2), (15, 0), (23, 4), (27, 10), (26, 20), (18, 31), (6, 27)], 1),
+        ('layers', 0, [(20, 14), (30, 9), (38, 4), (47, 0), (48, 16), (46, 31), (39, 35), (31, 29), (22, 22)], 1)],
+    8203: [
+        ('loaf', 0, [(71, 18), (74, 13), (79, 14), (79, 19), (74, 21)], 0),
+        ('slab', 0, [(46, 16), (49, 9), (56, 7), (62, 5), (67, 10), (67, 20), (59, 28), (50, 22)], 0),
+        ('egg', 1, [(57, 27), (62, 19), (70, 16), (75, 21), (73, 28), (66, 33), (58, 34)], 0),
+        ('layers', 0, [(1, 17), (5, 8), (12, 2), (22, 0), (32, 5), (37, 12), (39, 19), (32, 25), (26, 30), (18, 33), (9, 27), (3, 23)], 0),
+        ('cracked', 0, [(24, 39), (26, 28), (33, 20), (44, 18), (53, 22), (56, 30), (55, 40), (50, 46), (42, 48), (33, 45), (27, 42)], 0),
+        ('loaf', 0, [(47, 55), (51, 49), (56, 49), (58, 54), (55, 59), (50, 58)], 0)],
+    8601: [
+        ('egg', 0, [(31, 14), (36, 4), (46, 2), (58, 0), (66, 6), (71, 16), (69, 26), (63, 34), (52, 36), (42, 34), (33, 24)], 0),
+        ('cracked', 0, [(0, 16), (5, 6), (14, 1), (26, 1), (32, 6), (35, 18), (40, 27), (47, 32), (45, 38), (36, 44), (24, 46), (12, 47), (5, 40), (1, 28)], 0)],
+    8646: [
+        ('layers', 0, [(80, 10), (88, 2), (95, -2), (106, -2), (106, 24), (97, 32), (88, 26), (82, 20)], 1),
+        ('loaf', 0, [(65, 56), (71, 44), (82, 40), (90, 48), (90, 58), (80, 66), (68, 65)], 1),
+        ('cracked', 0, [(54, 26), (62, 19), (70, 17), (75, 14), (82, 16), (90, 26), (92, 34), (84, 42), (72, 46), (62, 42), (55, 38)], 0),
+        ('egg', 1, [(32, 52), (40, 42), (54, 42), (60, 54), (57, 68), (50, 73), (41, 75), (34, 66)], 1)],
+}
+
+
+def reach(outline, middle):
+    """How far a closed outline lies from its middle, for every angle."""
+    p = np.array([*outline, outline[0]], float) - middle
+    p = np.concatenate([a + np.linspace(0, 1, 40, endpoint=False)[:, None] * (b - a) for a, b in zip(p, p[1:])])
+    turn, far = np.arctan2(p[:, 1], p[:, 0]), np.hypot(p[:, 0], p[:, 1])
+    order = np.argsort(turn)
+    angles = np.linspace(-np.pi, np.pi, 720, endpoint=False)
+    return g(np.interp(angles, turn[order], far[order], period=2 * np.pi), 5, mode='wrap')
+
+
+def stone(im, frame):
+    """Rocks: painted boulders pulled into the outlines of the original's stones, in the original's light."""
+    old, _, whole = solid(im)
+    H, W = whole.shape
+    K = 2   # samples of a new pixel
+    y, x = np.mgrid[0:H * K, 0:W * K] / (2. * K) + .125
+    rgb, cover = np.zeros((H * K, W * K, 3)), np.zeros((H * K, W * K))
+    fine = lambda a: a.repeat(K, 0).repeat(K, 1)
+    light, earth = blur(fine(old), 9).mean(2), g(fine(whole), 2)
+    for name, mirrored, outline, buried in STONES[frame]:
+        ground, bx, by, edge = BOULDERS[name]
+        a = np.asarray(Image.open(f'engine/art/remade/ground/{ground}.jpg').crop((bx, by, bx + 250, by + 260)), float)
+        if mirrored:
+            a, edge = a[:, ::-1], [(249 - u, v) for u, v in edge]
+        there, here = np.mean(edge, 0), np.mean(outline, 0)
+        dx, dy = x - here[0], y - here[1]
+        i = ((np.arctan2(dy, dx) + np.pi) / (2 * np.pi) * 720) % 720
+        at = lambda r: np.interp(i, np.arange(721), np.append(r, r[0]))
+        near, far = at(reach(outline, here)), at(reach(edge, there))
+        away = np.hypot(dx, dy) / near
+        k = away * far * .97 / np.maximum(np.hypot(dx, dy), 1e-6)
+        # A boulder shrunk to a pebble keeps only what a pebble can show.
+        shrink = np.clip(reach(edge, there).mean() / reach(outline, here).mean() / (2 * K), 1, None) * .45
+        src = blur(a, shrink) if shrink > .5 else a
+        paint = np.dstack([map_coordinates(src[..., c], [there[1] + dy * k, there[0] + dx * k], order=1, mode='nearest') for c in range(3)])
+        part = np.clip((1 - away) * near * 2 * K / 1.6 + .5, 0, 1)
+        if buried:
+            part *= np.clip((earth - .5) * 3 + .5, 0, 1)
+        body = part > .5
+        if not body.any():
+            continue
+        # Moss would make it a bush; the light of the original, but no blacker than the boulders' own shade.
+        grey = paint.mean(2, keepdims=True)
+        paint = grey + (paint - grey) * .8
+        paint[..., 1] = np.minimum(paint[..., 1], paint[..., 0] * .92)
+        wanted = light / max(light[body].mean(), 1)
+        paint *= np.clip(wanted, .5, 1.6)[..., None] ** .7 * (np.clip(light[body].mean() * 1.08, 44, 98) / max(paint[body].mean(), 1))
+        # Round at the rim: lit from above, dark below.
+        paint *= (1 - np.clip((away - .72) / .28, 0, 1) * np.clip(dy / near, -.35, .75) * .75)[..., None]
+        # What lies behind is in its shade.
+        gloom = np.clip(g(np.roll(part, (6, 4), (0, 1)), 7) * 1.1, 0, .8)
+        rgb *= (1 - gloom)[..., None]
+        rgb = rgb * (1 - part[..., None]) + paint * part[..., None]
+        cover += part * (1 - cover)
+    small = lambda v: v.reshape(H, K, W, K, -1).mean((1, 3))
+    c, colour = small(cover), small(rgb)
+    colour = colour / np.maximum(c, .02)
+    colour = colour + .45 * (colour - blur(colour, 1.)) * (c > .98)
+    return np.dstack([np.clip(colour, 0, 255), c * 255])
 
 
 def moss(sheet, im):
@@ -328,7 +414,7 @@ def main():
         elif f in WOOD:
             rgba = wood(im)
         elif f in STONE:
-            rgba = stone(im)
+            rgba = stone(im, f)
         else:
             rgba = pile(im, .35 if f in PILES + HIDDEN else .25)
         Image.fromarray(np.clip(np.where(rgba[..., 3:] < .5, 0, rgba) + .5, 0, 255).astype('uint8')).save(out / f'{f}.png', optimize=True)
