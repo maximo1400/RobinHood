@@ -149,7 +149,8 @@ cargo run --release --bin rhhdpack -- --characters heroes --batch $D   # builds 
 ```
 
 The model smooths fine grain (soil, straw, stone) away, so `rhhdpack` puts it back from the original art. Use
-`--detail 0.5` for half of it or `--detail 0` for the smooth look; only the last step runs again, without a GPU.
+`--detail 0.5` for half of it or `--detail 0` for the smooth look, `--texture 0`
+to leave out the finer grain added where the result is still too soft; only the last step runs again, without a GPU.
 
 `--batch` works for `--levels`, `--all` and `--interface` (menus, HUD, fonts, loading screen, minimaps) too, and
 `tools/colab/video.py MOVIE.vid WORK_DIR` makes an HD copy of a cutscene. All of these follow Options → *HD scenery

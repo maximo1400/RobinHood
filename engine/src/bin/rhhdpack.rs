@@ -6,7 +6,7 @@
 //! rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|scenery|NAME,... | --interface] [--data GAME_DIR] [--out PACK_ROOT]
 //!          [--upscaler PATH] [--models DIR] [--model NAME] [--model-scale N]
 //!          [--tile N] [--gpu ID] [--margin PX] [--compression fast|balanced|high] [--keep-work]
-//!          [--no-color-fix] [--detail 0..1] [--batch DIR] [--list]
+//!          [--no-color-fix] [--detail 0..1] [--texture 0..2] [--batch DIR] [--list]
 //! ```
 //!
 //! `--batch DIR` runs no upscaler. It writes the images the model still has to do to `DIR/in` and
@@ -21,7 +21,7 @@
 //!
 //! Each 1024-px tile is cropped with a `--margin` of real neighbour pixels (edge-replicated at the
 //! map border), upscaled ×4 by the model, box-filtered down to ×2, colour-fixed (its low
-//! frequencies replaced by the original's, see [`color_fix`]) and cut to the tile plus a 2-texel
+//! frequencies replaced by the original's, see [`color_fix`]), textured where too soft ([`texture`]) and cut to the tile plus a 2-texel
 //! border, so neighbouring tiles agree at their seams. Finished tiles are skipped on the
 //! next run (resumable); a changed game file makes the pack stale and it is rebuilt.
 
@@ -42,8 +42,12 @@ use std::time::Instant;
 mod characters;
 #[path = "rhhdpack/interface.rs"]
 mod interface;
+#[path = "rhhdpack/texture.rs"]
+mod texture;
 
 const DEFAULT_MODEL: &str = "realesrgan-x4plus";
+/// By eye: more looks noisy, less leaves soil and stone smooth.
+const DEFAULT_TEXTURE: f32 = 0.45;
 const UPSCALER_EXE: &str = if cfg!(windows) { "realesrgan-ncnn-vulkan.exe" } else { "realesrgan-ncnn-vulkan" };
 
 struct Args {
@@ -66,12 +70,13 @@ struct Args {
     batch: Option<PathBuf>,
     interface: bool,
     detail: f32,
+    texture: f32,
 }
 
 impl Args {
     /// What the finished pixels depend on; packs built with another one are rebuilt.
     fn build_name(&self) -> String {
-        let fix = if self.no_color_fix { "none".into() } else { format!("detail={}", self.detail) };
+        let fix = if self.no_color_fix { "none".into() } else { format!("detail={},texture={}", self.detail, self.texture) };
         format!("{}-{}-{fix}", self.model, self.model_scale)
     }
 }
@@ -79,7 +84,7 @@ impl Args {
 fn usage() -> &'static str {
     "usage: rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|scenery|NAME,... | --interface] [--data GAME_DIR] [--out PACK_ROOT] [--upscaler PATH] \
      [--models DIR] [--model NAME] [--model-scale N] [--tile N] [--gpu ID] [--margin PX] \
-     [--compression fast|balanced|high] [--keep-work] [--no-color-fix] [--detail 0..1] [--batch DIR] [--list]"
+     [--compression fast|balanced|high] [--keep-work] [--no-color-fix] [--detail 0..1] [--texture 0..2] [--batch DIR] [--list]"
 }
 
 fn parse_args() -> Result<Args> {
@@ -103,6 +108,7 @@ fn parse_args() -> Result<Args> {
         batch: None,
         interface: false,
         detail: 1.0,
+        texture: DEFAULT_TEXTURE,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -113,6 +119,7 @@ fn parse_args() -> Result<Args> {
             "--levels" => a.levels.extend(val()?.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from)),
             "--all" => a.all = true,
             "--detail" => a.detail = val()?.parse()?,
+            "--texture" => a.texture = val()?.parse()?,
             "--interface" => a.interface = true,
             "--out" => a.out = Some(val()?.into()),
             "--upscaler" => a.upscaler = Some(val()?.into()),
@@ -146,6 +153,9 @@ fn parse_args() -> Result<Args> {
     }
     if !(0.0..=1.0).contains(&a.detail) {
         bail!("--detail {} must be from 0 to 1", a.detail);
+    }
+    if !(0.0..=2.0).contains(&a.texture) {
+        bail!("--texture {} must be from 0 to 2", a.texture);
     }
     if !a.characters.is_empty() && (a.all || !a.levels.is_empty()) {
         bail!("use --characters separately from --levels or --all");
@@ -362,6 +372,21 @@ fn blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     a
 }
 
+/// Colours, lost grain and finer texture from the original, for a `2w × 2h` result of the model.
+fn finish(a: &Args, hd: &mut [u8], orig: &[u8], w: u32, h: u32) {
+    if a.no_color_fix {
+        return;
+    }
+    color_fix(hd, orig, w, h, HD_SCALE, a.detail);
+    if a.detail > 0.0 {
+        // The first pass is spread between pixels and so falls short of the finest detail.
+        color_fix(hd, orig, w, h, HD_SCALE, a.detail);
+    }
+    if a.texture > 0.0 {
+        texture::add(hd, orig, w as usize, h as usize, a.texture);
+    }
+}
+
 /// Colour fix: the upscaler (x4plus) shifts colours and darkens shadows (about -10 % mean
 /// brightness on the Lincoln backdrop). Keep its detail, but replace its low frequencies by the
 /// original's: `hd += upsample(blur(orig) - blur(down(hd)))`. `orig` is `w × h`, `hd` is
@@ -384,21 +409,21 @@ fn color_fix(hd: &mut [u8], orig: &[u8], w: u32, h: u32, s: u32, detail: f32) {
         .collect();
     let (wi, hi) = (w as i64, h as i64);
     let d = |x: i64, y: i64, c: usize| delta[((y.clamp(0, hi - 1) * wi + x.clamp(0, wi - 1)) * 3) as usize + c];
-    for y in 0..h * s {
+    texture::lines(hd, (w * s * 3) as usize, |y, line| {
         let v = (y as f32 + 0.5) / s as f32 - 0.5;
         let (y0, fy) = (v.floor() as i64, v - v.floor());
         for x in 0..w * s {
             let u = (x as f32 + 0.5) / s as f32 - 0.5;
             let (x0, fx) = (u.floor() as i64, u - u.floor());
-            let o = ((y * w * s + x) * 3) as usize;
+            let o = (x * 3) as usize;
             for c in 0..3 {
                 let top = d(x0, y0, c) * (1.0 - fx) + d(x0 + 1, y0, c) * fx;
                 let bot = d(x0, y0 + 1, c) * (1.0 - fx) + d(x0 + 1, y0 + 1, c) * fx;
                 let add = top * (1.0 - fy) + bot * fy;
-                hd[o + c] = (hd[o + c] as f32 + add).round().clamp(0.0, 255.0) as u8;
+                line[o + c] = (line[o + c] as f32 + add).round().clamp(0.0, 255.0) as u8;
             }
         }
-    }
+    });
 }
 
 /// Copy the `w × h` window at (`x`, `y`) out of `rgb` (`stride` pixels wide).
@@ -485,9 +510,7 @@ fn build_one(a: &Args, tool: Option<&(PathBuf, PathBuf)>, root: &Path, backdrop:
                 queued += 1;
                 continue;
             };
-            if !a.no_color_fix {
-                color_fix(&mut hd, &orig, cw, ch, HD_SCALE, a.detail);
-            }
+            finish(a, &mut hd, &orig, cw, ch);
             write_tile(a, &dir, t, &hd, cw * HD_SCALE)?;
         }
         if queued > 0 {
@@ -526,10 +549,8 @@ fn build_one(a: &Args, tool: Option<&(PathBuf, PathBuf)>, root: &Path, backdrop:
             }
             let (dw, _, mut down) = box_down(&rgb, w, h, ms / HD_SCALE);
             drop(rgb);
-            if !a.no_color_fix {
-                let (cw, ch, orig) = crop_rgb(&img, t, m);
-                color_fix(&mut down, &orig, cw, ch, HD_SCALE, a.detail);
-            }
+            let (cw, ch, orig) = crop_rgb(&img, t, m);
+            finish(a, &mut down, &orig, cw, ch);
             write_tile(a, &dir, t, &down, dw)?;
             if !a.keep_work {
                 let _ = std::fs::remove_file(&o);
@@ -554,10 +575,14 @@ fn main() -> Result<()> {
     let gd = GameData::new(&a.data)?;
     let root = a.out.clone().or_else(hdpack::default_root).context("no pack root: pass --out or set RH_HD_DIR")?;
     if !a.characters.is_empty() {
-        return characters::run(&a, &gd, &root);
+        characters::run(&a, &gd, &root)?;
+        texture::report();
+        return Ok(());
     }
     if a.interface {
-        return interface::run(&a, &gd, &root);
+        interface::run(&a, &gd, &root)?;
+        texture::report();
+        return Ok(());
     }
     let all = all_backdrops(&gd)?;
     let mut targets: Vec<PathBuf> = Vec::new();
@@ -601,6 +626,7 @@ fn main() -> Result<()> {
         println!("{k:<24} {:>10} {:>9.1} {:>9.1}", b.pixels, b.secs, mb(b.bytes));
     }
     println!("{:<24} {px:>10} {secs:>9.1} {:>9.1}", "total", mb(bytes));
+    texture::report();
     if up > 0 {
         let all_px: u64 = all
             .iter()

@@ -1,5 +1,5 @@
 //! Character selection, padded colour atlases and a separate categorical Scale2x mask.
-use super::{Args, batch_image, color_fix, scale_once, upscaler};
+use super::{Args, batch_image, finish, scale_once, upscaler};
 use anyhow::{Context, Result, ensure};
 use rhviewer::formats::bank::SpriteBank;
 use rhviewer::formats::rhs::Rhs;
@@ -202,9 +202,7 @@ fn upscale(
         let Some(mut hd) = batch_image(batch, &a.model, w, h, rgb)? else {
             return Ok(None);
         };
-        if !a.no_color_fix {
-            color_fix(&mut hd, rgb, w, h, 2, a.detail);
-        }
+        finish(a, &mut hd, rgb, w, h);
         return Ok(Some(hd));
     }
     let Some(tool) = tool else {
@@ -212,9 +210,7 @@ fn upscale(
     };
     let (w, h) = (w as u32, h as u32);
     let mut hd = scale_once(a, tool, &root.join("Characters/work"), w, h, rgb)?;
-    if !a.no_color_fix {
-        color_fix(&mut hd, rgb, w, h, 2, a.detail);
-    }
+    finish(a, &mut hd, rgb, w, h);
     Ok(Some(hd))
 }
 

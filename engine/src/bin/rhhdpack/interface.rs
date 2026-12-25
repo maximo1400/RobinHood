@@ -1,5 +1,5 @@
 //! `--interface`: the pictures and fonts of the menus, the HUD and the loading screens.
-use super::{Args, batch_image, color_fix, scale_once, upscaler};
+use super::{Args, batch_image, finish, scale_once, upscaler};
 use anyhow::{Context, Result};
 use rhviewer::formats::backdrop::read_images;
 use rhviewer::formats::bfn::BitmapFont;
@@ -215,9 +215,7 @@ pub(super) fn run(a: &Args, gd: &GameData, root: &Path) -> Result<()> {
         };
         let out = match source {
             Source::Picture(pw, ph, rgba) => {
-                if !a.no_color_fix {
-                    color_fix(&mut hd, &rgb, w as u32, h as u32, 2, a.detail);
-                }
+                finish(a, &mut hd, &rgb, w as u32, h as u32);
                 picture(*pw as usize, *ph as usize, rgba, &hd)
             }
             Source::Font(f) => font(f, &hd),

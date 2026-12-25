@@ -516,6 +516,13 @@ outputs are reused. Upscaler from `--upscaler` / `$RH_UPSCALER` / `PATH`, models
 - *Grain* (`--detail`, default 1): the same step also adds `detail · (orig − down(hd))` without its low
   frequencies, i.e. the fine texture x4plus took for noise. At 1 the result averages to the original. The value is
   part of the stored model name, so another one rebuilds the pack.
+  Done twice: one pass is spread between pixels and falls short of the finest detail.
+- *Texture* (`--texture`, default 0.45, `bin/rhhdpack/texture.rs`): grain finer than the original's pixels. Where the
+  result's finest detail is weaker than 0.45 × the original's own (3×3 high-pass, mean over 7×7 original pixels), the
+  shortfall is filled with 16-px patches of the original's detail from the same spot at half size. Sharp edges and plain
+  surfaces stay. Share of the textured area below 0.4 × the original, before → after: backdrops (Lincoln, Sherwood)
+  7.3 → 2.3 %, scenery 8.1 → 3.6 %, heroes 8.3 → 4.7 %, interface 15.2 → 6.8 %. From 0.6 a weave shows. Cutscenes are
+  left out: their finest detail is mostly compression noise.
 - *Seams*: the 2 border columns of a tile against the first 2 of its neighbour differ by 0.5 % mean
   (≈1.3/255), against 4.3 % between ordinary adjacent columns: invisible at zoom 2.
 
