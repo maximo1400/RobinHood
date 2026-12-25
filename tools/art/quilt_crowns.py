@@ -66,7 +66,8 @@ def cut(old, new):
     return (np.arange(cost.shape[1]) >= seam[:, None]).astype(np.float32)
 
 
-def main():
+def painted_leaves():
+    """The painted squares: their pictures, places, and what finds the ones most like some cells."""
     rng = np.random.default_rng(7)
     pictures, feats, where = [], [], []
     for n, (im, cover) in enumerate(donors(SpriteBank())):
@@ -83,16 +84,25 @@ def main():
     axes = np.linalg.svd((feats - mean)[rng.choice(len(feats), 6000)], full_matrices=False)[2][:20].T
     tree = cKDTree((feats - mean) @ axes)
     print(len(feats), 'painted squares', flush=True)
+    return lambda low: tree.query((low - mean) @ axes, 24), pictures, where
+
+
+def enlarge(im):
+    """An RGBA sprite at twice the size: its colours, and how much of each pixel it covers."""
+    cover = im[..., 3:] / 255
+    # Premultiplied, so that enlarging mixes no colour from outside into the edges.
+    flat = np.dstack([im[..., :3] * cover, cover])
+    size = (im.shape[1] * 2, im.shape[0] * 2)
+    flat = np.stack([np.asarray(Image.fromarray(flat[..., c]).resize(size, Image.BICUBIC)) for c in range(4)], 2)
+    mask = np.clip(flat[..., 3], 0, 1)
+    return np.clip(flat[..., :3] / np.maximum(mask, .05)[..., None], 0, 255), mask
+
+
+def main():
+    leaves = painted_leaves()
     for path in sys.argv[2:]:
-        im = np.asarray(Image.open(path).convert('RGBA'), np.float32)
-        cover = im[..., 3:] / 255
-        # Premultiplied, so that enlarging mixes no colour from outside into the edges.
-        flat = np.dstack([im[..., :3] * cover, cover])
-        size = (im.shape[1] * 2, im.shape[0] * 2)
-        flat = np.stack([np.asarray(Image.fromarray(flat[..., c]).resize(size, Image.BICUBIC)) for c in range(4)], 2)
-        mask = np.clip(flat[..., 3], 0, 1)
-        scene = np.clip(flat[..., :3] / np.maximum(mask, .05)[..., None], 0, 255)
-        rgb = quilt(scene, mask, lambda low: tree.query((low - mean) @ axes, 24), pictures, where)
+        scene, mask = enlarge(np.asarray(Image.open(path).convert('RGBA'), np.float32))
+        rgb = quilt(scene, mask, *leaves)
         out = np.dstack([rgb, mask * 255])
         Image.fromarray(np.clip(out + .5, 0, 255).astype('uint8')).save(Path(sys.argv[1]) / Path(path).name)
         print(path, flush=True)

@@ -619,6 +619,10 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   Elsewhere `smooth_checker` averages each pixel half and half with its four
   neighbours: exactly even 50 % opacity, same colour and see-through, no dots. Any element frame that `is_checkered`
   gets it, HD packs' too.
+- **Props** [data]: 84 pictures by bank frame (`render/remade/props.rs`, `art/remade/props/`) for the crossroads' bushes with
+  hidden archers, `hole`, `hiding Pc`, nets (`piegeNNh`, and `g` once sprung), `buche` and `rocher`: the still states only, the bushes
+  in all frames. `*_ombre` and `hidden archer03o` are copies of the old ground, darkened [data]: their brightness against the
+  backdrop, smoothed over 1.5 px, becomes black with opacity over the new one, made when a frame is first drawn.
 - **Interface**: `TextSystem::set_remade` swaps the 11 bitmap fonts for `text/lettering.rs`: outlines (Fondamento, Pirata
   One) filled 4 × 4 finer, in the original's line height, capital height, average width and row colours. Tails and accents
   that leave the line are pressed together; the centring height is that of the new capitals, so labels sit in the middle of
