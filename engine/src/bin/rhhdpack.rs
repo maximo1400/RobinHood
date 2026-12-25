@@ -37,7 +37,7 @@ use std::time::Instant;
 mod characters;
 
 const DEFAULT_MODEL: &str = "realesrgan-x4plus";
-const UPSCALER_EXE: &str = "realesrgan-ncnn-vulkan";
+const UPSCALER_EXE: &str = if cfg!(windows) { "realesrgan-ncnn-vulkan.exe" } else { "realesrgan-ncnn-vulkan" };
 
 struct Args {
     data: PathBuf,

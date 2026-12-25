@@ -17,5 +17,10 @@ png = "0.18"
 rhvm = { path = "../rhvm" }
 sdl3 = "0.23"
 
+[features]
+# Build SDL3 from the bundled source and link it statically (needs CMake and a C compiler).
+# Used by CI and for Windows/macOS builds; the default links the system SDL3 (>= 3.4).
+sdl3-from-source = ["sdl3/build-from-source-static"]
+
 [profile.dev]
 opt-level = 1

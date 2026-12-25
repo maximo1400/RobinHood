@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-test:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # SDL3 >= 3.4 is not packaged on the runners: the `sdl3-from-source` feature builds it
+      # from the source bundled with the sdl3 crate and links it statically. On Linux the
+      # SDL build picks up whichever video/audio backends have headers installed.
+      - name: Install SDL3 build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev \
+            libdrm-dev libgbm-dev libgl1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libdbus-1-dev libudev-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            engine -> target
+            rhvm -> target
+
+      - name: rhvm build
+        working-directory: rhvm
+        run: cargo build --release --locked
+
+      - name: rhvm test
+        working-directory: rhvm
+        run: cargo test --release --locked
+
+      - name: engine build
+        working-directory: engine
+        run: cargo build --release --locked --features sdl3-from-source
+
+      # No game data on the runner: the tests that need it skip themselves.
+      - name: engine test (data-free)
+        working-directory: engine
+        run: cargo test --release --locked --features sdl3-from-source -- --test-threads=4
+
+      - name: clippy
+        if: runner.os == 'Linux'
+        run: |
+          (cd rhvm && cargo clippy --release --locked --all-targets -- -D warnings)
+          # The engine has style warnings left; only deny-level lints fail the build.
+          (cd engine && cargo clippy --release --locked --all-targets --features sdl3-from-source)
