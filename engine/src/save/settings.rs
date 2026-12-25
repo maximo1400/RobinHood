@@ -3,13 +3,14 @@
 use crate::input::{BindAction, InputBindings, dik_from_toml, dik_to_scancode, dik_to_toml, is_reserved_dik};
 use crate::save::paths::{settings_path, write_atomic};
 use crate::ui::menu::MAX_COMMENTS_FREQUENCY;
-use crate::ui::{Difficulty, KeySet, MenuSettings, UiScale};
+use crate::ui::{ColorPalette, Difficulty, KeySet, MenuSettings, UiScale};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 
 /// 2: WASD default; 3: comment volume / frequency; 4: user-defined keys; 5: animation toggles; 6: `upscale_mode`
-/// dropped; 7: `wide_zoom`, `ui_scale`, `hd_backgrounds`; 8: `hd_characters` (off in older files) [eng].
-pub const SETTINGS_VERSION: u32 = 8;
+/// dropped; 7: `wide_zoom`, `ui_scale`, `hd_backgrounds`; 8: `hd_characters`; 9: accessibility (`color_palette`,
+/// `voice_captions`, `fov_toggle`, `reduced_flashes`); all off in older files [eng].
+pub const SETTINGS_VERSION: u32 = 9;
 
 /// Serialize [`MenuSettings`] to a human-readable TOML string.
 pub fn encode_settings(s: &MenuSettings) -> String {
@@ -43,6 +44,10 @@ pub fn encode_settings(s: &MenuSettings) -> String {
          ui_scale = \"{}\"\n\
          hd_backgrounds = {}\n\
          hd_characters = {}\n\
+         color_palette = \"{}\"\n\
+         voice_captions = {}\n\
+         fov_toggle = {}\n\
+         reduced_flashes = {}\n\
          difficulty = \"{diff}\"\n\
          key_set = \"{key_set}\"\n",
         s.fx_volume.clamp(0.0, 1.0),
@@ -61,6 +66,10 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         s.ui_scale.config_str(),
         s.hd_backgrounds,
         s.hd_characters,
+        s.color_palette.config_str(),
+        s.voice_captions,
+        s.fov_toggle,
+        s.reduced_flashes,
     );
     if s.has_custom_keys() {
         out.push_str("\n[custom_keys]\n");
@@ -178,6 +187,19 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             "hd_characters" => {
                 out.hd_characters = parse_bool(val, line_no + 1, "hd_characters")?;
             }
+            "color_palette" => {
+                out.color_palette = ColorPalette::from_config_str(&unquoted.to_ascii_lowercase())
+                    .with_context(|| format!("settings line {}: unknown color_palette {unquoted:?}", line_no + 1))?;
+            }
+            "voice_captions" => {
+                out.voice_captions = parse_bool(val, line_no + 1, "voice_captions")?;
+            }
+            "fov_toggle" => {
+                out.fov_toggle = parse_bool(val, line_no + 1, "fov_toggle")?;
+            }
+            "reduced_flashes" => {
+                out.reduced_flashes = parse_bool(val, line_no + 1, "reduced_flashes")?;
+            }
             "wide_zoom" => {
                 out.wide_zoom = parse_bool(val, line_no + 1, "wide_zoom")?;
             }
@@ -219,6 +241,12 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
     if version.unwrap_or(1) < 7 {
         out.wide_zoom = true;
         out.ui_scale = UiScale::Auto;
+    }
+    if version.unwrap_or(1) < 8 {
+        out.color_palette = ColorPalette::Standard;
+        out.voice_captions = false;
+        out.fov_toggle = false;
+        out.reduced_flashes = false;
     }
     Ok(out)
 }

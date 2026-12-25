@@ -18,7 +18,7 @@ All writes go through `write_atomic` (sibling `.tmp` file + atomic `rename`).
 
 ---
 
-## 2. Settings (`settings.toml`, v8)
+## 2. Settings (`settings.toml`, v9)
 
 Written whenever Options are changed/confirmed (`Command::ApplySettings`) and loaded at startup before `Menu` and `Audio` are initialized.
 
@@ -26,7 +26,7 @@ Legacy v1 keys include `fx_volume`, `music_volume`, `dialogue_volume`, `transpar
 
 - Missing file or omitted keys fall back to `MenuSettings::default()`.
 - Volumes are clamped to `[0.0, 1.0]`.
-- Reject versions above 8 (warn and use defaults). Before v2, default1 migrates to WASD. Before v5, enable both animation toggles. Before v7, use wide zoom and Auto UI scale. Version 8 adds `hd_characters`, off by default and independent of `hd_backgrounds`.
+- Reject versions above 9 (warn and use defaults). Before v2, default1 migrates to WASD. Before v5, enable both animation toggles. Before v7, use wide zoom and Auto UI scale. Version 8 adds `hd_characters`, off by default and independent of `hd_backgrounds`.
 
 ---
 

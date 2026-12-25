@@ -65,6 +65,28 @@ Game controls (default **WASD** preset; Options → Shortcuts also offers **Orig
 The cursor shows what a click does (select, walk, blocked, attack / knockout / target, red when the
 hero cannot, pick up a body, door).
 
+### Accessibility options
+
+Options → **Accessibility** (saved in `settings.toml` v9; all off by default so the standard look and
+controls stay unchanged):
+
+- **Colours (`Standard` / `Colour-blind safe`)**: swaps red/green gameplay signals to a deuteranopia- and
+  protanopia-safe blue/orange/yellow palette with shape/pattern cues — enemy sight cones (sky-blue calm,
+  yellow wondering, amber seeking with centre/arc guides, vermilion attacking with hatch lines),
+  walk-overlay areas and doors (blue open vs orange locked with `×`), net throw warning arcs (blue dots
+  vs orange `×` marks), minimap blips and objective markers, selection/hover rings (double ring on hostile
+  hover), character outlines, informer eyes, portrait/team health bars, and paired green/red cursors
+  (plus an `×` badge on refused cursors). `--colorblind` enables it from the command line.
+- **Voice captions (`Off` / `On`)**: shows concise situational closed captions above the portrait bar
+  for audible guard alerts, civilian calls and hero status barks (shipped `actors.res` / `Level.res`
+  contain no transcripts for actor barks; mission dialogues and beggar replies already show on-screen text).
+- **Field of vision key (`Hold` / `Toggle`)**: lets the enemy field-of-vision key (`Alt` by default)
+  toggle enemy sight cones on/off on press instead of requiring the key to be held.
+- **Reduced flashes (`Off` / `On`)**: replaces blinking HUD alerts (off-screen combat swords, HQ mission
+  button, captor button, campaign map offers/report), blinking informer eyes, blinking boost ghosts and
+  full-black `#262 ScreenEffect` fades with steady/gentler cues.
+- Text and HUD scaling is already handled by Options → Graphics → **UI size** (`Auto` / `1x` / `1.25x` / `1.5x` / `2x`).
+
 Debug keys (F12 toggles them, `--debug` starts with them on): F1 overlay, Shift+G pathfinder graph,
 L hero labels, O occlusion outlines, M wall masks, N night/fog tint, Space freezes time, F7 / F8
 force victory / defeat.
@@ -114,11 +136,11 @@ The timing check is sensitive to other processes using the CPU.
 ### Headless screenshots
 
 ```sh
-rhviewer MISSION --screenshot out.png [--at X,Y] [--size WxH] [--zoom Z] [--time SECONDS] [--overlay]
-rhviewer MISSION --screenshot full.png --full [--zoom 0.5] [--overlay]
+rhviewer MISSION --screenshot out.png [--at X,Y] [--size WxH] [--zoom Z] [--time SECONDS] [--overlay] [--colorblind]
+rhviewer MISSION --screenshot full.png --full [--zoom 0.5] [--overlay] [--colorblind]
 ```
 
-`--ui SCREEN` draws a game screen instead: `menu`, `select`, `options` (no mission needed), `briefing`,
+`--ui SCREEN` draws a game screen instead: `menu`, `select`, `options`, `options-accessibility` (no mission needed), `briefing`,
 `hud`, `pause`, `victory`, `defeat` (`--mouse X,Y` places the cursor; `--time` runs the mission first):
 
 ```sh

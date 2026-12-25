@@ -4,6 +4,7 @@
 mod formation;
 
 use anyhow::{Context, Result, bail};
+use rhviewer::accessibility::{self, ColorPalette};
 use rhviewer::actions::quick::{QuickActions, QuickCommand};
 use rhviewer::actions::Order;
 use rhviewer::audio::mixer::VoiceId;
@@ -58,6 +59,7 @@ usage: rhviewer [MISSION] [options]
   --zoom Z                initial zoom factor (default 0.6, range 0.3..2)
   --debug                 start with the debug keys enabled (F12 toggles them)
   --overlay               start with the debug overlay on (debug key F1)
+  --colorblind            start with the colour-blind-safe gameplay palette (also in Options -> Accessibility)
   --skip-briefing         start --mission without its briefing
   --no-cinematics         do not play the intro / outro movies (they also skip without ffmpeg)
   --seed N                campaign random seed (default: time)
@@ -144,6 +146,7 @@ struct Args {
     data: PathBuf,
     zoom: f32,
     overlay: bool,
+    colorblind: bool,
     debug: bool,
     skip_briefing: bool,
     no_cinematics: bool,
@@ -199,6 +202,7 @@ fn parse_args() -> Result<Args> {
             "--mission" => a.mission = Some(val()?),
             "--zoom" => a.zoom = val()?.parse().context("--zoom")?,
             "--overlay" => a.overlay = true,
+            "--colorblind" => a.colorblind = true,
             "--debug" => a.debug = true,
             "--skip-briefing" => a.skip_briefing = true,
             "--no-cinematics" => a.no_cinematics = true,
@@ -367,6 +371,10 @@ struct Session<'tc, C> {
     shift_held: bool,
     ctrl_held: bool,
     alpha_fov: bool,
+    color_palette: ColorPalette,
+    voice_captions: bool,
+    fov_toggle: bool,
+    reduced_flashes: bool,
     /// Gameplay paused via `Space` (camera scroll/zoom still works while simulation pauses).
     paused: bool,
     /// Game speed, one of [`SPEEDS`] **[eng]**; not saved, every mission starts at 1x.
@@ -521,6 +529,8 @@ impl<'tc, C> Session<'tc, C> {
         renderer.transparent_shadows = settings.transparent_shadows;
         renderer.stronger_shadows = settings.stronger_shadows;
         renderer.set_hd_characters(settings.hd_characters, None);
+        renderer.color_palette = settings.color_palette;
+        renderer.reduced_flashes = settings.reduced_flashes;
         if settings.hd_backgrounds {
             eprintln!("{}", renderer.set_hd_backgrounds(true, None));
         }
@@ -528,6 +538,8 @@ impl<'tc, C> Session<'tc, C> {
         scene.effect_animations = settings.effect_animations;
         let mut hud = Hud::new(gd, sys, &scene)?;
         hud.set_view_size(view.0, view.1);
+        hud.color_palette = settings.color_palette;
+        hud.reduced_flashes = settings.reduced_flashes;
         let map = (scene.backdrop.width, scene.backdrop.height);
         let (lo, hi) = zoom_range(map, view, settings.wide_zoom);
         let (cam, heroes) = if let Some(st) = saved {
@@ -598,6 +610,10 @@ impl<'tc, C> Session<'tc, C> {
             shift_held: false,
             ctrl_held: false,
             alpha_fov: settings.alpha_fov,
+            color_palette: settings.color_palette,
+            voice_captions: settings.voice_captions,
+            fov_toggle: settings.fov_toggle,
+            reduced_flashes: settings.reduced_flashes,
             paused: false,
             speed: 1.0,
             rewind: std::collections::VecDeque::new(),
@@ -1041,24 +1057,42 @@ impl<'tc, C> Session<'tc, C> {
                 self.script.as_ref(),
                 &self.gameplay_audio,
                 &ev,
-            ) && matches!(ev, UiEvent::Dialog { .. })
-            {
-                if let Some(old) = self.dialog_voice.take() {
-                    audio.stop_voice(old);
+            ) {
+                if matches!(ev, UiEvent::Dialog { .. }) {
+                    if let Some(old) = self.dialog_voice.take() {
+                        audio.stop_voice(old);
+                    }
+                    self.dialog_voice = Some(vid);
+                    self.dialog_menu_voice = None;
+                } else if self.voice_captions
+                    && let UiEvent::Speech { speaker: Some(ent_idx), text } = ev
+                    && text >= 0
+                    && let Some(si) = self.script.as_ref().and_then(|rt| rt.host.world.entities.get(ent_idx)?.sprite)
+                    && let Some(code) = self.gameplay_audio.actor_code(si)
+                {
+                    let is_hero = self.scene.actions.heroes.contains_key(&si);
+                    self.hud.captions.push_bark(&self.scene, sys, si, code, text as usize, is_hero);
                 }
-                self.dialog_voice = Some(vid);
-                self.dialog_menu_voice = None;
             }
         }
         for (hero, pos) in std::mem::take(&mut self.pending_clover_barks) {
             if let Some(code) = self.gameplay_audio.actor_code(hero) {
                 let _ = audio.play_bark(code, game::PC_BARK_CLOVER_LUCKY, Some(pos));
+                if self.voice_captions {
+                    self.hud.captions.push_bark(&self.scene, sys, hero, code, game::PC_BARK_CLOVER_LUCKY, true);
+                }
             }
         }
         for n in std::mem::take(&mut self.jingles) {
             warn("jingle", audio.play_jingle(n));
         }
         self.gameplay_audio.flush(audio);
+        let spoken = self.gameplay_audio.drain_spoken_barks();
+        if self.voice_captions {
+            for b in spoken {
+                self.hud.captions.push_bark(&self.scene, sys, b.sprite, &b.actor_code, b.global_sit, b.is_hero);
+            }
+        }
         // Radio report bark end (`FUN_00418c40` flag 0x100 -> event 0x3b, `ai/radio.rs`), as the
         // sim tick the bark's WAV ends (deterministic, carried in the reporter's saved timer).
         self.scene.ai.bark_end_feedback = true;
@@ -1092,6 +1126,17 @@ impl<'tc, C> Session<'tc, C> {
         self.scene.background_animations = s.background_animations;
         self.scene.effect_animations = s.effect_animations;
         self.alpha_fov = s.alpha_fov;
+        self.color_palette = s.color_palette;
+        self.voice_captions = s.voice_captions;
+        self.fov_toggle = s.fov_toggle;
+        self.reduced_flashes = s.reduced_flashes;
+        self.renderer.color_palette = s.color_palette;
+        self.renderer.reduced_flashes = s.reduced_flashes;
+        self.hud.color_palette = s.color_palette;
+        self.hud.reduced_flashes = s.reduced_flashes;
+        if !s.voice_captions {
+            self.hud.captions.clear();
+        }
         self.scene.actions.auto_continue_melee = s.auto_continue_melee;
         self.wide_zoom = s.wide_zoom;
     }
@@ -1991,6 +2036,7 @@ impl<'tc, C> Session<'tc, C> {
                     }
                     a if a.action_slot().is_some() => self.arm_slot(a.action_slot().unwrap()),
                     BindAction::ToggleMinimap => self.hud.show_minimap = !self.hud.show_minimap,
+                    BindAction::DisplayFov if self.fov_toggle => self.hud.show_enemy_fov = !self.hud.show_enemy_fov,
                     BindAction::DisplayOutlines => {
                         self.renderer.outlines = !self.renderer.outlines;
                         self.renderer.occluded_outlines = self.renderer.outlines;
@@ -2658,11 +2704,15 @@ impl<'tc, C> Session<'tc, C> {
         let map = rhviewer::render::map_clip((backdrop.width, backdrop.height), &self.cam, view);
         ui.canvas.set_clip_rect(map);
         if hud {
-            rhviewer::render::draw_informer_marks(ui.canvas, &self.scene, &self.cam, tick)?;
+            rhviewer::render::draw_informer_marks_with_options(
+                ui.canvas, &self.scene, &self.cam, tick, self.color_palette, self.reduced_flashes,
+            )?;
             self.hud.draw_quick_markers(ui, &self.scene, &self.quick_actions, &self.sel.heroes, &self.cam, ui_tick)?;
         }
         if self.hud.show_walk_overlay {
-            rhviewer::render::draw_accessible_overlay(ui.canvas, &self.scene, &self.cam, &self.sel.heroes)?;
+            rhviewer::render::draw_accessible_overlay_with_palette(
+                ui.canvas, &self.scene, &self.cam, &self.sel.heroes, self.color_palette,
+            )?;
         }
         ui.canvas.set_clip_rect(None);
         let line = self.sel.line_start.filter(|_| self.armed.is_none());
@@ -2681,17 +2731,19 @@ impl<'tc, C> Session<'tc, C> {
             self.sel.line_preview = None;
             None
         };
-        draw_orders(ui.canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[], line_draw)?;
+        draw_orders(ui.canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[], line_draw, self.color_palette)?;
         if self.hud.show_enemy_fov || self.fov_held {
             ui.canvas.set_clip_rect(map);
-            rhviewer::ai::overlay::draw_with_alpha(ui.canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov, false)?;
+            rhviewer::ai::overlay::draw_with_palette(
+                ui.canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov, false, self.color_palette,
+            )?;
             ui.canvas.set_clip_rect(None);
         }
         if hud {
             if self.cam.zoom < rhviewer::scene::PICK_EXACT_ZOOM && on_map {
                 self.scene.set_pick_zoom(self.cam.zoom);
                 let picked = game::pick_character(&self.scene, at, tick);
-                draw_hover_ring(ui.canvas, &self.scene, &self.cam, picked)?;
+                draw_hover_ring(ui.canvas, &self.scene, &self.cam, picked, self.color_palette)?;
             }
             // Sherwood: outline and name the workplace under the pointer [eng].
             if let Some(rt) = self.script.as_ref().filter(|rt| rt.host.hq.in_hq && on_map) {
@@ -2714,7 +2766,7 @@ impl<'tc, C> Session<'tc, C> {
                 };
                 let aimed = target.is_some() || !matches!(order, Order::ThrowApple | Order::Catapult);
                 if let Some(arc) = aimed.then(|| self.scene.throw_preview(h, order, target, at)).flatten() {
-                    draw_throw_arc(ui.canvas, &self.cam, &arc)?;
+                    draw_throw_arc(ui.canvas, &self.cam, &arc, self.color_palette)?;
                 }
             }
             // Armed bow over a character out of range: show the walk-up before the shot [eng].
@@ -2730,10 +2782,10 @@ impl<'tc, C> Session<'tc, C> {
                     self.sel.walk_stop = Some((key, self.scene.shoot_walk_stop(h, v)));
                 }
                 if let Some((_, Some(stop))) = self.sel.walk_stop {
-                    draw_shoot_walk_preview(ui.canvas, &self.scene, &self.cam, (h, v, stop))?;
+                    draw_shoot_walk_preview(ui.canvas, &self.scene, &self.cam, (h, v, stop), self.color_palette)?;
                 }
             }
-            draw_offscreen_hero_arrows(ui.canvas, &self.scene, &self.cam, &self.sel.heroes, view, HUD_TRAY_H * self.ui_scale)?;
+            draw_offscreen_hero_arrows(ui.canvas, &self.scene, &self.cam, &self.sel.heroes, view, HUD_TRAY_H * self.ui_scale, self.color_palette)?;
             profile::time(Stage::Ui, || ui.scaled(self.ui_scale, |ui| self.draw_ui(ui, ui_tick)))?;
         }
         // #262 ScreenEffect: fade to black and back over `n` frames (Game.exe 0x57bff0).
@@ -2742,7 +2794,8 @@ impl<'tc, C> Session<'tc, C> {
         {
             let k = tick.saturating_sub(t0) as f32 / n as f32;
             if k < 1.0 {
-                let a = (1.0 - (2.0 * k - 1.0).abs()) * 255.0;
+                let peak = if self.reduced_flashes { 110.0 } else { 255.0 };
+                let a = (1.0 - (2.0 * k - 1.0).abs()) * peak;
                 ui.dim(a as u8)?;
             }
         }
@@ -2794,6 +2847,7 @@ fn debug_key(k: Keycode, shift: bool) -> bool {
 fn apply_settings(s: &MenuSettings, audio: Option<&mut Audio>, opts: &mut DrawOptions) {
     opts.transparent_shadows = s.transparent_shadows;
     opts.alpha_fov = s.alpha_fov;
+    opts.color_palette = s.color_palette;
     if let Some(a) = audio {
         a.set_sfx_volume(s.fx_volume);
         a.set_music_volume(s.music_volume);
@@ -2943,7 +2997,13 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let mut profile_store = ProfileStore::load_or_init();
     let mut menu = Menu::new(gd, &sys)?;
     // The benchmark ignores the player's saved options (same frames on every machine).
-    menu.set_settings(if args.bench { MenuSettings::default() } else { load_settings() });
+    let mut initial = if args.bench { MenuSettings::default() } else { load_settings() };
+    if args.colorblind {
+        initial.color_palette = ColorPalette::ColorBlind;
+    }
+    menu.set_settings(initial);
+    tex.color_palette = menu.settings.color_palette;
+    tex.reduced_flashes = menu.settings.reduced_flashes;
     let bindings_set = KeyBindingSet::load(gd);
     let mut audio = warn("audio disabled", Audio::with_sdl(&sdl, gd));
     let mut dbg = Debug { keys: args.debug, opts: DrawOptions { overlay: args.overlay, ..Default::default() }, graph: args.graph, frozen: false };
@@ -3332,6 +3392,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 }
                 Command::ApplySettings(s) => {
                     apply_settings(&s, audio.as_mut(), &mut dbg.opts);
+                    tex.color_palette = s.color_palette;
+                    tex.reduced_flashes = s.reduced_flashes;
                     sync_difficulty(&mut flow, s.difficulty);
                     if let Some(x) = session.as_mut() {
                         x.apply_graphics_settings(&s);
@@ -3419,7 +3481,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             && let Some(s) = session.as_mut()
         {
             let ks = events.keyboard_state();
-            s.fov_held = active_bindings.is_pressed(&ks, BindAction::DisplayFov);
+            s.fov_held = !s.fov_toggle && active_bindings.is_pressed(&ks, BindAction::DisplayFov);
             s.shift_held = ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift);
             s.ctrl_held = ks.is_scancode_pressed(Scancode::LCtrl) || ks.is_scancode_pressed(Scancode::RCtrl);
             s.follow_script_zoom(view);
@@ -3728,12 +3790,18 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, name: &str, out: &Path
     let creator = canvas.texture_creator();
     let mut sys = TextSystem::load(gd)?;
     let mut tex = UiTextures::new(&creator);
+    let palette = if args.colorblind { ColorPalette::ColorBlind } else { ColorPalette::Standard };
+    tex.color_palette = palette;
     let mouse = args.mouse.unwrap_or((args.size.0 as f32 * 0.5, args.size.1 as f32 * 0.5));
-    let dbg = Debug { opts: DrawOptions { overlay: args.overlay, labels: false, ..Default::default() }, graph: args.graph, ..Default::default() };
+    let dbg = Debug {
+        opts: DrawOptions { overlay: args.overlay, labels: false, color_palette: palette, ..Default::default() },
+        graph: args.graph,
+        ..Default::default()
+    };
     let menu_screen = match name {
         "menu" => Some(MenuScreen::Main),
         "select" => Some(MenuScreen::MissionSelect),
-        "options" => Some(MenuScreen::Options),
+        "options" | "options-accessibility" => Some(MenuScreen::Options),
         "saveload" | "load" => Some(MenuScreen::SaveLoad),
         "profiles" => Some(MenuScreen::Profiles),
         "movies" => Some(MenuScreen::Movies),
@@ -3743,6 +3811,10 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, name: &str, out: &Path
         _ => None,
     };
     let mut menu = Menu::with_screen(gd, &sys, menu_screen.unwrap_or(MenuScreen::Pause))?;
+    menu.settings.color_palette = palette;
+    if name == "options-accessibility" {
+        menu.open_options(3);
+    }
     if menu_screen == Some(MenuScreen::SaveLoad) {
         menu.open_save_load(SaveLoadMode::Load);
     }
@@ -4054,12 +4126,20 @@ fn screenshot(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
     let surface = Surface::new(size.0, size.1, PixelFormat::RGBA32)?;
     let mut canvas = Canvas::from_surface(surface)?;
     let creator = canvas.texture_creator();
+    let palette = if args.colorblind { ColorPalette::ColorBlind } else { ColorPalette::Standard };
     let mut renderer = SceneRenderer::new(&creator, bank, scene)?;
     renderer.set_hd_characters(args.hd_characters, None);
-    renderer.draw(&mut canvas, scene, &cam, tick, DrawOptions { overlay: args.overlay, labels: false, ..Default::default() })?;
+    renderer.color_palette = palette;
+    renderer.draw(
+        &mut canvas,
+        scene,
+        &cam,
+        tick,
+        DrawOptions { overlay: args.overlay, labels: false, color_palette: palette, ..Default::default() },
+    )?;
     if args.order.is_some() || args.overlay || args.graph {
         let sel = Selection { heroes: ordered, ..Default::default() };
-        draw_orders(&mut canvas, scene, &cam, &sel, args.overlay || args.order.is_some(), args.graph, &planned, None)?;
+        draw_orders(&mut canvas, scene, &cam, &sel, args.overlay || args.order.is_some(), args.graph, &planned, None, palette)?;
     }
     if let Some(id) = script.as_ref().and_then(|rt| rt.popup())
         && let Some(text) = load_text(gd, scene)
@@ -5852,6 +5932,7 @@ fn draw_toast<T: RenderTarget>(ui: &mut Ui<T>, msg: &str) -> Result<()> {
     ui.text(font, msg, (x + (w - tw as f32) * 0.5).round() as i32, 30).map(drop)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_orders<T: sdl3::render::RenderTarget>(
     canvas: &mut Canvas<T>,
     scene: &Scene,
@@ -5861,6 +5942,7 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
     graph: bool,
     planned: &[Vec<(f32, f32)>],
     line_draw: Option<((f32, f32), (f32, f32), Option<&[formation::Spot]>)>,
+    palette: ColorPalette,
 ) -> Result<()> {
     use rhviewer::nav::LinkKind;
     use sdl3::pixels::Color;
@@ -5912,7 +5994,7 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
             canvas.fill_rect(FRect::new(s.x - 2.0, s.y - 2.0, 5.0, 5.0))?;
         }
     }
-    canvas.set_draw_color(Color::RGB(80, 255, 80));
+    canvas.set_draw_color(palette.order_path());
     // Only the player's own: where a guard is heading is not his to know (the debug overlay shows all).
     for s in scene.sprites.iter().filter(|s| links || s.kind == rhviewer::scene::SpriteKind::Hero) {
         let Some(m) = s.motion.as_deref() else { continue };
@@ -5942,7 +6024,7 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
                 draw_ellipse(canvas, pt(p), 9., 5.)?;
             }
         } else {
-            canvas.set_draw_color(Color::RGB(255, 80, 60));
+            canvas.set_draw_color(palette.invalid_line());
         }
         line(canvas, a, b)?;
     } else if let Some((x0, y0, x1, y1)) = sel.press
@@ -5976,21 +6058,31 @@ fn draw_ellipse<T: RenderTarget>(canvas: &mut Canvas<T>, c: sdl3::render::FPoint
 }
 
 /// The arc of a throw: a 2 px dot every 7 px (`FUN_004b6a80`), green, or pink when the net would catch nobody
-/// (`0x4d7ea6`, `0x4d7ed8`) [bin].
-fn draw_throw_arc<T: RenderTarget>(canvas: &mut Canvas<T>, cam: &Camera, arc: &rhviewer::actions::ThrowPreview) -> Result<()> {
-    const STEP: f32 = 7.0;
-    let (r, g, b) = if arc.warn { (255, 100, 150) } else { (0, 231, 191) };
+/// (`0x4d7ea6`, `0x4d7ed8`) [bin]. Colour-blind mode swaps to sky blue vs orange `×` marks [eng].
+fn draw_throw_arc<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    cam: &Camera,
+    arc: &rhviewer::actions::ThrowPreview,
+    palette: ColorPalette,
+) -> Result<()> {
+    let cb_warn = palette.is_colorblind() && arc.warn;
+    let step = if cb_warn { 11.0 } else { 7.0 };
+    let (r, g, b) = palette.throw_arc(arc.warn);
     canvas.set_draw_color(sdl3::pixels::Color::RGB(r, g, b));
     let size = (2.0 * cam.zoom).round().max(2.0);
-    let mut left = STEP;
+    let mut left = step;
     for w in arc.path.windows(2) {
         let d = (w[1].0 - w[0].0, w[1].1 - w[0].1, w[1].2 - w[0].2);
         let len = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
         while left <= len {
             let t = left / len;
             let p = cam.to_screen(w[0].0 + d.0 * t, w[0].1 + d.1 * t - (w[0].2 + d.2 * t));
-            canvas.fill_rect(sdl3::render::FRect::new(p.x - size / 2.0, p.y - size / 2.0, size, size))?;
-            left += STEP;
+            if cb_warn {
+                accessibility::draw_cross(canvas, p.x, p.y, (size * 1.1).max(3.0))?;
+            } else {
+                canvas.fill_rect(sdl3::render::FRect::new(p.x - size / 2.0, p.y - size / 2.0, size, size))?;
+            }
+            left += step;
         }
         left -= len;
     }
@@ -6007,6 +6099,7 @@ fn draw_shoot_walk_preview<T: RenderTarget>(
     scene: &Scene,
     cam: &Camera,
     (h, v, stop): (usize, usize, (f32, f32)),
+    palette: ColorPalette,
 ) -> Result<()> {
     use sdl3::pixels::Color;
     use sdl3::render::FPoint;
@@ -6057,7 +6150,7 @@ fn draw_shoot_walk_preview<T: RenderTarget>(
     for grow in if thick { &[0.0, 1.0][..] } else { &[0.0][..] } {
         draw_ellipse(canvas, b, 10.0 * ms + grow, 5.0 * ms + grow)?;
     }
-    canvas.set_draw_color(Color::RGBA(120, 230, 110, 150));
+    canvas.set_draw_color(palette.bow_shot_line());
     stroke(canvas, &[b, t])?;
     Ok(())
 }
@@ -6065,18 +6158,25 @@ fn draw_shoot_walk_preview<T: RenderTarget>(
 /// Hover ring under the character the cursor picks while zoomed out **[eng]**: far away the
 /// minimum pick size ([`game::near_pick`]) can choose a character the pointer is only near, so
 /// the ring shows which one a click would act on (red: hostile, white: anyone else).
-fn draw_hover_ring<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, cam: &Camera, picked: Option<usize>) -> Result<()> {
+fn draw_hover_ring<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    scene: &Scene,
+    cam: &Camera,
+    picked: Option<usize>,
+    palette: ColorPalette,
+) -> Result<()> {
     let Some(i) = picked else { return Ok(()) };
     let f = scene.feet_of(i);
     let c = cam.to_screen(f.0, f.1);
     let ms = cam.marker_scale();
+    let hostile = scene.is_hostile_npc(i);
     canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
-    canvas.set_draw_color(if scene.is_hostile_npc(i) {
-        sdl3::pixels::Color::RGBA(255, 90, 60, 220)
-    } else {
-        sdl3::pixels::Color::RGBA(255, 255, 255, 200)
-    });
-    draw_ellipse(canvas, c, 17.0 * ms, 8.5 * ms)
+    canvas.set_draw_color(palette.hover_ring(hostile));
+    draw_ellipse(canvas, c, 17.0 * ms, 8.5 * ms)?;
+    if palette.is_colorblind() && hostile {
+        draw_ellipse(canvas, c, 20.0 * ms, 10.0 * ms)?;
+    }
+    Ok(())
 }
 
 /// Arrows at the edge of the view pointing at selected heroes who are off screen **[eng]**
@@ -6090,12 +6190,14 @@ fn draw_offscreen_hero_arrows<T: RenderTarget>(
     heroes: &[usize],
     view: (u32, u32),
     bottom: f32,
+    palette: ColorPalette,
 ) -> Result<()> {
     use sdl3::pixels::FColor;
     use sdl3::render::{FPoint, Vertex, VertexIndices};
     let (vw, vh) = (view.0 as f32, (view.1 as f32 - bottom).max(64.0));
     let (cx, cy) = (vw / 2.0, vh / 2.0);
     let inset = 16.0;
+    let (ar, ag, ab) = palette.offscreen_arrow();
     canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
     for &h in heroes {
         let Some(s) = scene.sprites.get(h) else { continue };
@@ -6111,7 +6213,7 @@ fn draw_offscreen_hero_arrows<T: RenderTarget>(
         let side = (-dir.1, dir.0);
         let (len, half) = (14.0, 8.0);
         let base = (tip.0 - dir.0 * len, tip.1 - dir.1 * len);
-        let col = |a: f32| FColor { r: 0.45, g: 1.0, b: 0.35, a };
+        let col = |a: f32| FColor { r: ar, g: ag, b: ab, a };
         let vtx = |x: f32, y: f32, a: f32| Vertex { position: FPoint::new(x, y), color: col(a), tex_coord: FPoint::new(0.0, 0.0) };
         let tri = [
             vtx(tip.0, tip.1, 0.95),

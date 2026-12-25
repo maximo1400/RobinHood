@@ -3,15 +3,17 @@
 //! something until his report is done. The original shows nothing **[eng, user choice]**.
 
 use super::Camera;
+use crate::accessibility::ColorPalette;
 use crate::ai::{main_state, sub};
 use crate::scene::Scene;
 use anyhow::Result;
 use sdl3::pixels::Color;
 use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
 
+#[cfg(test)]
 const CALM: Color = Color::RGB(255, 205, 60);
+#[cfg(test)]
 const ALARMED: Color = Color::RGB(255, 60, 40);
-const ALARMED_DIM: Color = Color::RGB(150, 25, 20);
 const DARK: Color = Color::RGB(20, 12, 8);
 const BLINK_TICKS: u64 = 6;
 const LIFT: f32 = 14.0;
@@ -40,7 +42,19 @@ pub fn informer_targets(scene: &Scene) -> Vec<(usize, bool)> {
 }
 
 pub fn draw_informer_marks<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, cam: &Camera, tick: u64) -> Result<()> {
+    draw_informer_marks_with_options(canvas, scene, cam, tick, ColorPalette::Standard, false)
+}
+
+pub fn draw_informer_marks_with_options<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    scene: &Scene,
+    cam: &Camera,
+    tick: u64,
+    palette: ColorPalette,
+    reduced_flashes: bool,
+) -> Result<()> {
     let (vw, vh) = canvas.output_size()?;
+    let (calm, alarmed_col, alarmed_dim) = palette.informer_eye();
     canvas.set_blend_mode(BlendMode::None);
     for (i, alarmed) in informer_targets(scene) {
         let Some(head) = scene.head_point(i, tick) else { continue };
@@ -51,9 +65,9 @@ pub fn draw_informer_marks<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scen
             continue;
         }
         let color = match alarmed {
-            false => CALM,
-            true if (tick / BLINK_TICKS).is_multiple_of(2) => ALARMED,
-            true => ALARMED_DIM,
+            false => calm,
+            true if reduced_flashes || (tick / BLINK_TICKS).is_multiple_of(2) => alarmed_col,
+            true => alarmed_dim,
         };
         let rim = 1.5;
         lens(canvas, x, y, w + rim, h + rim, DARK)?;
@@ -116,6 +130,19 @@ mod tests {
         (s.ai.npcs[c].main, s.ai.npcs[c].sub) = (main_state::SEEKING, sub::CIVILIAN_RUNNING_TO_SOLDIER);
         assert_eq!(informer_targets(&s), [(cs, true)]);
         assert!(yellow(&s, ALARMED) > 50 && yellow(&s, CALM) == 0);
+
+        // Colour-blind palette swaps to sky-blue/vermilion, and reduced_flashes keeps alarmed steady.
+        let count_opts = |tick: u64, palette: ColorPalette, reduced: bool, color: Color| {
+            let cam = Camera::centered_on(s.feet_of(cs), (400, 300), 1.0);
+            let mut canvas = Canvas::from_surface(Surface::new(400, 300, PixelFormat::RGBA32).unwrap()).unwrap();
+            draw_informer_marks_with_options(&mut canvas, &s, &cam, tick, palette, reduced).unwrap();
+            let shot = canvas.read_pixels(None).unwrap().convert_format(PixelFormat::RGBA32).unwrap();
+            shot.with_lock(|px| px.chunks_exact(4).filter(|p| p[..3] == [color.r, color.g, color.b]).count())
+        };
+        let (_, cb_alarmed, _) = ColorPalette::ColorBlind.informer_eye();
+        assert!(count_opts(0, ColorPalette::ColorBlind, false, cb_alarmed) > 50);
+        assert_eq!(count_opts(BLINK_TICKS, ColorPalette::ColorBlind, false, cb_alarmed), 0);
+        assert!(count_opts(BLINK_TICKS, ColorPalette::ColorBlind, true, cb_alarmed) > 50);
 
         s.actions.npcs.get_mut(&cs).unwrap().netted = Some(0);
         assert!(informer_targets(&s).is_empty(), "trapped civilians cannot report");

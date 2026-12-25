@@ -3,6 +3,7 @@
 use super::assets::{CUR_DEFAULT, PIC_WIDE_SCROLL, RectI, SLID_OPTIONS, WidgetState, find_slot, slot_for_bttn};
 use super::dagger;
 use super::loading::fit_rect;
+use crate::accessibility::{ColorPalette, remap_cursor_rgba};
 use crate::formats::backdrop::Image565;
 use crate::formats::bfn::BitmapFont;
 use crate::formats::sres::{ResBody, ResImage};
@@ -45,6 +46,8 @@ pub type Rgba = (u8, u8, u8, u8);
 
 /// Slot bit of pictures kept as decoded (popup portraits), without [`clean_green`].
 const RAW: u8 = 0x80;
+/// Slot bit of `DEFAULT.RES` cursors remapped for colour-blind mode **[eng]**.
+const CB_CURSOR: u8 = 0x40;
 /// Height of one GPU texture of a tall picture, below every hardware limit.
 const STRIP_H: usize = 1024;
 
@@ -109,6 +112,9 @@ pub struct UiTextures<'tc, C> {
     scaled_fonts: HashMap<(String, u16), Rc<BitmapFont>>,
     /// Off-screen layer of the scaled UI ([`Ui::scaled`]).
     layer: Option<((u32, u32), bool, Texture<'tc>)>,
+    /// Accessibility display state shared across HUD, cursors and campaign screens **[eng]**.
+    pub color_palette: ColorPalette,
+    pub reduced_flashes: bool,
 }
 
 impl<'tc, C> UiTextures<'tc, C> {
@@ -117,7 +123,17 @@ impl<'tc, C> UiTextures<'tc, C> {
             since: Instant::now(), samples: Vec::new(), copies: 0, created: 0,
         });
         let cursor = CursorAnimation { id: CUR_DEFAULT, frame: 0, changed: Instant::now() };
-        Self { creator, profile, cursor, wrapped: Default::default(), cache: HashMap::new(), scaled_fonts: HashMap::new(), layer: None }
+        Self {
+            creator,
+            profile,
+            cursor,
+            wrapped: Default::default(),
+            cache: HashMap::new(),
+            scaled_fonts: HashMap::new(),
+            layer: None,
+            color_palette: ColorPalette::Standard,
+            reduced_flashes: false,
+        }
     }
 
     pub(crate) fn scaled_font(&mut self, font: &BitmapFont, scale: f32) -> Rc<BitmapFont> {
@@ -167,6 +183,9 @@ impl<'tc, C> UiTextures<'tc, C> {
             let mut rgba = img.decode_rgba()?;
             if slot & RAW == 0 {
                 clean_green(&mut rgba);
+            }
+            if slot & CB_CURSOR != 0 {
+                remap_cursor_rgba(&mut rgba);
             }
             Ok(rgba)
         })?;
@@ -681,19 +700,28 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     }
 
     /// Cursor `id` pointing at `(mx, my)`. The animation uses elapsed milliseconds.
-    pub fn cursor(&mut self, id: u32, mx: i32, my: i32, _tick: u64) -> Result<()> {
+    pub fn cursor(&mut self, id: u32, mx: i32, my: i32, tick: u64) -> Result<()> {
+        self.cursor_styled(id, mx, my, tick, false)
+    }
+
+    /// [`Self::cursor`], optionally applying colour-blind green/red remapping for paired cursors **[eng]**.
+    pub fn cursor_styled(&mut self, id: u32, mx: i32, my: i32, _tick: u64, paired_state: bool) -> Result<()> {
+        let cb = self.tex.color_palette.is_colorblind();
         if matches!(id, dagger::CUR_FINISH | dagger::CUR_FINISH_NO_KEY) {
             self.tex.cursor.id = id;
             let (w, h) = (dagger::WIDTH, dagger::HEIGHT);
             self.tex.count_draws(1);
-            let t = self.tex.get(Key::Res(id, 0), PixelFormat::RGBA32, w, h, || Ok(dagger::pixels(id == dagger::CUR_FINISH)))?;
+            let t = self.tex.get(Key::Res(id, u8::from(cb)), PixelFormat::RGBA32, w, h, || {
+                Ok(dagger::pixels_with_palette(id == dagger::CUR_FINISH, cb))
+            })?;
             let dst = RectI::new(mx - dagger::HOT.0, my - dagger::HOT.1, w as i32, h as i32);
             return Ok(self.canvas.copy(&t.tex, None, FRect::from(dst))?);
         }
         let Some(cur) = self.sys.cursor(id).or_else(|| self.sys.cursor(CUR_DEFAULT)) else { return Ok(()) };
         let step = self.tex.cursor.step(cur.id, cur.meta.delay, cur.frames.len(), Instant::now());
         let Some(img) = cur.frames.get(step) else { return Ok(()) };
-        self.image_at(cur.id, step as u8, img, mx - cur.meta.hot_x as i32, my - cur.meta.hot_y as i32)
+        let slot = step as u8 | if paired_state && cb { CB_CURSOR } else { 0 };
+        self.image_at(cur.id, slot, img, mx - cur.meta.hot_x as i32, my - cur.meta.hot_y as i32)
     }
 
     /// Cursor `badge`, `scale` times its size, at the lower left corner of cursor `id` at `(mx, my)`,

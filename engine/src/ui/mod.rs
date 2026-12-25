@@ -15,6 +15,7 @@ pub mod production_report;
 pub mod stats;
 pub mod workplaces;
 
+pub use crate::accessibility::ColorPalette;
 pub use assets::{RectI, WidgetState};
 pub use hud::{CursorKind, Hud, hero_portrait, pc_name};
 pub use loading::LoadingScreen;
