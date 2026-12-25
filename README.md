@@ -31,8 +31,9 @@ Many details are still approximate. See [`NOTES.md`](NOTES.md) and `notes/`.
   `innoextract --gog --language en-US -d game setup_robin_hood_*.exe`, so that `game/DATA/` sits next to
   `engine/`, or pass `--data /path/to/game`.
 - **Rust** (edition 2024; tested with 1.99).
-- **SDL3 ≥ 3.4** installed system-wide (Arch: `pacman -S sdl3`). Many distributions do not package SDL3
-  yet; build it from source there.
+- **SDL3 ≥ 3.4** installed system-wide (Arch: `pacman -S sdl3`), or let Cargo build it: the
+  `sdl3-from-source` feature compiles the SDL3 source bundled with the `sdl3` crate and links it statically
+  (needs CMake and a C compiler). Use that where SDL3 is not packaged, and on Windows and macOS.
 - **ffmpeg** (optional) for the Bink cutscenes.
 
 Without the game data the code still builds, and the tests that need the data are skipped.
@@ -48,6 +49,32 @@ cargo run --release -- H01_Lin_VL      # play a mission in a window
 ```
 
 Controls and command-line options: [`engine/README.md`](engine/README.md).
+
+### Windows and macOS (or Linux without SDL3 3.4)
+
+Add `--features sdl3-from-source` to every `cargo build`, `cargo test` and `cargo run`; the first build takes a
+few minutes longer while SDL3 compiles.
+
+- **Windows:** install Rust with rustup (MSVC toolchain), Visual Studio Build Tools with the C++ workload, and
+  CMake (`winget install Kitware.CMake`).
+- **macOS:** `xcode-select --install`, then `brew install cmake`.
+- **Linux:** CMake plus the X11/Wayland/audio development headers SDL should support (see
+  `.github/workflows/ci.yml` for a Debian/Ubuntu list).
+
+```sh
+cd engine
+cargo build --release --features sdl3-from-source
+cargo test --release --features sdl3-from-source -- --test-threads=4
+cargo run --release --features sdl3-from-source -- --data /path/to/game
+```
+
+Profiles, saves and HD packs go to `%LOCALAPPDATA%\robinhood-rs` on Windows (profile-less settings to
+`%APPDATA%\robinhood-rs`) and to `~/Library/Application Support/robinhood-rs` on macOS; on Linux, to the XDG
+data and config directories.
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) builds and runs the data-free tests on Linux,
+Windows and macOS. Pushing a `v*` tag runs [`release.yml`](.github/workflows/release.yml), which attaches
+per-OS `rhviewer` + `rhhdpack` archives (no game data) to a GitHub release.
 
 ### Optional: HD backgrounds
 
@@ -66,7 +93,7 @@ upscaler you download yourself; nothing upscaled ships with this project.
    cargo run --release --bin rhhdpack -- --list                                        # what is built
    ```
 
-   Packs go to `~/.local/share/robinhood-rs/hd/` (or `--out DIR` / `$RH_HD_DIR`); the upscaler can also come
+   Packs go to `<data dir>/robinhood-rs/hd/` (Linux `~/.local/share`, see above for Windows/macOS; or `--out DIR` / `$RH_HD_DIR`); the upscaler can also come
    from `$RH_UPSCALER` or `PATH`. All 20 backdrops take about 2.5–3 hours on an integrated Intel Iris Xe and
    about 770 MB of disk. The build is resumable: run it again to finish or update (packs made from a
    different version of a game file are rebuilt).

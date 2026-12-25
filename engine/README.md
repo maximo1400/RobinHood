@@ -7,7 +7,8 @@ You need your own copy of the game data (GOG version). It is never copied into t
 ## Build
 
 Requirements: Rust (edition 2024, tested with 1.99) and the system SDL3 (≥ 3.4, found via the normal
-linker search path; on Arch: `pacman -S sdl3`).
+linker search path; on Arch: `pacman -S sdl3`). Without it (and on Windows/macOS), add
+`--features sdl3-from-source` to build SDL3 from source with CMake; see the top-level README.
 
 ```sh
 cd engine
@@ -29,7 +30,8 @@ cargo run --release -- H01_Lin_VL --data /path/to/game --zoom 2 --debug --skip-b
 Other language editions are found as the original launcher finds them (the first language folder present, `2047` = English); set `RH_LANG=1036` (a folder name) to pick one when several are installed.
 
 The engine caches decoded mission backdrops and menu artwork in
-`$XDG_CACHE_HOME/robinhood/rgb565-v1` (default `~/.cache/robinhood/rgb565-v1`).
+`$XDG_CACHE_HOME/robinhood/rgb565-v1` (default `~/.cache/robinhood/rgb565-v1`; on Windows
+`%LOCALAPPDATA%\robinhood\rgb565-v1`, on macOS `~/Library/Caches/robinhood/rgb565-v1`).
 Each image file is cached on first use. You can delete this directory at any time.
 The engine checks the original file's size, modification time and checksum before reuse
 and decodes directly if the cache is unavailable.
