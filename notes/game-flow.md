@@ -245,8 +245,8 @@ the campaign map) → AC Str03 → HI H12 → `Outro.vid` → EY SherwoodOutro (
   game plays it only if it did not play at start-up **[eng]**; `Outro.vid` before the epilogue. There
   are no other movies (no between-chapter cinematics exist in the data). `State::Cinematic` +
   `Command::PlayCinematic`; the window loop plays it with `video::Cinematic` (skip: Esc / Space /
-  Enter / click) and calls `cinematic_done`. Without `ffmpeg` (`Cinematic::finished()` at once) or
-  without the file, the flow goes straight on; `--no-cinematics` turns them off.
+  Enter / click) and calls `cinematic_done`. If the movie (or `binkw32.dll`) cannot be opened, the
+  flow goes straight on; `--no-cinematics` turns them off.
 
 ## Campaign continuity
 

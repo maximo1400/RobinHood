@@ -1,25 +1,25 @@
-//! Bink 1 (`.vid`) cinematic video & audio player backed by `ffmpeg` subprocesses
-//! and the engine's [`Audio`] mixer.
+//! Bink 1 (`.vid`) cinematic player: the built-in [`bink`] decoder on two background threads
+//! (video frames, audio samples), sound through the engine's [`Audio`] mixer.
 //!
 //! Primary entry point: [`Cinematic::open`].
 
 pub mod bink;
 
 use crate::audio::Audio;
-use crate::audio::mixer::{OUTPUT_CHANNELS, OUTPUT_SAMPLE_RATE, PcmStreamHandle, VoiceId};
+use crate::audio::mixer::{PcmStreamHandle, VoiceId};
 use crate::gamedata::GameData;
 use anyhow::{Context, Result};
-use bink::{BinkHeader, resolve_cinematic_path};
+use bink::audio::AudioDecoder;
+use bink::video::VideoDecoder;
+use bink::{BinkFile, load_tables, resolve_cinematic_path};
 use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget, ScaleMode, Texture, TextureCreator};
-use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -82,19 +82,16 @@ impl<'tc, C> VideoTexture<'tc, C> {
 
 pub struct Cinematic {
     info: VideoInfo,
-    ffmpeg_bin: String,
-    ffmpeg_missing: bool,
     elapsed: f64,
     finished: bool,
     skipped: bool,
     eof_reached: bool,
     current_frame: Option<Arc<VideoFrame>>,
     last_reported_idx: Option<u64>,
+    file: Arc<BinkFile>,
     rx: Option<Receiver<Arc<VideoFrame>>>,
     stop_flag: Arc<AtomicBool>,
-    video_child: Arc<Mutex<Option<Child>>>,
     video_thread: Option<JoinHandle<()>>,
-    audio_child: Arc<Mutex<Option<Child>>>,
     audio_thread: Option<JoinHandle<()>>,
     audio_handle: Option<PcmStreamHandle>,
     audio_voice: Option<VoiceId>,
@@ -103,201 +100,103 @@ pub struct Cinematic {
 
 impl Cinematic {
     pub fn open(gd: &GameData, name: &str) -> Result<Self> {
-        Self::open_with_bin(gd, name, "ffmpeg", None)
+        Self::open_with_audio(gd, name, None)
     }
 
+    /// Open a cinematic and start decoding it; with `audio`, its sound plays through the mixer.
+    /// The Bink tables come from the installation's `binkw32.dll`.
     pub fn open_with_audio(gd: &GameData, name: &str, audio: Option<&Audio>) -> Result<Self> {
-        Self::open_with_bin(gd, name, "ffmpeg", audio)
-    }
-
-    pub fn open_with_bin(
-        gd: &GameData,
-        name: &str,
-        ffmpeg_bin: &str,
-        audio: Option<&Audio>,
-    ) -> Result<Self> {
         let path = resolve_cinematic_path(gd, name)?;
-        let mut head = [0u8; 64];
-        {
-            let mut f = std::fs::File::open(&path)
-                .with_context(|| format!("opening {}", path.display()))?;
-            let n = f.read(&mut head)?;
-            if n < 44 {
-                anyhow::bail!("cinematic {} too small ({n} bytes)", path.display());
-            }
-        }
-        let hdr = BinkHeader::parse(&head)
-            .with_context(|| format!("parsing Bink header of {}", path.display()))?;
-
+        let file = Arc::new(BinkFile::open(&path)?);
+        let tables = Arc::new(load_tables(gd)?);
+        let hdr = file.header;
         let info = VideoInfo {
-            path: path.clone(),
+            path,
             width: hdr.width,
             height: hdr.height,
             fps: hdr.fps(),
             frame_count: hdr.frame_count as u64,
             duration_secs: hdr.duration_secs(),
-            has_audio: hdr.audio_track_count > 0,
+            has_audio: file.audio.is_some(),
         };
+        let decoder = VideoDecoder::new(tables, hdr.width as usize, hdr.height as usize)?;
 
         let mut this = Self {
             info,
-            ffmpeg_bin: ffmpeg_bin.to_string(),
-            ffmpeg_missing: false,
             elapsed: 0.0,
             finished: false,
             skipped: false,
             eof_reached: false,
             current_frame: None,
             last_reported_idx: None,
+            file,
             rx: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
-            video_child: Arc::new(Mutex::new(None)),
             video_thread: None,
-            audio_child: Arc::new(Mutex::new(None)),
             audio_thread: None,
             audio_handle: None,
             audio_voice: None,
             last_audio_frames: 0,
         };
-
-        if !this.start_video_stream()? {
-            return Ok(this);
-        }
+        this.start_video_stream(decoder)?;
         if let Some(aud) = audio {
             this.attach_audio(aud)?;
         }
         Ok(this)
     }
 
-    fn start_video_stream(&mut self) -> Result<bool> {
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(["-v", "error", "-nostdin", "-i"])
-            .arg(&self.info.path)
-            .args(["-an", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                eprintln!(
-                    "warning: {:?} not found; skipping cinematic {}",
-                    self.ffmpeg_bin,
-                    self.info.path.display()
-                );
-                self.ffmpeg_missing = true;
-                self.finished = true;
-                self.skipped = true;
-                return Ok(false);
-            }
-            Err(e) => return Err(e).context("spawning ffmpeg video decoder"),
-        };
-
-        let stdout = child.stdout.take().context("missing ffmpeg video stdout")?;
-        let stderr = child.stderr.take();
-        *self.video_child.lock().unwrap() = Some(child);
-
+    /// Decode frames on a background thread into a bounded queue of RGBA frames.
+    fn start_video_stream(&mut self, mut decoder: VideoDecoder) -> Result<()> {
         let (tx, rx) = mpsc::sync_channel::<Arc<VideoFrame>>(16);
         self.rx = Some(rx);
-
-        let w = self.info.width;
-        let h = self.info.height;
-        let frame_bytes = (w as usize) * (h as usize) * 4;
+        let (w, h) = (self.info.width, self.info.height);
+        let file = Arc::clone(&self.file);
         let stop = Arc::clone(&self.stop_flag);
-        let child_arc = Arc::clone(&self.video_child);
-
         let handle = thread::Builder::new()
             .name("rh-video-decode".into())
             .spawn(move || {
-                let mut reader = std::io::BufReader::with_capacity(frame_bytes.max(65536), stdout);
-                let mut index = 0u64;
-                while !stop.load(Ordering::Acquire) {
-                    let mut buf = vec![0u8; frame_bytes];
-                    if let Err(e) = reader.read_exact(&mut buf) {
-                        if e.kind() != ErrorKind::UnexpectedEof && !stop.load(Ordering::Acquire) {
-                            eprintln!("warning: video decode read error: {e}");
-                        }
+                for index in 0..file.frame_count() {
+                    if stop.load(Ordering::Acquire) {
                         break;
                     }
-                    let frame = Arc::new(VideoFrame { width: w, height: h, index, rgba: buf });
+                    let decoded = file.frame(index).and_then(|p| decoder.decode(p.video));
+                    if let Err(e) = decoded {
+                        eprintln!("warning: cinematic frame {index}: {e:#}");
+                        break;
+                    }
+                    let mut rgba = vec![0u8; w as usize * h as usize * 4];
+                    decoder.planes().to_rgba(&mut rgba);
+                    let frame = Arc::new(VideoFrame { width: w, height: h, index: index as u64, rgba });
                     if tx.send(frame).is_err() {
                         break;
                     }
-                    index += 1;
-                }
-                if let Some(mut c) = child_arc.lock().ok().and_then(|mut g| g.take()) {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                }
-                if let Some(mut err_pipe) = stderr {
-                    let mut msg = String::new();
-                    let _ = err_pipe.read_to_string(&mut msg);
-                    let trimmed = msg.trim();
-                    if !trimmed.is_empty() && !stop.load(Ordering::Acquire) {
-                        eprintln!("warning: ffmpeg video stderr: {trimmed}");
-                    }
                 }
             })
-            .context("spawning video reader thread")?;
-
+            .context("spawning video decoder thread")?;
         self.video_thread = Some(handle);
-        Ok(true)
+        Ok(())
     }
 
+    /// Start the movie's sound through `audio`'s mixer, decoded on a background thread that
+    /// keeps about two seconds queued ahead of playback.
     pub fn attach_audio(&mut self, audio: &Audio) -> Result<()> {
-        if self.finished || self.ffmpeg_missing || !self.info.has_audio || self.audio_handle.is_some()
-        {
+        let Some(track) = self.file.audio else { return Ok(()) };
+        if self.finished || self.audio_handle.is_some() {
             return Ok(());
         }
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(["-v", "error", "-nostdin", "-i"])
-            .arg(&self.info.path)
-            .args([
-                "-vn",
-                "-f",
-                "f32le",
-                "-ac",
-                &OUTPUT_CHANNELS.to_string(),
-                "-ar",
-                &OUTPUT_SAMPLE_RATE.to_string(),
-                "pipe:1",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                eprintln!(
-                    "warning: {:?} not found; audio disabled for {}",
-                    self.ffmpeg_bin,
-                    self.info.path.display()
-                );
-                return Ok(());
-            }
-            Err(e) => return Err(e).context("spawning ffmpeg audio decoder"),
-        };
-
-        let stdout = child.stdout.take().context("missing ffmpeg audio stdout")?;
-        *self.audio_child.lock().unwrap() = Some(child);
-
-        let (voice_id, pcm_handle) = audio.play_pcm_stream(OUTPUT_SAMPLE_RATE, OUTPUT_CHANNELS, 1.0)?;
+        let mut decoder = AudioDecoder::new(track.sample_rate, track.channels)?;
+        let (voice_id, pcm_handle) = audio.play_pcm_stream(track.sample_rate, track.channels as u16, 1.0)?;
         self.audio_voice = Some(voice_id);
         self.audio_handle = Some(pcm_handle.clone());
 
+        let file = Arc::clone(&self.file);
         let stop = Arc::clone(&self.stop_flag);
-        let child_arc = Arc::clone(&self.audio_child);
-        let max_buffered = OUTPUT_SAMPLE_RATE as usize * 2; // cap queue at 2 seconds ahead
-
+        let max_buffered = track.sample_rate as usize * 2;
         let handle = thread::Builder::new()
             .name("rh-audio-decode".into())
             .spawn(move || {
-                let mut reader = std::io::BufReader::with_capacity(32768, stdout);
-                let mut byte_buf = vec![0u8; 16384];
-                let mut samples = Vec::with_capacity(4096);
-                while !stop.load(Ordering::Acquire) && !pcm_handle.is_stopped() {
+                let mut samples = Vec::with_capacity(1 << 16);
+                for index in 0..file.frame_count() {
                     while !stop.load(Ordering::Acquire)
                         && !pcm_handle.is_stopped()
                         && pcm_handle.buffered_frames() > max_buffered
@@ -307,55 +206,22 @@ impl Cinematic {
                     if stop.load(Ordering::Acquire) || pcm_handle.is_stopped() {
                         break;
                     }
-                    // Read a multiple of 4 bytes so f32 conversion stays aligned.
-                    let mut filled = 0usize;
-                    while filled < byte_buf.len() {
-                        match reader.read(&mut byte_buf[filled..]) {
-                            Ok(0) => break,
-                            Ok(n) => {
-                                filled += n;
-                                if filled >= 4096 && filled.is_multiple_of(4) {
-                                    break;
-                                }
-                            }
-                            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                            Err(_) => {
-                                filled = 0;
-                                break;
-                            }
-                        }
-                    }
-                    if filled < 4 {
-                        break;
-                    }
-                    let usable = filled - (filled % 4);
+                    let Ok(packets) = file.frame(index) else { break };
                     samples.clear();
-                    for chunk in byte_buf[..usable].as_chunks::<4>().0 {
-                        samples.push(f32::from_le_bytes(*chunk));
-                    }
-                    pcm_handle.push_samples(&samples);
-                    if filled < 4096 {
-                        break;
+                    decoder.decode_packet(packets.audio, &mut samples);
+                    if !samples.is_empty() {
+                        pcm_handle.push_samples(&samples);
                     }
                 }
                 pcm_handle.finish();
-                if let Some(mut c) = child_arc.lock().ok().and_then(|mut g| g.take()) {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                }
             })
-            .context("spawning audio reader thread")?;
-
+            .context("spawning audio decoder thread")?;
         self.audio_thread = Some(handle);
         Ok(())
     }
 
     pub fn info(&self) -> &VideoInfo {
         &self.info
-    }
-
-    pub fn ffmpeg_missing(&self) -> bool {
-        self.ffmpeg_missing
     }
 
     pub fn was_skipped(&self) -> bool {
@@ -526,15 +392,8 @@ impl Cinematic {
         if let Some(ah) = &self.audio_handle {
             ah.stop();
         }
+        // Dropping the receiver unblocks a decoder waiting on a full queue.
         self.rx.take();
-        if let Some(mut c) = self.video_child.lock().ok().and_then(|mut g| g.take()) {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-        if let Some(mut c) = self.audio_child.lock().ok().and_then(|mut g| g.take()) {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
         if let Some(h) = self.video_thread.take() {
             let _ = h.join();
         }
@@ -607,9 +466,9 @@ mod tests {
     use crate::gamedata::test_game_data;
     use std::time::Instant;
 
-    /// Poll `cin.update(0.0)` until ffmpeg delivers a frame at or past `min_index` (or a generous
-    /// deadline expires). Under heavy parallel test load, spawning ffmpeg can exceed the 250 ms
-    /// per-call recv timeout in [`Cinematic::update`].
+    /// Poll `cin.update(0.0)` until the decoder thread delivers a frame at or past `min_index`
+    /// (or a generous deadline expires): under heavy parallel test load the 250 ms per-call
+    /// wait in [`Cinematic::update`] may not be enough.
     fn wait_for_frame(cin: &mut Cinematic, min_index: u64, timeout: Duration) -> Option<Arc<VideoFrame>> {
         let deadline = Instant::now() + timeout;
         let mut latest = cin.current_frame().cloned();
@@ -628,24 +487,10 @@ mod tests {
     }
 
     #[test]
-    fn missing_ffmpeg_fails_gracefully_and_skips() {
-        let Some(gd) = test_game_data() else { return };
-        let mut cin =
-            Cinematic::open_with_bin(&gd, "Intro", "nonexistent-ffmpeg-binary-xyz", None).unwrap();
-        assert!(cin.ffmpeg_missing());
-        assert!(cin.was_skipped());
-        assert!(cin.finished());
-        assert!(cin.update(0.04).is_none());
-    }
-
-    #[test]
     fn decodes_intro_frames_and_audio_in_sync_and_skips() {
         let Some(gd) = test_game_data() else { return };
         let audio = Audio::new_offline(&gd).unwrap();
         let mut cin = Cinematic::open_with_audio(&gd, "Intro", Some(&audio)).unwrap();
-        if cin.ffmpeg_missing() {
-            return;
-        }
         assert!(!cin.finished());
         assert_eq!(cin.info().width, 640);
         assert_eq!(cin.info().height, 320);
@@ -666,7 +511,7 @@ mod tests {
         let f = latest.expect("frame around 5s");
         assert!(f.index >= 120 && f.index <= 126, "unexpected index {}", f.index);
 
-        // Wait briefly for the audio ffmpeg subprocess to push samples under parallel load.
+        // Wait briefly for the audio thread to push samples under parallel load.
         let audio_deadline = Instant::now() + Duration::from_secs(5);
         let mut peak = 0.0f32;
         loop {
@@ -689,9 +534,6 @@ mod tests {
     fn draws_frame_onto_offscreen_sdl_surface() {
         let Some(gd) = test_game_data() else { return };
         let mut cin = Cinematic::open(&gd, "Outro").unwrap();
-        if cin.ffmpeg_missing() {
-            return;
-        }
         assert!(wait_for_frame(&mut cin, 0, Duration::from_secs(5)).is_some());
         let surf = sdl3::surface::Surface::new(640, 480, PixelFormat::RGBA32).unwrap();
         let mut canvas = Canvas::from_surface(surf).unwrap();

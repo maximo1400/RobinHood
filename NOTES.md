@@ -13,7 +13,7 @@ RTTI mostly stripped (only std:: classes, `CSVFileError`, `CResDataBase::SSerial
 | DDRAW (DirectDrawCreate) | 2D, 16-bit software rendering | SDL2/SDL3 texture blit |
 | DINPUT (DirectInputCreateEx) | mouse/keyboard | SDL events |
 | fmod.dll (FMOD 3.x FSOUND_*, 3D sound, streams) | sfx + music | miniaudio / SDL_mixer |
-| binkw32 | cutscenes | FFmpeg (has Bink decoder) |
+| binkw32 | cutscenes | built-in Bink 1 decoder (`engine/src/video/bink/`, tables read from the game's `binkw32.dll`) |
 | GDI (CreateFontA, TextOutW, AddFontResourceA) | text via TTF (`.tfn` refs) | SDL_ttf / FreeType |
 | AVIFIL32 | likely video capture/screenshots | not needed |
 | ADVAPI32 Reg* | settings | config file |

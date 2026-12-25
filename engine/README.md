@@ -162,6 +162,18 @@ This draws one frame into an offscreen SDL surface with the software renderer an
 `--at` is the map pixel at the centre of the image. The default is the first hero start.
 `--time` selects the animation time.
 
+### Cinematics
+
+The intro and outro movies (Bink 1, `BIKi`) are decoded in the engine (`src/video/bink/`); no external
+player is needed. The decoder reads its constant tables from the game's own `binkw32.dll`, so that file must
+stay in the game directory. `rhvideo` plays a movie on its own:
+
+```sh
+rhvideo Intro                                   # window with sound; Esc / Space / Enter / click skips
+rhvideo Intro --frames out/ --at 5,60,150       # headless PNG frames at those times
+rhvideo Outro --bench                           # decode speed (video, video + RGBA, audio)
+```
+
 ## Conventions and assumptions
 
 - One tick is 40 ms (25 ticks/s; main loop `FUN_0050f710`). A frame lasts `duration + 1` ticks (`FUN_005b7820`). See `notes/animation.md`.

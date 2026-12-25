@@ -10,7 +10,7 @@ written in Rust + SDL3, together with the reverse-engineering notes and tools it
 
 Work in progress, but playable from the main menu to the end of the campaign:
 - **Presentation:** missions render with the original art, animations, wall occlusion, shadows and night/fog
-  lighting. The intro and outro cinematics play when ffmpeg is installed.
+  lighting. The intro and outro cinematics play through a built-in Bink decoder.
 - **Audio:** ambient soundscapes, music, spoken mission dialogue, positional actor voice barks, footsteps,
   and combat/item sound effects play through the mixer.
 - **Missions:** mission scripts run.
@@ -34,7 +34,9 @@ Many details are still approximate. See [`NOTES.md`](NOTES.md) and `notes/`.
 - **SDL3 ≥ 3.4** installed system-wide (Arch: `pacman -S sdl3`), or let Cargo build it: the
   `sdl3-from-source` feature compiles the SDL3 source bundled with the `sdl3` crate and links it statically
   (needs CMake and a C compiler). Use that where SDL3 is not packaged, and on Windows and macOS.
-- **ffmpeg** (optional) for the Bink cutscenes.
+
+Nothing else is needed. ffmpeg is no longer used: the Bink cutscenes are decoded in the engine, with tables
+read from the game's own `binkw32.dll`.
 
 Without the game data the code still builds, and the tests that need the data are skipped.
 

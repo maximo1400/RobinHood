@@ -652,7 +652,7 @@ mod tests {
             assert!(r.coats_bought + r.men_sent > 0, "{case}");
             assert!(r.production_reports > 0 && r.production_items_made > 0, "{case}");
         }
-        // Without cinematics (or without ffmpeg) the flow goes straight on.
+        // Without cinematics the flow goes straight on.
         let mut c = template.clone();
         c.reset(3);
         let mut flow = GameFlow::new(Some(c));

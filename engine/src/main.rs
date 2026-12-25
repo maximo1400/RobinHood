@@ -61,7 +61,7 @@ usage: rhviewer [MISSION] [options]
   --overlay               start with the debug overlay on (debug key F1)
   --colorblind            start with the colour-blind-safe gameplay palette (also in Options -> Accessibility)
   --skip-briefing         start --mission without its briefing
-  --no-cinematics         do not play the intro / outro movies (they also skip without ffmpeg)
+  --no-cinematics         do not play the intro / outro movies
   --seed N                campaign random seed (default: time)
   --hd-characters         use local HD characters in a mission screenshot
   --screenshot OUT.png    render one frame offscreen to OUT.png and exit (no window)
@@ -3380,7 +3380,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         // Before the movie's own sound starts.
                         a.set_scene(SoundScene::Movie);
                     }
-                    // Without ffmpeg (or the movie) the cinematic is skipped and the flow carries on.
+                    // Without the movie (or binkw32.dll) the cinematic is skipped and the flow carries on.
                     match rhviewer::video::Cinematic::open_with_audio(gd, &name, audio.as_ref()) {
                         Ok(c) if !c.finished() => cinematic = Some(c),
                         Ok(_) => pending.push(flow.cinematic_done()),

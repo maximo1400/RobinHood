@@ -11,8 +11,10 @@ notes; keep this list in sync when an item is closed or found.
 
 ## Upgrades queue [eng]
 Engine-only improvements over Game.exe, in the order they are being done. Move an item to "done" with its commit.
-- In progress: built-in Bink decoder (no ffmpeg); prototype of an original character made in 3D.
+- In progress: characters made from scratch. The first prototype ("Sorrel", 30 of 142 actions, `RH_ARCHER`) is on branch
+  `t3/prototype-original-archer-pipeline`, not merged; next would be a ladder climb, a sword exchange and a paired lift.
 - Gamepad: SDL3 gamepad support (cursor, select, orders, QuickActions, camera, pause and speed).
+- Done: built-in Bink decoder, no ffmpeg (`engine/src/video/bink/`; reads its tables from the game's `binkw32.dll`).
 - Done: CI on Linux, Windows and macOS, release workflow on `v*` tags (its publish step and the Windows / macOS binaries with game data are untried).
 - Done: Options → Accessibility (colour-blind-safe colours, voice captions, sight key hold / toggle, reduced flashes).
 - Paused by the user (2026-12-25): the AI upscaling run for HD characters (local or on Colab). The pack builder and option are done.
