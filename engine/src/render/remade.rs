@@ -2,9 +2,10 @@
 //! picture per object, twice the original's size with real opacity; the original's sway is made from it.
 //! The crossroads have a whole new ground picture (`ground.rs`), on which the water runs (`water.rs`).
 //! What lies on them, bushes, pits and logs, is in `props.rs`, what can be taken or shot at in `pickups.rs`,
-//! animals, flags and carts in `moving.rs`.
+//! animals, flags, carts and signs in `moving.rs`; `calm.rs` smooths the water and backdrops of the towns.
 //! `art/remade/README.md` tells how the pictures were made. `$RH_REMADE_DIR` reads them from a folder instead.
 
+mod calm;
 mod ground;
 pub(super) mod moving;
 mod pickups;
@@ -252,6 +253,15 @@ pub(super) struct Remade<'tc> {
     ground: Option<ground::Ground<'tc>>,
     props: props::Props<'tc>,
     pickups: pickups::Pickups<'tc>,
+    /// The original's water where there is no new one, smoothed: RGBA by bank frame.
+    water: HashMap<u32, Vec<u8>>,
+    /// The original's backdrop, smoothed, where there is no new one.
+    backdrop: Vec<(Texture<'tc>, FRect)>,
+}
+
+/// A hero under a leaf pile?
+pub(super) fn is_pile(frame: u32) -> bool {
+    props::PILES.contains(&frame)
 }
 
 impl<'tc, C> SceneRenderer<'tc, C> {
@@ -269,19 +279,39 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let used = |o: &Object| scene.sprites.iter().any(|s| s.group().frames.first().is_some_and(|f| f.bank_frame == o.frame));
             // Another edition of the game may number its frames differently.
             let same = |o: &Object| self.bank.frame(o.frame).is_some_and(|f| (u32::from(f.width), u32::from(f.height)) == o.size);
+            let mut ground = self.load_ground(scene, dir.as_deref()).map_err(|e| eprintln!("warning: repainted ground: {e:#}")).ok().flatten();
+            // At night the crowns have the colours of the ground picture, which holds them too.
+            let night = ground.as_mut().and_then(|g| g.night.take());
             let load = |o: &Object| {
-                let full = Picture::load(o.name, o.size, o.png, dir.as_ref())?;
+                let mut full = Picture::load(o.name, o.size, o.png, dir.as_ref())?;
+                if let Some(night) = &night {
+                    let i = scene.sprites.iter().position(|s| s.group().frames.first().is_some_and(|f| f.bank_frame == o.frame));
+                    let (x, y) = i.and_then(|i| scene.sprite_placement_at(i, 0)).map_or((0, 0), |p| (p.x, p.y));
+                    for (p, new) in full.px.iter_mut().zip(night.cut(2 * x, 2 * y, full.w, full.h)) {
+                        (0..3).for_each(|c| p[c] = f32::from(new[c]) * p[3] / 255.);
+                    }
+                }
                 Ok::<_, anyhow::Error>([self.picture_texture(&full)?, self.picture_texture(&full.half())?])
             };
             let objects = OBJECTS.iter().enumerate().filter(|(_, o)| used(o) && same(o));
-            let ground = self.load_ground(scene, dir.as_deref()).map_err(|e| eprintln!("warning: repainted ground: {e:#}")).ok().flatten();
+            let old = ground.is_none();
+            let backdrop = if old { self.calm_tiles(scene).map_err(|e| eprintln!("warning: smoothed backdrop: {e:#}")).unwrap_or_default() } else { Vec::new() };
             Remade {
                 objects: objects.filter_map(|(i, o)| Some((i, load(o).map_err(|e| eprintln!("warning: repainted {}: {e:#}", o.name)).ok()?))).collect(),
                 props: self.load_props(scene, ground.is_some(), dir.as_ref()),
                 pickups: pickups::Pickups::new(dir),
                 ground,
+                water: if old { calm::water(self.bank, scene) } else { HashMap::new() },
+                backdrop,
             }
         });
+    }
+
+    /// Is something else than the original drawn for this bank frame? For listings.
+    pub fn is_remade(&self, frame: u32) -> bool {
+        self.remade.as_ref().is_some_and(|r| {
+            r.ground.as_ref().is_some_and(|g| g.has(frame)) || r.props.has(frame) || pickups::has(frame) || moving::has(frame) || r.water.contains_key(&frame) || find(frame).is_some()
+        })
     }
 
     fn picture_texture(&self, p: &Picture) -> Result<Texture<'tc>> {

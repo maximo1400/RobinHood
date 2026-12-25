@@ -41,6 +41,10 @@ fn find(frame: u32) -> Option<(usize, u32)> {
     THINGS.iter().enumerate().find_map(|(i, t)| Some((i, frame.checked_sub(t.1).filter(|n| *n < t.2)?)))
 }
 
+pub(super) fn has(frame: u32) -> bool {
+    find(frame).is_some()
+}
+
 struct Sheet<'tc> {
     /// At twice the original's size and at that size.
     tex: [Texture<'tc>; 2],

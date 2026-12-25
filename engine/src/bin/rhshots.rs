@@ -5,6 +5,9 @@
 //! `<mission>_remade.png` with the remade textures, and the HD characters if `--hd` is given; both
 //! `<mission>_hd_remade.png`).
 //!
+//! `--map`: the whole map in one picture (zoom 1 unless given), only as the original and with what `--hd` and `--remade`
+//! ask for, and `<mission>_sprites.txt`, its scenery: place, size, bank frame and whether the remade art has it.
+//!
 //! `--script` plays the mission with its script instead, as the game loop does, and writes
 //! `<mission>_<x>_<y>_t<S>.png` at every `--time S` (comma-separated seconds; with the HD characters if `--hd` is given). Events, applied at second `T`:
 //! `--use HERO:TARGET@T` (hero label prefix walks up to and uses the `BOOM` target whose script starts with
@@ -142,6 +145,7 @@ fn main() -> Result<()> {
     let mut cones = false;
     let mut hd: Option<PathBuf> = None;
     let mut remade = false;
+    let mut whole = false;
     let (mut hover, mut background, mut save, mut areas) = (None, true, None, false);
     let (mut pointer, mut armed, mut behind) = (None, None, false);
     let (mut script, mut log, mut times, mut events) = (false, false, Vec::new(), Vec::new());
@@ -152,6 +156,7 @@ fn main() -> Result<()> {
             "--cursor" => cursor = Some(coords(&val()?)?),
             "--unlock" => unlock = true,
             "--cones" => cones = true,
+            "--map" => whole = true,
             "--patch" => patch = Some(val()?.parse::<usize>()?),
             "--data" => data = val()?.into(),
             "--zoom" => zoom = val()?.parse()?,
@@ -285,8 +290,17 @@ fn main() -> Result<()> {
             focus.1,
             chars.len()
         );
+        let (map_w, map_h) = (scene.backdrop.width, scene.backdrop.height);
+        let (focus, size) = if whole {
+            ((map_w as f32 / 2., map_h as f32 / 2.), ((map_w as f32 * zoom) as u32, (map_h as f32 * zoom) as u32))
+        } else {
+            (focus, size)
+        };
         let cam = Camera::centered_on(focus, size, zoom);
         let mut variants = vec![("before", false, false), ("after", true, false), ("strong", true, false), ("outline", true, true)];
+        if whole {
+            variants.retain(|v| v.0 == "after");
+        }
         if hd.is_some() {
             variants.push(("hd", true, false));
         }
@@ -320,6 +334,17 @@ fn main() -> Result<()> {
                 }
             }
             r.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default())?;
+            if whole && remade && !suffix.starts_with("hd") {
+                let mut list = String::new();
+                for (i, s) in scene.sprites.iter().enumerate().filter(|(_, s)| !matches!(s.kind, SpriteKind::Hero | SpriteKind::Actor)) {
+                    let Some(p) = scene.sprite_placement_at(i, tick) else { continue };
+                    let Ok((w, h, _)) = bank.decode_565(p.bank_frame) else { continue };
+                    let n = s.group().frames.len();
+                    let new = if r.is_remade(p.bank_frame) { "new" } else { "old" };
+                    list += &format!("{new} {i} {} at {},{} {w}x{h} frame {} of {n}{}\n", s.label, p.x, p.y, p.bank_frame, if s.hidden { " hidden" } else { "" });
+                }
+                std::fs::write(out.join(format!("{m}_sprites.txt")), list)?;
+            }
             if cones {
                 rhviewer::ai::overlay::draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, true, false)?;
             }

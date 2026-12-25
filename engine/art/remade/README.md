@@ -57,6 +57,12 @@ the original, and joined along quiet seams. Everything must stay within a pixel 
 trees keep the original's outlines. The four pictures moved at most 1 px.
 `Sherwood` keeps the original's unfinished places under the crowns, but for a smooth patch by the wasps' nest tree,
 which shows beside the new crown and was filled with leaf litter.
+`tools/art/camp.py patches` then laid leaf litter over the other places that had stayed smooth between the crowns (once: it
+is in the picture).
+`Sherwood-night` is the camp of the epilogue: `tools/art/camp.py night` puts the light of the original's night picture on the
+new day, crowns and river included, and pastes in what only the night has (the music). Run it after a change to the camp's
+ground, crowns or river. The engine gives the crowns that stand before the people this picture's colours; the original
+draws the day's bright crowns and river over its night.
 `tools/art/repaint_ground.py` cuts the tiles and puts the painted ones together (the prompt is in it).
 A town needs painting only by day: `repaint_ground.py light` puts the original's fog or night on it.
 

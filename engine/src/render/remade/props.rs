@@ -40,10 +40,13 @@ const PROPS: [Prop; 93] = props![
     (8761, 52, 33), (8776, 92, 51), (8777, 120, 110), (8778, 124, 110), (8779, 128, 109), (8780, 132, 109),
     (8781, 148, 66), (8782, 152, 63), (8783, 160, 60), (8784, 164, 58), (8785, 148, 79), (8786, 152, 75),
     (8787, 156, 73), (8788, 164, 71), (8789, 128, 96), (8790, 132, 94), (8791, 136, 91), (8792, 140, 91),
-    // Heroes under a leaf pile.
+    // [`PILES`].
     (98725, 52, 33), (185398, 52, 33), (191111, 52, 33), (213992, 52, 33), (219689, 52, 33),
     (228570, 52, 33), (293527, 52, 33), (384712, 52, 33), (398710, 52, 33),
 ];
+
+/// Heroes under a leaf pile.
+pub(super) const PILES: [u32; 9] = [98725, 185398, 191111, 213992, 219689, 228570, 293527, 384712, 398710];
 
 /// The camp fire of Sherwood. The originals hold a square of the old ground, these are flames alone.
 #[rustfmt::skip]
@@ -66,6 +69,12 @@ pub(super) struct Props<'tc> {
     shades: RefCell<HashMap<u32, Option<Texture<'tc>>>>,
     /// The old ground they are measured against; none if it is still drawn.
     ground: Option<Arc<Image565>>,
+}
+
+impl Props<'_> {
+    pub(super) fn has(&self, frame: u32) -> bool {
+        self.pictures.contains_key(&frame) || self.ground.is_some() && self.shades.borrow().contains_key(&frame)
+    }
 }
 
 impl<'tc, C> SceneRenderer<'tc, C> {
@@ -180,6 +189,7 @@ mod tests {
         r.set_remade_art(true, &scene);
         let props = &r.remade.as_ref().unwrap().props.pictures;
         let piles: Vec<_> = PROPS.iter().map(|p| p.0).filter(|f| *f > 90_000).collect();
+        assert_eq!(piles, PILES);
         for h in scene.heroes() {
             let s = &scene.sprites[h];
             let mut frames = s.object().groups.iter().flat_map(|g| &g.frames);
