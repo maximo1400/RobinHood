@@ -5,6 +5,7 @@
 //! same picture, and a tree never shows double. Sprites that are a still piece of the backdrop are cut anew too.
 
 use super::super::{BackdropTile, Camera, SceneRenderer};
+use super::water::{Water, is_water};
 use super::{Remade, Wind, is_checkered, swing};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT, rgb565_to_rgb888};
 use crate::scene::{Placement, Scene};
@@ -25,14 +26,14 @@ const GROUNDS: [(&str, (u32, u32), &[u8]); 4] = [
 ];
 
 /// A picture without holes, RGBA.
-struct Rgb {
-    w: usize,
-    h: usize,
-    px: Vec<[u8; 4]>,
+pub(super) struct Rgb {
+    pub(super) w: usize,
+    pub(super) h: usize,
+    pub(super) px: Vec<[u8; 4]>,
 }
 
 impl Rgb {
-    fn decode(jpeg: &[u8]) -> Result<Self> {
+    pub(super) fn decode(jpeg: &[u8]) -> Result<Self> {
         let options = DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::RGBA);
         let mut d = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
         let px = d.decode()?;
@@ -41,7 +42,7 @@ impl Rgb {
         Ok(Self { w, h, px: px.as_chunks::<4>().0.to_vec() })
     }
 
-    fn half(&self) -> Self {
+    pub(super) fn half(&self) -> Self {
         let (w, h) = (self.w / 2, self.h / 2);
         let mut px = Vec::with_capacity(w * h);
         for rows in self.px.chunks_exact(2 * self.w) {
@@ -55,7 +56,7 @@ impl Rgb {
     }
 
     /// The rectangle at `x`, `y`; the nearest pixel stands for those outside.
-    fn cut(&self, x: i32, y: i32, w: usize, h: usize) -> Vec<[u8; 4]> {
+    pub(super) fn cut(&self, x: i32, y: i32, w: usize, h: usize) -> Vec<[u8; 4]> {
         let at = |v: i32, n: usize| v.clamp(0, n as i32 - 1) as usize;
         let mut out = Vec::with_capacity(w * h);
         for j in 0..h as i32 {
@@ -81,12 +82,17 @@ pub(super) struct Ground<'tc> {
     /// In the order of the backdrop's own tiles.
     tiles: [Vec<(Texture<'tc>, FRect)>; 2],
     pieces: Vec<Piece<'tc>>,
-    /// Bank frames of moving water, still the original's: it lies on the ground, and over its leaves.
+    /// Bank frames of moving water: it lies on the ground, and over its leaves.
     water: Vec<u32>,
+    /// The new water, if this map has a river.
+    pub(super) stream: Option<Water<'tc>>,
 }
 
 impl Ground<'_> {
-    pub(super) fn draw_piece<T: RenderTarget>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera) -> Result<bool> {
+    pub(super) fn draw_piece<T: RenderTarget>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera, tick: u64) -> Result<bool> {
+        if self.stream.as_ref().map_or(Ok(false), |s| s.draw(canvas, p, cam, tick))? {
+            return Ok(true);
+        }
         let Some(piece) = self.pieces.iter().find(|piece| piece.frames.contains(&p.bank_frame)) else { return Ok(false) };
         piece.draw(canvas, p.bank_frame, cam, if piece.wind.is_some() { 0.5 } else { 1. })?;
         Ok(true)
@@ -199,9 +205,11 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         };
         let tiles = [tiles(0)?, tiles(1)?];
         let pieces = (0..scene.sprites.len()).filter_map(|i| self.cut_piece(scene, i, levels).transpose()).collect::<Result<Vec<Piece<'tc>>>>()?;
-        let water = scene.sprites.iter().filter(|s| s.object().name.contains("Riviere"));
-        let water = water.flat_map(|s| s.group().frames.iter().map(|f| f.bank_frame)).collect();
-        Ok(Some(Ground { tiles, pieces, water }))
+        let water = (0..scene.sprites.len()).filter(|&i| is_water(scene, i));
+        let water = water.flat_map(|i| scene.sprites[i].group().frames.iter().map(|f| f.bank_frame)).collect();
+        // Without it, the original's.
+        let stream = self.load_water(scene, name, levels, dir).map_err(|e| eprintln!("warning: remade water: {e:#}")).ok().flatten();
+        Ok(Some(Ground { tiles, pieces, water, stream }))
     }
 
     /// What the sprite shows of the ground, from the new picture. `None`: it is something else.
@@ -244,7 +252,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         }))
     }
 
-    fn upload_ground(&self, px: &[[u8; 4]], w: u32, h: u32, blend: BlendMode) -> Result<Texture<'tc>> {
+    pub(super) fn upload_ground(&self, px: &[[u8; 4]], w: u32, h: u32, blend: BlendMode) -> Result<Texture<'tc>> {
         let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, w, h)?;
         t.update(None, px.as_flattened(), w as usize * 4)?;
         super::super::profile::texture(px.len() * 4);

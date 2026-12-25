@@ -1,11 +1,12 @@
 //! Repainted sprites **[eng]**: newly painted art drawn instead of an original sprite. One still
 //! picture per object, twice the original's size with real opacity; the original's sway is made from it.
-//! The crossroads have a whole new ground picture (`ground.rs`).
+//! The crossroads have a whole new ground picture (`ground.rs`), on which the water runs (`water.rs`).
 //! What lies on them, bushes, pits and logs, is in `props.rs`.
 //! `art/remade/README.md` tells how the pictures were made. `$RH_REMADE_DIR` reads them from a folder instead.
 
 mod ground;
 mod props;
+mod water;
 
 use super::{Camera, SceneRenderer};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
@@ -287,9 +288,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     }
 
     /// Draw a placed frame's new picture. `false`: it has none.
-    pub(super) fn draw_remade<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera) -> Result<bool> {
+    pub(super) fn draw_remade<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera, tick: u64) -> Result<bool> {
         let Some(remade) = &self.remade else { return Ok(false) };
-        if remade.ground.as_ref().map_or(Ok(false), |g| g.draw_piece(canvas, p, cam))? {
+        if remade.ground.as_ref().map_or(Ok(false), |g| g.draw_piece(canvas, p, cam, tick))? {
             return Ok(true);
         }
         if self.draw_prop(&remade.props, canvas, p, cam)? {
@@ -386,7 +387,7 @@ mod tests {
                 let mut shot = |on| {
                     r.set_remade_art(on, &scene);
                     let p = scene.sprite_placement_at(i, tick).unwrap();
-                    assert_eq!(r.draw_remade(&mut canvas, &p, &cam).unwrap(), on);
+                    assert_eq!(r.draw_remade(&mut canvas, &p, &cam, tick).unwrap(), on);
                     r.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default()).unwrap();
                     canvas.read_pixels(None).unwrap().with_lock(|px| px.to_vec())
                 };

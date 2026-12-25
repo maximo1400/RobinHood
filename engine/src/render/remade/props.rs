@@ -1,4 +1,4 @@
-//! New pictures of the still things on the crossroads **[eng]**: bushes that hide archers, pits, leaf piles, nets, logs
+//! New pictures of the still things on the crossroads **[eng]**: bushes that hide archers, pits, leaf piles, logs
 //! and rocks, each at rest and after it has been set off. While they move the original's frames are drawn.
 //! Their painted shadows are pieces of the old ground, only darker [data]: here the new ground is darkened as much.
 
@@ -25,21 +25,19 @@ macro_rules! props {
 }
 
 #[rustfmt::skip]
-const PROPS: [Prop; 84] = props![
+const PROPS: [Prop; 72] = props![
     (7251, 132, 148), (7252, 136, 143), (7253, 140, 138), (7254, 144, 142), (7255, 172, 164), (7256, 176, 160),
     (7257, 176, 156), (7258, 176, 152), (7259, 52, 33), (7274, 92, 51), (7275, 68, 42), (7305, 76, 58),
-    (7383, 172, 105), (7384, 124, 325), (7506, 140, 128), (7507, 112, 250), (7552, 100, 148), (7553, 104, 143),
-    (7554, 112, 143), (7555, 112, 147), (7601, 124, 110), (7647, 256, 166), (7648, 80, 63), (7700, 128, 68),
-    (7825, 104, 69), (7826, 92, 192), (7994, 88, 54), (7995, 92, 51), (7996, 96, 50), (7997, 96, 50), (7998, 148, 96),
-    (7999, 152, 96), (8000, 156, 97), (8001, 160, 101), (8002, 108, 74), (8003, 112, 71), (8004, 116, 69),
-    (8005, 120, 68), (8006, 124, 80), (8007, 128, 77), (8008, 132, 72), (8009, 136, 69), (8010, 84, 86),
-    (8011, 88, 87), (8012, 92, 89), (8013, 96, 91), (8091, 152, 92), (8092, 136, 244), (8137, 68, 42), (8167, 76, 58),
+    (7552, 100, 148), (7553, 104, 143), (7554, 112, 143), (7555, 112, 147), (7601, 124, 110), (7647, 256, 166),
+    (7648, 80, 63), (7700, 128, 68), (7994, 88, 54), (7995, 92, 51), (7996, 96, 50), (7997, 96, 50),
+    (7998, 148, 96), (7999, 152, 96), (8000, 156, 97), (8001, 160, 101), (8002, 108, 74), (8003, 112, 71),
+    (8004, 116, 69), (8005, 120, 68), (8006, 124, 80), (8007, 128, 77), (8008, 132, 72), (8009, 136, 69),
+    (8010, 84, 86), (8011, 88, 87), (8012, 92, 89), (8013, 96, 91), (8137, 68, 42), (8167, 76, 58),
     (8168, 48, 35), (8203, 80, 60), (8240, 128, 110), (8276, 220, 172), (8308, 52, 33), (8323, 92, 51),
-    (8401, 192, 101), (8402, 100, 239), (8524, 148, 88), (8525, 112, 208), (8570, 68, 42), (8600, 76, 58),
-    (8601, 72, 47), (8646, 104, 101), (8693, 124, 90), (8729, 188, 115), (8761, 52, 33), (8776, 92, 51),
-    (8777, 120, 110), (8778, 124, 110), (8779, 128, 109), (8780, 132, 109), (8781, 148, 66), (8782, 152, 63),
-    (8783, 160, 60), (8784, 164, 58), (8785, 148, 79), (8786, 152, 75), (8787, 156, 73), (8788, 164, 71),
-    (8789, 128, 96), (8790, 132, 94), (8791, 136, 91), (8792, 140, 91),
+    (8570, 68, 42), (8600, 76, 58), (8601, 72, 47), (8646, 104, 101), (8693, 124, 90), (8729, 188, 115),
+    (8761, 52, 33), (8776, 92, 51), (8777, 120, 110), (8778, 124, 110), (8779, 128, 109), (8780, 132, 109),
+    (8781, 148, 66), (8782, 152, 63), (8783, 160, 60), (8784, 164, 58), (8785, 148, 79), (8786, 152, 75),
+    (8787, 156, 73), (8788, 164, 71), (8789, 128, 96), (8790, 132, 94), (8791, 136, 91), (8792, 140, 91),
 ];
 
 /// Sprites that only darken the ground: those of logs and rocks, and the bank behind a bush of the first map.
@@ -156,7 +154,7 @@ mod tests {
             let mut r = SceneRenderer::new(&creator, &bank, &scene).unwrap();
             let named = |i: &usize| {
                 let name = &scene.sprites[*i].object().name;
-                ["hidden archer", "hole", "hiding Pc", "buche", "rocher"].iter().any(|k| name.contains(k)) || name.contains("piege") && name.ends_with('h')
+                ["hidden archer", "hole", "hiding Pc", "buche", "rocher"].iter().any(|k| name.contains(k))
             };
             let mut seen = 0;
             for i in (0..scene.sprites.len()).filter(named) {
@@ -172,7 +170,7 @@ mod tests {
                 for zoom in [1., 2.] {
                     let cam = Camera::centered_on(at, (400, 400), zoom);
                     r.set_remade_art(true, &scene);
-                    let new = r.draw_remade(&mut canvas, &p, &cam).unwrap();
+                    let new = r.draw_remade(&mut canvas, &p, &cam, 0).unwrap();
                     assert!(new, "{mission}: {}", s.object().name);
                     r.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
                 }
@@ -180,7 +178,7 @@ mod tests {
                 let name = &s.object().name;
                 let whole = is_shade(name) || name.contains("hidden archer");
                 let moving = Placement { bank_frame: s.object().groups[1].frames[0].bank_frame, ..p };
-                assert_eq!(r.draw_remade(&mut canvas, &moving, &Camera::centered_on(at, (400, 400), 2.)).unwrap(), whole, "{name}");
+                assert_eq!(r.draw_remade(&mut canvas, &moving, &Camera::centered_on(at, (400, 400), 2.), 0).unwrap(), whole, "{name}");
             }
             assert!(seen >= 12, "{mission}: {seen}");
         }

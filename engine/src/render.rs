@@ -1108,7 +1108,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 lighting: self.lighting,
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, outline_color, self.outlines)),
             };
-            let tex = if !character && self.draw_remade(canvas, &p, cam)? {
+            let tex = if !character && self.draw_remade(canvas, &p, cam, tick)? {
                 None
             } else if cam.zoom > 1.0 && self.prepare_hd_character(key, &sc.masks) {
                 Some(&self.hd_characters.as_ref().unwrap().frames[&key].0)

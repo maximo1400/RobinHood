@@ -3,7 +3,7 @@
 remake_props.py OUTDIR [FRAME...]     (run from the project's root; needs numpy, pillow, scipy)
 
 The places, colours and outlines are the original sprites', the detail comes from the painted grounds: bushes are
-quilted like the crowns (quilt_crowns.py), pits, piles and nets are strewn with single leaves cut from the trees
+quilted like the crowns (quilt_crowns.py), pits and piles are strewn with single leaves cut from the trees
 (litter.py), logs and rocks are the original drawn finer, with painted bark and stone on them. Always the same result.
 """
 import sys
@@ -20,8 +20,6 @@ BUSHES = [*range(7251, 7259), *range(7552, 7556), *range(7994, 8014), *range(877
 PITS, PIT_ENDS = [7275, 8137, 8570], [7305, 8167, 8600]
 WOOD = [7601, 7647, 8240, 8276, 8693, 8729]
 STONE = [7648, 7700, 8168, 8203, 8601, 8646]
-# Nets under leaves, set and sprung: the row where the leaves begin, below the rope.
-NETS = {7384: 262, 7507: 185, 7826: 148, 8092: 183, 8402: 188, 8525: 146, 7383: 0, 7506: 0, 7825: 0, 8091: 0, 8401: 0, 8524: 0}
 PILES, PILE_ENDS = [7259, 8308, 8761], [7274, 8323, 8776]
 
 # Where the original's pit has its leaves: middle and length; its twigs, from the thick end;
@@ -111,7 +109,7 @@ def open_pit(im):
     return sheet.rgba()
 
 
-def strew(sheet, im, length, rng, dim=1., inside=0., limit=.35, shadow=.45):
+def strew(sheet, im, length, rng, dim=1., inside=0., limit=.35):
     """Cover what the sprite covers with small leaves in its colours, from the back to the front."""
     a = im[..., 3] / 255
     bare = np.where(g(a, max(inside, .01)) > (.85 if inside else .5), a, 0)
@@ -128,26 +126,13 @@ def strew(sheet, im, length, rng, dim=1., inside=0., limit=.35, shadow=.45):
         found.append((j + rng.uniform(-1.5, 1.5) * length / 7, i, j, size))
     for _, i, j, size in sorted(found):
         c = np.clip(seen[j, i] * dim * rng.uniform(.8, 1.2), 0, 255)
-        sheet.lay(leaf(CUTS, 2.1 * size, rng.uniform(0, 7), c, rng), 2 * i + 1, 2 * j + 1, shadow=shadow)
+        sheet.lay(leaf(CUTS, 2.1 * size, rng.uniform(0, 7), c, rng), 2 * i + 1, 2 * j + 1, shadow=.45)
 
 
 def pile(im, limit):
     rng = rng_for(im)
     sheet = Sheet(2 * im.shape[0], 2 * im.shape[1])
     strew(sheet, im, 7.5, rng, dim=1.08, limit=limit)
-    return sheet.rgba()
-
-
-def net(im, row):
-    """Rope, shadows and what hangs in the tree stay the original's; the leaves are laid anew."""
-    rng = rng_for(im)
-    scene, mask, cover = solid(im)
-    sheet = Sheet(*mask.shape)
-    sheet.over(np.dstack([scene / 255, cover if row == 0 else np.where(np.arange(len(mask))[:, None] < 2 * row, mask, cover)]), 0, 0)
-    lit = im * 1
-    lit[:row, :, 3] = 0
-    lit[..., 3] *= g(im[..., :3].max(2), .7) > 48
-    strew(sheet, lit, 6.5, rng, dim=1.05, limit=.45, shadow=.6)
     return sheet.rgba()
 
 
@@ -223,7 +208,7 @@ def stone(im):
 
 def main():
     out, bank = Path(sys.argv[1]), SpriteBank()
-    frames = [int(f) for f in sys.argv[2:]] or BUSHES + PITS + PIT_ENDS + PILES + PILE_ENDS + WOOD + STONE + [*NETS]
+    frames = [int(f) for f in sys.argv[2:]] or BUSHES + PITS + PIT_ENDS + PILES + PILE_ENDS + WOOD + STONE
     CUTS.extend(painted(list(donors(bank))))
     leaves = painted_leaves() if set(frames) & set(BUSHES) else None
     for f in frames:
@@ -234,8 +219,6 @@ def main():
             rgba = pit(im)
         elif f in PIT_ENDS:
             rgba = open_pit(im)
-        elif f in NETS:
-            rgba = net(im, NETS[f])
         elif f in WOOD:
             rgba = wood(im)
         elif f in STONE:

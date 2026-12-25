@@ -31,7 +31,7 @@ To try others without a build: `RH_REMADE_DIR=/folder/with/ArbreNN.png rhviewer 
 ## Props of the crossroads
 
 `props/FRAME.png`, by bank frame and twice its size, drawn by `src/render/remade/props.rs`: the bushes archers hide in
-(at rest and the three frames in which they open), pits, leaf piles, nets under leaves, logs and rocks (at rest and set
+(at rest and the three frames in which they open), pits, leaf piles, logs and rocks (at rest and set
 off; while they roll or fall the original's frames are drawn). `tools/art/remake_props.py engine/art/remade/props` makes
 all of them again: places, colours and outlines from the original, leaves, bark and stone from the pictures in
 `ground/`. A player must find a pit or a hiding place as easily as before, so keep them as bright as the original.
@@ -46,6 +46,17 @@ trees keep the original's outlines. The four pictures moved at most 1 px.
 `Sherwood` keeps the original's unfinished places under the crowns, but for a smooth patch by the wasps' nest tree,
 which shows beside the new crown and was filled with leaf litter.
 `tools/art/repaint_ground.py` cuts the tiles and puts the painted ones together (the prompt is in it).
+
+## Running water
+
+`water/` lets the streams of `Croisement03` and `Sherwood` run (`src/render/remade/water.rs`; the other two maps have none).
+It is the ground's own painted water: `NAME.jpg` has it alone, with banks, stones and leaves filled in, `NAME.png` tells where
+it shows, `NAME-flow.png` how fast it goes and where to. The engine lets three copies of it drift along the stream and take
+turns, and lays the still ground back over them, so stones, logs and banks stay as painted.
+
+`tools/art/make_water.py` makes all of it again from the ground pictures and the original's river sprites: run it after a
+change to either ground. A stone or branch that drifts along with the water goes into its list `still`
+(`--debug DIR` draws the stream over the ground).
 
 ## Interface
 
