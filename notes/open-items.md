@@ -15,7 +15,7 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
 - Gamepad: SDL3 gamepad support (cursor, select, orders, QuickActions, camera, pause and speed).
 - Done: CI on Linux, Windows and macOS, release workflow on `v*` tags (its publish step and the Windows / macOS binaries with game data are untried).
 - Done: Options → Accessibility (colour-blind-safe colours, voice captions, sight key hold / toggle, reduced flashes).
-- Done: HD character packs (rhhdpack, Options → HD characters); the AI upscaler run itself is untested here.
+- Paused by the user (2026-12-25): the AI upscaling run for HD characters (local or on Colab). The pack builder and option are done.
 - Done: autosave (start, then every 3 min) and F6 rewind (2 minutes in 10 s steps).
 - Done: language folder found like the launcher, `$RH_LANG` to choose (untested on a non-English copy).
 - Done: game speed `[` / `]` and the Pause key (e058c75); pause-and-order was already there (Space).
