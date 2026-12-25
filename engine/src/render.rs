@@ -1135,6 +1135,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 canvas.copy(t, Some(tex.src), dst).map_err(|e| anyhow!("{e}"))?;
                 profile::copies(1);
             }
+            self.draw_leaves_over_water(canvas, scene, &p, cam, tick)?;
             if let Some(opacity) = outline {
                 self.draw_outline(canvas, idx, &p, cam, opacity, self.highlights.colour(scene, idx, tick))?;
             }

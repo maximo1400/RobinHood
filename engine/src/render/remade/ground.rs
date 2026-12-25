@@ -17,8 +17,11 @@ use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
 /// By the backdrop's file name; its size.
-const GROUNDS: [(&str, (u32, u32), &[u8]); 1] =
-    [("Croisement01", (1408, 960), include_bytes!("../../../art/remade/ground/Croisement01.jpg"))];
+const GROUNDS: [(&str, (u32, u32), &[u8]); 3] = [
+    ("Croisement01", (1408, 960), include_bytes!("../../../art/remade/ground/Croisement01.jpg")),
+    ("Croisement02", (1792, 1152), include_bytes!("../../../art/remade/ground/Croisement02.jpg")),
+    ("Croisement03", (1408, 960), include_bytes!("../../../art/remade/ground/Croisement03.jpg")),
+];
 
 /// A picture without holes, RGBA.
 struct Rgb {
@@ -77,6 +80,8 @@ pub(super) struct Ground<'tc> {
     /// In the order of the backdrop's own tiles.
     tiles: [Vec<(Texture<'tc>, FRect)>; 2],
     pieces: Vec<Piece<'tc>>,
+    /// Bank frames of moving water, still the original's: it lies on the ground, and over its leaves.
+    water: Vec<u32>,
 }
 
 impl Ground<'_> {
@@ -127,7 +132,39 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         cam: &Camera,
         tick: u64,
     ) -> Result<()> {
+        self.draw_leaves(canvas, scene, cam, tick, None)
+    }
+
+    /// Water has just been drawn at `p`: put the leaves that hang over it back.
+    pub(in crate::render) fn draw_leaves_over_water<T: RenderTarget<Context = C>>(
+        &self,
+        canvas: &mut Canvas<T>,
+        scene: &Scene,
+        p: &Placement,
+        cam: &Camera,
+        tick: u64,
+    ) -> Result<()> {
+        let water = self.remade.as_ref().and_then(|r| r.ground.as_ref()).is_some_and(|g| g.water.contains(&p.bank_frame));
+        match self.bank.frame(p.bank_frame).filter(|_| water) {
+            Some(f) => self.draw_leaves(canvas, scene, cam, tick, Some(FRect::new(p.x as f32, p.y as f32, f32::from(f.width), f32::from(f.height)))),
+            None => Ok(()),
+        }
+    }
+
+    /// Those of the trees that reach into `area`.
+    fn draw_leaves<T: RenderTarget<Context = C>>(
+        &self,
+        canvas: &mut Canvas<T>,
+        scene: &Scene,
+        cam: &Camera,
+        tick: u64,
+        area: Option<FRect>,
+    ) -> Result<()> {
+        let touches = |a: &FRect, b: &FRect| a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
         for piece in self.remade.iter().filter_map(|r| r.ground.as_ref()).flat_map(|g| &g.pieces).filter(|p| p.wind.is_some()) {
+            if area.is_some_and(|a| !touches(&a, &piece.world)) {
+                continue;
+            }
             if let Some(p) = scene.sprite_placement_at(piece.sprite, tick).filter(|p| piece.frames.contains(&p.bank_frame)) {
                 piece.draw(canvas, p.bank_frame, cam, 1.)?;
             }
@@ -159,7 +196,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         };
         let tiles = [tiles(0)?, tiles(1)?];
         let pieces = (0..scene.sprites.len()).filter_map(|i| self.cut_piece(scene, i, levels).transpose()).collect::<Result<Vec<Piece<'tc>>>>()?;
-        Ok(Some(Ground { tiles, pieces }))
+        let water = scene.sprites.iter().filter(|s| s.object().name.contains("Riviere"));
+        let water = water.flat_map(|s| s.group().frames.iter().map(|f| f.bank_frame)).collect();
+        Ok(Some(Ground { tiles, pieces, water }))
     }
 
     /// What the sprite shows of the ground, from the new picture. `None`: it is something else.
@@ -215,16 +254,19 @@ impl<'tc, C> SceneRenderer<'tc, C> {
 /// Is a sprite just a piece of the backdrop it lies on?
 fn same_as_ground(scene: &Scene, p: Placement, w: u32, px: &[u16], clear: impl Fn(u16) -> bool) -> bool {
     let ground = &scene.backdrop;
-    let (mut n, mut off) = (0u32, 0u32);
+    let (mut n, mut off, mut lean) = (0i32, 0i32, 0i32);
     for (i, &c) in px.iter().enumerate().filter(|(_, c)| !clear(**c)) {
         let (x, y) = (p.x + (i as u32 % w) as i32, p.y + (i as u32 / w) as i32);
         if (0..ground.width as i32).contains(&x) && (0..ground.height as i32).contains(&y) {
             let q = rgb565_to_rgb888(ground.pixels[(y as u32 * ground.width + x as u32) as usize]);
+            let diff = rgb565_to_rgb888(c).iter().zip(q).map(|(&a, b)| i32::from(a) - i32::from(b)).collect::<Vec<_>>();
             n += 1;
-            off += rgb565_to_rgb888(c).iter().zip(q).map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>() / 3;
+            off += diff.iter().map(|d| d.abs()).sum::<i32>() / 3;
+            lean += diff.iter().sum::<i32>() / 3;
         }
     }
-    n >= 200 && off < 12 * n
+    // A shadow on dark ground differs little too, but all to one side.
+    n >= 200 && off < 14 * n && 2 * lean.abs() < off
 }
 
 #[cfg(test)]
@@ -236,7 +278,7 @@ mod tests {
     use sdl3::surface::Surface;
 
     /// A mission on each map, and the pieces of its ground that stand still.
-    const MISSIONS: [(&str, usize); GROUNDS.len()] = [("Tac01_FoA_MP", 1)];
+    const MISSIONS: [(&str, usize); GROUNDS.len()] = [("Tac01_FoA_MP", 1), ("Tac02_FoB_EC", 0), ("Tac03_FoC_MP", 1)];
 
     #[test]
     fn new_grounds_lie_where_the_old_ones_did() {
@@ -270,9 +312,10 @@ mod tests {
             }
             let pieces = &r.remade.as_ref().unwrap().ground.as_ref().unwrap().pieces;
             // Every see-through tree is cut anew.
-            let trees = scene.sprites.iter().filter(|s| s.object().name.contains("Arbre")).count();
+            let trees = scene.sprites.iter().filter(|s| s.object().name.contains("Arbre") && s.group().frames.len() > 1).count();
             assert_eq!(pieces.iter().filter(|p| p.wind.is_some()).count(), trees, "{name}");
-            assert_eq!(pieces.len() - trees, *still, "{name}");
+            let others: Vec<_> = pieces.iter().filter(|p| p.wind.is_none()).map(|p| (&scene.sprites[p.sprite].object().name, p.world)).collect();
+            assert_eq!(others.len(), *still, "{name}: {others:?}");
         }
     }
 }

@@ -104,8 +104,8 @@ upscaler you download yourself; nothing upscaled ships with this project.
 ### Remade textures
 
 Options → Game → *Remade textures* (on by default) draws new art in the original's style in place of the parts that look
-worst when enlarged: Sherwood's six animated trees, the whole forest of the first
-crossroads map, the dotted see-through leaves of the other two, the parchment
+worst when enlarged: Sherwood's six animated trees, the whole ground and forest of the
+three crossroads maps, the parchment
 behind messages and the pause menu, the campaign map, and all interface lettering, which is now sharp at any size. It
 needs no pack. The pictures and how they were made: [`engine/art/remade`](engine/art/remade/README.md).
 
