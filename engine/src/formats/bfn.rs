@@ -141,6 +141,10 @@ impl BitmapFont {
         self.glyphs.len()
     }
 
+    pub fn glyphs(&self) -> impl Iterator<Item = Glyph> + '_ {
+        self.glyphs.values().copied()
+    }
+
     pub fn glyph(&self, ch: char) -> Option<Glyph> {
         self.glyphs.get(&ch).copied().or_else(|| self.glyphs.get(&'?').copied())
     }

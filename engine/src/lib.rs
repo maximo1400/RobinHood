@@ -28,6 +28,7 @@ pub mod draw_order;
 pub mod formats;
 pub mod game;
 pub mod gamedata;
+pub mod hdinterface;
 pub mod hdpack;
 pub mod hdcharacters;
 pub mod highlight;

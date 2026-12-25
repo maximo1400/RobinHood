@@ -3,7 +3,7 @@
 //! (Real-ESRGAN ncnn-vulkan, `realesrgan-x4plus` model). See `notes/rendering.md` and `hdpack.rs`.
 //!
 //! ```text
-//! rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|NAME,...] [--data GAME_DIR] [--out PACK_ROOT]
+//! rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|scenery|NAME,... | --interface] [--data GAME_DIR] [--out PACK_ROOT]
 //!          [--upscaler PATH] [--models DIR] [--model NAME] [--model-scale N]
 //!          [--tile N] [--gpu ID] [--margin PX] [--compression fast|balanced|high] [--keep-work]
 //!          [--no-color-fix] [--batch DIR] [--list]
@@ -40,6 +40,8 @@ use std::time::Instant;
 
 #[path = "rhhdpack/characters.rs"]
 mod characters;
+#[path = "rhhdpack/interface.rs"]
+mod interface;
 
 const DEFAULT_MODEL: &str = "realesrgan-x4plus";
 const UPSCALER_EXE: &str = if cfg!(windows) { "realesrgan-ncnn-vulkan.exe" } else { "realesrgan-ncnn-vulkan" };
@@ -62,10 +64,11 @@ struct Args {
     no_color_fix: bool,
     list: bool,
     batch: Option<PathBuf>,
+    interface: bool,
 }
 
 fn usage() -> &'static str {
-    "usage: rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|NAME,...] [--data GAME_DIR] [--out PACK_ROOT] [--upscaler PATH] \
+    "usage: rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|scenery|NAME,... | --interface] [--data GAME_DIR] [--out PACK_ROOT] [--upscaler PATH] \
      [--models DIR] [--model NAME] [--model-scale N] [--tile N] [--gpu ID] [--margin PX] \
      [--compression fast|balanced|high] [--keep-work] [--no-color-fix] [--batch DIR] [--list]"
 }
@@ -89,6 +92,7 @@ fn parse_args() -> Result<Args> {
         no_color_fix: false,
         list: false,
         batch: None,
+        interface: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -98,6 +102,7 @@ fn parse_args() -> Result<Args> {
             "--characters" => a.characters.extend(val()?.split(',').map(str::trim).map(String::from)),
             "--levels" => a.levels.extend(val()?.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from)),
             "--all" => a.all = true,
+            "--interface" => a.interface = true,
             "--out" => a.out = Some(val()?.into()),
             "--upscaler" => a.upscaler = Some(val()?.into()),
             "--models" => a.models = Some(val()?.into()),
@@ -131,7 +136,10 @@ fn parse_args() -> Result<Args> {
     if !a.characters.is_empty() && (a.all || !a.levels.is_empty()) {
         bail!("use --characters separately from --levels or --all");
     }
-    if a.characters.is_empty() && !a.all && a.levels.is_empty() && !a.list {
+    if a.interface && (a.all || !a.levels.is_empty() || !a.characters.is_empty()) {
+        bail!("use --interface on its own");
+    }
+    if a.characters.is_empty() && !a.interface && !a.all && a.levels.is_empty() && !a.list {
         bail!("nothing to do: pass --levels, --all or --characters\n{}", usage());
     }
     Ok(a)
@@ -237,6 +245,24 @@ fn run_model(a: &Args, tool: &(PathBuf, PathBuf), input: &Path, output: &Path) -
         bail!("{} failed ({st})", tool.0.display());
     }
     Ok(())
+}
+
+/// Run the model on one image and reduce the result to 2x.
+fn scale_once(a: &Args, tool: &(PathBuf, PathBuf), work: &Path, w: u32, h: u32, rgb: &[u8]) -> Result<Vec<u8>> {
+    std::fs::create_dir_all(work)?;
+    let (input, output) = (work.join("input.png"), work.join("output.png"));
+    write_png_rgb(&input, w, h, rgb, png::Compression::Fast)?;
+    if output.exists() {
+        std::fs::remove_file(&output)?;
+    }
+    run_model(a, tool, &input, &output)?;
+    let s = a.model_scale;
+    let scaled = read_png_rgb_sized(&output, (w * s, h * s))?;
+    if !a.keep_work {
+        std::fs::remove_file(input)?;
+        std::fs::remove_file(output)?;
+    }
+    Ok(box_down(&scaled, w * s, h * s, s / HD_SCALE).2)
 }
 
 /// `--batch`: the finished 2x image for `rgb`, or `None` after queueing it in `DIR/in`. Files are
@@ -506,6 +532,9 @@ fn main() -> Result<()> {
     let root = a.out.clone().or_else(hdpack::default_root).context("no pack root: pass --out or set RH_HD_DIR")?;
     if !a.characters.is_empty() {
         return characters::run(&a, &gd, &root);
+    }
+    if a.interface {
+        return interface::run(&a, &gd, &root);
     }
     let all = all_backdrops(&gd)?;
     let mut targets: Vec<PathBuf> = Vec::new();

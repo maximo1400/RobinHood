@@ -264,8 +264,8 @@ const TOGGLES: [OptionRow<bool>; 12] = [
         "Show the outline of characters hidden behind walls, roofs and trees.",
     ),
     OptionRow(
-        NO_TEXT, "HD backgrounds", |s| &mut s.hd_backgrounds,
-        "Sharper scenery when zoomed in, from an upscaled pack you build with rhhdpack (see README).",
+        NO_TEXT, "HD scenery and menus", |s| &mut s.hd_backgrounds,
+        "Upscaled scenery when zoomed in, menus above UI size 1x, and cutscenes, from packs you build (see README).",
     ),
     OptionRow(
         NO_TEXT, "HD characters", |s| &mut s.hd_characters,

@@ -480,7 +480,7 @@ get-off 129 keeps it until `FUN_005b8050` returns 3, the animation's end, `0x498
   - Engine: `Scene::{effect_animations, splashes}`.
 
 ## HD backgrounds (optional AI-upscaled backdrops) [eng]
-Not in Game.exe. Options → *HD backgrounds* (`MenuSettings::hd_backgrounds`, `settings.toml` v7, default
+Not in Game.exe. Options → *HD scenery and menus* (`MenuSettings::hd_backgrounds`, `settings.toml` v7, default
 off) draws the level backdrop from a 2× upscaled pack that the player builds locally with `rhhdpack`
 (README). Character packs have their own switch below. Map elements, patches, carts and scenery animations come from the
 same sprite packs as characters (`--characters scenery`) but follow this option.
@@ -596,6 +596,24 @@ Compression varies with coverage and texture detail. AI output size and quality 
 unmeasured. No Vulkan upscaler was installed for this test. The x4plus column projects
 the backdrop Iris Xe rate of 11 kpx/s onto padded atlas area. Model startup per atlas
 and differences between GPUs can materially change these estimates.
+
+## HD interface and cutscenes [eng]
+
+Both follow the `hd_backgrounds` setting (Options → Graphics → *HD scenery and menus*).
+
+**Interface** (`hdinterface.rs`, `bin/rhhdpack/interface.rs`, `rhhdpack --interface`). 1,099 distinct images: every
+picture of `DEFAULT.RES` and `Level.res`, `*.pak` / `*.sxt` / `*.min`, and the 11 bitmap fonts. One file each,
+`<root>/Interface/WxH-CRC32.rhi` (CRC of the original RGBA): magic, model tag, zlib of 2× RGBA. Colours grow into the
+see-through parts before the model, opacity is Scale2x of the original's. Of a font only the opacity goes through the
+model, each glyph apart on a sheet; its metrics stay the original's.
+`Ui::scaled` draws the enlarged UI into a layer of the logical size; with a pack that layer has 2× the pixels
+(render scale 2), so layouts, hit boxes and source rectangles are unchanged and `Tex::k` gives the texels per pixel.
+At UI size 1× the layer is not used and the original art is drawn. The loading screen uses the pack at any size.
+Cursor marks, splashes and marks over heads drawn in the map stay original.
+
+**Cutscenes** (`video/hd.rs`, `tools/colab/video.py`). `<root>/Cinematics/NAME.rhm`: source length, frame count and
+size, offsets, then one 1280×640 JPEG per frame (`zune-jpeg`). Sound and timing still come from the `.vid`; another
+file length or frame count makes the pack ignored.
 
 ## Frame profiler and benchmark [eng]
 

@@ -2874,8 +2874,8 @@ impl<'tc, C> Session<'tc, C> {
         let scripted = self.script.as_ref().and_then(|rt| rt.popup());
         let scroll = self.victory_prompt_open() || scripted.is_some() || !self.dialog_popups.is_empty();
         let pointer = self.hud.draw_cursor;
-        let (w, h) = ui.canvas.output_size()?;
-        self.hud.set_view_size(w, h);
+        let (w, h) = ui.view();
+        self.hud.set_view_size(w as u32, h as u32);
         self.hud.draw_cursor = pointer && !scroll;
         let drawn = self.hud.draw(ui, &self.cam, ui_tick);
         self.hud.draw_cursor = pointer;
@@ -3069,6 +3069,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     }
     menu.set_settings(initial);
     tex.color_palette = menu.settings.color_palette;
+    tex.set_hd(menu.settings.hd_backgrounds, None);
     tex.reduced_flashes = menu.settings.reduced_flashes;
     let bindings_set = KeyBindingSet::load(gd);
     let mut audio = warn("audio disabled", Audio::with_sdl(&sdl, gd));
@@ -3488,7 +3489,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         a.set_scene(SoundScene::Movie);
                     }
                     // Without the movie (or binkw32.dll) the cinematic is skipped and the flow carries on.
-                    match rhviewer::video::Cinematic::open_with_audio(gd, &name, audio.as_ref()) {
+                    let hd = menu.settings.hd_backgrounds.then(rhviewer::hdpack::default_root).flatten();
+                    match rhviewer::video::Cinematic::open_with_audio(gd, &name, audio.as_ref(), hd.as_deref()) {
                         Ok(c) if !c.finished() => cinematic = Some(c),
                         Ok(_) => pending.push(flow.cinematic_done()),
                         Err(e) => {
@@ -3500,6 +3502,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 Command::ApplySettings(s) => {
                     apply_settings(&s, audio.as_mut(), &mut dbg.opts);
                     tex.color_palette = s.color_palette;
+                    tex.set_hd(s.hd_backgrounds, None);
                     tex.reduced_flashes = s.reduced_flashes;
                     sync_difficulty(&mut flow, s.difficulty);
                     if let Some(x) = session.as_mut() {
@@ -3902,6 +3905,7 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, name: &str, out: &Path
     let mut tex = UiTextures::new(&creator);
     let palette = if args.colorblind { ColorPalette::ColorBlind } else { ColorPalette::Standard };
     tex.color_palette = palette;
+    tex.set_hd(args.hd_characters, None);
     let mouse = args.mouse.unwrap_or((args.size.0 as f32 * 0.5, args.size.1 as f32 * 0.5));
     let dbg = Debug {
         opts: DrawOptions { overlay: args.overlay, labels: false, color_palette: palette, ..Default::default() },

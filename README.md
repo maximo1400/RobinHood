@@ -80,7 +80,7 @@ per-OS `rhviewer` + `rhhdpack` archives (no game data) to a GitHub release.
 
 ### Optional: HD backgrounds
 
-Options → *HD backgrounds* draws the level backdrops from a 2× AI-upscaled copy when you zoom in
+Options → *HD scenery and menus* draws the level backdrops from a 2× AI-upscaled copy when you zoom in
 (character art has a separate option below). The copy is built on your machine, from your own game data, with an
 upscaler you download yourself; nothing upscaled ships with this project.
 
@@ -99,7 +99,7 @@ upscaler you download yourself; nothing upscaled ships with this project.
    from `$RH_UPSCALER` or `PATH`. All 20 backdrops take about 2.5–3 hours on an integrated Intel Iris Xe and
    about 770 MB of disk. The build is resumable: run it again to finish or update (packs made from a
    different version of a game file are rebuilt).
-3. Turn on Options → *HD backgrounds*. Levels without a pack keep the original backdrop.
+3. Turn on Options → *HD scenery and menus*. Levels without a pack keep the original backdrop.
 
 ### Optional: HD characters
 
@@ -115,7 +115,7 @@ cargo run --release --bin rhhdpack -- --characters "RobinHood,Guard A00,Blip00" 
 ```
 
 `--characters scenery` builds the map animations, opened-up buildings, drawbridges, trees, carts and animals
-(17,794 frames, about 320 MB). They are switched with *HD backgrounds*, so they match what is around them.
+(17,794 frames, about 320 MB). They are switched with *HD scenery and menus*, so they match what is around them.
 
 Use comma-separated file names from `DATA/Characters/` without `.rhs`. `Blip00` is the silhouette
 used for unrevealed enemies. The builder skips completed poses on reruns. Missing poses draw
@@ -140,7 +140,9 @@ python3 ../tools/colab/upscale.py $D                                   # up, ups
 cargo run --release --bin rhhdpack -- --characters heroes --batch $D   # builds the packs
 ```
 
-`--batch` works for `--levels` and `--all` too. The images go only to your own private runtime, which is
+`--batch` works for `--levels`, `--all` and `--interface` (menus, HUD, fonts, loading screen, minimaps) too, and
+`tools/colab/video.py MOVIE.vid WORK_DIR` makes an HD copy of a cutscene. All of these follow Options → *HD scenery
+and menus*. The interface pack shows at UI sizes above 1×, so choose 1.5× or 2× if your window has room. The images go only to your own private runtime, which is
 released (and so deleted) at the end, even after an error. Colab bills no overage: an account without
 compute units drops to the free limits, and buying more is always a manual step. The script also stops
 by itself when the balance reaches `--reserve` (5 units unless you say otherwise).

@@ -66,6 +66,21 @@ def retry(what, *args):
             time.sleep(5 * (i + 1))
 
 
+def unpack(path, out, names):
+    """Store the expected files `names` of the tar `path` in `out`, and nothing else."""
+    names = set(names)
+    with tarfile.open(path) as tar:
+        for m in tar:
+            if m.name not in names or not m.isfile():
+                raise RuntimeError(f"unexpected file in the result: {m.name!r}")
+            tmp = out / (m.name + ".part")
+            tmp.write_bytes(tar.extractfile(m).read())
+            os.replace(tmp, out / m.name)
+            names.remove(m.name)
+    if names:
+        raise RuntimeError(f"{len(names)} images missing from the result")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("dir", type=Path)
@@ -112,17 +127,7 @@ def main():
                   "-f", str(Path(__file__).with_name("remote.py")))
             mid = time.time()
             retry("download", "-s", SESSION, "/content/out.tar", str(tout))
-            names = {f.name for f in part}
-            with tarfile.open(tout) as tar:
-                for m in tar:
-                    if m.name not in names or not m.isfile():
-                        raise RuntimeError(f"unexpected file in the result: {m.name!r}")
-                    tmp = out / (m.name + ".part")
-                    tmp.write_bytes(tar.extractfile(m).read())
-                    os.replace(tmp, out / m.name)
-                    names.remove(m.name)
-            if names:
-                raise RuntimeError(f"{len(names)} images missing from the result")
+            unpack(tout, out, {f.name for f in part})
             print(f"part {i + 1}/{len(parts)}: up {up:.0f} s, down {time.time() - mid:.0f} s, "
                   f"{left:.2f} units before it", flush=True)
     finally:

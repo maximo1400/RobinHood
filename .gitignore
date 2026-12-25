@@ -9,6 +9,8 @@
 # Generated test renders / screenshots of game assets
 *.png
 *.rhc
+*.rhi
+*.rhm
 *.wav
 *.ogg
 /review/round2-scripts/rust_compare/

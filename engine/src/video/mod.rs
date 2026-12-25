@@ -4,6 +4,7 @@
 //! Primary entry point: [`Cinematic::open`].
 
 pub mod bink;
+pub mod hd;
 
 use crate::audio::Audio;
 use crate::audio::mixer::{PcmStreamHandle, VoiceId};
@@ -11,6 +12,7 @@ use crate::gamedata::GameData;
 use anyhow::{Context, Result};
 use bink::audio::AudioDecoder;
 use bink::video::VideoDecoder;
+use hd::HdMovie;
 use bink::{BinkFile, load_tables, resolve_cinematic_path};
 use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
@@ -100,12 +102,13 @@ pub struct Cinematic {
 
 impl Cinematic {
     pub fn open(gd: &GameData, name: &str) -> Result<Self> {
-        Self::open_with_audio(gd, name, None)
+        Self::open_with_audio(gd, name, None, None)
     }
 
     /// Open a cinematic and start decoding it; with `audio`, its sound plays through the mixer.
-    /// The Bink tables come from the installation's `binkw32.dll`.
-    pub fn open_with_audio(gd: &GameData, name: &str, audio: Option<&Audio>) -> Result<Self> {
+    /// The Bink tables come from the installation's `binkw32.dll`. The pictures come from the HD pack root `hd`
+    /// when it has this movie **[eng]**.
+    pub fn open_with_audio(gd: &GameData, name: &str, audio: Option<&Audio>, hd: Option<&Path>) -> Result<Self> {
         let path = resolve_cinematic_path(gd, name)?;
         let file = Arc::new(BinkFile::open(&path)?);
         let tables = Arc::new(load_tables(gd)?);
@@ -119,6 +122,7 @@ impl Cinematic {
             duration_secs: hdr.duration_secs(),
             has_audio: file.audio.is_some(),
         };
+        let hd = hd.and_then(|root| HdMovie::open(root, &info.path, file.frame_count()).ok());
         let decoder = VideoDecoder::new(tables, hdr.width as usize, hdr.height as usize)?;
 
         let mut this = Self {
@@ -138,7 +142,7 @@ impl Cinematic {
             audio_voice: None,
             last_audio_frames: 0,
         };
-        this.start_video_stream(decoder)?;
+        this.start_video_stream(decoder, hd)?;
         if let Some(aud) = audio {
             this.attach_audio(aud)?;
         }
@@ -146,7 +150,7 @@ impl Cinematic {
     }
 
     /// Decode frames on a background thread into a bounded queue of RGBA frames.
-    fn start_video_stream(&mut self, mut decoder: VideoDecoder) -> Result<()> {
+    fn start_video_stream(&mut self, mut decoder: VideoDecoder, hd: Option<HdMovie>) -> Result<()> {
         let (tx, rx) = mpsc::sync_channel::<Arc<VideoFrame>>(16);
         self.rx = Some(rx);
         let (w, h) = (self.info.width, self.info.height);
@@ -158,6 +162,20 @@ impl Cinematic {
                 for index in 0..file.frame_count() {
                     if stop.load(Ordering::Acquire) {
                         break;
+                    }
+                    if let Some(hd) = &hd {
+                        let rgba = match hd.frame(index) {
+                            Ok(rgba) => rgba,
+                            Err(e) => {
+                                eprintln!("warning: {e:#}");
+                                break;
+                            }
+                        };
+                        let frame = VideoFrame { width: hd.width, height: hd.height, index: index as u64, rgba };
+                        if tx.send(Arc::new(frame)).is_err() {
+                            break;
+                        }
+                        continue;
                     }
                     let decoded = file.frame(index).and_then(|p| decoder.decode(p.video));
                     if let Err(e) = decoded {
@@ -490,7 +508,7 @@ mod tests {
     fn decodes_intro_frames_and_audio_in_sync_and_skips() {
         let Some(gd) = test_game_data() else { return };
         let audio = Audio::new_offline(&gd).unwrap();
-        let mut cin = Cinematic::open_with_audio(&gd, "Intro", Some(&audio)).unwrap();
+        let mut cin = Cinematic::open_with_audio(&gd, "Intro", Some(&audio), None).unwrap();
         assert!(!cin.finished());
         assert_eq!(cin.info().width, 640);
         assert_eq!(cin.info().height, 320);

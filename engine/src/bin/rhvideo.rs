@@ -184,7 +184,7 @@ fn run_window(gd: &GameData, movie: &str) -> Result<()> {
             None
         }
     };
-    let mut cin = Cinematic::open_with_audio(gd, movie, audio.as_ref())?;
+    let mut cin = Cinematic::open_with_audio(gd, movie, audio.as_ref(), None)?;
     let info = cin.info().clone();
     println!(
         "{}: {}x{} @ {:.3} fps, {} frames ({:.2}s), audio={}",

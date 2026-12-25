@@ -2414,7 +2414,8 @@ fn fit_briefing<T: RenderTarget>(ui: &mut Ui<T>, sub: &str, body: &str, view: (u
 pub fn draw_briefing<T: RenderTarget>(ui: &mut Ui<T>, mission: &str, mouse: (f32, f32)) -> Result<Vec<PanelButton<()>>> {
     let (title, sub, body) =
         briefing_text(ui.sys, mission).unwrap_or_else(|| (mission.to_string(), String::new(), String::new()));
-    let view = ui.canvas.output_size()?;
+    let view = ui.view();
+    let view = (view.0 as u32, view.1 as u32);
     let (font, h) = fit_briefing(ui, &sub, &body, view)?;
     let p = panel_rect(ui.sys, view, (h as f32).max(560.0));
     let rect = button_rects(&p, 1)[0];

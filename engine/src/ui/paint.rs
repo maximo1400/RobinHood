@@ -7,14 +7,15 @@ use crate::accessibility::{ColorPalette, remap_cursor_rgba};
 use crate::formats::backdrop::Image565;
 use crate::formats::bfn::BitmapFont;
 use crate::formats::sres::{ResBody, ResImage};
+use crate::hdinterface::opaque_rgba;
 use crate::text::{Popup, TextSystem, block_height, wrap_text, write_rgba_png};
 use anyhow::Result;
 use sdl3::pixels::{Color, PixelFormat};
-use sdl3::rect::Rect;
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureAccess, TextureCreator};
 use sdl3::sys::{blendmode::SDL_BLENDMODE_BLEND_PREMULTIPLIED, render::SDL_SetTextureBlendMode};
 use std::collections::HashMap;
 use std::time::Instant;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// CPU submission time per scaled pass, including target switches but excluding presentation.
@@ -51,7 +52,7 @@ const CB_CURSOR: u8 = 0x40;
 /// Height of one GPU texture of a tall picture, below every hardware limit.
 const STRIP_H: usize = 1024;
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     /// Resource id and slot (or frame).
     Res(u32, u8),
@@ -64,9 +65,18 @@ enum Key {
     Font(String, u32, u32, bool),
 }
 
+impl Tex<'_> {
+    fn src(&self, r: impl Into<FRect>) -> FRect {
+        let (r, k) = (r.into(), f32::from(self.k));
+        FRect::new(r.x * k, r.y * k, r.w * k, r.h * k)
+    }
+}
+
 struct Tex<'tc> {
     w: i32,
     h: i32,
+    /// Texels per pixel: 2 for HD art. `w`, `h` and every source rectangle stay in original pixels.
+    k: u8,
     tex: Texture<'tc>,
     runs: Option<Box<super::glyphs::Runs>>,
 }
@@ -107,7 +117,12 @@ pub struct UiTextures<'tc, C> {
     creator: &'tc TextureCreator<C>,
     profile: Option<Profile>,
     wrapped: std::collections::VecDeque<Wrapped>,
-    cache: HashMap<Key, Tex<'tc>>,
+    /// `true`: the variant for HD drawing ([`UiTextures::hd_on`]).
+    cache: HashMap<(Key, bool), Tex<'tc>>,
+    /// Pack root of the HD interface, when wanted and built.
+    hd: Option<PathBuf>,
+    /// Drawing at twice the resolution right now ([`Ui::scaled`]), where HD art shows.
+    hd_on: bool,
     /// Cached scaled bitmap fonts keyed by `(font.name, scale_pct)` ([`Ui::popup`]) **[eng]**.
     scaled_fonts: HashMap<(String, u16), Rc<BitmapFont>>,
     /// Off-screen layer of the scaled UI ([`Ui::scaled`]).
@@ -129,11 +144,34 @@ impl<'tc, C> UiTextures<'tc, C> {
             cursor,
             wrapped: Default::default(),
             cache: HashMap::new(),
+            hd: None,
+            hd_on: false,
             scaled_fonts: HashMap::new(),
             layer: None,
             color_palette: ColorPalette::Standard,
             reduced_flashes: false,
         }
+    }
+
+    /// Use the interface art of `rhhdpack --interface` (under `root`, else the default) when the UI is enlarged.
+    pub fn set_hd(&mut self, on: bool, root: Option<&Path>) {
+        let root = root.map(Path::to_path_buf).or_else(crate::hdpack::default_root);
+        let hd = root.filter(|r| on && r.join("Interface").is_dir());
+        if hd != self.hd {
+            self.hd = hd;
+            self.cache.retain(|k, _| !k.1);
+        }
+    }
+
+    /// HD pixels for the original `rgba`, while drawing at twice the resolution.
+    fn hd_pixels(&self, w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+        // Some GPUs take no texture above 8192 texels.
+        let root = self.hd.as_ref().filter(|_| self.hd_on && w.max(h) <= 4096)?;
+        crate::hdinterface::load(root, w, h, rgba)
+    }
+
+    pub(crate) fn hd_root(&self) -> Option<&Path> {
+        self.hd.as_deref()
     }
 
     pub(crate) fn scaled_font(&mut self, font: &BitmapFont, scale: f32) -> Rc<BitmapFont> {
@@ -154,11 +192,11 @@ impl<'tc, C> UiTextures<'tc, C> {
     /// Texture `key`, made from the pixels `make` returns when it is new.
     fn get(&mut self, key: Key, format: PixelFormat, w: u32, h: u32, make: impl FnOnce() -> Result<Vec<u8>>) -> Result<&mut Tex<'tc>> {
         use std::collections::hash_map::Entry;
-        Ok(match self.cache.entry(key) {
+        Ok(match self.cache.entry((key, self.hd_on)) {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => {
                 // SDL's software renderer rounds the blending of the two kinds differently.
-                let access = match e.key() {
+                let access = match &e.key().0 {
                     Key::Res(_, slot) if slot & RAW == 0 => TextureAccess::Streaming,
                     Key::Image(_) => TextureAccess::Streaming,
                     _ => TextureAccess::Static,
@@ -173,23 +211,40 @@ impl<'tc, C> UiTextures<'tc, C> {
                     let px = make()?;
                     tex.update(None, &px, px.len() / h as usize)?;
                 }
-                e.insert(Tex { w: w as i32, h: h as i32, tex, runs: None })
+                e.insert(Tex { w: w as i32, h: h as i32, k: 1, tex, runs: None })
             }
         })
     }
 
+    /// [`Self::get`] of a picture that may have an HD version of the pixels `source` returns; `finish` changes
+    /// either.
+    fn art(
+        &mut self, key: Key, w: u32, h: u32, source: impl Fn() -> Result<Vec<u8>>, finish: impl Fn(&mut Vec<u8>),
+    ) -> Result<&mut Tex<'tc>> {
+        if self.hd_on && self.hd.is_some() && !self.cache.contains_key(&(key.clone(), true)) {
+            if let Some(mut px) = self.hd_pixels(w, h, &source()?) {
+                finish(&mut px);
+                let t = self.get(key.clone(), PixelFormat::RGBA32, 2 * w, 2 * h, || Ok(px))?;
+                (t.w, t.h, t.k) = (w as i32, h as i32, 2);
+                t.tex.set_scale_mode(ScaleMode::Linear);
+            }
+        }
+        self.get(key, PixelFormat::RGBA32, w, h, || {
+            let mut px = source()?;
+            finish(&mut px);
+            Ok(px)
+        })
+    }
+
     fn res(&mut self, id: u32, slot: u8, img: &ResImage) -> Result<&mut Tex<'tc>> {
-        let tex = self.get(Key::Res(id, slot), PixelFormat::RGBA32, img.width.into(), img.height.into(), || {
-            let mut rgba = img.decode_rgba()?;
+        self.art(Key::Res(id, slot), img.width.into(), img.height.into(), || img.decode_rgba(), |rgba| {
             if slot & RAW == 0 {
-                clean_green(&mut rgba);
+                clean_green(rgba);
             }
             if slot & CB_CURSOR != 0 {
-                remap_cursor_rgba(&mut rgba);
+                remap_cursor_rgba(rgba);
             }
-            Ok(rgba)
-        })?;
-        Ok(tex)
+        })
     }
 
     fn glow(&mut self, id: u32, slot: u8, img: &ResImage, pad: u8) -> Result<&mut Tex<'tc>> {
@@ -229,11 +284,11 @@ impl<'tc, C> UiTextures<'tc, C> {
 
     fn font(&mut self, font: &BitmapFont, shadow: bool) -> Result<&mut Tex<'tc>> {
         let key = Key::Font(font.name.clone(), font.strip_width, font.height, shadow);
-        let tex = self.get(key, PixelFormat::RGBA32, font.strip_width, font.height, || {
-            let px = &font.strip_rgba;
-            Ok(if shadow { px.chunks(4).flat_map(|p| [0, 0, 0, p[3] / 3]).collect() } else { px.clone() })
-        })?;
-        Ok(tex)
+        self.art(key, font.strip_width, font.height, || Ok(font.strip_rgba.clone()), |px| {
+            if shadow {
+                px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [0, 0, 0, p[3] / 3]);
+            }
+        })
     }
 }
 
@@ -295,7 +350,9 @@ pub struct Ui<'a, 'tc, T: RenderTarget> {
 
 impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     pub fn view(&self) -> (i32, i32) {
-        self.canvas.output_size().map_or((0, 0), |(w, h)| (w as i32, h as i32))
+        // The layer of an HD interface has more pixels than its layout.
+        let k = self.canvas.scale().0.max(1.0);
+        self.canvas.output_size().map_or((0, 0), |(w, h)| ((w as f32 / k) as i32, (h as f32 / k) as i32))
     }
 
     pub fn fill(&mut self, r: impl Into<FRect>, color: Rgba) -> Result<()> {
@@ -341,7 +398,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
             }
             return Ok(end);
         }
-        let tex = &self.tex.font(font, shadow)?.tex;
+        let tex = self.tex.font(font, shadow)?;
         let mut copies = 0;
         let mut pen = x;
         for ch in text.chars() {
@@ -349,7 +406,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
             if ch != ' ' && g.width > 0 {
                 let dst = RectI::new(pen + g.pre, y, g.width as i32, font.height as i32);
                 copies += 1;
-                self.canvas.copy(tex, Rect::new(g.x as i32, 0, g.width, font.height), FRect::from(dst))?;
+                self.canvas.copy(&tex.tex, tex.src(RectI::new(g.x as i32, 0, g.width as i32, font.height as i32)), FRect::from(dst))?;
             }
             pen += font.advance_of(g);
         }
@@ -433,7 +490,8 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     /// The part `src` of an image.
     pub fn image_part(&mut self, id: u32, slot: u8, img: &ResImage, src: FRect, dst: FRect) -> Result<()> {
         self.tex.count_draws(1);
-        Ok(self.canvas.copy(&self.tex.res(id, slot, img)?.tex, src, dst)?)
+        let t = self.tex.res(id, slot, img)?;
+        Ok(self.canvas.copy(&t.tex, t.src(src), dst)?)
     }
 
     /// Picture `id` at its own size (nothing when there is none).
@@ -453,7 +511,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         }
         let res = self.canvas.copy(&t.tex, None, dst);
         if scaled {
-            t.tex.set_scale_mode(ScaleMode::Nearest);
+            t.tex.set_scale_mode(if t.k > 1 { ScaleMode::Linear } else { ScaleMode::Nearest });
         }
         Ok(res?)
     }
@@ -547,7 +605,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         }
         let res = self.canvas.copy(&t.tex, None, dst.into());
         if linear {
-            t.tex.set_scale_mode(ScaleMode::Nearest);
+            t.tex.set_scale_mode(if t.k > 1 { ScaleMode::Linear } else { ScaleMode::Nearest });
         }
         Ok(res?)
     }
@@ -582,14 +640,14 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         let mut res = Ok(());
         for (src, dst) in slices {
             if dst.h > 0
-                && let Err(e) = self.canvas.copy(&t.tex, FRect::from(src), FRect::from(dst))
+                && let Err(e) = self.canvas.copy(&t.tex, t.src(src), FRect::from(dst))
             {
                 res = Err(e);
                 break;
             }
         }
         if linear {
-            t.tex.set_scale_mode(ScaleMode::Nearest);
+            t.tex.set_scale_mode(if t.k > 1 { ScaleMode::Linear } else { ScaleMode::Nearest });
         }
         Ok(res?)
     }
@@ -605,7 +663,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
             } else {
                 (RectI::new(from, 0, from_len, t.h), RectI::new(r.x + to, r.y, to_len, r.h))
             };
-            self.canvas.copy(&t.tex, FRect::from(src), FRect::from(dst))?;
+            self.canvas.copy(&t.tex, t.src(src), FRect::from(dst))?;
         }
         Ok(())
     }
@@ -614,13 +672,13 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     pub fn tall_pic(&mut self, id: u32, x: i32, top: i32) -> Result<()> {
         let Some(img) = self.sys.pic(id) else { return Ok(()) };
         let (w, h) = (img.width as usize, img.height as usize);
-        let view_h = self.canvas.output_size()?.1 as i32;
+        let view_h = self.view().1;
         if top >= view_h || top + h as i32 <= 0 {
             return Ok(());
         }
         // The entire image is one compressed stream. Populate all strips on first
         // use to avoid decompressing the credits again whenever a strip enters view.
-        let warm = self.tex.cache.contains_key(&Key::Res(id, 0));
+        let warm = self.tex.cache.contains_key(&(Key::Res(id, 0), self.tex.hd_on));
         let mut rgba = None;
         for (i, y0) in (0..h).step_by(STRIP_H).enumerate() {
             let sh = STRIP_H.min(h - y0);
@@ -646,23 +704,29 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     /// A 16-bit picture cached under `key`.
     pub fn image565(&mut self, key: &str, img: &Image565, dst: impl Into<FRect>) -> Result<()> {
         self.tex.count_draws(1);
-        let t = self.tex.get(Key::Image(key.into()), PixelFormat::RGB565, img.width, img.height, || Ok(img.as_le_bytes()))?;
+        let (key, w, h) = (Key::Image(key.into()), img.width, img.height);
+        let t = if self.tex.hd_on {
+            self.tex.art(key, w, h, || Ok(opaque_rgba(&img.pixels)), |_| ())?
+        } else {
+            self.tex.get(key, PixelFormat::RGB565, w, h, || Ok(img.as_le_bytes()))?
+        };
         Ok(self.canvas.copy(&t.tex, None, dst.into())?)
     }
 
-    /// Show a 16-bit picture that changes, as large as fits on a black view; returns where.
-    pub fn fit565(&mut self, key: &str, img: &Image565) -> Result<FRect> {
-        let (w, h) = self.canvas.output_size()?;
+    /// Show a picture that changes, `w` x `h` in shape, as large as fits on a black view; returns where.
+    /// `size` is that of its RGBA `pixels`, which may be finer.
+    pub fn fit_changing(&mut self, key: &str, (w, h): (u32, u32), size: (u32, u32), pixels: &[u8]) -> Result<FRect> {
+        let view = self.view();
         self.tex.count_draws(1);
-        let key = Key::Image(key.into());
-        if let Some(t) = self.tex.cache.get_mut(&key) {
-            t.tex.update(None, &img.as_le_bytes(), img.width as usize * 2)?;
+        let key = Key::Image(format!("{key}:{}x{}", size.0, size.1));
+        if let Some(t) = self.tex.cache.get_mut(&(key.clone(), self.tex.hd_on)) {
+            t.tex.update(None, pixels, size.0 as usize * 4)?;
         }
-        let t = self.tex.get(key, PixelFormat::RGB565, img.width, img.height, || Ok(img.as_le_bytes()))?;
+        let t = self.tex.get(key, PixelFormat::RGBA32, size.0, size.1, || Ok(pixels.to_vec()))?;
         t.tex.set_scale_mode(ScaleMode::Linear);
         self.canvas.set_draw_color(Color::BLACK);
         self.canvas.clear();
-        let dst = fit_rect(img.width, img.height, w, h);
+        let dst = fit_rect(w, h, view.0 as u32, view.1 as u32);
         self.canvas.copy(&t.tex, None, dst)?;
         Ok(dst)
     }
@@ -670,12 +734,12 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     /// [`Self::image565`] with its green key colour see-through.
     pub fn image565_keyed(&mut self, key: &str, img: &Image565, dst: impl Into<FRect>) -> Result<()> {
         self.tex.count_draws(1);
-        let t = self.tex.get(Key::Image(key.into()), PixelFormat::RGBA32, img.width, img.height, || {
-            let rgba = img.pixels.iter().flat_map(|&p| {
-                let [r, g, b] = [(p >> 11) as u32 * 255 / 31, (p as u32 >> 5 & 0x3f) * 255 / 63, (p as u32 & 0x1f) * 255 / 31].map(|v| v as u8);
-                [r, g, b, if g >= 200 && r <= 24 && b <= 24 { 0 } else { 255 }]
-            });
-            Ok(rgba.collect())
+        let t = self.tex.art(Key::Image(key.into()), img.width, img.height, || Ok(opaque_rgba(&img.pixels)), |px| {
+            for p in px.as_chunks_mut::<4>().0 {
+                if p[1] >= 200 && p[0] <= 24 && p[2] <= 24 {
+                    p[3] = 0;
+                }
+            }
         })?;
         Ok(self.canvas.copy(&t.tex, None, dst.into())?)
     }
@@ -817,6 +881,7 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
     /// screen, then stretched over the view. Pointer coordinates must be divided by `scale` too
     /// ([`super::assets::ui_point`]). The layer is composited with premultiplied alpha (what drawing
     /// onto transparent black leaves), so translucent UI keeps its look; whole scales stay crisp.
+    /// With the HD interface the layer has two pixels per layout pixel, which is what its art is made for.
     pub fn scaled<R>(&mut self, scale: f32, draw: impl FnOnce(&mut Ui<'_, 'tc, T>) -> Result<R>) -> Result<R> {
         let start = self.tex.profile.as_ref().map(|_| Instant::now());
         let result = self.draw_scaled(scale, draw);
@@ -831,8 +896,10 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
             return draw(&mut Ui { canvas: self.canvas, tex: self.tex, sys: self.sys });
         }
         let (w, h) = self.canvas.output_size()?;
-        let size = [w, h].map(|v| ((v as f32 / scale).round() as u32).max(1)).into();
-        let nearest = scale.fract() == 0.0;
+        let hd = self.tex.hd.is_some();
+        let k = if hd { 2 } else { 1 };
+        let size = [w, h].map(|v| ((v as f32 / scale).round() as u32).max(1) * k).into();
+        let nearest = if hd { scale == 2.0 } else { scale.fract() == 0.0 };
         let mut layer = match self.tex.layer.take() {
             Some((s, old_nearest, mut t)) if s == size => {
                 if nearest != old_nearest {
@@ -853,7 +920,12 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         self.canvas.with_texture_canvas(&mut layer, |canvas| {
             canvas.set_draw_color(Color::RGBA(0, 0, 0, 0));
             canvas.clear();
-            out = Some(draw(&mut Ui { canvas, tex: self.tex, sys: self.sys }));
+            out = Some(canvas.set_scale(k as f32, k as f32).map_err(Into::into).and_then(|()| {
+                self.tex.hd_on = hd;
+                let out = draw(&mut Ui { canvas, tex: self.tex, sys: self.sys });
+                self.tex.hd_on = false;
+                out
+            }));
         })?;
         self.tex.count_draws(1);
         let copied = self.canvas.copy(&layer, None, None);

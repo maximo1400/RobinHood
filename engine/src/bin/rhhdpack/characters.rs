@@ -1,12 +1,11 @@
 //! Character selection, padded colour atlases and a separate categorical Scale2x mask.
-use super::{Args, batch_image, box_down, color_fix, run_model, upscaler};
+use super::{Args, batch_image, color_fix, scale_once, upscaler};
 use anyhow::{Context, Result, ensure};
 use rhviewer::formats::bank::SpriteBank;
 use rhviewer::formats::rhs::Rhs;
 use rhviewer::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT, rgb565_to_rgb888};
 use rhviewer::gamedata::GameData;
 use rhviewer::hdcharacters::{self, GROUP, Group, source_crc};
-use rhviewer::hdpack::{read_png_rgb_sized, write_png_rgb};
 use rhviewer::occlusion::rgb565;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -171,7 +170,7 @@ fn extract(f: &Frame, hd: &[u8], stride: usize) -> Vec<u16> {
 }
 
 /// Separable Catmull-Rom at quarter-pixel offsets. Non-AI alternative for testing.
-fn builtin(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {
+pub(super) fn builtin(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {
     let pass = |src: &[u8], width: usize, height: usize| {
         let mut out = vec![0; 6 * width * height];
         for y in 0..height {
@@ -211,23 +210,10 @@ fn upscale(
     let Some(tool) = tool else {
         return Ok(Some(builtin(rgb, w, h)));
     };
-    let work = root.join("Characters/work");
-    std::fs::create_dir_all(&work)?;
-    let (input, output) = (work.join("input.png"), work.join("output.png"));
-    let (w, h, s) = (w as u32, h as u32, a.model_scale);
-    write_png_rgb(&input, w, h, rgb, png::Compression::Fast)?;
-    if output.exists() {
-        std::fs::remove_file(&output)?;
-    }
-    run_model(a, tool, &input, &output)?;
-    let scaled = read_png_rgb_sized(&output, (w * s, h * s))?;
-    let (_, _, mut hd) = box_down(&scaled, w * s, h * s, s / 2);
+    let (w, h) = (w as u32, h as u32);
+    let mut hd = scale_once(a, tool, &root.join("Characters/work"), w, h, rgb)?;
     if !a.no_color_fix {
         color_fix(&mut hd, rgb, w, h, 2);
-    }
-    if !a.keep_work {
-        std::fs::remove_file(input)?;
-        std::fs::remove_file(output)?;
     }
     Ok(Some(hd))
 }

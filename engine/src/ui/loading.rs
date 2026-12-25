@@ -9,8 +9,10 @@ use super::paint::Ui;
 use crate::formats::backdrop::{Image565, load_images};
 use crate::gamedata::GameData;
 use crate::text::TextSystem;
+use crate::hdinterface::{self, opaque_rgba};
 use anyhow::{Context, Result, ensure};
 use sdl3::render::{FRect, RenderTarget};
+use std::cell::OnceCell;
 
 /// Loading stage indices in `DEFAULT.RES TEXT 0x25` (`RHloadingscreen.cpp` / `0x4c0bea..`) **[bin]**.
 pub const STEP_MAP: usize = 7;
@@ -21,6 +23,9 @@ pub const STEP_BONUSES: usize = 28;
 
 pub struct LoadingScreen {
     base: Image565,
+    filled: Image565,
+    /// Twice as fine versions of `base` and `filled`, looked up at the first draw with the HD interface on **[eng]**.
+    hd: OnceCell<Option<(Vec<u8>, Vec<u8>)>>,
     /// Progress bar pixels: index, reveal mask 0..=255 (frame 2, `0x522e40..0x52310a`), lit colour **[bin]**.
     bar: Vec<(usize, u8, u16)>,
 }
@@ -76,7 +81,7 @@ impl LoadingScreen {
         ensure!(same_size(filled) && same_size(mask), "Loading.pak frame size mismatch");
         let pixels = filled.pixels.iter().zip(build_mask(&mask.pixels)).enumerate();
         let bar = pixels.filter(|&(i, (&lit, _))| base.pixels[i] != lit).map(|(i, (&lit, mask))| (i, mask, lit)).collect();
-        Ok(Self { base: base.clone(), bar })
+        Ok(Self { base: base.clone(), filled: filled.clone(), hd: OnceCell::new(), bar })
     }
 
     /// The picture with the bar at `progress`.
@@ -89,8 +94,29 @@ impl LoadingScreen {
         img
     }
 
+    /// [`Self::composite`] from the HD pictures: each lit pixel is 2x2.
+    fn composite_hd(&self, (base, filled): &(Vec<u8>, Vec<u8>), progress: f32) -> Vec<u8> {
+        let threshold = progress_threshold(progress);
+        let (mut img, w) = (base.clone(), self.base.width as usize);
+        for &(i, _, _) in self.bar.iter().filter(|(_, mask, _)| u32::from(*mask) > threshold) {
+            for row in [0, 1] {
+                let at = 4 * ((2 * (i / w) + row) * 2 * w + 2 * (i % w));
+                img[at..at + 8].copy_from_slice(&filled[at..at + 8]);
+            }
+        }
+        img
+    }
+
     pub fn draw<T: RenderTarget>(&self, ui: &mut Ui<T>, progress: f32, step: usize, mission_title: Option<&str>) -> Result<()> {
-        let dst = ui.fit565("loading", &self.composite(progress))?;
+        let (w, h) = (self.base.width, self.base.height);
+        let hd = ui.tex.hd_root().and_then(|root| {
+            let find = |img: &Image565| hdinterface::load(root, w, h, &opaque_rgba(&img.pixels));
+            self.hd.get_or_init(|| find(&self.base).zip(find(&self.filled))).as_ref()
+        });
+        let dst = match hd {
+            Some(hd) => ui.fit_changing("loading", (w, h), (2 * w, 2 * h), &self.composite_hd(hd, progress))?,
+            None => ui.fit_changing("loading", (w, h), (w, h), &opaque_rgba(&self.composite(progress).pixels))?,
+        };
         // The bar is at y = 611..622 of 768: the title goes above it, the step below it [eng: placement].
         let title = mission_title.unwrap_or("");
         for (text, role, y) in [(title, "MissionTitle", 560.0), (step_label(ui.sys, step), "Version", 642.0)] {
