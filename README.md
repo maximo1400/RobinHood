@@ -52,7 +52,7 @@ Controls and command-line options: [`engine/README.md`](engine/README.md).
 ### Optional: HD backgrounds
 
 Options → *HD backgrounds* draws the level backdrops from a 2× AI-upscaled copy when you zoom in
-(characters and sprites stay original). The copy is built on your machine, from your own game data, with an
+(character art has a separate option below). The copy is built on your machine, from your own game data, with an
 upscaler you download yourself; nothing upscaled ships with this project.
 
 1. Download Real-ESRGAN ncnn-vulkan (`realesrgan-ncnn-vulkan-*-ubuntu|windows|macos.zip` from
@@ -71,6 +71,28 @@ upscaler you download yourself; nothing upscaled ships with this project.
    about 770 MB of disk. The build is resumable: run it again to finish or update (packs made from a
    different version of a game file are rebuilt).
 3. Turn on Options → *HD backgrounds*. Levels without a pack keep the original backdrop.
+
+### Optional: HD characters
+
+Options → Graphics → *HD characters* uses locally built 2× sprite frames above 1× zoom.
+Start with Robin or the six heroes. Use your own installation and the same Real-ESRGAN
+download as above. No upscaled art ships with the engine. Keep your packs local.
+
+```sh
+cd engine
+cargo run --release --bin rhhdpack -- --characters RobinHood --upscaler /path/to/realesrgan-ncnn-vulkan
+cargo run --release --bin rhhdpack -- --characters heroes --upscaler /path/to/realesrgan-ncnn-vulkan
+cargo run --release --bin rhhdpack -- --characters "RobinHood,Guard A00,Blip00" --list
+```
+
+Use comma-separated file names from `DATA/Characters/` without `.rhs`. `Blip00` is the silhouette
+used for unrevealed enemies. The builder skips completed poses on reruns. Missing poses draw
+normally, and picking always uses the original art. For a quick non-AI trial use
+`--upscaler builtin`. A later Real-ESRGAN build replaces those frames.
+
+The six heroes need about 210 MB with the built-in scaler. `--characters all` includes
+387,013 unique frames and may take about 40 hours on an Iris Xe, extrapolating from the
+backdrop benchmark. Allow several GB. See the [measurements and limitations](notes/rendering.md#hd-characters-eng).
 
 ## Layout
 

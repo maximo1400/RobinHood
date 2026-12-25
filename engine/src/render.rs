@@ -21,6 +21,7 @@ use std::rc::Rc;
 use std::path::{Path, PathBuf};
 
 mod hd;
+mod characters;
 pub mod profile;
 mod informer;
 pub use informer::{draw_informer_marks, informer_targets};
@@ -413,6 +414,7 @@ pub struct SceneRenderer<'tc, C> {
     hd: Option<hd::HdBackdrop<'tc>>,
     /// The option's last requested state (a missing pack is not looked up again until it changes).
     hd_requested: bool,
+    hd_characters: Option<characters::Cache<'tc>>,
     frames: FastMap<FrameKey, FrameTex<'tc>>,
     /// Masked frames with the draw count they were last drawn at and the masks cut out of them: a
     /// patch can swap those while the character stands still.
@@ -622,6 +624,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             backdrop_path: scene.backdrop_path.clone(),
             hd: None,
             hd_requested: false,
+            hd_characters: None,
             frames: FastMap::default(),
             masked: FastMap::default(),
             info: sprite_infos(scene),
@@ -699,12 +702,16 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     }
 
     pub fn cached_frames(&self) -> usize {
-        self.frames.len() + self.masked.len()
+        self.frames.len() + self.masked.len() + self.hd_characters.as_ref().map_or(0, |c| c.frames.len())
     }
 
     #[cfg(test)]
     fn clear_frame_caches(&mut self) {
         self.frames.clear();
+        if let Some(c) = &mut self.hd_characters {
+            c.frames.clear();
+            c.bytes = 0;
+        }
         self.masked.clear();
         self.hidden.clear();
         self.rings.clear();
@@ -850,8 +857,13 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     }
 
     fn build(&self, key: FrameKey, masks: &[usize]) -> Option<FrameTex<'tc>> {
-        let (w, h, mut px) =
-            self.bank.decode_565(key.frame).map_err(|e| eprintln!("warning: frame {}: {e:#}", key.frame)).ok()?;
+        let frame = self.bank.decode_565(key.frame).map_err(|e| eprintln!("warning: frame {}: {e:#}", key.frame)).ok()?;
+        self.upload_frame::<1>(key, masks, frame)
+    }
+
+    fn upload_frame<const SCALE: i32>(
+        &self, key: FrameKey, masks: &[usize], (w, h, mut px): (u32, u32, Vec<u16>),
+    ) -> Option<FrameTex<'tc>> {
         if w == 0 || h == 0 {
             return None;
         }
@@ -862,7 +874,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if let Some((fx, fy, _, outline, outlines_enabled)) = key.masked {
             let col = outlines_enabled.then_some(outline);
             for m in masks.iter().filter_map(|&i| self.masks.get(i)?.as_ref()) {
-                occlusion::apply_mask(&mut px, w as i32, h as i32, fx, fy, m, col);
+                occlusion::apply_mask_scaled::<SCALE>(&mut px, w as i32, h as i32, fx, fy, m, col);
             }
         }
         let soft = lighting && key.transparent_shadows && key.style != Style::ElementHard;
@@ -901,8 +913,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         };
         Some(FrameTex {
             src: FRect::new(0.0, 0.0, w as f32, h as f32),
-            color: if any_color { upload(&rgba, BlendMode::Blend) } else { None },
-            shadow: if any_shadow { upload(&shadow, BlendMode::Mod) } else { None },
+            color: if any_color { Some(upload(&rgba, BlendMode::Blend)?) } else { None },
+            shadow: if any_shadow { Some(upload(&shadow, BlendMode::Mod)?) } else { None },
         })
     }
 
@@ -1080,7 +1092,11 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 lighting: self.lighting,
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, si.outline, self.outlines)),
             };
-            let tex = if key.masked.is_some() {
+            let tex = if cam.zoom > 1.0 && matches!(si.style, Style::Character | Style::Target)
+                && self.prepare_hd_character(key, &sc.masks)
+            {
+                &self.hd_characters.as_ref().unwrap().frames[&key].0
+            } else if key.masked.is_some() {
                 if self.masked.get(&key).is_none_or(|e| e.2 != sc.masks) {
                     let Some(tex) = self.build(key, &sc.masks) else { continue };
                     self.masked.insert(key, (tex, 0, sc.masks.clone()));

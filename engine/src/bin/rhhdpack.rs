@@ -1,9 +1,9 @@
-//! Build "HD backgrounds" packs **[eng]**: 2× AI-upscaled copies of the level backdrops, made on
+//! Build HD background and character packs **[eng]**: 2× AI-upscaled copies of the level backdrops, made on
 //! this machine from the player's own game data with an upscaler they download themselves
 //! (Real-ESRGAN ncnn-vulkan, `realesrgan-x4plus` model). See `notes/rendering.md` and `hdpack.rs`.
 //!
 //! ```text
-//! rhhdpack [--levels L1,L2,... | --all] [--data GAME_DIR] [--out PACK_ROOT]
+//! rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|NAME,...] [--data GAME_DIR] [--out PACK_ROOT]
 //!          [--upscaler PATH] [--models DIR] [--model NAME] [--model-scale N]
 //!          [--tile N] [--gpu ID] [--margin PX] [--compression fast|balanced|high] [--keep-work]
 //!          [--no-color-fix] [--list]
@@ -33,12 +33,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+#[path = "rhhdpack/characters.rs"]
+mod characters;
+
 const DEFAULT_MODEL: &str = "realesrgan-x4plus";
 const UPSCALER_EXE: &str = "realesrgan-ncnn-vulkan";
 
 struct Args {
     data: PathBuf,
     levels: Vec<String>,
+    characters: Vec<String>,
     all: bool,
     out: Option<PathBuf>,
     upscaler: Option<PathBuf>,
@@ -55,7 +59,7 @@ struct Args {
 }
 
 fn usage() -> &'static str {
-    "usage: rhhdpack [--levels L1,L2,... | --all] [--data GAME_DIR] [--out PACK_ROOT] [--upscaler PATH] \
+    "usage: rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|NAME,...] [--data GAME_DIR] [--out PACK_ROOT] [--upscaler PATH] \
      [--models DIR] [--model NAME] [--model-scale N] [--tile N] [--gpu ID] [--margin PX] \
      [--compression fast|balanced|high] [--keep-work] [--no-color-fix] [--list]"
 }
@@ -64,6 +68,7 @@ fn parse_args() -> Result<Args> {
     let mut a = Args {
         data: PathBuf::from("../game"),
         levels: Vec::new(),
+        characters: Vec::new(),
         all: false,
         out: None,
         upscaler: None,
@@ -83,6 +88,7 @@ fn parse_args() -> Result<Args> {
         let mut val = || it.next().with_context(|| format!("{arg} needs a value\n{}", usage()));
         match arg.as_str() {
             "--data" => a.data = val()?.into(),
+            "--characters" => a.characters.extend(val()?.split(',').map(str::trim).map(String::from)),
             "--levels" => a.levels.extend(val()?.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from)),
             "--all" => a.all = true,
             "--out" => a.out = Some(val()?.into()),
@@ -114,8 +120,11 @@ fn parse_args() -> Result<Args> {
     if a.model_scale < HD_SCALE || a.model_scale % HD_SCALE != 0 {
         bail!("--model-scale {} must be a multiple of {HD_SCALE}", a.model_scale);
     }
-    if !a.all && a.levels.is_empty() && !a.list {
-        bail!("nothing to do: pass --levels or --all\n{}", usage());
+    if !a.characters.is_empty() && (a.all || !a.levels.is_empty()) {
+        bail!("use --characters separately from --levels or --all");
+    }
+    if a.characters.is_empty() && !a.all && a.levels.is_empty() && !a.list {
+        bail!("nothing to do: pass --levels, --all or --characters\n{}", usage());
     }
     Ok(a)
 }
@@ -203,6 +212,23 @@ fn upscaler(a: &Args) -> Result<(PathBuf, PathBuf)> {
         );
     }
     Ok((exe, models))
+}
+
+fn run_model(a: &Args, tool: &(PathBuf, PathBuf), input: &Path, output: &Path) -> Result<()> {
+    let mut cmd = Command::new(&tool.0);
+    cmd.arg("-i").arg(input).arg("-o").arg(output).arg("-n").arg(&a.model).arg("-m").arg(&tool.1);
+    cmd.arg("-s").arg(a.model_scale.to_string()).arg("-f").arg("png");
+    if let Some(t) = a.tile {
+        cmd.arg("-t").arg(t.to_string());
+    }
+    if let Some(g) = &a.gpu {
+        cmd.arg("-g").arg(g);
+    }
+    let st = cmd.status().with_context(|| format!("running {}", tool.0.display()))?;
+    if !st.success() {
+        bail!("{} failed ({st})", tool.0.display());
+    }
+    Ok(())
 }
 
 /// Crop tile `t` plus `margin` pixels on every side (edge-replicated outside the map) as RGB.
@@ -390,19 +416,7 @@ fn build_one(a: &Args, tool: &(PathBuf, PathBuf), root: &Path, backdrop: &Path, 
         }
         if inputs > 0 {
             eprintln!("{label}: upscaling {inputs} crop(s) with {} ({})...", a.model, tool.0.display());
-            let mut cmd = Command::new(&tool.0);
-            cmd.arg("-i").arg(&win).arg("-o").arg(&wout).arg("-n").arg(&a.model).arg("-m").arg(&tool.1);
-            cmd.arg("-s").arg(ms.to_string()).arg("-f").arg("png");
-            if let Some(t) = a.tile {
-                cmd.arg("-t").arg(t.to_string());
-            }
-            if let Some(g) = &a.gpu {
-                cmd.arg("-g").arg(g);
-            }
-            let st = cmd.status().with_context(|| format!("running {}", tool.0.display()))?;
-            if !st.success() {
-                bail!("{} failed ({st})", tool.0.display());
-            }
+            run_model(a, tool, &win, &wout)?;
         }
         for (k, t) in todo.iter().enumerate() {
             let o = wout.join(crop_name(t));
@@ -442,6 +456,9 @@ fn main() -> Result<()> {
     let a = parse_args()?;
     let gd = GameData::new(&a.data)?;
     let root = a.out.clone().or_else(hdpack::default_root).context("no pack root: pass --out or set RH_HD_DIR")?;
+    if !a.characters.is_empty() {
+        return characters::run(&a, &gd, &root);
+    }
     let all = all_backdrops(&gd)?;
     let mut targets: Vec<PathBuf> = Vec::new();
     if a.all || (a.list && a.levels.is_empty()) {

@@ -482,7 +482,7 @@ get-off 129 keeps it until `FUN_005b8050` returns 3, the animation's end, `0x498
 ## HD backgrounds (optional AI-upscaled backdrops) [eng]
 Not in Game.exe. Options → *HD backgrounds* (`MenuSettings::hd_backgrounds`, `settings.toml` v7, default
 off) draws the level backdrop from a 2× upscaled pack that the player builds locally with `rhhdpack`
-(README). Characters, map elements, patches and animations stay original.
+(README). Character packs have their own switch below. Map elements, patches and scenery animations stay original.
 
 **What is "the background"** [data + code]. A level backdrop is one opaque RGB565 image per lighting mode,
 `Levels/<ModeDir>/<level>.map` (`formats/backdrop.rs`: `u16 w, u16 h, u32 codec (2 = bzip2, 1 = zlib),
@@ -531,6 +531,62 @@ off frees them. `rhshots ... --hd ROOT` writes `<mission>_hd.png` next to the ot
 **Open**: animated map elements and patches drawn over the backdrop stay 1× and can look softer than the
 HD scenery around them; x4plus renders foliage slightly "painterly"; no mipmaps, so the pack is not used
 below zoom 1.
+
+## HD characters [eng]
+
+Options → Graphics → *HD characters* (`hd_characters`, settings v8, default off) controls
+local sprite packs independently of the backdrop. Use `rhhdpack --characters heroes`,
+`--characters all` or a comma-separated list of stems such as `"RobinHood,Guard A00,Blip00"`.
+The six heroes are RobinHood, LittleJohn, LadyMarian, Friar Tuck, Stuteley and WillScarlet.
+`all` scans every object and group in the 117 files under `DATA/Characters/`, including
+silhouettes, accessories and bonuses. Selection is by unique bank ID. Map animation
+sets and raw building patches are outside this selection.
+
+**Build** (`bin/rhhdpack/characters.rs`). Decode with the original RGB565 bank decoder.
+Pack rows tallest first in atlases up to 1024² source pixels. Grow solid colours six pixels
+into transparent and shadow areas, including the padding around each frame. Only this RGB
+image reaches the upscaler. The external path uses the same x4plus, box reduction to 2×
+and local colour correction as the backdrop builder. `--upscaler builtin` uses separable
+Catmull-Rom at 2× for testing without a model. Independently apply Scale2x to the three
+labels (empty, shadow, solid) so every texel has exactly one class. Restore the two keys
+and nudge any accidental key in solid RGB565 output by one blue step.
+
+**Storage** (`hdcharacters.rs`). Each `<root>/Characters/NNNNN.rhc` covers 128 consecutive
+IDs, numbered by integer division. The `RHCHAR01` header precedes a sparse table of
+128 entries, four little-endian u32 values each (CRC-32 of decoded source dimensions
+and pixels, model/settings tag, offset, byte length). Each pose is an independent zlib
+stream of 2× keyed RGB565. The builder replaces one group atomically, preserving other
+selections. Reruns skip matching entries. A different model name, scale, colour correction
+setting, source CRC or format version triggers rebuilding. An interruption costs at most
+the group being built. No upscaled art is part of the repository.
+
+**Rendering** (`render/characters.rs`). At zoom > 1, read just a visible character or target's
+pose on first use. Validate against the original frame and bound decompression by its
+dimensions. Missing, stale or unreadable poses use the normal renderer. Cache misses and
+textures for this scene until disabled, evicting least recently used textures in batches
+at 64 MiB or 4096 placements. Both resolutions use the same destination rectangle, tint,
+lit-zone check and shadow passes. Each FACE mask bit covers 2×2 texels and the outline
+test looks one map pixel to the right at either resolution. The coverage tests, hover
+outlines, pick tests and simulation continue to use the original bank. Hidden enemies
+still draw their Blip00 pose, with the original shadow factor.
+
+**Scale and timings** (GOG data, release build, local temporary storage). Frame totals
+count each bank ID once. Atlas pixels include padding and unused row space.
+
+| Selection | Frames | Source Mpx | Atlas Mpx | Built-in elapsed | Built-in disk | Estimated x4plus |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RobinHood + Guard A00 | 12,209 | 36.53 | 60.91 | 11.38 s | 78.3 MB | 1.5 h |
+| Six heroes | 37,062 | 81.94 | 144.00 | 13.62 s | 210.6 MB | 3.6 h |
+| All Characters | 387,013 | 921.27 | 1,591.78 | ~2.5–5 min | ~2.0–2.4 GB | 40 h |
+| Whole bank, hypothetical | 404,855 | 1,113.80 | 1,844.53 | ~3–6 min | ~2.4–2.9 GB | 47 h |
+
+The two measured runs spent 6.76 s and 7.30 s in the built-in scaler (9.0 and
+19.7 million atlas pixels/s). Repeating the first took 0.13 s with zero frames rebuilt.
+The last two rows extrapolate elapsed time by atlas area and disk by source area.
+Compression varies with coverage and texture detail. AI output size and quality are
+unmeasured. No Vulkan upscaler was installed for this test. The x4plus column projects
+the backdrop Iris Xe rate of 11 kpx/s onto padded atlas area. Model startup per atlas
+and differences between GPUs can materially change these estimates.
 
 ## Frame profiler and benchmark [eng]
 

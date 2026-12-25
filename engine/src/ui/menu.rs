@@ -170,6 +170,7 @@ pub struct MenuSettings {
     pub ui_scale: UiScale,
     /// Use the player's upscaled backdrops (`rhhdpack`) when zoomed in **[eng]**.
     pub hd_backgrounds: bool,
+    pub hd_characters: bool,
 }
 
 impl MenuSettings {
@@ -199,6 +200,7 @@ impl Default for MenuSettings {
             wide_zoom: true,
             ui_scale: UiScale::Auto,
             hd_backgrounds: false,
+            hd_characters: false,
         }
     }
 }
@@ -220,8 +222,8 @@ const VOLUMES: [OptionRow<f32>; 4] = [
 ];
 const FREQUENCY_HELP: &str = "How often heroes speak comments: 0 = silent, 5 = combat/status, 9 = all clicks and orders.";
 /// The Graphics switches, then those of the Game tab.
-const GRAPHICS_TOGGLES: usize = 7;
-const TOGGLES: [OptionRow<bool>; 8] = [
+const GRAPHICS_TOGGLES: usize = 8;
+const TOGGLES: [OptionRow<bool>; 9] = [
     OptionRow(
         48, "Transparent shadows", |s| &mut s.transparent_shadows,
         "Shadows darken the ground under them. Off: shadows are drawn solid.",
@@ -238,6 +240,10 @@ const TOGGLES: [OptionRow<bool>; 8] = [
     OptionRow(
         NO_TEXT, "HD backgrounds", |s| &mut s.hd_backgrounds,
         "Sharper backgrounds when zoomed in, from an upscaled pack you build with rhhdpack (see README).",
+    ),
+    OptionRow(
+        NO_TEXT, "HD characters", |s| &mut s.hd_characters,
+        "Use character packs built with rhhdpack when zoomed in. Missing poses use the original art.",
     ),
     OptionRow(
         50, "Background animations", |s| &mut s.background_animations,
@@ -1054,7 +1060,7 @@ impl Menu {
     fn panel(&self) -> RectI {
         let view = self.view();
         let (w, h) = match self.screen {
-            MenuScreen::Options => (736, 536),
+            MenuScreen::Options => return view.centre((view.w - 64).min(736), (view.h - 24).min(571)),
             MenuScreen::Cheats => {
                 let r = view.centre(OPT_W, OPT_H);
                 return RectI { y: r.y.max(0), ..r };
