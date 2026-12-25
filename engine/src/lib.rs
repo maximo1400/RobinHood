@@ -28,6 +28,7 @@ pub mod formats;
 pub mod game;
 pub mod gamedata;
 pub mod hdpack;
+pub mod hdcharacters;
 pub mod highlight;
 pub mod input;
 pub mod nav;
