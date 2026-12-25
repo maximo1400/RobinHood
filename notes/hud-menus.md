@@ -335,3 +335,38 @@ Engine extra; see `notes/rendering.md` *Far zoom* for the camera side.
 - **Options row** (where the "Cheats" label was): `UI size: …` (cycles), `Zoom: far / classic`
   (`MenuSettings::wide_zoom`, default far), `Cheats...`. Both persist in `settings.toml` v7
   (`wide_zoom`, `ui_scale`); older files load with far zoom and auto size.
+
+## 9. Gamepad [eng]
+
+Game.exe reads a DirectInput joystick only for QuickActions (`FUN_00519c70`, `notes/actions.md`): button 7
+released plans, button 5 held + one tap launches the current hero's first QuickAction, two taps (250 ms)
+everyone's. The engine plays the whole game from an SDL3 gamepad (`engine/src/input/gamepad.rs`); the button
+layout is the table in `engine/README.md`.
+
+- **One input path.** `GamepadMapper` turns pad events into the SDL mouse and keyboard events the game
+  already handles (`MouseMotion` with `xrel`/`yrel` and the held buttons, `MouseButtonDown/Up`,
+  `MouseWheel` at the cursor, `KeyDown`/`KeyUp` for Esc, Enter, Tab and the arrows), each with the
+  modifiers it is to be seen with. `run_game` dispatches them through the same per-state code as real
+  input, so the HUD, popups, the dialogue box, script locks, menus, briefing, campaign map, team select
+  and outcome screens all behave as with the mouse. Only what has no single key is a `PadCommand` run by
+  `Session::pad_command`: previous / next hero, next action slot, crouch toggle, plan / launch / clear
+  QuickActions, pause toggle, pause menu, speed step, rewind. They are gated like the keys: nothing under a
+  popup, only pause and the pause menu under a script lock.
+- **Contexts.** In a mission the face buttons and D-pad are orders; on every other screen the pad is a
+  cursor plus Enter (Y), Esc (B, Start), Tab (Back) and arrows (D-pad, auto-repeat 0.35 s then every
+  0.09 s), which the keyboard-navigable screens (Options, lists) already take.
+- **Cursor.** Radial dead zone 0.18; speed 0.75 window heights per second at full tilt, quadratic
+  response (fine aiming near the centre), ramping ×2.5 over 0.6 s held at ≥ 90 % tilt; L3 toggles a ×0.3
+  precise mode; Options → Game multiplies it (Slow 0.6, Normal 1, Fast 1.5, Faster 2.2; `settings.toml`
+  `gamepad_cursor_speed`, 0.25–3). The drawn cursor is the game's own, so the hardware mouse and the pad
+  share it: a real mouse motion moves it back under the mouse and the pad carries on from there. Triggers
+  press at 0.5 and release at 0.3.
+- **Modifiers.** LT held is Shift (add to the selection, Shift-click orders, faster scrolling); an RT press
+  with LT held is a Ctrl right click instead (finishing off).
+- **Hot-plug.** `Gamepads` opens a pad on `GamepadAdded` (SDL sends it for pads present at start too) and
+  closes it on `GamepadRemoved`, which also lets go of any button the pad held (no stuck drag). With no pad,
+  or with Options → Game → Gamepad off (`settings.toml` `gamepad`, version 9; older files load with it on),
+  nothing changes.
+- Not covered: typing a profile name needs the keyboard. The mapping is unit-tested with synthetic SDL
+  gamepad events (`input::gamepad` tests, `a_gamepad_plays_the_mission_through_mouse_and_key_events`,
+  `a_gamepad_works_the_menus`); it has not been tried on a physical pad yet.

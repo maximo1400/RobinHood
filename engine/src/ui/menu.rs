@@ -181,6 +181,10 @@ pub struct MenuSettings {
     pub fov_toggle: bool,
     /// Replace blinking HUD alerts, informer eyes and full-screen fades with steady cues **[eng]**.
     pub reduced_flashes: bool,
+    /// Play with a gamepad (`input::gamepad`) **[eng]**.
+    pub gamepad: bool,
+    /// Gamepad cursor speed factor, `0.25..=3.0` **[eng]**.
+    pub gamepad_cursor_speed: f32,
 }
 
 impl MenuSettings {
@@ -215,6 +219,8 @@ impl Default for MenuSettings {
             voice_captions: false,
             fov_toggle: false,
             reduced_flashes: false,
+            gamepad: true,
+            gamepad_cursor_speed: 1.0,
         }
     }
 }
@@ -238,7 +244,12 @@ const FREQUENCY_HELP: &str = "How often heroes speak comments: 0 = silent, 5 = c
 /// The Graphics switches, then Game, then Accessibility.
 const GRAPHICS_TOGGLES: usize = 8;
 const GAME_TOGGLES_END: usize = 9;
-const TOGGLES: [OptionRow<bool>; 11] = [
+/// The Game tab's gamepad switch, on row [`GAMEPAD_ROW`]; its cursor speed is the row below **[eng]**.
+const GAMEPAD_TOGGLE: usize = GAME_TOGGLES_END + 2;
+const GAMEPAD_ROW: usize = 5;
+/// Gamepad cursor speed presets on the Game tab **[eng]**.
+const CURSOR_SPEEDS: [(f32, &str); 4] = [(0.6, "Slow"), (1.0, "Normal"), (1.5, "Fast"), (2.2, "Faster")];
+const TOGGLES: [OptionRow<bool>; 12] = [
     OptionRow(
         48, "Transparent shadows", |s| &mut s.transparent_shadows,
         "Shadows darken the ground under them. Off: shadows are drawn solid.",
@@ -279,6 +290,10 @@ const TOGGLES: [OptionRow<bool>; 11] = [
     OptionRow(
         NO_TEXT, "Reduced flashes", |s| &mut s.reduced_flashes,
         "Replace blinking HUD alerts, informer eyes and full-screen fades with steady indicators.",
+    ),
+    OptionRow(
+        NO_TEXT, "Gamepad", |s| &mut s.gamepad,
+        "Play with a controller: left stick cursor, A select, X or RT order, B cancel (see README). Off: pads are ignored.",
     ),
 ];
 
@@ -1224,7 +1239,7 @@ impl Menu {
                             let set = Set(MenuSettings { difficulty: d, ..s });
                             btn(r, d.label(sys), set).selected(s.difficulty == d).help(help)
                         }));
-                        l.toggles = (GRAPHICS_TOGGLES..GAME_TOGGLES_END).map(|i| (i, row(1 + i - GRAPHICS_TOGGLES))).collect();
+                        l.toggles = vec![(GRAPHICS_TOGGLES, row(1)), (GAMEPAD_TOGGLE, row(GAMEPAD_ROW))];
                         let key_sets = [
                             (KeySet::Wasd, "Modern", "Modern keys: WASD moves the camera, E stands up, X deselects, Z saves a QuickAction."),
                             (KeySet::Default1, "Original", "Original keys: the game's first key set (keyset1.cfg)."),
@@ -1241,6 +1256,16 @@ impl Menu {
                                 .enabled(self.return_screen == MenuScreen::Pause)
                                 .help("Every cheat code as a button (only during a mission)."),
                         ]);
+                        let nearest = CURSOR_SPEEDS
+                            .iter()
+                            .map(|&(v, _)| v)
+                            .min_by(|a, b| (a - s.gamepad_cursor_speed).abs().total_cmp(&(b - s.gamepad_cursor_speed).abs()));
+                        l.buttons.extend(cells(GAMEPAD_ROW + 1, CURSOR_SPEEDS.len() as i32).zip(CURSOR_SPEEDS).map(|(r, (v, name))| {
+                            btn(r, name, Set(MenuSettings { gamepad_cursor_speed: v, ..s }))
+                                .selected(nearest == Some(v))
+                                .enabled(s.gamepad)
+                                .help("How fast the left stick moves the gamepad cursor (L3 toggles a slow, precise mode).")
+                        }));
                     }
                     _ => {
                         let palettes = [
@@ -1671,7 +1696,7 @@ impl Menu {
         let rows: &[(usize, &str)] = match self.options_tab {
             TAB_SOUND => &[],
             TAB_GRAPHICS => &[(GRAPHICS_TOGGLES, "UI size"), (GRAPHICS_TOGGLES + 1, "Zoom")],
-            TAB_GAME => &[(0, "Difficulty"), (2, "Keys"), (3, "Key bindings"), (4, "Cheats")],
+            TAB_GAME => &[(0, "Difficulty"), (2, "Keys"), (3, "Key bindings"), (4, "Cheats"), (GAMEPAD_ROW + 1, "Cursor speed")],
             _ => &[(0, "Colours"), (2, "Field of vision key")],
         };
         for &(i, name) in rows {
@@ -2059,6 +2084,63 @@ mod tests {
         menu.pressed = Some(Target::Button(0));
         press(&mut menu, &sys, Keycode::Escape, Scancode::Escape);
         assert_eq!(menu.pressed, None);
+    }
+
+    /// The gamepad works the menus **[eng]**: A clicks under its cursor, the D-pad is the arrows, Back is Tab, B is Esc;
+    /// the Game tab switches it off and sets its speed.
+    #[test]
+    fn a_gamepad_works_the_menus() {
+        use crate::input::gamepad::{GamepadMapper, PadContext, PadOutput};
+        use sdl3::gamepad::Button;
+        let Some((sys, mut menu)) = menu(MenuScreen::Main, (1024, 768)) else { return };
+        let mut pad = GamepadMapper::new(true, 1.0);
+        pad.added(1);
+        let tap = |menu: &mut Menu, pad: &mut GamepadMapper, b: Button| {
+            let mut actions = Vec::new();
+            for down in [true, false] {
+                let which = sdl3::joystick::JoystickId::new(1);
+                let ev = if down {
+                    Event::GamepadButtonDown { timestamp: 0, which, button: b }
+                } else {
+                    Event::GamepadButtonUp { timestamp: 0, which, button: b }
+                };
+                for o in pad.handle(&ev, PadContext::Menu).unwrap() {
+                    if let PadOutput::Event { ev, .. } = o {
+                        actions.extend(menu.handle_event(&ev, &sys, None));
+                    }
+                }
+            }
+            pad.update(1.0, (1024, 768), PadContext::Menu);
+            actions
+        };
+        let options = menu.layout(&sys).buttons.into_iter().find(|b| b.label == label(&sys, 12, "Options")).unwrap().rect;
+        pad.mouse_moved((options.x + options.w / 2) as f32, (options.y + options.h / 2) as f32);
+        tap(&mut menu, &mut pad, Button::South);
+        assert_eq!(menu.screen, MenuScreen::Options);
+        let start = menu.settings;
+        tap(&mut menu, &mut pad, Button::DPadDown);
+        assert_eq!(menu.hover, Some(Target::Slider(0)));
+        tap(&mut menu, &mut pad, Button::DPadLeft);
+        assert!(menu.settings.fx_volume < start.fx_volume);
+        tap(&mut menu, &mut pad, Button::Back);
+        assert_eq!(menu.options_tab, TAB_GRAPHICS);
+        tap(&mut menu, &mut pad, Button::Back);
+        assert_eq!(menu.options_tab, TAB_GAME);
+        // The gamepad switch and the speed presets are on the Game tab.
+        let l = menu.layout(&sys);
+        assert!(l.toggles.iter().any(|&(i, _)| i == GAMEPAD_TOGGLE));
+        let fast = l.buttons.iter().position(|b| b.label == "Fast").unwrap();
+        menu.hover = Some(Target::Button(fast));
+        tap(&mut menu, &mut pad, Button::North);
+        assert_eq!(menu.settings.gamepad_cursor_speed, 1.5);
+        menu.hover = Some(Target::Toggle(GAMEPAD_TOGGLE));
+        tap(&mut menu, &mut pad, Button::North);
+        assert!(!menu.settings.gamepad);
+        assert!(!menu.layout(&sys).buttons.iter().find(|b| b.label == "Fast").unwrap().enabled);
+        // B cancels the screen and its changes.
+        tap(&mut menu, &mut pad, Button::East);
+        assert_eq!(menu.screen, MenuScreen::Main);
+        assert_eq!(menu.settings, start);
     }
 
     /// Every option can be reached and changed with the keyboard alone.

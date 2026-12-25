@@ -69,7 +69,7 @@ hero cannot, pick up a body, door).
 
 ### Accessibility options
 
-Options → **Accessibility** (saved in `settings.toml` v9; all off by default so the standard look and
+Options → **Accessibility** (saved in `settings.toml`; all off by default so the standard look and
 controls stay unchanged):
 
 - **Colours (`Standard` / `Colour-blind safe`)**: swaps red/green gameplay signals to a deuteranopia- and
@@ -88,6 +88,39 @@ controls stay unchanged):
   button, captor button, campaign map offers/report), blinking informer eyes, blinking boost ghosts and
   full-black `#262 ScreenEffect` fades with steady/gentler cues.
 - Text and HUD scaling is already handled by Options → Graphics → **UI size** (`Auto` / `1x` / `1.25x` / `1.5x` / `2x`).
+
+### Gamepad [eng]
+
+Any controller SDL3 knows (Xbox, PlayStation, Switch Pro and most others, through SDL's mapping
+database) plays the whole game; plug it in or out at any time. Buttons are named by position: A =
+bottom (Cross), B = right (Circle), X = left (Square), Y = top (Triangle). It drives a cursor and
+sends the same clicks and keys as the mouse and keyboard, which keep working: moving the mouse puts the
+cursor back under it. Options → Game switches the gamepad off and sets its cursor speed.
+
+| Gamepad | In a mission | In menus and other screens |
+|---|---|---|
+| left stick | move the cursor (slow near the centre, faster when held at full tilt) | move the cursor |
+| L3 (left stick click) | slow, precise cursor on / off | same |
+| A | left click: select, use an armed action, HUD buttons; hold A and move = box select | click (two quick presses = double click) |
+| X or RT | right click: move, context action, double tap runs; hold and move = right drag (sword stroke, formation line, pan) | right click |
+| B | Esc: cancel the armed action, else deselect, else the pause menu | Esc: back / cancel |
+| Y | plan a QuickAction (the plan button; original: joystick button 7) | Enter: use the picked item |
+| LT (hold) | Shift: adds to the selection, Shift-click orders, faster camera; changes the D-pad and Y below | — |
+| LT + Y | launch QuickActions: one tap the lead hero's first, two quick taps everyone's (original: button 5 + taps) | — |
+| LT + RT | Ctrl + right click (finish off a knocked-out soldier) | — |
+| right stick | scroll the camera | scroll lists and the credits |
+| R3 (right stick click) | crouch the selected heroes, or stand them up if any is crouching | — |
+| LB / RB | zoom out / in at the cursor (hold to repeat) | mouse wheel |
+| D-pad ← / → | previous / next hero (alone) | arrow keys (hold to repeat) |
+| D-pad ↑ | arm the next action slot of the selection (after the last: disarm) | arrow key |
+| D-pad ↓ | select all heroes | arrow key |
+| LT + D-pad ← / → | slow down / speed up the game (`[` / `]`) | — |
+| LT + D-pad ↑ | rewind (F6) | — |
+| LT + D-pad ↓ | clear all QuickActions | — |
+| Start | pause menu | Esc (in the pause menu: continue) |
+| Back / View / Share | pause / resume the clock (Space) | Tab (Options: next page) |
+
+Typing a new profile name still needs the keyboard.
 
 Debug keys (F12 toggles them, `--debug` starts with them on): F1 overlay, Shift+G pathfinder graph,
 L hero labels, O occlusion outlines, M wall masks, N night/fog tint, Space freezes time, F7 / F8
