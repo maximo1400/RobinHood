@@ -14,6 +14,7 @@ macro_rules! game_data {
     };
 }
 
+pub mod accessibility;
 pub mod actions;
 pub mod ai;
 pub mod anim;

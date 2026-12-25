@@ -4,6 +4,7 @@ mod cones;
 
 use super::perception::Y_STRETCH;
 use super::{Ai, METER_SHADOW, METER_VIEW, Npc, Role, main_state, sub};
+use crate::accessibility::ColorPalette;
 use crate::actions::NpcState;
 use crate::render::Camera;
 use crate::render::stroke;
@@ -14,13 +15,23 @@ pub use cones::{Strip, cone_strips};
 use sdl3::pixels::Color;
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget};
 
-fn state_color(main: u8, role: Role) -> Color {
-    match (role, main) {
-        (_, main_state::ATTACKING) => Color::RGBA(255, 40, 40, 70),
-        (_, main_state::SEEKING) => Color::RGBA(255, 140, 0, 60),
-        (_, main_state::WONDERING) => Color::RGBA(255, 230, 0, 55),
-        (Role::Civilian, _) => Color::RGBA(120, 200, 255, 40),
-        _ => Color::RGBA(60, 255, 60, 45),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConePattern {
+    Plain,
+    /// Colour-blind seeking cue: draw centre ray and mid-range arc over the fill.
+    Seeking,
+    /// Colour-blind attacking cue: centre ray, mid-range arc, and horizontal hatch lines.
+    Attacking,
+}
+
+fn cone_pattern(main: u8, palette: ColorPalette) -> ConePattern {
+    if !palette.is_colorblind() {
+        return ConePattern::Plain;
+    }
+    match main {
+        main_state::ATTACKING => ConePattern::Attacking,
+        main_state::SEEKING => ConePattern::Seeking,
+        _ => ConePattern::Plain,
     }
 }
 
@@ -30,9 +41,11 @@ fn draw_strips<T: RenderTarget>(
     strips: &[Strip],
     color: Color,
     fill: bool,
+    pattern: ConePattern,
 ) -> Result<()> {
     let mut faces = Vec::with_capacity(strips.len());
     let mut lines = Vec::with_capacity(4 * strips.len());
+    let draw_guides = !fill || pattern != ConePattern::Plain;
     for strip in strips {
         let Strip { y, left, right, arc, center_line, .. } = *strip;
         let a = cam.to_screen(left, y - cones::STEP / 2.);
@@ -42,7 +55,8 @@ fn draw_strips<T: RenderTarget>(
         }
         if fill {
             faces.push(FRect::new(a.x, a.y, b.x - a.x, b.y - a.y));
-        } else {
+        }
+        if draw_guides {
             let l = cam.to_screen(left.max(center_line.0), y).x;
             let r = cam.to_screen(right.min(center_line.1), y).x;
             if l < r {
@@ -53,6 +67,9 @@ fn draw_strips<T: RenderTarget>(
                     lines.push(FRect::new(cam.to_screen(x, y).x, a.y, 1., b.y - a.y));
                 }
             }
+        }
+        if pattern == ConePattern::Attacking && ((y / cones::STEP).round() as i32).rem_euclid(3) == 0 {
+            lines.push(FRect::new(a.x, a.y, b.x - a.x, 1.));
         }
         for x in [a.x, b.x - 1.] {
             lines.push(FRect::new(x, a.y, 1., b.y - a.y));
@@ -102,6 +119,19 @@ pub fn draw_with_alpha<T: RenderTarget>(
     alpha_fov: bool,
     debug: bool,
 ) -> Result<()> {
+    draw_with_palette(canvas, scene, ai, cam, alpha_fov, debug, ColorPalette::Standard)
+}
+
+/// [`draw_with_alpha`] using the requested gameplay colour palette **[eng]**.
+pub fn draw_with_palette<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    scene: &Scene,
+    ai: &Ai,
+    cam: &Camera,
+    alpha_fov: bool,
+    debug: bool,
+    palette: ColorPalette,
+) -> Result<()> {
     let (vw, vh) = canvas.output_size().map_or((4096.0, 4096.0), |(w, h)| (w as f32, h as f32));
     for (i, n) in ai.npcs.iter().enumerate() {
         let s = &scene.sprites[n.sprite];
@@ -122,8 +152,10 @@ pub fn draw_with_alpha<T: RenderTarget>(
             let tl = cam.to_screen(v.eye[0] - bound, y - pad);
             let br = cam.to_screen(v.eye[0] + bound, y + pad);
             if br.x >= 0.0 && br.y >= 0.0 && tl.x <= vw && tl.y <= vh {
+                let color = palette.cone_color(n.main, n.role);
+                let pattern = cone_pattern(n.main, palette);
                 ai.cone_cache.with_strips(scene, ai, i, v, |strips| {
-                    draw_strips(canvas, cam, strips, state_color(n.main, n.role), alpha_fov)
+                    draw_strips(canvas, cam, strips, color, alpha_fov, pattern)
                 })?;
             }
         }
@@ -139,7 +171,7 @@ pub fn draw_with_alpha<T: RenderTarget>(
             canvas.set_draw_color(Color::RGB(0, 0, 0));
             canvas.fill_rect(FRect::new(head.x - 16.0, head.y - 1.0, 32.0, 5.0))?;
             let f = (n.meter / METER_VIEW).clamp(0.0, 1.0);
-            canvas.set_draw_color(Color::RGB(255, if n.meter >= METER_SHADOW { 120 } else { 255 }, 0));
+            canvas.set_draw_color(palette.suspicion_bar(n.meter >= METER_SHADOW));
             canvas.fill_rect(FRect::new(head.x - 15.0, head.y, 30.0 * f, 3.0))?;
         }
         let label = match scene.npc_state(n.sprite) {
@@ -194,6 +226,34 @@ mod tests {
         };
         let (filled, wireframe) = (painted(true), painted(false));
         assert!(filled > wireframe * 2 && wireframe > 100, "filled {filled} px, wireframe {wireframe} px");
+    }
+
+    #[test]
+    fn colorblind_cones_swap_green_to_blue_and_add_attack_pattern() {
+        let Some((mut scene, i)) = guard() else { return };
+        let s = &scene.sprites[scene.ai.npcs[i].sprite];
+        let cam = Camera::centered_on((s.pos.0 as f32, s.pos.1 as f32), (640, 480), 1.0);
+        let render = |scene: &Scene, palette: ColorPalette| {
+            let mut canvas = Canvas::from_surface(Surface::new(640, 480, PixelFormat::RGBA32).unwrap()).unwrap();
+            canvas.set_draw_color(Color::RGB(0, 0, 0));
+            canvas.clear();
+            draw_with_palette(&mut canvas, scene, &scene.ai, &cam, true, false, palette).unwrap();
+            let shot = canvas.read_pixels(None).unwrap().convert_format(PixelFormat::RGBA32).unwrap();
+            let (row, pitch) = (shot.width() as usize * 4, shot.pitch() as usize);
+            shot.with_lock(|px| {
+                px.chunks(pitch).flat_map(|r| r[..row].chunks_exact(4)).map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>()
+            })
+        };
+        let std_calm = render(&scene, ColorPalette::Standard);
+        let cb_calm = render(&scene, ColorPalette::ColorBlind);
+        assert!(std_calm.iter().any(|c| c[1] > c[2] + 30), "standard calm cone has green pixels");
+        assert!(cb_calm.iter().any(|c| c[2] > c[0] + 30), "colour-blind calm cone has blue pixels");
+        assert_ne!(std_calm, cb_calm);
+
+        scene.ai.npcs[i].main = main_state::ATTACKING;
+        let cb_atk = render(&scene, ColorPalette::ColorBlind);
+        let bright_border = |px: &[[u8; 3]]| px.iter().filter(|c| c[0] > 180 && c[1] > 70 && c[2] < 20).count();
+        assert!(bright_border(&cb_atk) > 50, "attacking cone draws vermilion hatch/border lines");
     }
 
     #[test]

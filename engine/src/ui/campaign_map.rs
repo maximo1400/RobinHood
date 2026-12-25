@@ -291,8 +291,9 @@ pub fn draw_campaign_map<T: RenderTarget>(
     let sys = ui.sys;
     let view = ui.view();
     let (ox, oy) = map_origin(view);
-    // One second each way (`0x527c57`, `0x528ad4`) [bin].
-    let blink = (tick / 25) % 2 == 1;
+    // One second each way (`0x527c57`, `0x528ad4`) [bin]; steady when reduced_flashes is on [eng].
+    let steady = ui.tex.reduced_flashes;
+    let blink = !steady && (tick / 25) % 2 == 1;
     let mut hits = Vec::new();
     ui.dim(170)?;
     ui.pic(MAP_PIC, ox, oy)?;
@@ -304,8 +305,8 @@ pub fn draw_campaign_map<T: RenderTarget>(
     for (x, y) in banner_towns(c.level).iter().filter_map(|&town| slot(town)?.banner) {
         ui.pic(BANNER_PIC, ox + x, oy + y)?;
     }
-    let pulse = selection_pulse(tick);
-    let pick_scale = selected_marker_scale(tick);
+    let pulse = if steady { 0.5 } else { selection_pulse(tick) };
+    let pick_scale = if steady { 1.12 } else { selected_marker_scale(tick) };
     let glow_alpha = (220.0 + 28.0 * pulse).round() as u8;
     let shine_alpha = (135.0 + 30.0 * pulse).round() as u8;
     // Draw unselected markers first, then hovered, then selected so the active glow and enlarged
@@ -356,7 +357,7 @@ pub fn draw_campaign_map<T: RenderTarget>(
         let w = (sys.font("MenuButtonEnabled").measure_line(label) + 24).max(150);
         let r = RectI::new(ox + MAP_SIZE.0 - w - 8, oy + 8, w, 28);
         button(ui, r.into(), label, mouse, true)?;
-        if unread && blink {
+        if unread && (steady || blink) {
             ui.frame(r.shrink(-2), YELLOW)?;
         }
         hits.push(Hit { rect: r.into(), action: MapHit::Report });
@@ -739,8 +740,9 @@ pub fn draw_team_select<T: RenderTarget>(
         let wounded = m.state == MemberState::Wounded;
         let name = member_name(ui.sys, c, b);
         ui.bttn(hero_portrait(m.rhs()).bttn, WidgetState::of(in_team || r.contains(mouse.0, mouse.1), in_team), r.x, r.y)?;
+        let palette = ui.tex.color_palette;
         if wounded {
-            ui.fill(r, (160, 0, 0, 70))?;
+            ui.fill(r, palette.team_wounded_tint())?;
         }
         if in_team {
             ui.frame(r.shrink(-2), YELLOW)?;
@@ -750,7 +752,7 @@ pub fn draw_team_select<T: RenderTarget>(
         let bar = FRect::from(RectI::new(r.x, r.y + r.h + 2, r.w, 4));
         ui.fill(bar, (40, 25, 10, 200))?;
         let left = FRect { w: bar.w * f32::from(m.health.min(100)) / 100.0, ..bar };
-        ui.fill(left, if m.health >= 100 { (70, 170, 60, 255) } else { (200, 50, 30, 255) })?;
+        ui.fill(left, palette.team_health_bar(m.health >= 100))?;
         let mark = if c.member_required(b) { " *" } else { "" };
         ui.centered_at(font, &format!("{name}{mark}"), r, r.y + r.h + 7)?;
         // Experience levels (`[combat, archery]`, `0x51d4e0`) **[eng: Game.exe shows none]**.

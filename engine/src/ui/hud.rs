@@ -6,6 +6,7 @@
 use super::UiAction;
 use super::assets::*;
 use super::paint::{Rgba, Ui};
+use crate::accessibility::{self, ColorPalette, VoiceCaptions};
 use crate::actions::{ITEM_PURSE, Order, PURSE_COST, quick};
 use crate::campaign::ManName;
 use crate::formats::actors::ActorKind;
@@ -143,6 +144,36 @@ impl CursorKind {
     /// 22x32 sandal leaves the centre of the 46x51 target free.
     pub fn badge(self) -> Option<(u32, f32)> {
         (self == Self::TargetWalk).then_some((CUR_WALK, 0.75))
+    }
+
+    /// Whether this cursor represents a paired green/ok (`Some(true)`) or red/cannot (`Some(false)`)
+    /// action state, for colour-blind cursor remapping and `×` badge cues **[eng]**.
+    pub fn availability(self) -> Option<bool> {
+        match self {
+            Self::Attack
+            | Self::Bow
+            | Self::Target
+            | Self::TargetWalk
+            | Self::Interact
+            | Self::Door
+            | Self::PickLock
+            | Self::GiveMoney
+            | Self::Behind(true)
+            | Self::Finish(true)
+            | Self::Item(_, true) => Some(true),
+            Self::AttackRed
+            | Self::TargetRed
+            | Self::InteractDisabled
+            | Self::Locked
+            | Self::PickLockNo
+            | Self::GiveMoneyShort
+            | Self::Behind(false)
+            | Self::Finish(false)
+            | Self::Item(_, false)
+            | Self::Blocked
+            | Self::Cancel => Some(false),
+            _ => None,
+        }
     }
 }
 
@@ -427,18 +458,6 @@ pub enum MinimapDotKind {
     Civilian,
 }
 
-impl MinimapDotKind {
-    fn color(self) -> Rgba {
-        match self {
-            Self::Blipped => (128, 128, 128, 220),
-            Self::Enemy => (212, 54, 42, 215),
-            Self::Boss => (168, 72, 220, 225),
-            Self::Ally => (80, 200, 96, 215),
-            Self::Civilian => (64, 176, 224, 215),
-        }
-    }
-}
-
 /// Ticks before each scroll is revealed (`FUN_0054a440` / `FUN_0054b4c0`: `+0xdc = 0x19`) [obs].
 const REVEAL_STEP_TICKS: u32 = 25;
 /// Ticks after the last one (`+0xdc = 0x32`) [obs].
@@ -540,6 +559,10 @@ pub struct Hud {
     sold_scrolls: Vec<(f32, f32)>,
     /// Short caption for the spoken reply, including with voices muted [eng].
     beggar_caption: Option<(String, u32)>,
+    /// Accessibility options mirrored from [`super::MenuSettings`] **[eng]**.
+    pub color_palette: ColorPalette,
+    pub reduced_flashes: bool,
+    pub captions: VoiceCaptions,
     pub crouching: bool,
     pub show_enemy_fov: bool,
     pub show_walk_overlay: bool,
@@ -645,6 +668,7 @@ impl Hud {
 
     /// Advance the minimap reveal by one tick.
     pub fn tick_reveal(&mut self) {
+        self.captions.tick();
         if let Some((_, ticks)) = &mut self.beggar_caption {
             *ticks -= 1;
             if *ticks == 0 {
@@ -1301,8 +1325,8 @@ impl Hud {
             let state = if self.pressed == target || b.on {
                 WidgetState::Pressed
             } else {
-                // "Select mission" blinks (`0x50d337`) [bin].
-                let blink = b.id == HudBtnId::Campaign && self.hq_campaign == Some(false) && blink_off(tick, 25);
+                // "Select mission" blinks (`0x50d337`) [bin]; steady when reduced_flashes is on [eng].
+                let blink = b.id == HudBtnId::Campaign && self.hq_campaign == Some(false) && !self.reduced_flashes && blink_off(tick, 25);
                 WidgetState::of(self.hovered == target || blink, false)
             };
             if b.art == 0 {
@@ -1326,6 +1350,7 @@ impl Hud {
             ui.panel(r, (20, 17, 12, 235), (205, 168, 88, 240))?;
             ui.centered(font, text, r)?;
         }
+        accessibility::draw_voice_captions(ui, &self.captions, self.last_view, self.beggar_caption.is_some(), self.color_palette)?;
         self.draw_tooltip(ui)?;
         if self.draw_cursor {
             self.draw_pointer(ui, tick)?;
@@ -1337,9 +1362,13 @@ impl Hud {
     pub fn draw_pointer<T: RenderTarget>(&self, ui: &mut Ui<T>, tick: u64) -> Result<()> {
         let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
         let id = self.cursor.cur_id();
-        ui.cursor(id, mx, my, tick)?;
+        let avail = self.cursor.availability();
+        ui.cursor_styled(id, mx, my, tick, avail.is_some())?;
         if let Some((badge, scale)) = self.cursor.badge() {
             ui.cursor_badge(id, badge, scale, mx, my)?;
+        }
+        if self.color_palette.is_colorblind() && avail == Some(false) {
+            accessibility::draw_cursor_refused_badge(ui, mx, my)?;
         }
         Ok(())
     }
@@ -1387,6 +1416,14 @@ impl Hud {
             {
                 ui.image(0x46, 0, dark, RectI::new(card.x + 106 - missing, card.y + 11, missing, 29))?;
             }
+            if let Some(col) = self.color_palette.portrait_health_strip(frac) {
+                let bar = RectI::new(card.x + 50, card.y + 5, 56, 4);
+                ui.fill(bar, (16, 14, 12, 235))?;
+                let filled = (frac * 56.0).round() as i32;
+                if filled > 0 {
+                    ui.fill(RectI::new(bar.x, bar.y, filled, bar.h), col)?;
+                }
+            }
             // His name on the plate, first and last name on lines of their own (`0x5d85a2`, `0x5da340`) [bin].
             let name = hero.name(ui.sys);
             let plate = RectI::new(card.x + 52, card.y + 10, 56, 40);
@@ -1395,7 +1432,7 @@ impl Hud {
             }
             // Crossed swords in a fight, blinking while he is off the screen (`0x5d8cfe`) [bin].
             let at = cam.to_screen(hero.world_pos.0, hero.world_pos.1);
-            if hero.fighting && (view.contains(at.x, at.y) || !blink_off(tick, 10)) {
+            if hero.fighting && (view.contains(at.x, at.y) || self.reduced_flashes || !blink_off(tick, 10)) {
                 ui.pic(hero.portrait.fight, card.x, card.y)?;
             }
             if let Some((id, r)) = Self::card_button(hero, card) {
@@ -1404,7 +1441,7 @@ impl Hud {
                     WidgetState::Pressed
                 } else {
                     // The mission is won but for him: the captor blinks (`0x4c6f6f`, `0x5d9160`) [bin].
-                    let blink = self.victory_reached && id == BTN_CAPTOR && blink_off(tick, 25);
+                    let blink = self.victory_reached && id == BTN_CAPTOR && !self.reduced_flashes && blink_off(tick, 25);
                     WidgetState::of(self.hovered == target || blink, false)
                 };
                 ui.bttn(id, state, r.x, r.y)?;
@@ -1485,22 +1522,21 @@ impl Hud {
         let mut dots = [FRect::new(0.0, 0.0, 3.0, 3.0); 64];
         ui.canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
         for run in self.actor_dots.chunk_by(|a, b| a.1 == b.1) {
-            ui.canvas.set_draw_color(run[0].1.color());
+            let kind = run[0].1;
+            let sz = if self.color_palette.is_colorblind() && kind == MinimapDotKind::Boss { 4.0 } else { 3.0 };
+            let off = (sz - 1.0) * 0.5;
+            ui.canvas.set_draw_color(self.color_palette.minimap_dot(kind));
             for chunk in run.chunks(dots.len()) {
                 for (dst, &(pos, _)) in dots.iter_mut().zip(chunk) {
                     let (x, y) = place(pos, 1.0, 3);
-                    *dst = FRect::new(x - 1.0, y - 1.0, 3.0, 3.0);
+                    *dst = FRect::new(x - off, y - off, sz, sz);
                 }
                 ui.canvas.fill_rects(&dots[..chunk.len()])?;
             }
         }
         for hero in &self.heroes {
             let (x, y) = place(hero.world_pos, 2.0, 4);
-            let color = match hero {
-                h if h.hp <= 0.0 => (150, 70, 70, 240),
-                h if h.selected => (252, 224, 96, 255),
-                _ => (96, 232, 88, 255),
-            };
+            let color = self.color_palette.minimap_hero(hero.hp <= 0.0, hero.selected);
             ui.fill(FRect::new(x - 3.0, y - 3.0, 6.0, 6.0), (12, 12, 12, 240))?;
             ui.fill(FRect::new(x - 2.0, y - 2.0, 4.0, 4.0), color)?;
         }
@@ -1542,7 +1578,13 @@ impl Hud {
         ui.text(head, menu_text(sys, 272), panel.x + 12, panel.y + 6)?;
         let mut y = panel.y + 8 + head_h;
         for (done, lines) in wrapped {
-            ui.fill(RectI::new(panel.x + 12, y + 3, 6, 6), if done { (88, 212, 92, 240) } else { (224, 186, 86, 230) })?;
+            let bullet = RectI::new(panel.x + 12, y + 3, 6, 6);
+            let col = self.color_palette.objective_dot(done);
+            if self.color_palette.is_colorblind() && !done {
+                ui.frame(bullet, col)?;
+            } else {
+                ui.fill(bullet, col)?;
+            }
             for line in lines.iter() {
                 ui.text(body, line, panel.x + 24, y)?;
                 y += row_h;
@@ -1866,6 +1908,42 @@ mod tests {
         let swords = shot(true, true, 0);
         assert!(calm != swords && shot(true, true, 10) == swords);
         assert!(shot(true, false, 9) == swords && shot(true, false, 10) == calm && shot(true, false, 20) == swords);
+        hud.reduced_flashes = true;
+        hud.heroes[0].fighting = true;
+        hud.heroes[0].world_pos = (-5000.0, 300.0);
+        assert_eq!(pixels_at(&mut hud, &sys, card, 10), swords, "reduced_flashes keeps off-screen swords steady");
+    }
+
+    #[test]
+    fn colorblind_hud_swaps_minimap_portrait_health_and_refused_cursor_badge() {
+        let Some((sys, _, mut hud)) = load("H01_Lin_VL", (1024, 768)) else { return };
+        let mm = hud.minimap_rect();
+        let (_, card) = hud.portrait_rects()[0];
+        let std_mm = pixels(&mut hud, &sys, mm);
+        let std_card = pixels(&mut hud, &sys, card);
+        hud.color_palette = ColorPalette::ColorBlind;
+        let cb_mm = pixels(&mut hud, &sys, mm);
+        let cb_card = pixels(&mut hud, &sys, card);
+        assert_ne!(std_mm, cb_mm, "minimap blips should change in colour-blind mode");
+        assert_ne!(std_card, cb_card, "portrait health strip should draw in colour-blind mode");
+
+        // Refused cursor gets an extra orange × badge in colour-blind mode.
+        let cursor_box = RectI::new(390, 270, 70, 70);
+        hud.mouse_pos = (420.0, 300.0);
+        hud.cursor = CursorKind::TargetRed;
+        let draw_cursor = |hud: &mut Hud, pal: ColorPalette| {
+            hud.color_palette = pal;
+            hud.draw_cursor = true;
+            let cam = Camera::centered_on((hud.map_size.0 as f32 / 2.0, hud.map_size.1 as f32 / 2.0), (1024, 768), 1.0);
+            let (_, px) = headless(&sys, (1024, 768), |ui| {
+                ui.tex.color_palette = pal;
+                hud.draw(ui, &cam, 0)
+            });
+            (cursor_box.y..cursor_box.y + cursor_box.h)
+                .flat_map(|y| px[((y * 1024 + cursor_box.x) * 4) as usize..][..cursor_box.w as usize * 4].to_vec())
+                .collect::<Vec<u8>>()
+        };
+        assert_ne!(draw_cursor(&mut hud, ColorPalette::Standard), draw_cursor(&mut hud, ColorPalette::ColorBlind));
     }
 
     #[test]

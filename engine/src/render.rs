@@ -1,6 +1,7 @@
 //! SDL3 drawing of a [`Scene`]. Works on any SDL render target, so the same code draws into a
 //! window and into an offscreen surface (headless screenshots, software renderer).
 
+use crate::accessibility::{ColorPalette, draw_cross};
 use crate::formats::actors::ActorKind;
 use crate::formats::backdrop::Image565;
 use crate::formats::bank::SpriteBank;
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 mod hd;
 pub mod profile;
 mod informer;
-pub use informer::{draw_informer_marks, informer_targets};
+pub use informer::{draw_informer_marks, draw_informer_marks_with_options, informer_targets};
 mod stroke;
 pub use stroke::stroke;
 
@@ -125,6 +126,7 @@ pub struct DrawOptions {
     pub labels: bool,
     pub transparent_shadows: bool,
     pub alpha_fov: bool,
+    pub color_palette: ColorPalette,
 }
 
 impl Default for DrawOptions {
@@ -134,6 +136,7 @@ impl Default for DrawOptions {
             labels: false,
             transparent_shadows: true,
             alpha_fov: true,
+            color_palette: ColorPalette::Standard,
         }
     }
 }
@@ -444,6 +447,10 @@ pub struct SceneRenderer<'tc, C> {
     /// draws him exactly as hidden (the canopy's checker leaves him a ghost), so this is off
     /// unless the player's "Display outlines" option is on (`MenuSettings::display_outlines`).
     pub occluded_outlines: bool,
+    /// Gameplay colour palette for character outlines and overlays **[eng]**.
+    pub color_palette: ColorPalette,
+    /// Replace blinking boost-spot ghosts with a steady indicator **[eng]**.
+    pub reduced_flashes: bool,
     pub highlights: crate::highlight::Highlights,
     /// Opaque-body bitmaps of bank frames (occlusion coverage), built on demand.
     bodies: HashMap<u32, Rc<Body>>,
@@ -640,6 +647,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             transparent_shadows: true,
             stronger_shadows: false,
             occluded_outlines: false,
+            color_palette: ColorPalette::Standard,
+            reduced_flashes: false,
             highlights: Default::default(),
             bodies: HashMap::new(),
             rings: HashMap::new(),
@@ -746,7 +755,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     /// The outline of sprite `i`. Its runs come from the frame before the FACE masks are cut out of it (`0x5bbbba`,
     /// `0x5bbc7d`): cover never hides it [bin].
     fn draw_outline<T: RenderTarget<Context = C>>(&mut self, canvas: &mut Canvas<T>, i: usize, p: &Placement, cam: &Camera, opacity: f32, colour: Option<u16>) -> Result<()> {
-        let Some(colour) = colour.or_else(|| self.info.get(i).map(|x| x.outline)) else { return Ok(()) };
+        let Some(colour) = colour.or_else(|| self.info.get(i).map(|x| self.color_palette.outline_rgb565(x.outline))) else { return Ok(()) };
         let Some(body) = self.body(p.bank_frame) else { return Ok(()) };
         let key = (p.bank_frame, 0, colour);
         if self.rings.len() > RING_CACHE_LIMIT {
@@ -1018,8 +1027,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         // The marks between the characters, by depth (`0x4d11a7`), the rest on top (`0x4d1289`) [bin].
         let mut marks: Vec<_> = scene.splashes.iter().filter_map(|s| Some((s.depth, s.at, Mark::Splash(s.frame(tick)?)))).collect();
         marks.extend(highlights.held_spots(scene).into_iter().map(|p| (p.1 + 0.01, p, Mark::Cross)));
-        // Ten ticks on, ten off (`0x5c68c8`) [bin].
-        marks.extend(highlights.boost.filter(|_| tick / 10 % 2 == 1).map(|p| (p.1 + 0.01, p, Mark::Ghost)));
+        // Ten ticks on, ten off (`0x5c68c8`) [bin]; steady when reduced_flashes is on [eng].
+        marks.extend(highlights.boost.filter(|_| self.reduced_flashes || tick / 10 % 2 == 1).map(|p| (p.1 + 0.01, p, Mark::Ghost)));
         marks.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (order, &(_, (idx, p, fw, fh, dst))) in sc.sorted.iter().enumerate() {
             if last.is_some() {
@@ -1070,6 +1079,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 }
                 tinted = tints && self.lighting && !occlusion::in_lit_zone(&scene.level, self.mode, si.layer, feet);
             }
+            let outline_color = self.color_palette.outline_rgb565(si.outline);
             let key = FrameKey {
                 frame: p.bank_frame,
                 style: si.style,
@@ -1078,7 +1088,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 stronger_shadows: self.stronger_shadows,
                 blipped: character && scene.is_blipped(idx),
                 lighting: self.lighting,
-                masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, si.outline, self.outlines)),
+                masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, outline_color, self.outlines)),
             };
             let tex = if key.masked.is_some() {
                 if self.masked.get(&key).is_none_or(|e| e.2 != sc.masks) {
@@ -1112,7 +1122,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                     && !scene.is_blipped(idx)
                     && scene.npc_state(idx) != Some(crate::actions::NpcState::Dead)
                 {
-                    sc.enemies.push((order, p, sc.masks.clone(), si.outline));
+                    sc.enemies.push((order, p, sc.masks.clone(), outline_color));
                 } else if matches!(si.style, Style::ElementSoft | Style::ElementHard) && !sc.enemies.is_empty() {
                     sc.scenery.push((order, p));
                 }
@@ -1220,7 +1230,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         r?;
         self.draw_hero_outlines(canvas, scene, cam, tick)?;
         if opts.overlay {
-            draw_overlay_with_alpha(canvas, scene, cam, opts.alpha_fov)?;
+            let palette = if opts.color_palette.is_colorblind() { opts.color_palette } else { self.color_palette };
+            draw_overlay_with_palette(canvas, scene, cam, opts.alpha_fov, palette)?;
         }
         if opts.labels || opts.overlay {
             canvas.set_draw_color(Color::RGB(255, 255, 255));
@@ -1611,6 +1622,16 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
     cam: &Camera,
     alpha_fov: bool,
 ) -> Result<()> {
+    draw_overlay_with_palette(canvas, scene, cam, alpha_fov, ColorPalette::Standard)
+}
+
+pub fn draw_overlay_with_palette<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    scene: &Scene,
+    cam: &Camera,
+    alpha_fov: bool,
+    palette: ColorPalette,
+) -> Result<()> {
     let lv = &scene.level;
     canvas.set_blend_mode(BlendMode::None);
     for o in &lv.obstacles {
@@ -1716,7 +1737,7 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
         canvas.draw_line(cam.to_screen(x, y), cam.to_screen(x + 12.0 * ang.sin(), y - 6.0 * ang.cos()))?;
         dot(canvas, cam, x, y, 2.0, c)?;
     }
-    crate::ai::overlay::draw_with_alpha(canvas, scene, &scene.ai, cam, alpha_fov, true)?;
+    crate::ai::overlay::draw_with_palette(canvas, scene, &scene.ai, cam, alpha_fov, true, palette)?;
     Ok(())
 }
 
@@ -1848,6 +1869,7 @@ fn draw_walk_areas<T: RenderTarget>(
     areas: impl Iterator<Item = (Vec<FPoint>, Vec<Vec<FPoint>>, bool)>,
     vw: i32,
     vh: i32,
+    palette: ColorPalette,
 ) -> Result<()> {
     // [reachable, unreachable]
     let mut spans = [Vec::new(), Vec::new()];
@@ -1859,13 +1881,13 @@ fn draw_walk_areas<T: RenderTarget>(
         outlines[k].push(outline);
         hole_outlines.extend(holes);
     }
-    for (spans, fill) in spans.iter().zip([Color::RGBA(36, 214, 168, 56), Color::RGBA(230, 158, 42, 48)]) {
+    for (spans, fill) in spans.iter().zip(palette.walk_area_fills()) {
         if !spans.is_empty() {
             canvas.set_draw_color(fill);
             canvas.fill_rects(spans)?;
         }
     }
-    let lines = [Color::RGBA(64, 245, 198, 185), Color::RGBA(240, 172, 60, 170), Color::RGBA(240, 62, 62, 210)];
+    let lines = palette.walk_area_lines();
     for (rings, line) in outlines.iter().chain([&hole_outlines]).zip(lines) {
         canvas.set_draw_color(line);
         for r in rings {
@@ -1880,6 +1902,16 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
     scene: &Scene,
     cam: &Camera,
     selected: &[usize],
+) -> Result<()> {
+    draw_accessible_overlay_with_palette(canvas, scene, cam, selected, ColorPalette::Standard)
+}
+
+pub fn draw_accessible_overlay_with_palette<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    scene: &Scene,
+    cam: &Camera,
+    selected: &[usize],
+    palette: ColorPalette,
 ) -> Result<()> {
     let (vw_u, vh_u) = canvas.output_size()?;
     let (vw, vh) = (vw_u as i32, vh_u as i32);
@@ -1897,7 +1929,7 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         let areas = scene.level.walk.layers.iter().flatten().map(|a| {
             (ring(&a.poly), a.holes.iter().filter(|h| h.id == 0).map(|h| ring(&h.poly)).collect(), true)
         });
-        draw_walk_areas(canvas, areas, vw, vh)?;
+        draw_walk_areas(canvas, areas, vw, vh, palette)?;
         canvas.set_blend_mode(BlendMode::None);
         return Ok(());
     };
@@ -1959,7 +1991,7 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         let ring = |poly: &[(f32, f32)]| poly.iter().map(|&(x, y)| cam.to_screen(x, y)).collect();
         Some((ring(&area.outline), area.holes.iter().map(|h| ring(h)).collect(), reachable[ai]))
     });
-    draw_walk_areas(canvas, areas, vw, vh)?;
+    draw_walk_areas(canvas, areas, vw, vh, palette)?;
 
     for (li, link) in nav.links.iter().enumerate() {
         let pa = cam.to_screen(link.a.pos.0, link.a.pos.1);
@@ -1970,42 +2002,25 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         }
         let usable = usable(li);
         let allowed = [caps.can_enter(link, 0), caps.can_enter(link, 1)];
-        let col = match link.kind {
-            LinkKind::Door | LinkKind::BuildingDoor => {
-                if usable {
-                    Color::RGBA(72, 240, 96, 235)
-                } else {
-                    Color::RGBA(245, 64, 64, 235)
-                }
-            }
+        let (col, blocked_cross) = match link.kind {
+            LinkKind::Door | LinkKind::BuildingDoor => (palette.walk_door(usable), !usable),
             LinkKind::Jump { .. } => {
                 // A drop can be open even when the ascent from the selected area is blocked.
                 let blocked_here = (start_area == Some(link.a.area) && !allowed[0])
                     || (start_area == Some(link.b.area) && !allowed[1]);
-                if blocked_here {
-                    Color::RGBA(245, 64, 64, 235)
-                } else if usable {
-                    Color::RGBA(255, 216, 64, 235)
-                } else {
-                    Color::RGBA(210, 120, 48, 190)
-                }
+                (palette.walk_jump(blocked_here, usable), blocked_here || !usable)
             }
-            LinkKind::Lift { kind } => {
-                if usable {
-                    match kind {
-                        1 => Color::RGBA(110, 230, 255, 235), // stairs
-                        2 => Color::RGBA(48, 215, 255, 235),  // ladder
-                        _ => Color::RGBA(120, 245, 210, 235), // climbing wall
-                    }
-                } else {
-                    Color::RGBA(200, 125, 58, 190)
-                }
-            }
+            LinkKind::Lift { kind } => (palette.walk_lift(usable, kind), !usable),
         };
         canvas.set_draw_color(col);
         // The transition itself: a short segment between its two ends (plus the door marker).
         if let Some(m) = pm {
             canvas.fill_rect(FRect::new(m.x - 3.5, m.y - 3.5, 7.0, 7.0))?;
+            if palette.is_colorblind() && blocked_cross {
+                draw_cross(canvas, m.x, m.y, 6.0)?;
+            }
+        } else if palette.is_colorblind() && blocked_cross {
+            draw_cross(canvas, (pa.x + pb.x) * 0.5, (pa.y + pb.y) * 0.5, 5.0)?;
         }
         stroke(canvas, &[pa, pb])?;
         canvas.fill_rect(FRect::new(pa.x - 2.5, pa.y - 2.5, 5.0, 5.0))?;
@@ -2408,6 +2423,23 @@ mod tests {
         assert!(redder_than_green(&s, (1113., 1874.)));
         s.world.patches.set_gate_flag(11, 0, false, s.nav.as_mut());
         assert!(!redder_than_green(&s, (1113., 1874.)));
+
+        // Colour-blind walk overlay uses sky blue for open doors and vermilion-orange for locked doors.
+        let mut draw_cb = |s: &Scene, point| {
+            canvas.set_draw_color(Color::RGB(0, 0, 0));
+            canvas.clear();
+            let cam = Camera::centered_on(point, (64, 64), 1.);
+            draw_accessible_overlay_with_palette(&mut canvas, s, &cam, &[h], ColorPalette::ColorBlind).unwrap();
+            let px = read_canvas_rgba(&mut canvas).2;
+            let i = (32 * 64 + 32) * 4;
+            (px[i], px[i + 1], px[i + 2])
+        };
+        s.world.patches.set_gate_flag(20, 0, false, s.nav.as_mut());
+        let open_rgb = draw_cb(&s, (518., 1359.));
+        assert!(open_rgb.2 > open_rgb.0 + 100, "open door should be blue in cb mode: {open_rgb:?}");
+        s.world.patches.set_gate_flag(20, 0, true, s.nav.as_mut());
+        let shut_rgb = draw_cb(&s, (518., 1359.));
+        assert!(shut_rgb.0 > shut_rgb.2 + 100, "locked door should be orange in cb mode: {shut_rgb:?}");
     }
 
     #[test]

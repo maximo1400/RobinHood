@@ -332,6 +332,15 @@ struct NpcBarkCooldown {
     until_tick: u64,
 }
 
+/// A bark that actually played in audible range, surfaced for optional voice captions **[eng]**.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpokenBark {
+    pub sprite: usize,
+    pub actor_code: String,
+    pub global_sit: usize,
+    pub is_hero: bool,
+}
+
 #[derive(Debug, Clone)]
 enum PendingTrigger {
     FrameSfx {
@@ -397,6 +406,7 @@ pub struct GameplayAudio {
     /// `0x4195f0` [bin]). Taken from the file length rather than the mixer so
     /// AI timing does not depend on frame pacing; drained every frame, so never saved **[eng]**.
     bark_end_watch: Vec<(usize, u64)>,
+    spoken_barks: Vec<SpokenBark>,
     pending: Vec<PendingTrigger>,
     rng: u64,
 }
@@ -435,6 +445,7 @@ impl GameplayAudio {
             npc_cooldowns: Vec::new(),
             active_actor_voice: HashMap::new(),
             bark_end_watch: Vec::new(),
+            spoken_barks: Vec::new(),
             pending: Vec::new(),
             rng: 0x517C_C1B7_2722_0A95,
         }
@@ -1171,6 +1182,11 @@ impl GameplayAudio {
         std::mem::take(&mut self.bark_end_watch)
     }
 
+    /// Audible barks started since the last call, for optional closed captions **[eng]**.
+    pub fn drain_spoken_barks(&mut self) -> Vec<SpokenBark> {
+        std::mem::take(&mut self.spoken_barks)
+    }
+
     pub fn step(
         &mut self,
         scene: &Scene,
@@ -1305,6 +1321,9 @@ impl GameplayAudio {
             audio.bark_secs(&code, global_sit).map(|secs| (false, Some(secs)))
         };
         let (heard, secs) = voice?;
+        if heard {
+            self.spoken_barks.push(SpokenBark { sprite, actor_code: code.clone(), global_sit, is_hero });
+        }
         if is_hero {
             // `0x49c141..0x49c1ae`: global 25 ticks; E11 -> 150 ticks, other PC sit -> 75 ticks [obs].
             let sit_cd = if global_sit == pc_sit::SELECTED {
@@ -1642,9 +1661,14 @@ mod tests {
 
         trig.on_hero_selected(&scene, robin, 10);
         assert_eq!(trig.flush(&mut audio), 1);
+        let spoken = trig.drain_spoken_barks();
+        assert_eq!(spoken.len(), 1);
+        assert_eq!((spoken[0].sprite, spoken[0].global_sit, spoken[0].is_hero), (robin, pc_sit::SELECTED, true));
+        assert!(trig.drain_spoken_barks().is_empty());
 
         trig.on_hero_move(&scene, robin, true, 12);
         assert_eq!(trig.flush(&mut audio), 0);
+        assert!(trig.drain_spoken_barks().is_empty());
 
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         trig.on_hero_order(&scene, robin, Order::Shoot, true, 100);

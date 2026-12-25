@@ -5,6 +5,7 @@ use super::UiAction;
 use super::assets::*;
 use super::cheats::CHEAT_INFO;
 use super::paint::{Rgba, Ui};
+use crate::accessibility::ColorPalette;
 use crate::audio::Audio;
 use crate::formats::backdrop::{Image565, load_images};
 use crate::formats::bfn::BitmapFont;
@@ -128,7 +129,8 @@ const OPT_HELP_Y: i32 = 524;
 const TAB_SOUND: usize = 0;
 const TAB_GRAPHICS: usize = 1;
 const TAB_GAME: usize = 2;
-const TABS: usize = TAB_GAME + 1;
+const TAB_ACCESSIBILITY: usize = 3;
+const TABS: usize = TAB_ACCESSIBILITY + 1;
 const ROW_Y: i32 = 124;
 const ROW_STEP: i32 = 35;
 const ROW_H: i32 = 32;
@@ -170,6 +172,14 @@ pub struct MenuSettings {
     pub ui_scale: UiScale,
     /// Use the player's upscaled backdrops (`rhhdpack`) when zoomed in **[eng]**.
     pub hd_backgrounds: bool,
+    /// Gameplay signal colour palette (standard or deuteranopia/protanopia-safe) **[eng]**.
+    pub color_palette: ColorPalette,
+    /// Show concise situational closed captions for spoken guard alerts and hero cues **[eng]**.
+    pub voice_captions: bool,
+    /// Press Display FOV (Alt) once to toggle enemy sight cones instead of holding it **[eng]**.
+    pub fov_toggle: bool,
+    /// Replace blinking HUD alerts, informer eyes and full-screen fades with steady cues **[eng]**.
+    pub reduced_flashes: bool,
 }
 
 impl MenuSettings {
@@ -199,6 +209,10 @@ impl Default for MenuSettings {
             wide_zoom: true,
             ui_scale: UiScale::Auto,
             hd_backgrounds: false,
+            color_palette: ColorPalette::Standard,
+            voice_captions: false,
+            fov_toggle: false,
+            reduced_flashes: false,
         }
     }
 }
@@ -219,9 +233,10 @@ const VOLUMES: [OptionRow<f32>; 4] = [
     ),
 ];
 const FREQUENCY_HELP: &str = "How often heroes speak comments: 0 = silent, 5 = combat/status, 9 = all clicks and orders.";
-/// The Graphics switches, then those of the Game tab.
+/// The Graphics switches, then Game, then Accessibility.
 const GRAPHICS_TOGGLES: usize = 7;
-const TOGGLES: [OptionRow<bool>; 8] = [
+const GAME_TOGGLES_END: usize = 8;
+const TOGGLES: [OptionRow<bool>; 10] = [
     OptionRow(
         48, "Transparent shadows", |s| &mut s.transparent_shadows,
         "Shadows darken the ground under them. Off: shadows are drawn solid.",
@@ -250,6 +265,14 @@ const TOGGLES: [OptionRow<bool>; 8] = [
     OptionRow(
         NO_TEXT, "Auto-continue melee", |s| &mut s.auto_continue_melee,
         "After a sword blow, your hero keeps fighting the same enemy until you order otherwise.",
+    ),
+    OptionRow(
+        NO_TEXT, "Voice captions", |s| &mut s.voice_captions,
+        "Show short captions for spoken guard alerts and hero cues (the game files have no bark transcripts).",
+    ),
+    OptionRow(
+        NO_TEXT, "Reduced flashes", |s| &mut s.reduced_flashes,
+        "Replace blinking HUD alerts, informer eyes and full-screen fades with steady indicators.",
     ),
 ];
 
@@ -1150,9 +1173,9 @@ impl Menu {
             }
             MenuScreen::Options => {
                 let s = self.settings;
-                let tabs = [text(19, "Sounds"), text(18, "Graphics"), "Game"];
-                let first = centred(p, TABS as i32, RectI::new(0, p.y + 72, 200, 34), 12);
-                l.buttons.extend(across(first, 12).zip(tabs).enumerate().map(|(i, (r, name))| {
+                let tabs = [text(19, "Sounds"), text(18, "Graphics"), "Game", "Accessibility"];
+                let first = centred(p, TABS as i32, RectI::new(0, p.y + 72, 164, 34), 10);
+                l.buttons.extend(across(first, 10).zip(tabs).enumerate().map(|(i, (r, name))| {
                     btn(r, name, Tab(i)).selected(self.options_tab == i)
                 }));
                 let row = |i: usize| option_row(p, i);
@@ -1181,7 +1204,7 @@ impl Menu {
                             btn(r, name, Set(MenuSettings { wide_zoom: far, ..s })).selected(s.wide_zoom == far).help(help)
                         }));
                     }
-                    _ => {
+                    TAB_GAME => {
                         let difficulties = [
                             (Difficulty::Easy, "Easy: more of the spared soldiers join your band after a victory."),
                             (Difficulty::Medium, "Medium: the normal campaign balance."),
@@ -1191,7 +1214,7 @@ impl Menu {
                             let set = Set(MenuSettings { difficulty: d, ..s });
                             btn(r, d.label(sys), set).selected(s.difficulty == d).help(help)
                         }));
-                        l.toggles = (GRAPHICS_TOGGLES..TOGGLES.len()).map(|i| (i, row(1 + i - GRAPHICS_TOGGLES))).collect();
+                        l.toggles = (GRAPHICS_TOGGLES..GAME_TOGGLES_END).map(|i| (i, row(1 + i - GRAPHICS_TOGGLES))).collect();
                         let key_sets = [
                             (KeySet::Wasd, "Modern", "Modern keys: WASD moves the camera, E stands up, X deselects, Z saves a QuickAction."),
                             (KeySet::Default1, "Original", "Original keys: the game's first key set (keyset1.cfg)."),
@@ -1208,6 +1231,31 @@ impl Menu {
                                 .enabled(self.return_screen == MenuScreen::Pause)
                                 .help("Every cheat code as a button (only during a mission)."),
                         ]);
+                    }
+                    _ => {
+                        let palettes = [
+                            (
+                                ColorPalette::Standard,
+                                "Standard",
+                                "Standard gameplay colours for sight cones, overlays, blips, rings and cursors.",
+                            ),
+                            (
+                                ColorPalette::ColorBlind,
+                                "Colour-blind safe",
+                                "Blue/orange/yellow palette with extra shapes for deuteranopia and protanopia.",
+                            ),
+                        ];
+                        l.buttons.extend(cells(0, 2).zip(palettes).map(|(r, (p, name, help))| {
+                            btn(r, name, Set(MenuSettings { color_palette: p, ..s })).selected(s.color_palette == p).help(help)
+                        }));
+                        let fov_modes = [
+                            (false, "Hold", "Hold the enemy field-of-vision key (Alt) to show sight cones."),
+                            (true, "Toggle", "Press the enemy field-of-vision key (Alt) once to toggle sight cones on or off."),
+                        ];
+                        l.buttons.extend(cells(2, 2).zip(fov_modes).map(|(r, (toggle, name, help))| {
+                            btn(r, name, Set(MenuSettings { fov_toggle: toggle, ..s })).selected(s.fov_toggle == toggle).help(help)
+                        }));
+                        l.toggles = vec![(GAME_TOGGLES_END, row(1)), (GAME_TOGGLES_END + 1, row(3))];
                     }
                 }
                 let first = centred(p, 2, RectI::new(0, footer, 166, 39), 16);
@@ -1613,7 +1661,8 @@ impl Menu {
         let rows: &[(usize, &str)] = match self.options_tab {
             TAB_SOUND => &[],
             TAB_GRAPHICS => &[(GRAPHICS_TOGGLES, "UI size"), (GRAPHICS_TOGGLES + 1, "Zoom")],
-            _ => &[(0, "Difficulty"), (2, "Keys"), (3, "Key bindings"), (4, "Cheats")],
+            TAB_GAME => &[(0, "Difficulty"), (2, "Keys"), (3, "Key bindings"), (4, "Cheats")],
+            _ => &[(0, "Colours"), (2, "Field of vision key")],
         };
         for &(i, name) in rows {
             let r = option_row(p, i);
@@ -2023,7 +2072,7 @@ mod tests {
         }
         assert_eq!(menu.settings.comments_frequency, MAX_COMMENTS_FREQUENCY);
 
-        for tab in [TAB_GRAPHICS, TAB_GAME] {
+        for tab in [TAB_GRAPHICS, TAB_GAME, TAB_ACCESSIBILITY] {
             key(&mut menu, Keycode::Tab);
             assert_eq!((menu.options_tab, menu.hover), (tab, None));
             // Arrows from the first widget reach every enabled one.
@@ -2045,13 +2094,17 @@ mod tests {
             assert_eq!(seen.len(), l.toggles.len() + l.buttons.iter().filter(|b| b.enabled).count(), "tab {tab}");
         }
 
+        menu.hover = Some(Target::Toggle(GAME_TOGGLES_END));
+        key(&mut menu, Keycode::Space);
+        assert_ne!(menu.settings.voice_captions, start.voice_captions);
+        menu.trigger(Tab(TAB_GAME));
         menu.hover = Some(Target::Toggle(GRAPHICS_TOGGLES));
         key(&mut menu, Keycode::Space);
         assert_ne!(menu.settings.auto_continue_melee, start.auto_continue_melee);
         // Escape undoes everything; Enter keeps it.
         assert_eq!(key(&mut menu, Keycode::Escape), Some(UiAction::UpdateSettings(start)));
         assert_eq!(menu.screen, MenuScreen::Pause);
-        menu.open(MenuScreen::Options);
+        menu.open_options(TAB_GAME);
         menu.hover = Some(Target::Toggle(GRAPHICS_TOGGLES));
         key(&mut menu, Keycode::Return);
         menu.hover = None;

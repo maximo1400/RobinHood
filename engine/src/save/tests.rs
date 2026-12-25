@@ -54,6 +54,10 @@ fn settings_round_trip() {
         custom_keys,
         wide_zoom: false,
         ui_scale: crate::ui::UiScale::X2,
+        color_palette: crate::ui::ColorPalette::ColorBlind,
+        voice_captions: true,
+        fov_toggle: true,
+        reduced_flashes: true,
         ..MenuSettings::default()
     };
     save_settings_to(&path, &orig).unwrap();
@@ -64,6 +68,10 @@ fn settings_round_trip() {
     assert!((loaded.comments_volume - orig.comments_volume).abs() < 1e-4);
     assert_eq!(loaded.comments_frequency, orig.comments_frequency);
     assert_eq!((loaded.wide_zoom, loaded.ui_scale), (orig.wide_zoom, orig.ui_scale));
+    assert_eq!(
+        (loaded.color_palette, loaded.voice_captions, loaded.fov_toggle, loaded.reduced_flashes),
+        (orig.color_palette, orig.voice_captions, orig.fov_toggle, orig.reduced_flashes),
+    );
     assert_eq!(loaded.transparent_shadows, orig.transparent_shadows);
     assert_eq!(loaded.stronger_shadows, orig.stronger_shadows);
     assert_eq!(loaded.alpha_fov, orig.alpha_fov);
@@ -98,7 +106,7 @@ fn settings_round_trip() {
     let mut v5 = v4.clone();
     v5.effect_animations = false;
     let text = encode_settings(&v5);
-    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 7);
+    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 8);
     let back = decode_settings(&text).unwrap();
     assert!(back.background_animations && !back.effect_animations);
 
@@ -131,6 +139,21 @@ fn settings_round_trip() {
     let mut q = auto.clone();
     q.ui_scale = crate::ui::UiScale::X1_25;
     assert_eq!(decode_settings(&encode_settings(&q)).unwrap().ui_scale, crate::ui::UiScale::X1_25);
+
+    // v7 -> v8 [eng]: accessibility options default to standard / off for older files and round-trip in v8.
+    let v7_old = decode_settings(
+        "version = 7\ncolor_palette = \"colorblind\"\nvoice_captions = true\nfov_toggle = true\nreduced_flashes = true\n",
+    )
+    .unwrap();
+    assert_eq!(v7_old.color_palette, crate::ui::ColorPalette::Standard);
+    assert!(!v7_old.voice_captions && !v7_old.fov_toggle && !v7_old.reduced_flashes);
+    assert!(decode_settings("version = 8\ncolor_palette = \"bogus\"\n").is_err());
+    let v8 = decode_settings(
+        "version = 8\ncolor_palette = \"colorblind\"\nvoice_captions = true\nfov_toggle = true\nreduced_flashes = true\n",
+    )
+    .unwrap();
+    assert_eq!(v8.color_palette, crate::ui::ColorPalette::ColorBlind);
+    assert!(v8.voice_captions && v8.fov_toggle && v8.reduced_flashes);
 
     assert!(decode_settings("version = 999\n").is_err());
     // Version-1 "default1" (the old default) migrates to WASD; an explicit v2 choice is kept.

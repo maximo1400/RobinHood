@@ -24,6 +24,11 @@ const BLOOD_LIGHT: Rgb = [255.0, 90.0, 80.0];
 
 /// Straight-alpha RGBA of [`CUR_FINISH`] (`ready`) or [`CUR_FINISH_NO_KEY`].
 pub fn pixels(ready: bool) -> Vec<u8> {
+    pixels_with_palette(ready, false)
+}
+
+/// [`pixels`] with optional deuteranopia/protanopia-safe corner indicator (blue/orange) **[eng]**.
+pub fn pixels_with_palette(ready: bool, colorblind: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
     let n = (FINE * FINE) as f32;
     for y in 0..HEIGHT {
@@ -31,7 +36,7 @@ pub fn pixels(ready: bool) -> Vec<u8> {
             let (mut sum, mut hits) = ([0.0f32; 3], 0.0f32);
             for s in 0..FINE * FINE {
                 let at = |p: u32, i: u32| p as f32 + (i as f32 + 0.5) / FINE as f32;
-                let Some(c) = sample(at(x, s % FINE), at(y, s / FINE), ready) else { continue };
+                let Some(c) = sample(at(x, s % FINE), at(y, s / FINE), ready, colorblind) else { continue };
                 hits += 1.0;
                 for k in 0..3 {
                     sum[k] += c[k];
@@ -44,14 +49,16 @@ pub fn pixels(ready: bool) -> Vec<u8> {
     out
 }
 
-fn sample(x: f32, y: f32, ready: bool) -> Option<Rgb> {
+fn sample(x: f32, y: f32, ready: bool, colorblind: bool) -> Option<Rgb> {
     // Corner mark, as on the game's cursors.
     if x + y < 10.0 {
         let inner = x > 1.0 && y > 1.0 && x + y < 8.5;
-        return Some(match (inner, ready) {
-            (false, _) => RIM,
-            (true, true) => [120.0, 215.0, 30.0],
-            (true, false) => [215.0, 30.0, 30.0],
+        return Some(match (inner, ready, colorblind) {
+            (false, _, _) => RIM,
+            (true, true, false) => [120.0, 215.0, 30.0],
+            (true, false, false) => [215.0, 30.0, 30.0],
+            (true, true, true) => [40.0, 185.0, 255.0],
+            (true, false, true) => [235.0, 105.0, 0.0],
         });
     }
     let c = figure(x, y).or_else(|| {
@@ -138,6 +145,13 @@ mod tests {
         assert!(count(&on, red) > 100, "{}", count(&on, red));
         // Only the corner mark keeps its colour.
         assert!(count(&off, red) < 50, "{}", count(&off, red));
+        // Colour-blind mode swaps corner green/red to sky-blue/orange.
+        let blue = |p: &[u8]| p[2] > 180 && p[1] > 120 && p[0] < 90;
+        let orange = |p: &[u8]| p[0] > 180 && p[1] > 70 && p[1] < 150 && p[2] < 40;
+        let (cb_on, cb_off) = (pixels_with_palette(true, true), pixels_with_palette(false, true));
+        assert!(count(&cb_on, blue) > 10, "expected blue corner mark in ready cb dagger");
+        assert!(count(&cb_off, orange) > 10, "expected orange corner mark in not-ready cb dagger");
+        assert_eq!(pixels(true), pixels_with_palette(true, false));
         if let Ok(dir) = std::env::var("RH_SHOT_DIR") {
             std::fs::write(format!("{dir}/dagger.rgba"), [on, off].concat()).unwrap();
         }
