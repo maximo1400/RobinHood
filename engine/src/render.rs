@@ -1193,7 +1193,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         // HD backgrounds [eng]: only magnified views use the 2x pack (at zoom <= 1 the original is
         // as sharp and minifying the pack would alias). Tiles within half a tile of the view are
         // requested; up to two decoded tiles are uploaded per frame.
-        let hd_on = cam.zoom > 1.0 && self.hd.is_some();
+        let hd_on = cam.zoom > 1.0 && self.hd.is_some() && !self.has_new_ground();
         if let Some(hd) = self.hd.as_mut().filter(|_| hd_on) {
             let m = TILE as f32 / 2.0 * cam.zoom;
             let near = |r: &FRect| r.x < vw as f32 + m && r.y < vh as f32 + m && r.x + r.w > -m && r.y + r.h > -m;
@@ -1210,7 +1210,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let p1 = cam.to_screen(r.x + r.w, r.y + r.h);
             let dst = FRect::new(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
             if visible(&dst) {
-                let (tex, src) = match self.hd.as_ref().filter(|_| hd_on).and_then(|h| h.tile(i)) {
+                let new = self.remade.as_ref().and_then(|r| r.ground_tile(i, cam.zoom));
+                let (tex, src) = match new.or_else(|| self.hd.as_ref().filter(|_| hd_on)?.tile(i)) {
                     Some((t, src)) => (t, src),
                     None => (&tile.tex, tile.src),
                 };
@@ -1224,6 +1225,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if let Some(map) = map_clip((scene.backdrop.width, scene.backdrop.height), cam, (vw, vh)) {
             canvas.set_clip_rect(map);
         }
+        self.draw_swaying_ground(canvas, scene, cam, tick)?;
         let r = self.draw_on_map(canvas, scene, cam, tick, opts, (vw, vh), after);
         canvas.set_clip_rect(clip);
         r

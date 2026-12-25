@@ -1,0 +1,278 @@
+//! A whole new ground picture for a map **[eng]**, twice the original's size, instead of the backdrop. The
+//! crossroads' trees are part of it: their `Treecr0N` sprites only repeat the backdrop's own leaves at half
+//! opacity over whoever walks under them [data]. So the leaves are cut from the new picture along the sprites'
+//! outlines and bent by the wind twice, in the ground and half clear at the sprite's depth: both are always the
+//! same picture, and a tree never shows double. Sprites that are a still piece of the backdrop are cut anew too.
+
+use super::super::{BackdropTile, Camera, SceneRenderer};
+use super::{Remade, Wind, is_checkered, swing};
+use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT, rgb565_to_rgb888};
+use crate::scene::{Placement, Scene};
+use crate::text::lettering::blurred;
+use anyhow::{Result, ensure};
+use sdl3::pixels::PixelFormat;
+use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget, Texture};
+use std::path::Path;
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+
+/// By the backdrop's file name; its size.
+const GROUNDS: [(&str, (u32, u32), &[u8]); 1] =
+    [("Croisement01", (1408, 960), include_bytes!("../../../art/remade/ground/Croisement01.jpg"))];
+
+/// A picture without holes, RGBA.
+struct Rgb {
+    w: usize,
+    h: usize,
+    px: Vec<[u8; 4]>,
+}
+
+impl Rgb {
+    fn decode(jpeg: &[u8]) -> Result<Self> {
+        let options = DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::RGBA);
+        let mut d = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+        let px = d.decode()?;
+        let (w, h) = d.dimensions().unwrap_or_default();
+        ensure!(px.len() == w * h * 4, "{w}x{h} in {} bytes", px.len());
+        Ok(Self { w, h, px: px.as_chunks::<4>().0.to_vec() })
+    }
+
+    fn half(&self) -> Self {
+        let (w, h) = (self.w / 2, self.h / 2);
+        let mut px = Vec::with_capacity(w * h);
+        for rows in self.px.chunks_exact(2 * self.w) {
+            let (a, b) = rows.split_at(self.w);
+            px.extend((0..w).map(|x| {
+                let p = [a[2 * x], a[2 * x + 1], b[2 * x], b[2 * x + 1]];
+                std::array::from_fn(|c| (p.iter().map(|p| u32::from(p[c])).sum::<u32>().div_ceil(4)) as u8)
+            }));
+        }
+        Self { w, h, px }
+    }
+
+    /// The rectangle at `x`, `y`; the nearest pixel stands for those outside.
+    fn cut(&self, x: i32, y: i32, w: usize, h: usize) -> Vec<[u8; 4]> {
+        let at = |v: i32, n: usize| v.clamp(0, n as i32 - 1) as usize;
+        let mut out = Vec::with_capacity(w * h);
+        for j in 0..h as i32 {
+            let row = &self.px[at(y + j, self.h) * self.w..][..self.w];
+            out.extend((0..w as i32).map(|i| row[at(x + i, self.w)]));
+        }
+        out
+    }
+}
+
+/// Part of the ground that is drawn again at a sprite's depth.
+struct Piece<'tc> {
+    sprite: usize,
+    /// Its bank frames: they are the phases of the sway.
+    frames: std::ops::RangeInclusive<u32>,
+    world: FRect,
+    tex: [Texture<'tc>; 2],
+    /// Leaves; otherwise a still piece in front of the characters.
+    wind: Option<Wind>,
+}
+
+pub(super) struct Ground<'tc> {
+    /// In the order of the backdrop's own tiles.
+    tiles: [Vec<(Texture<'tc>, FRect)>; 2],
+    pieces: Vec<Piece<'tc>>,
+}
+
+impl Ground<'_> {
+    pub(super) fn draw_piece<T: RenderTarget>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera) -> Result<bool> {
+        let Some(piece) = self.pieces.iter().find(|piece| piece.frames.contains(&p.bank_frame)) else { return Ok(false) };
+        piece.draw(canvas, p.bank_frame, cam, if piece.wind.is_some() { 0.5 } else { 1. })?;
+        Ok(true)
+    }
+}
+
+impl Piece<'_> {
+    fn draw<T: RenderTarget>(&self, canvas: &mut Canvas<T>, frame: u32, cam: &Camera, opacity: f32) -> Result<()> {
+        let dst = cam.rect(self.world.x, self.world.y, self.world.w, self.world.h);
+        let (vw, vh) = canvas.output_size()?;
+        if dst.x >= vw as f32 || dst.y >= vh as f32 || dst.x + dst.w <= 0. || dst.y + dst.h <= 0. {
+            return Ok(());
+        }
+        let tex = &self.tex[usize::from(cam.zoom <= 1.)];
+        if let Some(wind) = &self.wind {
+            let (first, last) = (*self.frames.start(), *self.frames.end());
+            let (vertices, indices) = wind.mesh(swing((frame - first) as usize, (last - first + 1) as usize), dst, opacity);
+            canvas.render_geometry(&vertices, Some(tex), &indices[..])?;
+        } else {
+            canvas.copy(tex, None, dst)?;
+        }
+        super::super::profile::copies(1);
+        Ok(())
+    }
+}
+
+impl<'tc> Remade<'tc> {
+    /// The new picture of a backdrop tile.
+    pub(in crate::render) fn ground_tile(&self, i: usize, zoom: f32) -> Option<(&Texture<'tc>, FRect)> {
+        self.ground.as_ref()?.tiles[usize::from(zoom <= 1.)].get(i).map(|(t, src)| (t, *src))
+    }
+}
+
+impl<'tc, C> SceneRenderer<'tc, C> {
+    pub(in crate::render) fn has_new_ground(&self) -> bool {
+        self.remade.as_ref().is_some_and(|r| r.ground.is_some())
+    }
+
+    /// Bend the leaves of the ground picture, before anyone is drawn on it.
+    pub(in crate::render) fn draw_swaying_ground<T: RenderTarget<Context = C>>(
+        &self,
+        canvas: &mut Canvas<T>,
+        scene: &Scene,
+        cam: &Camera,
+        tick: u64,
+    ) -> Result<()> {
+        for piece in self.remade.iter().filter_map(|r| r.ground.as_ref()).flat_map(|g| &g.pieces).filter(|p| p.wind.is_some()) {
+            if let Some(p) = scene.sprite_placement_at(piece.sprite, tick).filter(|p| piece.frames.contains(&p.bank_frame)) {
+                piece.draw(canvas, p.bank_frame, cam, 1.)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The new ground of this map, if there is one.
+    pub(super) fn load_ground(&self, scene: &Scene, dir: Option<&Path>) -> Result<Option<Ground<'tc>>> {
+        let name = scene.backdrop_path.file_stem().unwrap_or_default().to_string_lossy();
+        let size = (scene.backdrop.width, scene.backdrop.height);
+        let Some((name, _, jpeg)) = GROUNDS.iter().find(|g| g.0.eq_ignore_ascii_case(&name) && g.1 == size) else { return Ok(None) };
+        let full = match dir {
+            Some(dir) => Rgb::decode(&std::fs::read(dir.join(format!("{name}.jpg")))?)?,
+            None => Rgb::decode(jpeg)?,
+        };
+        ensure!((full.w, full.h) == (2 * size.0 as usize, 2 * size.1 as usize), "{name}: {}x{}", full.w, full.h);
+        let levels = [&full, &full.half()];
+        let tiles = |level: usize| -> Result<Vec<_>> {
+            let (picture, k) = (levels[level], 2 - level as u32);
+            let tile = |t: &BackdropTile<'tc>| {
+                // With a border of a pixel, so that filtering shows no seams.
+                let r = t.world;
+                let (w, h) = (r.w as u32 * k, r.h as u32 * k);
+                let px = picture.cut(r.x as i32 * k as i32 - 1, r.y as i32 * k as i32 - 1, w as usize + 2, h as usize + 2);
+                Ok((self.upload_ground(&px, w + 2, h + 2, BlendMode::None)?, FRect::new(1., 1., w as f32, h as f32)))
+            };
+            self.tiles.iter().map(tile).collect()
+        };
+        let tiles = [tiles(0)?, tiles(1)?];
+        let pieces = (0..scene.sprites.len()).filter_map(|i| self.cut_piece(scene, i, levels).transpose()).collect::<Result<Vec<Piece<'tc>>>>()?;
+        Ok(Some(Ground { tiles, pieces }))
+    }
+
+    /// What the sprite shows of the ground, from the new picture. `None`: it is something else.
+    fn cut_piece(&self, scene: &Scene, i: usize, levels: [&Rgb; 2]) -> Result<Option<Piece<'tc>>> {
+        let sprite = &scene.sprites[i];
+        let frames = sprite.group().frames.iter().map(|f| f.bank_frame);
+        let (Some(first), Some(last)) = (frames.clone().min(), frames.max()) else { return Ok(None) };
+        let Some(p) = scene.sprite_placement_at(i, 0).filter(|p| p.bank_frame == first) else { return Ok(None) };
+        let (w, h, px) = self.bank.decode_565(first)?;
+        let clear = |c: u16| matches!(c, KEY_SHADOW | KEY_TRANSPARENT | KEY_TRANSPARENT_ALT);
+        let leaves = is_checkered(&px, w as usize, 1);
+        if !leaves && (first != last || scene.actor_of_sprite(i).is_some() || !same_as_ground(scene, p, w, &px, clear)) {
+            return Ok(None);
+        }
+        // Its outline at twice the size, without the holes between single leaves and pixels.
+        let (w2, h2) = (2 * w as usize, 2 * h as usize);
+        let solid: Vec<f32> = (0..w2 * h2).map(|i| f32::from(u8::from(!clear(px[i / w2 / 2 * w as usize + i % w2 / 2])))).collect();
+        let (sigma, full) = if leaves { (2., 0.5) } else { (0.8, 1.) };
+        let near = blurred(&solid, w2, sigma);
+        let room = blurred(&vec![1.; w2 * h2], w2, sigma);
+        let cover: Vec<f32> = near.iter().zip(&room).map(|(n, r)| ((n / r / full - 0.25) * 2.).clamp(0., 1.)).collect();
+        let texture = |level: usize| {
+            let k = 2 >> level;
+            let (tw, th) = (w as usize * k, h as usize * k);
+            let mut cut = levels[level].cut(p.x * k as i32, p.y * k as i32, tw, th);
+            for (j, c) in cut.iter_mut().enumerate() {
+                let (x, y) = (j % tw * (2 / k), j / tw * (2 / k));
+                let a = if k == 2 { cover[j] } else { [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(u, v)| cover[(y + v) * w2 + x + u]).sum::<f32>() / 4. };
+                c[3] = (a * 255.).round() as u8;
+            }
+            self.upload_ground(&cut, tw as u32, th as u32, BlendMode::Blend)
+        };
+        Ok(Some(Piece {
+            sprite: i,
+            frames: first..=last,
+            world: FRect::new(p.x as f32, p.y as f32, w as f32, h as f32),
+            tex: [texture(0)?, texture(1)?],
+            // From the foot of the tree.
+            wind: leaves.then(|| Wind { size: (w, h), root: (w as f32 / 2., h as f32) }),
+        }))
+    }
+
+    fn upload_ground(&self, px: &[[u8; 4]], w: u32, h: u32, blend: BlendMode) -> Result<Texture<'tc>> {
+        let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, w, h)?;
+        t.update(None, px.as_flattened(), w as usize * 4)?;
+        super::super::profile::texture(px.len() * 4);
+        t.set_blend_mode(blend);
+        t.set_scale_mode(self.filter);
+        Ok(t)
+    }
+}
+
+/// Is a sprite just a piece of the backdrop it lies on?
+fn same_as_ground(scene: &Scene, p: Placement, w: u32, px: &[u16], clear: impl Fn(u16) -> bool) -> bool {
+    let ground = &scene.backdrop;
+    let (mut n, mut off) = (0u32, 0u32);
+    for (i, &c) in px.iter().enumerate().filter(|(_, c)| !clear(**c)) {
+        let (x, y) = (p.x + (i as u32 % w) as i32, p.y + (i as u32 / w) as i32);
+        if (0..ground.width as i32).contains(&x) && (0..ground.height as i32).contains(&y) {
+            let q = rgb565_to_rgb888(ground.pixels[(y as u32 * ground.width + x as u32) as usize]);
+            n += 1;
+            off += rgb565_to_rgb888(c).iter().zip(q).map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>() / 3;
+        }
+    }
+    n >= 200 && off < 12 * n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::bank::SpriteBank;
+    use crate::gamedata::test_game_data;
+    use crate::render::DrawOptions;
+    use sdl3::surface::Surface;
+
+    /// A mission on each map, and the pieces of its ground that stand still.
+    const MISSIONS: [(&str, usize); GROUNDS.len()] = [("Tac01_FoA_MP", 1)];
+
+    #[test]
+    fn new_grounds_lie_where_the_old_ones_did() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
+        for ((mission, still), (name, size, _)) in MISSIONS.iter().zip(&GROUNDS) {
+            let scene = Scene::load(&gd, mission).unwrap();
+            assert_eq!(size, &(scene.backdrop.width, scene.backdrop.height), "{name}");
+            let mut canvas = Canvas::from_surface(Surface::new(size.0, size.1, PixelFormat::RGBA32).unwrap()).unwrap();
+            let creator = canvas.texture_creator();
+            let mut r = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+            let cam = Camera::centered_on((size.0 as f32 / 2., size.1 as f32 / 2.), *size, 1.);
+            let mut shot = |on| {
+                r.set_remade_art(on, &scene);
+                assert_eq!(r.has_new_ground(), on, "{name}");
+                r.draw(&mut canvas, &scene, &cam, 20, DrawOptions::default()).unwrap();
+                canvas.read_pixels(None).unwrap().with_lock(|px| px.to_vec())
+            };
+            let (old, new) = (shot(false), shot(true));
+            assert!(old != new);
+            // The same light on every part of the map.
+            const CELL: usize = 64;
+            let w = size.0 as usize;
+            let mean = |px: &[u8], cx: usize, cy: usize| {
+                let sum: u32 = (0..CELL * CELL).map(|i| px[4 * ((cy * CELL + i / CELL) * w + cx * CELL + i % CELL)..][..3].iter().map(|&c| u32::from(c)).sum::<u32>()).sum();
+                sum as f32 / (3 * CELL * CELL) as f32
+            };
+            for (cx, cy) in (0..size.1 as usize / CELL).flat_map(|y| (0..w / CELL).map(move |x| (x, y))) {
+                let (a, b) = (mean(&old, cx, cy), mean(&new, cx, cy));
+                assert!((a - b).abs() < 14., "{name} at {cx},{cy}: {a} became {b}");
+            }
+            let pieces = &r.remade.as_ref().unwrap().ground.as_ref().unwrap().pieces;
+            // Every see-through tree is cut anew.
+            let trees = scene.sprites.iter().filter(|s| s.object().name.contains("Arbre")).count();
+            assert_eq!(pieces.iter().filter(|p| p.wind.is_some()).count(), trees, "{name}");
+            assert_eq!(pieces.len() - trees, *still, "{name}");
+        }
+    }
+}

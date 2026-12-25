@@ -1,7 +1,9 @@
 //! Repainted sprites **[eng]**: newly painted art drawn instead of an original sprite. One still
 //! picture per object, twice the original's size with real opacity; the original's sway is made from it.
-//! The crossroads' trees keep their art, but lose the checkerboard that stood for half-transparent leaves.
+//! The crossroads have a whole new ground picture (`ground.rs`).
 //! `art/remade/README.md` tells how the pictures were made. `$RH_REMADE_DIR` reads them from a folder instead.
+
+mod ground;
 
 use super::{Camera, SceneRenderer};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
@@ -82,11 +84,17 @@ const OBJECTS: [Object; 6] = [
     },
 ];
 
-impl Object {
+/// How the wind bends a picture.
+struct Wind {
+    size: (u32, u32),
+    root: (f32, f32),
+}
+
+impl Wind {
     /// How far the wind has moved the leaves at a point of the picture, in original pixels. Neighbours lean
-    /// together, those further out swing more.
-    fn lean(&self, phase: usize, (u, v): (f32, f32)) -> (f32, f32) {
-        let lean = 0.5 - 0.5 * (std::f32::consts::PI * phase as f32 / (PHASES - 1) as f32).cos();
+    /// together, those further out swing more. `swing` goes from 0 to 1.
+    fn lean(&self, swing: f32, (u, v): (f32, f32)) -> (f32, f32) {
+        let lean = 0.5 - 0.5 * (std::f32::consts::PI * swing).cos();
         let far = ((u - self.root.0).hypot(v - self.root.1) / 60.).min(1.);
         let k = SWAY * lean * far;
         (k * (0.45 + 0.55 * (u / 23. + (v / 31.).sin()).sin()), k * 0.5 * (v / 27. + 1.3 * (u / 37.).cos()).sin())
@@ -94,7 +102,7 @@ impl Object {
 
     /// The picture on `dst`, bent. The mesh stays put and its texture moves, held at the border: a crown cut by the
     /// map's edge stays on it, the others are clear there.
-    fn mesh(&self, phase: usize, dst: FRect) -> (Vec<Vertex>, Vec<u32>) {
+    fn mesh(&self, swing: f32, dst: FRect, opacity: f32) -> (Vec<Vertex>, Vec<u32>) {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let (nx, ny) = (self.size.0.div_ceil(CELL), self.size.1.div_ceil(CELL));
         let mut vertices = Vec::with_capacity(((nx + 1) * (ny + 1)) as usize);
@@ -102,10 +110,10 @@ impl Object {
         for j in 0..=ny {
             for i in 0..=nx {
                 let (fx, fy) = (i as f32 / nx as f32, j as f32 / ny as f32);
-                let (dx, dy) = self.lean(phase, (fx * w, fy * h));
+                let (dx, dy) = self.lean(swing, (fx * w, fy * h));
                 vertices.push(Vertex {
                     position: FPoint::new(dst.x + fx * dst.w, dst.y + fy * dst.h),
-                    color: FColor::RGBA(1., 1., 1., 1.),
+                    color: FColor::RGBA(1., 1., 1., opacity),
                     tex_coord: FPoint::new((fx - dx / w).clamp(0., 1.), (fy - dy / h).clamp(0., 1.)),
                 });
                 if i < nx && j < ny {
@@ -116,6 +124,17 @@ impl Object {
         }
         (vertices, indices)
     }
+}
+
+impl Object {
+    fn wind(&self) -> Wind {
+        Wind { size: self.size, root: self.root }
+    }
+}
+
+/// How far a tree has swung in one of its frames.
+fn swing(phase: usize, phases: usize) -> f32 {
+    phase as f32 / (phases - 1).max(1) as f32
 }
 
 /// The object and sway phase a bank frame belongs to.
@@ -226,11 +245,14 @@ pub(super) fn smooth_checker(rgba: &mut [u8], w: usize, scale: usize) {
     }
 }
 
-/// The repainted objects of a scene, each at twice the original's size and at that size.
-pub(super) struct Remade<'tc>(HashMap<usize, [Texture<'tc>; 2]>);
+/// The new art of a scene, each picture at twice the original's size and at that size.
+pub(super) struct Remade<'tc> {
+    objects: HashMap<usize, [Texture<'tc>; 2]>,
+    ground: Option<ground::Ground<'tc>>,
+}
 
 impl<'tc, C> SceneRenderer<'tc, C> {
-    /// Draw the repainted trees instead of the originals, and smooth checkered leaves. Off frees them.
+    /// Draw the new art instead of the original, and smooth checkered leaves. Off frees it.
     pub fn set_remade_art(&mut self, on: bool, scene: &Scene) {
         if on == self.remade.is_some() {
             return;
@@ -249,7 +271,10 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 Ok::<_, anyhow::Error>([self.picture_texture(&full)?, self.picture_texture(&full.half())?])
             };
             let objects = OBJECTS.iter().enumerate().filter(|(_, o)| used(o) && same(o));
-            Remade(objects.filter_map(|(i, o)| Some((i, load(o).map_err(|e| eprintln!("warning: repainted {}: {e:#}", o.name)).ok()?))).collect())
+            Remade {
+                objects: objects.filter_map(|(i, o)| Some((i, load(o).map_err(|e| eprintln!("warning: repainted {}: {e:#}", o.name)).ok()?))).collect(),
+                ground: self.load_ground(scene, dir.as_deref()).map_err(|e| eprintln!("warning: repainted ground: {e:#}")).ok().flatten(),
+            }
         });
     }
 
@@ -264,16 +289,19 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     /// Draw a placed frame's new picture. `false`: it has none.
     pub(super) fn draw_remade<T: RenderTarget<Context = C>>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera) -> Result<bool> {
         let Some(remade) = &self.remade else { return Ok(false) };
+        if let Some(ground) = &remade.ground {
+            return ground.draw_piece(canvas, p, cam);
+        }
         let Some((i, phase)) = find(p.bank_frame) else { return Ok(false) };
         // At the original's size when not enlarged, so that it is as sharp as what is around it.
-        let Some(tex) = remade.0.get(&i).map(|t| &t[usize::from(cam.zoom <= 1.)]) else { return Ok(false) };
+        let Some(tex) = remade.objects.get(&i).map(|t| &t[usize::from(cam.zoom <= 1.)]) else { return Ok(false) };
         let o = &OBJECTS[i];
         let (dx, dy) = o.shift[phase];
         let dst = cam.rect((p.x - dx) as f32, (p.y - dy) as f32, o.size.0 as f32, o.size.1 as f32);
         if phase == 0 {
             canvas.copy(tex, None, dst)?;
         } else {
-            let (vertices, indices) = o.mesh(phase, dst);
+            let (vertices, indices) = o.wind().mesh(swing(phase, PHASES), dst, 1.);
             canvas.render_geometry(&vertices, Some(tex), &indices[..])?;
         }
         super::profile::copies(1);
@@ -298,10 +326,10 @@ mod tests {
             let half = p.half();
             assert_eq!((half.w as u32, half.h as u32), o.size);
 
-            assert_eq!(o.lean(PHASES - 1, o.root), (0., 0.));
+            assert_eq!(o.wind().lean(1., o.root), (0., 0.));
             let dst = FRect::new(10., 20., o.size.0 as f32, o.size.1 as f32);
-            let (still, _) = o.mesh(0, dst);
-            let (bent, indices) = o.mesh(PHASES - 1, dst);
+            let (still, _) = o.wind().mesh(0., dst, 1.);
+            let (bent, indices) = o.wind().mesh(1., dst, 1.);
             assert!(indices.iter().all(|&i| (i as usize) < bent.len()));
             let mut most = 0f32;
             for (a, b) in still.iter().zip(&bent) {

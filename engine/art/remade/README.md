@@ -30,6 +30,13 @@ picture must be dense wherever the original was, clear over the huts and bridges
 To try others without a build: `RH_REMADE_DIR=/folder/with/ArbreNN.png rhviewer ...`, or
 `rhshots OUT Sherwood@770,800 --zoom 2 --remade`.
 
+## Ground pictures
+
+`ground/NAME.jpg` replaces the whole backdrop `NAME.map`, at twice its size (`src/render/remade/ground.rs`). Painted with
+GPT Astra in overlapping tiles straight over the original, then warped back into place, its large-scale light taken from
+the original, and joined along quiet seams. Everything must stay within a pixel or two: paths, masks and see-through
+trees keep the original's outlines. `Croisement01` moved at most 1 px.
+
 ## Interface
 
 `src/ui/paint.rs` (`REMADE`) draws these at twice the size of the pictures of `DEFAULT.RES` they stand for.
