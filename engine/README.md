@@ -42,6 +42,8 @@ Game controls (default **WASD** preset; Options → Shortcuts also offers **Orig
 |---|---|
 | left click hero / portrait, 1-5 | select (Shift adds); puts an armed action away, also on the hero who has it |
 | F5 / F9 | quick save / quick load (Options → Shortcuts rebinds them) |
+| Space or Pause | pause / resume the game. Only the clock stops: you can still look around, select heroes and give orders, which start when the game resumes |
+| [ / ] | slow down / speed up the game: 0.5×, 1×, 2×, 3× (a badge at the top shows any speed other than 1×; each mission starts at 1×) |
 | right drag from an enemy (or right beside him) | draw a sword stroke; it opens the fight. During a fight a right drag anywhere is a stroke |
 | left drag; Q all, X none | box-select; select / unselect all |
 | Esc, X (Modern keys) | cancel an armed action, else deselect the heroes |

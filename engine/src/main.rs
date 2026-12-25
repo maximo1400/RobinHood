@@ -97,7 +97,8 @@ Right click ground moves selected heroes (double right-click runs); right click 
 scroll, target or door for its context action; right-drag on a hostile enemy performs a directional sword gesture
 (thrust, slash, or circular sweep). G/H/J arm action 1..3, then left click a character or target. 1-5 select,
 Q all, X none, C crouch, E stand, WASD scroll (Shift faster, works while paused), right/middle drag pans, wheel or +/- zoom,
-0 resets zoom (0.6; again: 1:1), Space pauses/unpauses, Tab toggles accessible-areas overlay, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
+0 resets zoom (0.6; again: 1:1), Space or Pause pauses/unpauses (orders can still be given),
+[ / ] slow down / speed up the game (0.5x, 1x, 2x, 3x), Tab toggles accessible-areas overlay, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
 Z plans a QuickAction (orders go into a hero slot; Z again = next of 3 slots), Shift+Space or the Horn launches
 everyone's first, portrait slot buttons launch / right click clears, Backspace clears everyone's, Shift+left-click near a
 door moves selected heroes through the house, F5 quicksave, F9 quickload. HUD: portraits select,
@@ -119,6 +120,8 @@ const MAX_ZOOM: f32 = 2.0;
 /// Missions start zoomed out **[eng]** (still clamped to [`zoom_range`]).
 const DEFAULT_ZOOM: f32 = 0.6;
 const ZOOM_STEP: f32 = 1.12;
+/// Game speeds `[` / `]` step through **[eng]** (Game.exe runs at 1x only).
+const SPEEDS: [f64; 4] = [0.5, 1.0, 2.0, 3.0];
 /// Height of the HUD's bottom tray in logical UI pixels (`Hud::hits_ui`).
 const HUD_TRAY_H: f32 = 80.0;
 /// Smooth zoom: the zoom closes this fraction of the gap to its goal per second, exponentially
@@ -354,6 +357,8 @@ struct Session<'tc, C> {
     alpha_fov: bool,
     /// Gameplay paused via `Space` (camera scroll/zoom still works while simulation pauses).
     paused: bool,
+    /// Game speed, one of [`SPEEDS`] **[eng]**; not saved, every mission starts at 1x.
+    speed: f64,
     music: MissionMusic,
     /// Campaign purse at mission start when `in_campaign`, or `None` for standalone missions.
     campaign_money: Option<i32>,
@@ -576,6 +581,7 @@ impl<'tc, C> Session<'tc, C> {
             ctrl_held: false,
             alpha_fov: settings.alpha_fov,
             paused: false,
+            speed: 1.0,
             music: match saved {
                 Some(st) => MissionMusic::from_restored(music_tracks, st.music_track.as_deref(), st.music_weights, st.sim_tick),
                 None => MissionMusic::new(music_tracks),
@@ -668,7 +674,7 @@ impl<'tc, C> Session<'tc, C> {
         if self.paused || (self.popup_open() && self.script.as_ref().is_none_or(|rt| rt.popup_auto_close.is_none())) {
             return;
         }
-        self.time += dt;
+        self.time += dt * self.speed;
         let tick = self.tick();
         // A script scroll starts from the view on screen.
         if let Some(rt) = self.script.as_mut().filter(|rt| rt.tick <= tick)
@@ -717,6 +723,13 @@ impl<'tc, C> Session<'tc, C> {
             self.cam.keep_inside(map, view, HUD_TRAY_H * self.ui_scale);
         }
         self.script_focus = focus;
+    }
+
+    /// One step slower (`-1`) or faster (`1`) through [`SPEEDS`], stopping at either end **[eng]**.
+    fn change_speed(&mut self, step: i32) {
+        let i = SPEEDS.iter().position(|&v| v == self.speed).unwrap_or(1) as i32;
+        self.speed = SPEEDS[(i + step).clamp(0, SPEEDS.len() as i32 - 1) as usize];
+        self.hud.speed = self.speed as f32;
     }
 
     fn popup_open(&self) -> bool {
@@ -1128,6 +1141,7 @@ impl<'tc, C> Session<'tc, C> {
             self.hud.set_hero_health(slot, hp, max);
         }
         self.hud.paused = self.paused;
+        self.hud.speed = self.speed as f32;
         let q = &self.quick_actions;
         self.hud.sync_quick_actions(|h| q.icons(h, &self.scene), q.planning(), q.any_first(), q.is_playing());
         self.hud.crouching = self.sel.heroes.first().is_some_and(|&h| self.scene.crouched(h));
@@ -1824,6 +1838,18 @@ impl<'tc, C> Session<'tc, C> {
                     self.paused = !self.paused;
                     self.hud.paused = self.paused;
                 }
+                return None;
+            }
+            KeyDown { keycode: Some(Keycode::Pause), repeat: false, .. } => {
+                self.paused = !self.paused;
+                self.hud.paused = self.paused;
+                return None;
+            }
+            // By key position, so the two keys beside P work on any layout **[eng]**.
+            KeyDown { scancode: Some(sc @ (Scancode::LeftBracket | Scancode::RightBracket)), repeat: false, .. }
+                if bindings.action_for(sc).is_none() =>
+            {
+                self.change_speed(if sc == Scancode::RightBracket { 1 } else { -1 });
                 return None;
             }
             KeyDown { keycode: Some(Keycode::Tab), scancode, repeat: false, .. }
@@ -5173,6 +5199,48 @@ mod tests {
         s.launch_quick_actions(Some(robin), 1);
         s.crouch(true);
         assert!(!s.quick_actions.is_playing());
+    }
+
+    #[test]
+    fn speed_keys_step_the_clock_and_orders_wait_out_a_pause() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
+        play(&mut s, 0.5);
+        let faster = key(Scancode::RightBracket, Keycode::RightBracket);
+        let slower = key(Scancode::LeftBracket, Keycode::LeftBracket);
+        for want in [2.0, 3.0, 3.0] {
+            s.input(&faster, &sys, &mut dbg, &bindings);
+            assert_eq!(s.speed, want);
+        }
+        assert_eq!(s.hud.speed, 3.0);
+        let t0 = s.sim_tick;
+        s.advance(1.0, (1280, 720));
+        assert!((74..=76).contains(&(s.sim_tick - t0)), "3x: 75 ticks in a second");
+        for want in [2.0, 1.0, 0.5, 0.5] {
+            s.input(&slower, &sys, &mut dbg, &bindings);
+            assert_eq!(s.speed, want);
+        }
+        let t0 = s.sim_tick;
+        s.advance(1.0, (1280, 720));
+        assert!((12..=13).contains(&(s.sim_tick - t0)), "0.5x: half the ticks");
+        s.speed = 1.0;
+
+        // Pause (the Pause key), give a move, nothing happens until the clock runs again.
+        s.input(&key(Scancode::Pause, Keycode::Pause), &sys, &mut dbg, &bindings);
+        assert!(s.paused);
+        let robin = s.sel.heroes[0];
+        s.sel.heroes = vec![robin];
+        let rf = s.scene.feet_of(robin);
+        let to = s.cam.to_screen(rf.0 + 60.0, rf.1);
+        s.send(&sys, &click(MouseButton::Right, (to.x, to.y)));
+        s.advance(1.0, (1280, 720));
+        assert_eq!(s.scene.feet_of(robin), rf, "paused: the hero waits");
+        s.input(&key(Scancode::Pause, Keycode::Pause), &sys, &mut dbg, &bindings);
+        assert!(!s.paused);
+        play(&mut s, 1.0);
+        assert!(s.scene.feet_of(robin).0 > rf.0 + 10.0, "unpaused: the order runs");
     }
 
     #[test]

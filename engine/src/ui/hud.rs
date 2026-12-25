@@ -556,6 +556,8 @@ pub struct Hud {
     pub quick_action_playing: bool,
     quick_planning: Option<usize>,
     pub paused: bool,
+    /// Game speed (1 = normal); any other speed is shown in the paused badge's place **[eng]**.
+    pub speed: f32,
     /// Whether Robin's purse can be thrown (`FUN_00456d20`: needs `£50` in campaign missions).
     pub purse_available: bool,
     /// Four-leaved clovers of the band (`Scene::clovers`).
@@ -596,6 +598,7 @@ impl Hud {
             mouse_pos: (512.0, 384.0),
             ui_scale: 1.0,
             last_view: (1024, 768),
+            speed: 1.0,
             ..Self::default()
         };
         hud.sync_from_scene(scene, &[], 0);
@@ -1312,7 +1315,7 @@ impl Hud {
                 ui.frame(b.rect.shrink(-2), color)?;
             }
         }
-        if self.paused {
+        if self.badge_text().is_some() {
             self.draw_paused_badge(ui)?;
         }
         if let Some((text, _)) = &self.beggar_caption {
@@ -1636,10 +1639,23 @@ impl Hud {
         Ok(())
     }
 
+    /// "PAUSED", else the speed when it is not 1x **[eng]**.
+    fn badge_text(&self) -> Option<String> {
+        if self.paused {
+            Some("PAUSED".into())
+        } else if self.speed > 0.0 && (self.speed - 1.0).abs() > 0.01 {
+            let word = if self.speed < 1.0 { "SLOW" } else { "SPEED" };
+            Some(format!("{word} {}X", self.speed))
+        } else {
+            None
+        }
+    }
+
     /// In the middle of the top edge, or below what is there.
     fn paused_badge_rect(&self, sys: &TextSystem) -> RectI {
         let font = sys.font("MissionTitle");
-        let w = (62 + font.measure_line("PAUSED")).max(140);
+        let text = self.badge_text().unwrap_or_else(|| "PAUSED".into());
+        let w = (62 + font.measure_line(&text)).max(140);
         let mut r = RectI::new(((self.last_view.0 - w) / 2).max(8), 14, w, (font.height as i32 + 16).max(34));
         let mut top: Vec<RectI> = self.buttons(sys).iter().map(|b| b.rect).filter(|b| b.y < 64).collect();
         top.push(self.counters_rect(sys));
@@ -1654,16 +1670,27 @@ impl Hud {
         const GOLD: Rgba = (246, 214, 102, 245);
         let font = ui.sys.font("MissionTitle");
         let r = self.paused_badge_rect(ui.sys);
+        let text = self.badge_text().unwrap_or_else(|| "PAUSED".into());
         ui.fill(r.at(2, 2), (0, 0, 0, 145))?;
         ui.panel(r, (24, 18, 12, 232), GOLD)?;
         ui.frame(r.shrink(2), (156, 128, 72, 210))?;
-        // Two bars and the word.
-        let x = r.x + (r.w - 22 - font.measure_line("PAUSED")) / 2;
+        // Two bars (paused) or two arrowheads (speed), then the word.
+        let x = r.x + (r.w - 22 - font.measure_line(&text)) / 2;
         let bar_h = 14.min(r.h - 12);
+        let top = r.y + (r.h - bar_h) / 2;
         for dx in [0, 8] {
-            ui.fill(RectI::new(x + dx, r.y + (r.h - bar_h) / 2, 4, bar_h), (246, 214, 102, 250))?;
+            if self.paused {
+                ui.fill(RectI::new(x + dx, top, 4, bar_h), (246, 214, 102, 250))?;
+            } else {
+                // A ">" (fast) or "<" (slow) of one-pixel columns, tallest at its back.
+                let w = bar_h / 2;
+                for c in 0..w {
+                    let col = if self.speed < 1.0 { w - 1 - c } else { c };
+                    ui.fill(RectI::new(x + dx + col, top + c, 1, (bar_h - 2 * c).max(1)), (246, 214, 102, 250))?;
+                }
+            }
         }
-        ui.text(font, "PAUSED", x + 22, r.y + (r.h - font.height as i32) / 2).map(drop)
+        ui.text(font, &text, x + 22, r.y + (r.h - font.height as i32) / 2).map(drop)
     }
 }
 
@@ -2023,6 +2050,28 @@ mod tests {
             pixels(&mut hud, &sys, RectI::new(400, 0, 224, 64))
         };
         assert_ne!(draw(false), draw(true));
+    }
+
+    #[test]
+    fn speed_badge_shows_a_speed_other_than_1x() {
+        let Some((sys, _, mut hud)) = load("H01_Lin_VL", (1024, 768)) else { return };
+        let r = RectI::new(400, 0, 224, 64);
+        let mut draw = |speed| {
+            hud.speed = speed;
+            let px = pixels(&mut hud, &sys, r);
+            if let Ok(dir) = std::env::var("RH_DUMP_BADGE") {
+                let mut ppm = format!("P6 {} {} 255\n", r.w, r.h).into_bytes();
+                ppm.extend(px.chunks(4).flat_map(|c| [c[0], c[1], c[2]]));
+                std::fs::write(format!("{dir}/badge_{speed}.ppm"), ppm).unwrap();
+            }
+            px
+        };
+        let normal = draw(1.0);
+        let (slow, fast) = (draw(0.5), draw(2.0));
+        assert!(normal != slow && normal != fast && slow != fast);
+        assert_eq!(hud.badge_text().as_deref(), Some("SPEED 2X"));
+        hud.paused = true;
+        assert_eq!(hud.badge_text().as_deref(), Some("PAUSED"), "a pause outranks the speed");
     }
 
     /// `"Money: £%i"` over `"Clover: %i"` (`FUN_004c8140`), above the objectives at `y = 68`.
