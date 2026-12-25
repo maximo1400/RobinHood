@@ -47,8 +47,8 @@ pub type Rgba = (u8, u8, u8, u8);
 
 /// Slot bit of pictures kept as decoded (popup portraits), without [`clean_green`].
 const RAW: u8 = 0x80;
-/// Slot bit of `DEFAULT.RES` cursors remapped for colour-blind mode **[eng]**.
-const CB_CURSOR: u8 = 0x40;
+/// Id bit of `DEFAULT.RES` cursors remapped for colour-blind mode **[eng]**.
+const CB_CURSOR: u32 = 1 << 30;
 /// Height of one GPU texture of a tall picture, below every hardware limit.
 const STRIP_H: usize = 1024;
 
@@ -75,6 +75,8 @@ enum Key {
     Remade(u32),
     /// New portrait of a speaker and its mouth (`faces.rs`).
     Face(u32, u8),
+    /// New picture that stands for resource `(id, slot)` (`icons.rs`).
+    Icon(u32, u8),
     /// Font name and strip size; `true` = its drop shadow.
     Font(String, u32, u32, bool),
 }
@@ -255,7 +257,7 @@ impl<'tc, C> UiTextures<'tc, C> {
             if slot & RAW == 0 {
                 clean_green(rgba);
             }
-            if slot & CB_CURSOR != 0 {
+            if id & CB_CURSOR != 0 {
                 remap_cursor_rgba(rgba);
             }
         })
@@ -266,6 +268,19 @@ impl<'tc, C> UiTextures<'tc, C> {
         if remade && slot & RAW != 0 && super::faces::has(id) {
             let (frame, (w, h)) = (slot & !RAW, super::faces::SIZE);
             let t = self.get(Key::Face(id, frame), PixelFormat::RGBA32, 2 * w, 2 * h, || super::faces::pixels(id, frame.into()))?;
+            (t.w, t.h, t.k) = (w as i32, h as i32, 2);
+            t.tex.set_scale_mode(ScaleMode::Linear);
+            return Ok(t);
+        }
+        let (w, h, own) = (u32::from(img.width), u32::from(img.height), id & !CB_CURSOR);
+        if remade && slot & RAW == 0 && super::icons::has(own, slot, w, h) {
+            let t = self.get(Key::Icon(id, slot), PixelFormat::RGBA32, 2 * w, 2 * h, || {
+                let mut px = super::icons::pixels(own, slot).with_context(|| format!("new picture {own:#x} {slot}"))?;
+                if id & CB_CURSOR != 0 {
+                    remap_cursor_rgba(&mut px);
+                }
+                Ok(px)
+            })?;
             (t.w, t.h, t.k) = (w as i32, h as i32, 2);
             t.tex.set_scale_mode(ScaleMode::Linear);
             return Ok(t);
@@ -916,8 +931,8 @@ impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
         let Some(cur) = self.sys.cursor(id).or_else(|| self.sys.cursor(CUR_DEFAULT)) else { return Ok(()) };
         let step = self.tex.cursor.step(cur.id, cur.meta.delay, cur.frames.len(), Instant::now());
         let Some(img) = cur.frames.get(step) else { return Ok(()) };
-        let slot = step as u8 | if paired_state && cb { CB_CURSOR } else { 0 };
-        self.image_at(cur.id, slot, img, mx - cur.meta.hot_x as i32, my - cur.meta.hot_y as i32)
+        let id = cur.id | if paired_state && cb { CB_CURSOR } else { 0 };
+        self.image_at(id, step as u8, img, mx - cur.meta.hot_x as i32, my - cur.meta.hot_y as i32)
     }
 
     /// Cursor `badge`, `scale` times its size, at the lower left corner of cursor `id` at `(mx, my)`,

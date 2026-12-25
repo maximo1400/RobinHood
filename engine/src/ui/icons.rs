@@ -1,0 +1,132 @@
+//! The interface's small pictures at twice the size **[eng]** (Options → *Remade textures*, `tools/art/make_ui.py`):
+//! sheets of colours (JPEG) and opacity (PNG), with a list of what lies where.
+
+use anyhow::{Result, ensure};
+use std::collections::HashMap;
+use std::sync::{LazyLock, OnceLock};
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+
+struct Sheet {
+    list: &'static str,
+    colours: &'static [u8],
+    opacity: &'static [u8],
+    /// Width and RGBA, once one of its pictures was drawn.
+    pixels: OnceLock<Option<(usize, Vec<u8>)>>,
+}
+
+macro_rules! sheets {
+    ($($name:literal)*) => {
+        [$(Sheet {
+            list: include_str!(concat!("../../art/remade/ui/", $name, ".txt")),
+            colours: include_bytes!(concat!("../../art/remade/ui/", $name, ".jpg")),
+            opacity: include_bytes!(concat!("../../art/remade/ui/", $name, ".png")),
+            pixels: OnceLock::new(),
+        }),*]
+    };
+}
+
+static SHEETS: [Sheet; 7] = sheets!["cards" "actions" "hud" "seals" "cursors" "signs" "menu"];
+
+/// A picture's sheet, its place there and the size of the original.
+#[derive(Clone, Copy)]
+struct Place {
+    sheet: usize,
+    at: (usize, usize),
+    size: (u32, u32),
+}
+
+static PLACES: LazyLock<HashMap<(u32, u8), Place>> = LazyLock::new(|| {
+    let line = |sheet, line: &str| {
+        let (id, rest) = line.split_once(' ')?;
+        let n: Vec<u32> = rest.split(' ').map_while(|v| v.parse().ok()).collect();
+        let &[slot, x, y, w, h] = n.as_slice() else { return None };
+        Some(((u32::from_str_radix(id, 16).ok()?, slot as u8), Place { sheet, at: (x as usize, y as usize), size: (w, h) }))
+    };
+    SHEETS.iter().enumerate().flat_map(|(i, s)| s.list.lines().filter_map(move |l| line(i, l))).collect()
+});
+
+/// Is there a new picture for `slot` of `id`, whose original is `w` x `h`?
+pub fn has(id: u32, slot: u8, w: u32, h: u32) -> bool {
+    PLACES.get(&(id, slot)).is_some_and(|p| p.size == (w, h))
+}
+
+/// RGBA of `slot` of `id`, twice the original's size.
+pub fn pixels(id: u32, slot: u8) -> Option<Vec<u8>> {
+    let &Place { sheet, at: (x, y), size } = PLACES.get(&(id, slot))?;
+    let sheet = &SHEETS[sheet];
+    let (width, px) = sheet.pixels.get_or_init(|| decode(sheet).ok()).as_ref()?;
+    let (w, h) = (2 * size.0 as usize, 2 * size.1 as usize);
+    Some((y..y + h).flat_map(|y| &px[4 * (y * width + x)..][..4 * w]).copied().collect())
+}
+
+fn decode(sheet: &Sheet) -> Result<(usize, Vec<u8>)> {
+    let options = DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut px = JpegDecoder::new_with_options(ZCursor::new(sheet.colours), options).decode()?;
+    let mut mask = png::Decoder::new(std::io::Cursor::new(sheet.opacity)).read_info()?;
+    let mut cover = vec![0; px.len() / 4];
+    ensure!(mask.output_buffer_size() == Some(cover.len()), "colours and opacity differ in size");
+    let width = mask.info().width as usize;
+    mask.next_frame(&mut cover)?;
+    for (p, a) in px.as_chunks_mut::<4>().0.iter_mut().zip(cover) {
+        p[3] = a;
+    }
+    Ok((width, px))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::sres::ResArchive;
+
+    fn originals() -> Option<ResArchive> {
+        let gd = crate::gamedata::test_game_data()?;
+        Some(ResArchive::parse(&gd.read(&["DATA", "Interface", "DEFAULT.RES"]).unwrap()).unwrap())
+    }
+
+    /// Mean of the premultiplied colours, and of the opacity.
+    fn mean(px: &[u8]) -> [f32; 4] {
+        let mut sum = [0.; 4];
+        for p in px.as_chunks::<4>().0 {
+            let a = f32::from(p[3]) / 255.;
+            for (s, c) in sum.iter_mut().zip([p[0], p[1], p[2], 255]) {
+                *s += f32::from(c) * a;
+            }
+        }
+        sum.map(|s| s * 4. / px.len() as f32)
+    }
+
+    #[test]
+    fn every_line_is_a_picture_in_its_sheet() {
+        assert_eq!(PLACES.len(), SHEETS.iter().map(|s| s.list.lines().count()).sum::<usize>());
+        for (&(id, slot), p) in PLACES.iter() {
+            let px = pixels(id, slot).unwrap_or_else(|| panic!("{id:#x} {slot}"));
+            assert_eq!(px.len() as u32, 16 * p.size.0 * p.size.1, "{id:#x} {slot}");
+        }
+    }
+
+    #[test]
+    fn every_state_has_the_size_and_colours_of_the_original() {
+        let Some(res) = originals() else { return };
+        let ids: std::collections::BTreeSet<u32> = PLACES.keys().map(|k| k.0).collect();
+        for id in ids {
+            let mut old_light = Vec::new();
+            for (slot, img) in res.get(id).unwrap_or_else(|| panic!("no {id:#x}")).body.images() {
+                // Lines, and the minimap's dots, have no new picture.
+                if img.width == 1 || img.height == 1 || (id == 0x1e && slot != 0x12) {
+                    continue;
+                }
+                assert!(has(id, slot, img.width.into(), img.height.into()), "{id:#x} {slot}");
+                let (old, new) = (mean(&img.decode_rgba().unwrap()), mean(&pixels(id, slot).unwrap()));
+                for (a, b) in old.iter().zip(new) {
+                    assert!((a - b).abs() < 14., "{id:#x} {slot}: {old:?} became {new:?}");
+                }
+                old_light.push((old[..3].iter().sum::<f32>(), new[..3].iter().sum::<f32>()));
+            }
+            // A brighter state stays the brighter one.
+            for w in old_light.windows(2).filter(|w| (w[1].0 - w[0].0).abs() > 24.) {
+                assert_eq!(w[1].0 > w[0].0, w[1].1 > w[0].1, "{id:#x}");
+            }
+        }
+    }
+}
