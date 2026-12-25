@@ -16,7 +16,7 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
 - Done: built-in Bink decoder, no ffmpeg (`engine/src/video/bink/`; reads its tables from the game's `binkw32.dll`).
 - Done: CI on Linux, Windows and macOS, release workflow on `v*` tags (its publish step and the Windows / macOS binaries with game data are untried).
 - Done: Options → Accessibility (colour-blind-safe colours, voice captions, sight key hold / toggle, reduced flashes).
-- Running (2026-12-25): the AI upscaling run for HD characters, scenery, backdrops, interface and cutscenes on Colab (`rhhdpack --batch` + `tools/colab/upscale.py`). The pack builder and option are done.
+- Done (2026-12-25): the AI upscaling run on Colab (x4plus): all characters, scenery, backdrops, interface and both cutscenes; sizes in `notes/rendering.md`. Left original: water splashes and the marks above heads. Checked in stills only, not yet by playing.
 - Done: gamepad (SDL3, hot-plug; virtual cursor, clicks, camera, QuickActions, pause and speed, menus;
   Options → Game switch and cursor speed). Tested with synthetic SDL gamepad events only, not on a real pad yet;
   a profile name still needs the keyboard.

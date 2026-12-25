@@ -563,7 +563,9 @@ and nudge any accidental key in solid RGB565 output by one blue step.
 `tools/colab/upscale.py` fills `out` on a Colab GPU with the PyTorch x4plus weights and the same
 box reduction; colour correction, masks and packing stay local. A character group is stored
 only when all its atlases are back, because a partial group would be packed differently next time.
-A Colab T4 does about 0.17 source Mpx/s.
+A Colab T4 does about 0.17 source Mpx/s. Measured for everything (x4plus,
+`--detail 1`): 2,845 character atlases took about 4 h and 5 units; the packs are 4.2 GB in all (characters and scenery
+2.3 GB, cutscenes 0.85 GB, backdrops and interface the rest).
 
 **Storage** (`hdcharacters.rs`). Each `<root>/Characters/NNNNN.rhc` covers 128 consecutive
 IDs, numbered by integer division. The `RHCHAR01` header precedes a sparse table of
