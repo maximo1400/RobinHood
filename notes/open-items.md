@@ -14,7 +14,7 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
 - In progress: accessibility options (colour-blind palette, voice captions); built-in Bink decoder (no ffmpeg);
   HD character sprites (optional upscaled pack, like the HD backgrounds).
 - Gamepad: SDL3 gamepad support (cursor, select, orders, QuickActions, camera, pause and speed).
-- Autosave and rewind: autosave at mission start and every few minutes, plus a short in-memory rewind.
 - Windows and macOS builds with CI (build and data-free tests on all three).
+- Done: autosave (start, then every 3 min) and F6 rewind (2 minutes in 10 s steps).
 - Done: language folder found like the launcher, `$RH_LANG` to choose (untested on a non-English copy).
 - Done: game speed `[` / `]` and the Pause key (e058c75); pause-and-order was already there (Space).

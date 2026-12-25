@@ -373,8 +373,20 @@ pub fn save_snapshot(
     team: &[String],
     campaign: Option<&MissionCampaign>,
 ) -> Result<()> {
-    let bytes = encode_with(BinWriter::new(), SAVE_VERSION, header, session, scene, script, team, campaign)?;
+    let bytes = encode_snapshot(header, session, scene, script, team, campaign)?;
     write_atomic(path, &bytes).with_context(|| format!("writing {}", path.display()))
+}
+
+/// The bytes [`save_snapshot`] writes, kept in memory (the rewind) **[eng]**.
+pub fn encode_snapshot(
+    header: &SaveHeader,
+    session: &SessionState,
+    scene: &crate::scene::Scene,
+    script: Option<&ScriptRuntime>,
+    team: &[String],
+    campaign: Option<&MissionCampaign>,
+) -> Result<Vec<u8>> {
+    encode_with(BinWriter::new(), SAVE_VERSION, header, session, scene, script, team, campaign)
 }
 
 pub fn load_mission_from(path: &Path) -> Result<DecodedSave> {

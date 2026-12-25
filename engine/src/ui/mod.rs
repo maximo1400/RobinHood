@@ -25,6 +25,8 @@ pub use stats::MissionStats;
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiAction {
     MoveCamera(f32, f32),
+    /// Go back to an earlier moment of the mission (F6) **[eng]**.
+    Rewind,
     /// Adjust camera zoom by `delta` (`ZoomIn` / `ZoomOut`).
     ZoomDelta(f32),
     SelectHero(usize),

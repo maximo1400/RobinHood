@@ -547,8 +547,8 @@ impl Menu {
         }
         self.save_load_mode = mode;
         self.open(MenuScreen::SaveLoad);
-        if mode == SaveLoadMode::Save && self.selected_slot().slot == SaveSlot::Quicksave {
-            self.lists[SLOTS].selected = 1;
+        if mode == SaveLoadMode::Save && matches!(self.selected_slot().slot, SaveSlot::Quicksave | SaveSlot::Autosave) {
+            self.lists[SLOTS].selected = self.save_slots.iter().position(|s| matches!(s.slot, SaveSlot::Manual(_))).unwrap_or(0);
         }
     }
 
@@ -939,6 +939,10 @@ impl Menu {
                 let SaveSlotInfo { slot, ref header, .. } = *self.selected_slot();
                 if self.save_load_mode == SaveLoadMode::Load {
                     return header.is_some().then_some(UiAction::LoadSlot(slot));
+                }
+                // The engine's own slot **[eng]**.
+                if slot == SaveSlot::Autosave {
+                    return None;
                 }
                 if overwrite {
                     self.modal = Some(Modal::Overwrite(slot));

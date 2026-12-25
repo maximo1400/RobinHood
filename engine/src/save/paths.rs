@@ -41,6 +41,8 @@ pub fn profile_folder_name(id: u32) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SaveSlot {
     Quicksave,
+    /// Written by the engine at mission start and every few minutes **[eng]**; the player can load it, not save to it.
+    Autosave,
     Manual(u8),
 }
 
@@ -48,10 +50,11 @@ impl SaveSlot {
     /// Number of manual save slots shown in the Save/Load screen.
     pub const MANUAL_COUNT: u8 = 8;
 
-    /// All slots in UI order: Quicksave first, then slots `1..=MANUAL_COUNT`.
+    /// All slots in UI order: Quicksave, Autosave, then slots `1..=MANUAL_COUNT`.
     pub fn all() -> Vec<SaveSlot> {
-        let mut v = Vec::with_capacity(1 + Self::MANUAL_COUNT as usize);
+        let mut v = Vec::with_capacity(2 + Self::MANUAL_COUNT as usize);
         v.push(SaveSlot::Quicksave);
+        v.push(SaveSlot::Autosave);
         for i in 1..=Self::MANUAL_COUNT {
             v.push(SaveSlot::Manual(i));
         }
@@ -61,6 +64,7 @@ impl SaveSlot {
     pub fn filename(self) -> String {
         match self {
             SaveSlot::Quicksave => "quicksave.rhsav".to_string(),
+            SaveSlot::Autosave => "autosave.rhsav".to_string(),
             SaveSlot::Manual(n) => format!("slot_{n:02}.rhsav"),
         }
     }
@@ -68,6 +72,7 @@ impl SaveSlot {
     pub fn display_name(self) -> String {
         match self {
             SaveSlot::Quicksave => "Quicksave".to_string(),
+            SaveSlot::Autosave => "Autosave".to_string(),
             SaveSlot::Manual(n) => format!("Slot {n}"),
         }
     }

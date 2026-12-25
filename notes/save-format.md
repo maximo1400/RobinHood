@@ -11,6 +11,7 @@ The active profile stores settings.toml, campaign.toml and saves/ under `$XDG_DA
 | Settings | `$XDG_CONFIG_HOME/robinhood-rs/settings.toml` (fallback `~/.config/robinhood-rs/settings.toml`) | `XDG_CONFIG_HOME` |
 | Campaign progress | `$XDG_DATA_HOME/robinhood-rs/campaign.toml` (fallback `~/.local/share/robinhood-rs/campaign.toml`) | `XDG_DATA_HOME` |
 | Quicksave (`F5`/`F9`) | `$XDG_DATA_HOME/robinhood-rs/saves/quicksave.rhsav` | `XDG_DATA_HOME` |
+| Autosave **[eng]** | `$XDG_DATA_HOME/robinhood-rs/saves/autosave.rhsav` (written by the engine: 5 s of game time into a mission, then every 180 s, only in plain play: no popup, dialogue or outcome; loadable, not a save target) | `XDG_DATA_HOME` |
 | Manual slots (`1..=8`) | `$XDG_DATA_HOME/robinhood-rs/saves/slot_01.rhsav` … `slot_08.rhsav` | `XDG_DATA_HOME` |
 
 All writes go through `write_atomic` (sibling `.tmp` file + atomic `rename`).
@@ -163,3 +164,10 @@ Check CRC32, read the optional campaign snapshot and deployed team, then reconst
 - `F5`: Quicksave (`quicksave.rhsav`) during mission gameplay.
 - `F9`: Quickload (`quicksave.rhsav`) from gameplay, Pause menu, or Main menu.
 - F12 enables debug victory/defeat (F7/F8).
+
+## Rewind (F6) **[eng]**
+
+`Session::keep_history` encodes the same bytes as a save (`mission::encode_snapshot`) every 10 s of game time in plain
+play and keeps the last 12 (2 minutes) in memory. F6 (`UiAction::Rewind` → `Command::Rewind`) loads the newest one at
+least 3 s old through the ordinary save loader and drops it and anything newer; the older ones pass to the new session,
+so F6 again goes further back. Nothing of it is written to disk.

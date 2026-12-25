@@ -45,6 +45,8 @@ pub enum Command {
     /// Load a saved mission from `slot` (skips briefing and enters Playing).
     LoadSave(crate::save::SaveSlot),
     SaveToSlot(crate::save::SaveSlot),
+    /// Load the mission's in-memory snapshot from a little earlier **[eng]**.
+    Rewind,
     Unload,
     OpenMenu(MenuScreen),
     /// Play `Data/Cinematics/<name>.vid`, then call [`GameFlow::cinematic_done`] (also when it cannot play).
@@ -1457,6 +1459,7 @@ impl GameFlow {
             (State::Playing | State::Paused, UiAction::SaveSlot(slot)) => {
                 Command::SaveToSlot(*slot)
             }
+            (State::Playing, UiAction::Rewind) => Command::Rewind,
             // HQ campaign button (`hud+0x22b0` → `FUN_0050e880`, `Hud::hq_campaign`) [bin].
             (State::Playing, UiAction::OpenCampaignMap) => {
                 self.open_map();

@@ -22,7 +22,7 @@ use rhviewer::render::{stroke, Camera, DrawOptions, SceneRenderer};
 use rhviewer::save::{
     ProfileStore, SaveHeader, SaveSlot, SessionState, load_campaign_progress, load_from_slot,
     load_settings, now_unix_secs, profiles_root, save_campaign_progress, save_settings,
-    mission::save_snapshot, set_active_profile, slot_path,
+    campaign::MissionCampaign, mission::{encode_snapshot, save_snapshot}, set_active_profile, slot_path,
 };
 use rhviewer::scene::{Scene, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
@@ -120,6 +120,15 @@ const MAX_ZOOM: f32 = 2.0;
 /// Missions start zoomed out **[eng]** (still clamped to [`zoom_range`]).
 const DEFAULT_ZOOM: f32 = 0.6;
 const ZOOM_STEP: f32 = 1.12;
+/// Autosave: a few seconds into a mission, then every 3 minutes of game time **[eng]**.
+const AUTOSAVE_FIRST_SECS: f64 = 5.0;
+const AUTOSAVE_EVERY_SECS: f64 = 180.0;
+/// Rewind (F6): a snapshot in memory every 10 s of game time, the last 12 kept (2 minutes) **[eng]**.
+const REWIND_EVERY_SECS: f64 = 10.0;
+const REWIND_KEEP: usize = 12;
+/// F6 goes back to a snapshot at least this much older than now, so a press just after one still goes back.
+const REWIND_MIN_SECS: f64 = 3.0;
+
 /// Game speeds `[` / `]` step through **[eng]** (Game.exe runs at 1x only).
 const SPEEDS: [f64; 4] = [0.5, 1.0, 2.0, 3.0];
 /// Height of the HUD's bottom tray in logical UI pixels (`Hud::hits_ui`).
@@ -359,6 +368,11 @@ struct Session<'tc, C> {
     paused: bool,
     /// Game speed, one of [`SPEEDS`] **[eng]**; not saved, every mission starts at 1x.
     speed: f64,
+    /// In-memory snapshots for F6, oldest first: (game time, save bytes) **[eng]**.
+    rewind: std::collections::VecDeque<(f64, Vec<u8>)>,
+    /// Game time of the next rewind snapshot / autosave (`None` until the first frame of play).
+    next_rewind: Option<f64>,
+    next_autosave: Option<f64>,
     music: MissionMusic,
     /// Campaign purse at mission start when `in_campaign`, or `None` for standalone missions.
     campaign_money: Option<i32>,
@@ -582,6 +596,9 @@ impl<'tc, C> Session<'tc, C> {
             alpha_fov: settings.alpha_fov,
             paused: false,
             speed: 1.0,
+            rewind: std::collections::VecDeque::new(),
+            next_rewind: None,
+            next_autosave: None,
             music: match saved {
                 Some(st) => MissionMusic::from_restored(music_tracks, st.music_track.as_deref(), st.music_weights, st.sim_tick),
                 None => MissionMusic::new(music_tracks),
@@ -611,6 +628,31 @@ impl<'tc, C> Session<'tc, C> {
         difficulty: rhviewer::ui::Difficulty,
         music: Option<(&str, f64)>,
     ) -> Result<()> {
+        let (header, st, snapshot) = self.save_parts(sys, flow, difficulty, music)?;
+        let path = slot_path(slot).context("cannot determine save directory")?;
+        save_snapshot(&path, &header, &st, &self.scene, self.script.as_ref(), &self.team, snapshot.as_ref())
+    }
+
+    /// The save as bytes, for the rewind **[eng]**.
+    fn snapshot_bytes(
+        &self,
+        sys: &TextSystem,
+        flow: &GameFlow,
+        difficulty: rhviewer::ui::Difficulty,
+        music: Option<(&str, f64)>,
+    ) -> Result<Vec<u8>> {
+        let (header, st, snapshot) = self.save_parts(sys, flow, difficulty, music)?;
+        encode_snapshot(&header, &st, &self.scene, self.script.as_ref(), &self.team, snapshot.as_ref())
+    }
+
+    /// What a save holds besides the scene and script: header, session state, campaign snapshot.
+    fn save_parts(
+        &self,
+        sys: &TextSystem,
+        flow: &GameFlow,
+        difficulty: rhviewer::ui::Difficulty,
+        music: Option<(&str, f64)>,
+    ) -> Result<(SaveHeader, SessionState, Option<MissionCampaign>)> {
         let mission_title = game::briefing_text(sys, &self.scene.mission_name)
             .map(|(t, _, _)| t)
             .filter(|t| !t.is_empty())
@@ -643,12 +685,50 @@ impl<'tc, C> Session<'tc, C> {
             music_weights: self.music.weights(),
             quick_actions: self.quick_actions.clone(),
         };
-        let path = slot_path(slot).context("cannot determine save directory")?;
         let snapshot = flow.campaign_snapshot();
         if header.in_campaign && snapshot.as_ref().is_none_or(|mc| !mc.mission.eq_ignore_ascii_case(&header.mission_name)) {
             bail!("missing or mismatched campaign snapshot");
         }
-        save_snapshot(&path, &header, &st, &self.scene, self.script.as_ref(), &self.team, snapshot.as_ref())
+        Ok((header, st, snapshot))
+    }
+
+    /// Whether the mission is in plain play: no popup, dialogue or end prompt, no outcome decided.
+    fn steady(&self) -> bool {
+        !self.paused && !self.popup_open() && self.script.as_ref().is_none_or(|rt| rt.host.outcome.is_none())
+    }
+
+    /// Keep a rewind snapshot when one is due; true when an autosave is due **[eng]**.
+    fn keep_history(&mut self, sys: &TextSystem, flow: &GameFlow, music: Option<(&str, f64)>) -> bool {
+        if !self.steady() {
+            return false;
+        }
+        let now = self.time;
+        if now >= *self.next_rewind.get_or_insert(now) {
+            let diff = level_to_difficulty(self.scene.difficulty());
+            match self.snapshot_bytes(sys, flow, diff, music) {
+                Ok(bytes) => {
+                    self.rewind.push_back((now, bytes));
+                    while self.rewind.len() > REWIND_KEEP {
+                        self.rewind.pop_front();
+                    }
+                }
+                Err(e) => eprintln!("warning: rewind snapshot: {e:#}"),
+            }
+            self.next_rewind = Some(now + REWIND_EVERY_SECS);
+        }
+        let due = *self.next_autosave.get_or_insert(now + AUTOSAVE_FIRST_SECS);
+        if now >= due {
+            self.next_autosave = Some(now + AUTOSAVE_EVERY_SECS);
+            return true;
+        }
+        false
+    }
+
+    /// The newest snapshot at least [`REWIND_MIN_SECS`] old, dropping it and the newer ones.
+    fn take_rewind(&mut self) -> Option<(f64, Vec<u8>)> {
+        let i = self.rewind.iter().rposition(|(t, _)| self.time - t >= REWIND_MIN_SECS)?;
+        self.rewind.truncate(i + 1);
+        self.rewind.pop_back()
     }
 
     fn tick(&self) -> u64 {
@@ -1839,6 +1919,11 @@ impl<'tc, C> Session<'tc, C> {
                     self.hud.paused = self.paused;
                 }
                 return None;
+            }
+            KeyDown { keycode: Some(Keycode::F6), scancode, repeat: false, .. }
+                if scancode.and_then(|sc| bindings.action_for(sc)).is_none() =>
+            {
+                return Some(UiAction::Rewind);
             }
             KeyDown { keycode: Some(Keycode::Pause), repeat: false, .. } => {
                 self.paused = !self.paused;
@@ -3150,7 +3235,11 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                             Ok(()) => {
                                 eprintln!("saved {} (tick {})", slot.display_name(), s.sim_tick);
                                 menu.refresh_save_slots();
-                                let msg = non_empty_menu_text(&sys, 256, "Mission saved!");
+                                let msg = if slot == SaveSlot::Autosave {
+                                    "Autosaved".to_string()
+                                } else {
+                                    non_empty_menu_text(&sys, 256, "Mission saved!")
+                                };
                                 toast = Some((msg, Instant::now()));
                             }
                             Err(e) => {
@@ -3160,8 +3249,23 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         }
                     }
                 }
-                Command::LoadSave(slot) => {
-                    match load_from_slot(slot).and_then(|decoded| {
+                Command::LoadSave(_) | Command::Rewind => {
+                    // F6 loads the newest snapshot a few seconds old; the older ones go to the new session.
+                    let mut history = None;
+                    let (label, loaded) = match cmd {
+                        Command::LoadSave(slot) => (slot.display_name(), load_from_slot(slot)),
+                        _ => match session.as_mut().map(|s| (s.time, s.take_rewind())) {
+                            Some((now, Some((t, bytes)))) => {
+                                history = session.as_mut().map(|s| std::mem::take(&mut s.rewind));
+                                (format!("rewind {:.0} s", now - t), rhviewer::save::mission::decode_mission_save(&bytes))
+                            }
+                            _ => {
+                                toast = Some(("Nothing to rewind to yet".to_string(), Instant::now()));
+                                continue;
+                            }
+                        },
+                    };
+                    match loaded.and_then(|decoded| {
                         let title = mission_title(&sys, &decoded.header.mission_name);
                         let progress = loading_progress(&mut canvas, &mut tex, loading_screen.as_ref(), title);
                         Session::load_saved_with_progress(args, gd, bank, &creator, &mut sys, &decoded, view, &menu.settings, flow.campaign.as_ref(), progress)
@@ -3175,13 +3279,18 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                             if let Some(a) = audio.as_mut() {
                                 resume_level_audio(a, &s.scene, s.music.initial_track(), st.music_track.as_deref(), st.music_pos_secs);
                             }
-                            eprintln!("loaded {} ({}, tick {})", slot.display_name(), hdr.mission_name, s.sim_tick);
-                            let msg = non_empty_menu_text(&sys, 257, "Mission loaded!");
+                            eprintln!("loaded {label} ({}, tick {})", hdr.mission_name, s.sim_tick);
+                            let msg = if let Some(h) = history {
+                                s.rewind = h;
+                                format!("Back {}", label.trim_start_matches("rewind "))
+                            } else {
+                                non_empty_menu_text(&sys, 257, "Mission loaded!")
+                            };
                             toast = Some((msg, Instant::now()));
                             session = Some(s);
                         }
                         Err(e) => {
-                            eprintln!("error: loading {}: {e:#}", slot.display_name());
+                            eprintln!("error: loading {label}: {e:#}");
                             toast = Some((format!("Load failed: {e}"), Instant::now()));
                             if flow.state == State::Menu
                                 && let Command::OpenMenu(m) = flow.load_failed()
@@ -3327,6 +3436,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     s.advance(dt, view);
                     s.step_reinforcements(&mut flow, gd);
                     s.step_quick_action();
+                    let music = audio.as_ref().and_then(|a| a.current_music());
+                    if s.keep_history(&sys, &flow, music) {
+                        pending.push(Command::SaveToSlot(SaveSlot::Autosave));
+                    }
                 }
             }
             if args.bench {
@@ -5241,6 +5354,47 @@ mod tests {
         assert!(!s.paused);
         play(&mut s, 1.0);
         assert!(s.scene.feet_of(robin).0 > rf.0 + 10.0, "unpaused: the order runs");
+    }
+
+    #[test]
+    fn history_keeps_rewind_snapshots_and_asks_for_autosaves() {
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let flow = GameFlow::new(None);
+        let settings = MenuSettings::default();
+        let mut sys2 = sys.clone();
+        let mut s = game.load(&mut sys, "H01_Lin_VL", &settings, Some(&flow));
+        play(&mut s, 0.5);
+        while s.popup_open() {
+            if let Some(rt) = s.script.as_mut() {
+                rt.close_popup();
+            }
+            s.dialog_popups.clear();
+            play(&mut s, TICK_SECONDS);
+        }
+        let start = s.time;
+        let mut autosaves = vec![];
+        while s.time - start < 200.0 {
+            if s.keep_history(&sys, &flow, None) {
+                autosaves.push((s.time - start).round());
+            }
+            play(&mut s, 1.0);
+        }
+        assert!(autosaves.len() == 2 && autosaves[0] == 5.0 && (185.0..=186.0).contains(&autosaves[1]), "{autosaves:?}");
+        assert_eq!(s.rewind.len(), REWIND_KEEP);
+        let newest = s.rewind.back().unwrap().0;
+        let (t, bytes) = s.take_rewind().unwrap();
+        assert!(s.time - t >= REWIND_MIN_SECS && s.rewind.back().is_none_or(|b| b.0 < t));
+        assert!(t <= newest);
+        let decoded = rhviewer::save::decode_mission_save(&bytes).unwrap();
+        let (back, _) = Session::load_saved_with_progress(
+            &test_args(), &game.gd, &game.bank, &game.creator, &mut sys2, &decoded, (1280, 720), &settings, None, |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(back.time, t, "back to the snapshot's moment");
+        // Nothing old enough right after a fresh snapshot of a new session.
+        s.rewind.clear();
+        s.rewind.push_back((s.time - 1.0, vec![]));
+        assert!(s.take_rewind().is_none());
     }
 
     #[test]
