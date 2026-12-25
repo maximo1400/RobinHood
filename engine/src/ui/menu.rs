@@ -173,6 +173,8 @@ pub struct MenuSettings {
     /// Use the player's upscaled backdrops (`rhhdpack`) when zoomed in **[eng]**.
     pub hd_backgrounds: bool,
     pub hd_characters: bool,
+    /// Draw our repainted trees instead of the originals (`render::remade`) **[eng]**.
+    pub remade_art: bool,
     /// Gameplay signal colour palette (standard or deuteranopia/protanopia-safe) **[eng]**.
     pub color_palette: ColorPalette,
     /// Show concise situational closed captions for spoken guard alerts and hero cues **[eng]**.
@@ -215,6 +217,7 @@ impl Default for MenuSettings {
             ui_scale: UiScale::Auto,
             hd_backgrounds: false,
             hd_characters: false,
+            remade_art: true,
             color_palette: ColorPalette::Standard,
             voice_captions: false,
             fov_toggle: false,
@@ -247,9 +250,11 @@ const GAME_TOGGLES_END: usize = 9;
 /// The Game tab's gamepad switch, on row [`GAMEPAD_ROW`]; its cursor speed is the row below **[eng]**.
 const GAMEPAD_TOGGLE: usize = GAME_TOGGLES_END + 2;
 const GAMEPAD_ROW: usize = 5;
+/// The repainted trees' switch: on the Game tab, the Graphics one is full.
+const REMADE_TOGGLE: usize = GAMEPAD_TOGGLE + 1;
 /// Gamepad cursor speed presets on the Game tab **[eng]**.
 const CURSOR_SPEEDS: [(f32, &str); 4] = [(0.6, "Slow"), (1.0, "Normal"), (1.5, "Fast"), (2.2, "Faster")];
-const TOGGLES: [OptionRow<bool>; 12] = [
+const TOGGLES: [OptionRow<bool>; 13] = [
     OptionRow(
         48, "Transparent shadows", |s| &mut s.transparent_shadows,
         "Shadows darken the ground under them. Off: shadows are drawn solid.",
@@ -294,6 +299,10 @@ const TOGGLES: [OptionRow<bool>; 12] = [
     OptionRow(
         NO_TEXT, "Gamepad", |s| &mut s.gamepad,
         "Play with a controller: left stick cursor, A select, X or RT order, B cancel (see README). Off: pads are ignored.",
+    ),
+    OptionRow(
+        NO_TEXT, "Repainted trees", |s| &mut s.remade_art,
+        "Newly painted trees in Sherwood, and smooth instead of dotted leaves at the crossroads. Needs no HD packs.",
     ),
 ];
 
@@ -1239,7 +1248,7 @@ impl Menu {
                             let set = Set(MenuSettings { difficulty: d, ..s });
                             btn(r, d.label(sys), set).selected(s.difficulty == d).help(help)
                         }));
-                        l.toggles = vec![(GRAPHICS_TOGGLES, row(1)), (GAMEPAD_TOGGLE, row(GAMEPAD_ROW))];
+                        l.toggles = vec![(GRAPHICS_TOGGLES, row(1)), (GAMEPAD_TOGGLE, row(GAMEPAD_ROW)), (REMADE_TOGGLE, row(GAMEPAD_ROW + 2))];
                         let key_sets = [
                             (KeySet::Wasd, "Modern", "Modern keys: WASD moves the camera, E stands up, X deselects, Z saves a QuickAction."),
                             (KeySet::Default1, "Original", "Original keys: the game's first key set (keyset1.cfg)."),

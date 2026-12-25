@@ -203,7 +203,7 @@ fn upscale(
             return Ok(None);
         };
         if !a.no_color_fix {
-            color_fix(&mut hd, rgb, w, h, 2);
+            color_fix(&mut hd, rgb, w, h, 2, a.detail);
         }
         return Ok(Some(hd));
     }
@@ -213,7 +213,7 @@ fn upscale(
     let (w, h) = (w as u32, h as u32);
     let mut hd = scale_once(a, tool, &root.join("Characters/work"), w, h, rgb)?;
     if !a.no_color_fix {
-        color_fix(&mut hd, rgb, w, h, 2);
+        color_fix(&mut hd, rgb, w, h, 2, a.detail);
     }
     Ok(Some(hd))
 }
@@ -228,7 +228,7 @@ pub(super) fn run(a: &Args, gd: &GameData, root: &Path) -> Result<()> {
         Some(upscaler(a)?)
     };
     let name = if tool.is_some() || a.batch.is_some() {
-        format!("{}-{}-fix={}", a.model, a.model_scale, !a.no_color_fix)
+        a.build_name()
     } else {
         "builtin".into()
     };

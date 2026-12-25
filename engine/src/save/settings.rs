@@ -11,8 +11,8 @@ use std::path::Path;
 /// 2: WASD default; 3: comment volume / frequency; 4: user-defined keys; 5: animation toggles; 6: `upscale_mode`
 /// dropped; 7: `wide_zoom`, `ui_scale`, `hd_backgrounds`; 8: `hd_characters`; 9: accessibility (`color_palette`,
 /// `voice_captions`, `fov_toggle`, `reduced_flashes`), all off in older files;
-/// 10: `gamepad`, `gamepad_cursor_speed` (on and 1.0 in older files) [eng].
-pub const SETTINGS_VERSION: u32 = 10;
+/// 10: `gamepad`, `gamepad_cursor_speed` (on and 1.0 in older files); 11: `remade_art` (on in older files) [eng].
+pub const SETTINGS_VERSION: u32 = 11;
 
 /// Serialize [`MenuSettings`] to a human-readable TOML string.
 pub fn encode_settings(s: &MenuSettings) -> String {
@@ -46,6 +46,7 @@ pub fn encode_settings(s: &MenuSettings) -> String {
          ui_scale = \"{}\"\n\
          hd_backgrounds = {}\n\
          hd_characters = {}\n\
+         remade_art = {}\n\
          color_palette = \"{}\"\n\
          voice_captions = {}\n\
          fov_toggle = {}\n\
@@ -70,6 +71,7 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         s.ui_scale.config_str(),
         s.hd_backgrounds,
         s.hd_characters,
+        s.remade_art,
         s.color_palette.config_str(),
         s.voice_captions,
         s.fov_toggle,
@@ -192,6 +194,9 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             }
             "hd_characters" => {
                 out.hd_characters = parse_bool(val, line_no + 1, "hd_characters")?;
+            }
+            "remade_art" => {
+                out.remade_art = parse_bool(val, line_no + 1, "remade_art")?;
             }
             "color_palette" => {
                 out.color_palette = ColorPalette::from_config_str(&unquoted.to_ascii_lowercase())

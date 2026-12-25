@@ -6,7 +6,7 @@
 //! rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|scenery|NAME,... | --interface] [--data GAME_DIR] [--out PACK_ROOT]
 //!          [--upscaler PATH] [--models DIR] [--model NAME] [--model-scale N]
 //!          [--tile N] [--gpu ID] [--margin PX] [--compression fast|balanced|high] [--keep-work]
-//!          [--no-color-fix] [--batch DIR] [--list]
+//!          [--no-color-fix] [--detail 0..1] [--batch DIR] [--list]
 //! ```
 //!
 //! `--batch DIR` runs no upscaler. It writes the images the model still has to do to `DIR/in` and
@@ -65,12 +65,21 @@ struct Args {
     list: bool,
     batch: Option<PathBuf>,
     interface: bool,
+    detail: f32,
+}
+
+impl Args {
+    /// What the finished pixels depend on; packs built with another one are rebuilt.
+    fn build_name(&self) -> String {
+        let fix = if self.no_color_fix { "none".into() } else { format!("detail={}", self.detail) };
+        format!("{}-{}-{fix}", self.model, self.model_scale)
+    }
 }
 
 fn usage() -> &'static str {
     "usage: rhhdpack [--levels L1,L2,... | --all | --characters heroes|all|scenery|NAME,... | --interface] [--data GAME_DIR] [--out PACK_ROOT] [--upscaler PATH] \
      [--models DIR] [--model NAME] [--model-scale N] [--tile N] [--gpu ID] [--margin PX] \
-     [--compression fast|balanced|high] [--keep-work] [--no-color-fix] [--batch DIR] [--list]"
+     [--compression fast|balanced|high] [--keep-work] [--no-color-fix] [--detail 0..1] [--batch DIR] [--list]"
 }
 
 fn parse_args() -> Result<Args> {
@@ -93,6 +102,7 @@ fn parse_args() -> Result<Args> {
         list: false,
         batch: None,
         interface: false,
+        detail: 1.0,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -102,6 +112,7 @@ fn parse_args() -> Result<Args> {
             "--characters" => a.characters.extend(val()?.split(',').map(str::trim).map(String::from)),
             "--levels" => a.levels.extend(val()?.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from)),
             "--all" => a.all = true,
+            "--detail" => a.detail = val()?.parse()?,
             "--interface" => a.interface = true,
             "--out" => a.out = Some(val()?.into()),
             "--upscaler" => a.upscaler = Some(val()?.into()),
@@ -132,6 +143,9 @@ fn parse_args() -> Result<Args> {
     }
     if a.model_scale < HD_SCALE || a.model_scale % HD_SCALE != 0 {
         bail!("--model-scale {} must be a multiple of {HD_SCALE}", a.model_scale);
+    }
+    if !(0.0..=1.0).contains(&a.detail) {
+        bail!("--detail {} must be from 0 to 1", a.detail);
     }
     if !a.characters.is_empty() && (a.all || !a.levels.is_empty()) {
         bail!("use --characters separately from --levels or --all");
@@ -352,13 +366,22 @@ fn blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 /// brightness on the Lincoln backdrop). Keep its detail, but replace its low frequencies by the
 /// original's: `hd += upsample(blur(orig) - blur(down(hd)))`. `orig` is `w × h`, `hd` is
 /// `w·s × h·s`.
-fn color_fix(hd: &mut [u8], orig: &[u8], w: u32, h: u32, s: u32) {
+///
+/// The model also takes fine grain (soil, straw, stone) for noise and smooths it away. `detail` puts back that
+/// share of what the result, brought down to the original's size, lacks: at 1 it averages to the original, with
+/// the model's finer edges inside each pixel.
+fn color_fix(hd: &mut [u8], orig: &[u8], w: u32, h: u32, s: u32, detail: f32) {
     const RADIUS: usize = 4;
     let (_, _, hd1) = box_down(hd, w * s, h * s, s);
     let f = |v: &[u8]| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
     let lo_o = blur(&f(orig), w as usize, h as usize, RADIUS);
     let lo_h = blur(&f(&hd1), w as usize, h as usize, RADIUS);
-    let delta: Vec<f32> = lo_o.iter().zip(&lo_h).map(|(a, b)| a - b).collect();
+    let delta: Vec<f32> = (0..orig.len())
+        .map(|i| {
+            let low = lo_o[i] - lo_h[i];
+            low + detail * (f32::from(orig[i]) - f32::from(hd1[i]) - low)
+        })
+        .collect();
     let (wi, hi) = (w as i64, h as i64);
     let d = |x: i64, y: i64, c: usize| delta[((y.clamp(0, hi - 1) * wi + x.clamp(0, wi - 1)) * 3) as usize + c];
     for y in 0..h * s {
@@ -427,7 +450,7 @@ fn build_one(a: &Args, tool: Option<&(PathBuf, PathBuf)>, root: &Path, backdrop:
     let key = hdpack::source_key(backdrop);
     let dir = hdpack::pack_dir(root, backdrop);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let manifest = Manifest::new(key.clone(), id, img.width, img.height, &a.model);
+    let manifest = Manifest::new(key.clone(), id, img.width, img.height, &a.build_name());
     let tiles = tile_grid(img.width, img.height);
     // A pack built from another file version, layout or model is rebuilt from scratch.
     if let Ok(old) = Manifest::load(&dir) {
@@ -463,7 +486,7 @@ fn build_one(a: &Args, tool: Option<&(PathBuf, PathBuf)>, root: &Path, backdrop:
                 continue;
             };
             if !a.no_color_fix {
-                color_fix(&mut hd, &orig, cw, ch, HD_SCALE);
+                color_fix(&mut hd, &orig, cw, ch, HD_SCALE, a.detail);
             }
             write_tile(a, &dir, t, &hd, cw * HD_SCALE)?;
         }
@@ -505,7 +528,7 @@ fn build_one(a: &Args, tool: Option<&(PathBuf, PathBuf)>, root: &Path, backdrop:
             drop(rgb);
             if !a.no_color_fix {
                 let (cw, ch, orig) = crop_rgb(&img, t, m);
-                color_fix(&mut down, &orig, cw, ch, HD_SCALE);
+                color_fix(&mut down, &orig, cw, ch, HD_SCALE, a.detail);
             }
             write_tile(a, &dir, t, &down, dw)?;
             if !a.keep_work {
@@ -602,6 +625,20 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detail_brings_the_smoothed_grain_back() {
+        // One bright pixel in ten that the "model" flattened completely.
+        let (w, h) = (40, 40);
+        let orig: Vec<u8> = (0..w * h).flat_map(|i| [if i % 10 == 3 { 160 } else { 80 }; 3]).collect();
+        let error = |detail| {
+            let mut hd = vec![88; orig.len() * 4];
+            color_fix(&mut hd, &orig, w, h, 2, detail);
+            let (_, _, down) = box_down(&hd, 2 * w, 2 * h, 2);
+            orig.iter().zip(&down).map(|(&a, &b)| u32::from(a.abs_diff(b))).sum::<u32>() / orig.len() as u32
+        };
+        assert!(error(1.0) < error(0.5) && error(0.5) < error(0.0), "{} {} {}", error(1.0), error(0.5), error(0.0));
+    }
 
     #[test]
     fn batch_queues_then_reads_the_result() {

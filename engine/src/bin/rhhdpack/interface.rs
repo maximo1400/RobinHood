@@ -187,7 +187,7 @@ fn font(f: &BitmapFont, hd: &[u8]) -> Vec<u8> {
 pub(super) fn run(a: &Args, gd: &GameData, root: &Path) -> Result<()> {
     let builtin = a.upscaler.as_deref() == Some(Path::new("builtin"));
     let tool = if a.batch.is_some() || a.list || builtin { None } else { Some(upscaler(a)?) };
-    let name = if builtin { "builtin".into() } else { format!("{}-{}-fix={}", a.model, a.model_scale, !a.no_color_fix) };
+    let name = if builtin { "builtin".into() } else { a.build_name() };
     let tag = crc32fast::hash(name.as_bytes());
     let all = sources(gd, root)?;
     let (mut present, mut built, mut waiting) = (0, 0, 0);
@@ -216,7 +216,7 @@ pub(super) fn run(a: &Args, gd: &GameData, root: &Path) -> Result<()> {
         let out = match source {
             Source::Picture(pw, ph, rgba) => {
                 if !a.no_color_fix {
-                    color_fix(&mut hd, &rgb, w as u32, h as u32, 2);
+                    color_fix(&mut hd, &rgb, w as u32, h as u32, 2, a.detail);
                 }
                 picture(*pw as usize, *ph as usize, rgba, &hd)
             }

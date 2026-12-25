@@ -17,6 +17,7 @@ WEIGHTS = {
 NAME = os.environ["RH_MODEL"]
 W, H = int(os.environ["RH_W"]), int(os.environ["RH_H"])
 FIRST, COUNT = int(os.environ["RH_FIRST"]), int(os.environ["RH_COUNT"])
+DETAIL = float(os.environ["RH_DETAIL"])
 BATCH = 4
 
 if globals().get("LOADED") != NAME:
@@ -43,6 +44,11 @@ def scale(rgb):
     x = torch.from_numpy(rgb).cuda().permute(0, 3, 1, 2).half() / 255
     r = net(x.contiguous(memory_format=torch.channels_last)).float().clamp(0, 1)
     r = F.interpolate(r, size=(2 * H, 2 * W), mode="area")
+    # As rhhdpack's colour fix: all of the original's local colour back, and DETAIL of the grain the model removed.
+    lost = x.float() - F.avg_pool2d(r, 2)
+    low = F.avg_pool2d(F.pad(lost, (4,) * 4, mode="replicate"), 9, 1)
+    lost = low + DETAIL * (lost - low)
+    r = (r + F.interpolate(lost, scale_factor=2, mode="bilinear", align_corners=False)).clamp(0, 1)
     return (r * 255).round().byte().permute(0, 2, 3, 1).cpu().numpy()
 
 

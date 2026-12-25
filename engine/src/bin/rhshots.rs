@@ -1,7 +1,8 @@
 //! Before/after screenshots for the FACE occlusion, tint and shadow work (`notes/rendering.md`).
 //!
-//! `rhshots OUT_DIR MISSION[@X,Y]... [--data DIR] [--zoom Z] [--size WxH] [--time S] [--hd PACK_ROOT]`
-//! (`@X,Y` = view centre; `--hd` also writes `<mission>_hd.png` with the HD packs).
+//! `rhshots OUT_DIR MISSION[@X,Y]... [--data DIR] [--zoom Z] [--size WxH] [--time S] [--hd PACK_ROOT] [--remade]`
+//! (`@X,Y` = view centre; `--hd` also writes `<mission>_hd.png` with the HD packs, `--remade`
+//! `<mission>_remade.png` with the repainted trees).
 //!
 //! `--script` plays the mission with its script instead, as the game loop does, and writes
 //! `<mission>_<x>_<y>_t<S>.png` at every `--time S` (comma-separated seconds). Events, applied at second `T`:
@@ -136,6 +137,7 @@ fn main() -> Result<()> {
     let mut unlock = false;
     let mut cones = false;
     let mut hd: Option<PathBuf> = None;
+    let mut remade = false;
     let (mut hover, mut background, mut save, mut areas) = (None, true, None, false);
     let (mut pointer, mut armed, mut behind) = (None, None, false);
     let (mut script, mut log, mut times, mut events) = (false, false, Vec::new(), Vec::new());
@@ -166,6 +168,7 @@ fn main() -> Result<()> {
                 let v = val()?;
                 events.push(parse_event(&a, &v)?);
             }
+            "--remade" => remade = true,
             "--hd" => hd = Some(val()?.into()),
             "--size" => {
                 let v = val()?;
@@ -283,6 +286,9 @@ fn main() -> Result<()> {
         if hd.is_some() {
             variants.push(("hd", true, false));
         }
+        if remade {
+            variants.push(("remade", true, false));
+        }
         for (suffix, on, outline) in variants {
             let surface = Surface::new(size.0, size.1, PixelFormat::RGBA32)?;
             let mut canvas = Canvas::from_surface(surface)?;
@@ -293,6 +299,7 @@ fn main() -> Result<()> {
             r.stronger_shadows = suffix == "strong";
             r.outlines = outline;
             r.occluded_outlines = outline;
+            r.set_remade_art(suffix == "remade");
             if suffix == "hd" {
                 eprintln!("  {}", r.set_hd_backgrounds(true, hd.as_deref()));
                 r.set_hd_characters(true, hd.as_deref());

@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 mod hd;
 mod characters;
+mod remade;
 pub mod profile;
 mod informer;
 pub use informer::{draw_informer_marks, draw_informer_marks_with_options, informer_targets};
@@ -418,6 +419,7 @@ pub struct SceneRenderer<'tc, C> {
     /// The option's last requested state (a missing pack is not looked up again until it changes).
     hd_requested: bool,
     hd_characters: Option<characters::Cache<'tc>>,
+    remade: Option<remade::Remade<'tc>>,
     frames: FastMap<FrameKey, FrameTex<'tc>>,
     /// Masked frames with the draw count they were last drawn at and the masks cut out of them: a
     /// patch can swap those while the character stands still.
@@ -632,6 +634,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             hd: None,
             hd_requested: false,
             hd_characters: None,
+            remade: None,
             frames: FastMap::default(),
             masked: FastMap::default(),
             info: sprite_infos(scene),
@@ -719,8 +722,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     fn clear_frame_caches(&mut self) {
         self.frames.clear();
         if let Some(c) = &mut self.hd_characters {
-            c.frames.clear();
-            c.bytes = 0;
+            c.clear();
         }
         self.masked.clear();
         self.hidden.clear();
@@ -908,6 +910,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 let s = if c == KEY_SHADOW { shade } else { 255 };
                 shadow.extend_from_slice(&[s, s, s, 255]);
             }
+        }
+        if self.remade.is_some() && matches!(key.style, Style::ElementSoft | Style::ElementHard) && remade::is_checkered(&px, w as usize, SCALE as usize) {
+            remade::smooth_checker(&mut rgba, w as usize, SCALE as usize);
         }
         let any_color = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
         if any_color && self.filter == ScaleMode::Linear {
@@ -1103,6 +1108,13 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 lighting: self.lighting,
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, outline_color, self.outlines)),
             };
+            if matches!(si.style, Style::ElementSoft | Style::ElementHard)
+                && let Some((tex, dst)) = self.remade_frame(&p, cam)
+            {
+                canvas.copy(tex, None, dst).map_err(|e| anyhow!("{e}"))?;
+                profile::copies(1);
+                continue;
+            }
             let tex = if cam.zoom > 1.0 && self.prepare_hd_character(key, &sc.masks) {
                 &self.hd_characters.as_ref().unwrap().frames[&key].0
             } else if key.masked.is_some() {

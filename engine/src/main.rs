@@ -530,6 +530,7 @@ impl<'tc, C> Session<'tc, C> {
         renderer.transparent_shadows = settings.transparent_shadows;
         renderer.stronger_shadows = settings.stronger_shadows;
         renderer.set_hd_characters(settings.hd_characters, None);
+        renderer.set_remade_art(settings.remade_art);
         renderer.color_palette = settings.color_palette;
         renderer.reduced_flashes = settings.reduced_flashes;
         if settings.hd_backgrounds {
@@ -1121,6 +1122,7 @@ impl<'tc, C> Session<'tc, C> {
         self.renderer.transparent_shadows = s.transparent_shadows;
         self.renderer.stronger_shadows = s.stronger_shadows;
         self.renderer.set_hd_characters(s.hd_characters, None);
+        self.renderer.set_remade_art(s.remade_art);
         if s.hd_backgrounds != self.renderer.hd_requested() {
             eprintln!("{}", self.renderer.set_hd_backgrounds(s.hd_backgrounds, None));
         }

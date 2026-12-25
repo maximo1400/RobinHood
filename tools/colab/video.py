@@ -41,6 +41,7 @@ def main():
     p.add_argument("movie", type=Path)
     p.add_argument("work", type=Path)
     p.add_argument("--model", default="realesrgan-x4plus", help="or realesr-general-x4v3 (faster, softer)")
+    p.add_argument("--detail", type=float, default=0.5, help="share of the smoothed grain to put back, 0 to 1")
     p.add_argument("--gpu", default="T4")
     p.add_argument("--reserve", type=float, default=5, help="stop when the balance is at or below this")
     p.add_argument("--only", type=int, help="just the part starting at this frame, for a look; no pack")
@@ -51,7 +52,7 @@ def main():
     if head[:4] != b"BIKi":
         sys.exit(f"{a.movie} is not a Bink movie")
     count, (w, h) = struct.unpack("<I", head[8:12])[0], struct.unpack("<2I", head[20:28])
-    out = a.work / a.movie.stem / a.model
+    out = a.work / a.movie.stem / f"{a.model}-{a.detail:g}"
     out.mkdir(parents=True, exist_ok=True)
     frame = lambda i: out / f"{i:05}.jpg"
     parts = [(i, min(PART, count - i)) for i in range(0, count, PART)] if a.only is None else [(a.only, 50)]
@@ -69,7 +70,7 @@ def main():
                 t, left = time.time(), balance()
                 if left <= a.reserve:
                     sys.exit(f"stopping: {left:.2f} units left, --reserve is {a.reserve}")
-                env = {"RH_MODEL": a.model, "RH_W": w, "RH_H": h, "RH_FIRST": i, "RH_COUNT": n}
+                env = {"RH_MODEL": a.model, "RH_W": w, "RH_H": h, "RH_FIRST": i, "RH_COUNT": n, "RH_DETAIL": a.detail}
                 colab("exec", "-s", SESSION, "--timeout", "1800", *(x for kv in env.items() for x in ("--env", "%s=%s" % kv)),
                       "-f", str(Path(__file__).with_name("remote_video.py")))
                 retry("download", "-s", SESSION, "/content/out.tar", str(tout))

@@ -101,6 +101,12 @@ upscaler you download yourself; nothing upscaled ships with this project.
    different version of a game file are rebuilt).
 3. Turn on Options → *HD scenery and menus*. Levels without a pack keep the original backdrop.
 
+### Repainted trees
+
+Options → Game → *Repainted trees* (on by default) replaces three of Sherwood's trees with newly painted ones and
+turns the dotted see-through leaves of the crossroads maps into smooth ones. It needs no pack. The pictures and how
+they were made: [`engine/art/remade`](engine/art/remade/README.md).
+
 ### Optional: HD characters
 
 Options → Graphics → *HD characters* uses locally built 2× sprite frames above 1× zoom.
@@ -139,6 +145,9 @@ cargo run --release --bin rhhdpack -- --characters heroes --batch $D   # writes 
 python3 ../tools/colab/upscale.py $D                                   # up, upscale, down
 cargo run --release --bin rhhdpack -- --characters heroes --batch $D   # builds the packs
 ```
+
+The model smooths fine grain (soil, straw, stone) away, so `rhhdpack` puts it back from the original art. Use
+`--detail 0.5` for half of it or `--detail 0` for the smooth look; only the last step runs again, without a GPU.
 
 `--batch` works for `--levels`, `--all` and `--interface` (menus, HUD, fonts, loading screen, minimaps) too, and
 `tools/colab/video.py MOVIE.vid WORK_DIR` makes an HD copy of a cutscene. All of these follow Options → *HD scenery

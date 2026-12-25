@@ -8,6 +8,8 @@
 
 # Generated test renders / screenshots of game assets
 *.png
+# our own art, not the game's
+!/engine/art/remade/**/*.png
 *.rhc
 *.rhi
 *.rhm

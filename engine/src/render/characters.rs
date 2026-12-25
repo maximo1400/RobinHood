@@ -27,6 +27,13 @@ fn size(tex: &FrameTex<'_>) -> usize {
     tex.src.w as usize * tex.src.h as usize * 4 * (tex.color.is_some() as usize + tex.shadow.is_some() as usize)
 }
 
+impl Cache<'_> {
+    pub(super) fn clear(&mut self) {
+        self.frames.clear();
+        self.bytes = 0;
+    }
+}
+
 impl<'tc, C> SceneRenderer<'tc, C> {
     /// Enable character packs independently of the backdrop. Turning both off releases all HD poses.
     pub fn set_hd_characters(&mut self, on: bool, root: Option<&Path>) {

@@ -511,6 +511,9 @@ outputs are reused. Upscaler from `--upscaler` / `$RH_UPSCALER` / `PATH`, models
   model's detail stays, the original's local colour comes back (original vs HD after the fix: H01
   88.4/71.0/42.5 vs 88.7/71.2/42.8; Sherwood 104.6/74.7/27.2 vs 104.9/74.9/27.4; night Sherwood
   43.4/31.5/14.4 vs 43.5/31.6/14.6). Pack version 2.
+- *Grain* (`--detail`, default 1): the same step also adds `detail · (orig − down(hd))` without its low
+  frequencies, i.e. the fine texture x4plus took for noise. At 1 the result averages to the original. The value is
+  part of the stored model name, so another one rebuilds the pack.
 - *Seams*: the 2 border columns of a tile against the first 2 of its neighbour differ by 0.5 % mean
   (≈1.3/255), against 4.3 % between ordinary adjacent columns: invisible at zoom 2.
 
@@ -596,6 +599,22 @@ Compression varies with coverage and texture detail. AI output size and quality 
 unmeasured. No Vulkan upscaler was installed for this test. The x4plus column projects
 the backdrop Iris Xe rate of 11 kpx/s onto padded atlas area. Model startup per atlas
 and differences between GPUs can materially change these estimates.
+
+## Repainted trees [eng]
+
+Options → Game → *Repainted trees* (`remade_art`, settings v11, on), `render/remade.rs`. Needs no pack and works at every zoom.
+
+- **Sherwood** [data]: the backdrop has bare trunks and the canopies are opaque `shertree.rhs` elements, 9 frames played to
+  and fro. `Arbre04`–`06` (bank 5581, 5590, 5599) are drawn from one new RGBA picture each (`engine/art/remade/`), 2× the
+  first frame's size, on the first frame's rectangle: the original's per-frame corner shifts are taken back out. Sway:
+  `sway()` displaces the picture up to `SWAY` = 1.6 px, nothing at the trunk. Halved to the original's size at zoom ≤ 1.
+  Depth, picking, hidden-character outlines and coverage tests still use the original frame. `Arbre01`–`03` (the big
+  crowns along the top edge) are still the original art.
+- **Crossroads** [data]: the 25 `Treecr0N` canopies clear every other pixel (50 % checker) over a canopy that is *also*
+  painted in the backdrop, so a repaint would need both. `smooth_checker` averages each pixel half and half with its four
+  neighbours: exactly even 50 % opacity, same colour and see-through, no dots. Any element frame that `is_checkered`
+  gets it, HD packs' too.
+- Try other pictures: `RH_REMADE_DIR=DIR`; `rhshots ... --remade` writes `<mission>_remade.png`.
 
 ## HD interface and cutscenes [eng]
 

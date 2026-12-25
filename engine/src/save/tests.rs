@@ -45,6 +45,7 @@ fn settings_round_trip() {
         transparent_shadows: false,
         stronger_shadows: true,
         hd_characters: true,
+        remade_art: false,
         alpha_fov: false,
         background_animations: false,
         effect_animations: false,
@@ -75,7 +76,7 @@ fn settings_round_trip() {
     );
     assert_eq!(loaded.transparent_shadows, orig.transparent_shadows);
     assert_eq!(loaded.stronger_shadows, orig.stronger_shadows);
-    assert!(loaded.hd_characters && !loaded.hd_backgrounds);
+    assert!(loaded.hd_characters && !loaded.hd_backgrounds && !loaded.remade_art);
     assert_eq!(loaded.alpha_fov, orig.alpha_fov);
     assert_eq!(loaded.background_animations, orig.background_animations);
     assert_eq!(loaded.effect_animations, orig.effect_animations);
@@ -108,7 +109,7 @@ fn settings_round_trip() {
     let mut v5 = v4.clone();
     v5.effect_animations = false;
     let text = encode_settings(&v5);
-    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 10);
+    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 11);
     let back = decode_settings(&text).unwrap();
     assert!(back.background_animations && !back.effect_animations);
 
@@ -162,6 +163,7 @@ fn settings_round_trip() {
     // that somehow carries the keys); its two keys round-trip, the speed clamped.
     let v9 = decode_settings("version = 9\nhd_characters = true\ngamepad = false\ngamepad_cursor_speed = 2.0\n").unwrap();
     assert!(v9.hd_characters && v9.gamepad && v9.gamepad_cursor_speed == 1.0);
+    assert!(v9.remade_art, "on in files older than v11");
     let mut v10 = v9.clone();
     v10.gamepad = false;
     v10.gamepad_cursor_speed = 1.5;
