@@ -605,7 +605,7 @@ and differences between GPUs can materially change these estimates.
 Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render/remade.rs`. Needs no pack and works at every zoom.
 
 - **Sherwood** [data]: the backdrop has bare, partly unfinished trunks and the canopies are opaque `shertree.rhs` elements, 9 frames played to
-  and fro. All six, `Arbre01`–`06` (bank 5554, 5563, 5572, 5581, 5590, 5599), are drawn from one new RGBA picture each (`engine/art/remade/`), 2× the
+  and fro. All six, `Arbre01`–`06` (bank 5554, 5563, 5572, 5581, 5590, 5599), are drawn from one new RGBA picture each (`engine/art/remade/quilted/`), 2× the
   first frame's size, on the first frame's rectangle: the original's per-frame corner shifts are taken back out. Sway:
   `mesh()` bends it on the GPU, 12-px cells, up to `SWAY` = 1.6 px, nothing at the trunk, so one texture does for all
   frames (bending on the CPU cost ~50 ms per crown and frame). Loaded with the scene, about 18 MB. Halved to the original's size at zoom ≤ 1.

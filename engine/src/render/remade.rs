@@ -36,7 +36,7 @@ struct Object {
 const OBJECTS: [Object; 6] = [
     Object {
         name: "Arbre01",
-        png: include_bytes!("../../art/remade/guided/Arbre01.png"),
+        png: include_bytes!("../../art/remade/quilted/Arbre01.png"),
         frame: 5554,
         size: (672, 341),
         shift: [(0, 0), (0, 0), (0, 0), (3, 0), (-1, 0), (-2, 0), (-2, 0), (-2, 0), (-2, 0)],
@@ -44,7 +44,7 @@ const OBJECTS: [Object; 6] = [
     },
     Object {
         name: "Arbre02",
-        png: include_bytes!("../../art/remade/guided/Arbre02.png"),
+        png: include_bytes!("../../art/remade/quilted/Arbre02.png"),
         frame: 5563,
         size: (728, 274),
         shift: [(0, 0); PHASES],
@@ -52,7 +52,7 @@ const OBJECTS: [Object; 6] = [
     },
     Object {
         name: "Arbre03",
-        png: include_bytes!("../../art/remade/guided/Arbre03.png"),
+        png: include_bytes!("../../art/remade/quilted/Arbre03.png"),
         frame: 5572,
         size: (464, 490),
         shift: [(0, 0); PHASES],
@@ -60,7 +60,7 @@ const OBJECTS: [Object; 6] = [
     },
     Object {
         name: "Arbre04",
-        png: include_bytes!("../../art/remade/astra/Arbre04.png"),
+        png: include_bytes!("../../art/remade/quilted/Arbre04.png"),
         frame: 5581,
         size: (300, 237),
         shift: [(0, 0); PHASES],
@@ -68,7 +68,7 @@ const OBJECTS: [Object; 6] = [
     },
     Object {
         name: "Arbre05",
-        png: include_bytes!("../../art/remade/astra/Arbre05.png"),
+        png: include_bytes!("../../art/remade/quilted/Arbre05.png"),
         frame: 5590,
         size: (368, 231),
         shift: [(0, 0), (0, -1), (0, -1), (0, 0), (1, -1), (1, -1), (1, -1), (1, -1), (1, -1)],
@@ -76,7 +76,7 @@ const OBJECTS: [Object; 6] = [
     },
     Object {
         name: "Arbre06",
-        png: include_bytes!("../../art/remade/opus/Arbre06.png"),
+        png: include_bytes!("../../art/remade/quilted/Arbre06.png"),
         frame: 5599,
         size: (280, 200),
         shift: [(0, 0), (0, 0), (0, 0), (1, 0), (1, 1), (1, 1), (2, 1), (2, 1), (2, 1)],

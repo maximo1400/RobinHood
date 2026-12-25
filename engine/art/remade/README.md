@@ -1,27 +1,25 @@
 # Remade textures
 
-New art, made for this engine. The three big crowns follow the original's layout and colours leaf by leaf; the smaller
-trees only its outline and style. `src/render/remade.rs` draws one
-picture per object in place of the original sprite (Options → Game → *Remade textures*).
+New art, made for this engine in the original's composition, light and colours (Options → Game → *Remade textures*).
 
-| Object (Sherwood) | Bank frames | Picture | In use |
-| --- | --- | --- | --- |
-| `Arbre01`, the tree-house oak's crown, top edge | 5554–5562 | 1344×682 | `guided` |
-| `Arbre02`, the row of crowns, top left | 5563–5571 | 1456×548 | `guided` |
-| `Arbre03`, the crown down the right edge | 5572–5580 | 928×980 | `guided` |
-| `Arbre04`, the round tree by the camp fire | 5581–5589 | 600×474 | `astra` |
-| `Arbre05`, the crown at the bottom edge | 5590–5598 | 736×462 | `astra` |
-| `Arbre06`, the wasps' nest tree by the stream | 5599–5607 | 560×400 | `opus` |
+## Sherwood's crowns
 
-- `astra/`: painted with GPT Astra's image generator, given the original's outline and the scene for style.
-- `opus/`: grown and rendered by `tools/art/grow_tree.py` (Claude Opus), repeatable from a seed.
-- `guided/`: repainted by `tools/art/repaint_tree.py`, repeatable from a seed: `repaint_tree.py ORIGINAL.png OUT.png N`,
-  with the first bank frame as a PNG and N the tree's number. New leaves, coarse to fine, go where the canvas differs most
-  from the original and take the (slightly blurred) colour there, so limbs, gaps and light stay.
+`src/render/remade.rs` draws one picture per object in place of the original sprite, from `quilted/`.
 
-Which way for which tree: judge at zoom 1 with the whole scene in view, not only close up. Freely painted crowns
-(both other ways were tried for `Arbre01`-`03`) looked fine at zoom 2, but at zoom 1 were flat walls of oversized leaves
-without limbs or gaps. The guided way turns the small, speckled trees to confetti; those are better painted freely.
+| Object (Sherwood) | Bank frames | Size |
+| --- | --- | --- |
+| `Arbre01`, the tree-house oak's crown, top edge | 5554–5562 | 1344×682 |
+| `Arbre02`, the row of crowns, top left | 5563–5571 | 1456×548 |
+| `Arbre03`, the crown down the right edge | 5572–5580 | 928×980 |
+| `Arbre04`, the round tree by the camp fire | 5581–5589 | 600×474 |
+| `Arbre05`, the crown at the bottom edge | 5590–5598 | 736×462 |
+| `Arbre06`, the wasps' nest tree by the stream | 5599–5607 | 560×400 |
+
+`tools/art/quilt_crowns.py` made them, repeatable: small squares of the leaves painted for the crossroads (`ground/`), each
+chosen for the light, colour and clumps the original crown has there, joined along quiet seams, in the original's outline.
+
+Judge a new picture at zoom 1 with the whole scene in view, not only close up. Earlier ways are in the git history: freely
+painted crowns turned to flat walls at zoom 1, and strokes laid from the original's colours looked rough on the new ground.
 
 A picture is an 8-bit RGBA PNG, twice the size of the object's first frame, standing where that frame stands. It
 holds the canopy only: the trunk is painted in the backdrop. The engine bends it for the nine sway frames.
