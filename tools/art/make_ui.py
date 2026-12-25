@@ -27,7 +27,9 @@ GAP = 8
 GROUPS = {
     'cards': (14, [0x2a, *range(0x47, 0x4c), *range(0x71, 0x74), *range(0x12b, 0x134)]),
     'actions': (14, [*range(0x2b, 0x2e), *range(0x4c, 0x5b), 0x74, 0x75, *range(0xc0, 0xc4)]),
-    'hud': (12, [*range(1, 6), 0xe, 0x17, 0x3c, 0x3d, 0xfb, 0xf0, 0xf1, 0xa5, 0xd1, 0x46, *range(0x2e, 0x34)]),
+    'hud': (12, [*range(1, 6), 0xe, 0x17, 0x3c, 0x3d, 0xfb, 0xf0, 0xf1, 0xa5, 0xd1, 0x46]),
+    # The leaves are no smooth thing.
+    'leaves': (5, [*range(0x2e, 0x34)]),
     'seals': (14, [0x91, 0x92, 0x115, 0x116, 0x119, 0x11a, 0xd3]),
     'cursors': (18, 'CUR '),
     'signs': (16, [*range(0x9, 0xe), 0x10, 0x1e, *range(0x36, 0x3a), *range(0x76, 0x7b), 0x8e, 0xdc, 0xdd, 0xee, 0xef, 0xf2, 0xf3, 0xf9, 0xfa,
@@ -104,7 +106,10 @@ def colours(old, big, strength):
     solid &= ~((old[..., 1] >= 160) & (old[..., 0] <= 16) & (old[..., 2] <= 16))
     was = spread(old[..., :3], solid)
     new = smoothed(spread(big[..., :3], solid.repeat(2, 0).repeat(2, 1) & (big[..., 3] > 200)), strength, 3, 5.)
-    return new + .6 * doubled(smoothed(was, .7 * strength, 1, 3.) - halved(new)), solid
+    # Small ones need all of the original's colour.
+    small = max(old.shape[:2]) <= 24
+    was = was if small else smoothed(was, .7 * strength, 1, 3.)
+    return new + (1.2 if small else .6) * doubled(was - halved(new)), solid
 
 
 def picture(old, big, strength):

@@ -88,13 +88,14 @@ fn main() -> Result<()> {
 
     // 1. Day mission HUD (1280x720 to exercise PIC 0x32 horizontal filler)
     let day_path = out_dir.join("ui_hud_day.png");
-    render_hud_png(&gd, &bank, &mut sys, &day_scene, (1280, 720), CursorKind::Attack, false, &day_path)?;
+    render_hud_png(&gd, &bank, &mut sys, &day_scene, ((1280, 720), 1.0), CursorKind::Attack, false, &day_path)?;
     println!("wrote {}", day_path.display());
 
-    // 1a. Paused HUD with objectives at the 800x600 minimum and at 1280x720 (top-row layout).
-    for size in [(800u32, 600u32), (1280, 720)] {
-        let path = out_dir.join(format!("ui_hud_paused_{}x{}.png", size.0, size.1));
-        render_hud_png(&gd, &bank, &mut sys, &day_scene, size, CursorKind::Attack, true, &path)?;
+    // 1a. Paused HUD with objectives at the 800x600 minimum and larger (top-row layout), then enlarged.
+    for (size, scale) in [((800u32, 600u32), 1.0f32), ((1280, 720), 1.0), ((1920, 1080), 1.0), ((1920, 1080), 1.5)] {
+        let enlarged = if scale > 1.0 { format!("_x{scale}") } else { String::new() };
+        let path = out_dir.join(format!("ui_hud_paused_{}x{}{enlarged}.png", size.0, size.1));
+        render_hud_png(&gd, &bank, &mut sys, &day_scene, (size, scale), CursorKind::Attack, true, &path)?;
         println!("wrote {}", path.display());
     }
 
@@ -118,7 +119,7 @@ fn main() -> Result<()> {
 
     // 2. Night mission HUD (1024x768)
     let night_path = out_dir.join("ui_hud_night.png");
-    render_hud_png(&gd, &bank, &mut sys, &night_scene, (1024, 768), CursorKind::Walk, false, &night_path)?;
+    render_hud_png(&gd, &bank, &mut sys, &night_scene, ((1024, 768), 1.0), CursorKind::Walk, false, &night_path)?;
     println!("wrote {}", night_path.display());
 
     // 3. Menus (Main, Pause over scene, Options, MissionSelect)
@@ -277,7 +278,7 @@ fn render_hud_png(
     bank: &SpriteBank,
     sys: &mut TextSystem,
     scene: &Scene,
-    size: (u32, u32),
+    (size, scale): ((u32, u32), f32),
     cursor: CursorKind,
     paused: bool,
     out_path: &Path,
@@ -295,7 +296,9 @@ fn render_hud_png(
     let mut cam = Camera::centered_on((f.0 as f32, f.1 as f32), size, 1.0);
     cam.clamp((scene.backdrop.width, scene.backdrop.height), size);
     rhviewer::render::draw_scene(&mut sr, &mut ui, scene, None, &cam, 0, DrawOptions::default())?;
-    hud.set_view_size(size.0, size.1);
+    let view = ((size.0 as f32 / scale).round() as u32, (size.1 as f32 / scale).round() as u32);
+    hud.set_view_size(view.0, view.1);
+    hud.ui_scale = scale;
     if !hud.heroes.is_empty() {
         hud.set_hero_health(0, 82.0, 100.0);
         if hud.heroes.len() > 1 {
@@ -308,7 +311,7 @@ fn render_hud_png(
     hud.set_cursor(cursor);
     hud.paused = paused;
     hud.show_objectives = paused;
-    hud.mouse_pos = (size.0 as f32 * 0.56, size.1 as f32 * 0.44);
+    hud.mouse_pos = (view.0 as f32 * 0.56, view.1 as f32 * 0.44);
     // Action slots of every hero (grouped per hero), the first one's first usable slot armed.
     let all: Vec<usize> = hud.heroes.iter().map(|h| h.sprite_idx).collect();
     if let Some(&h) = all.first() {
@@ -317,7 +320,7 @@ fn render_hud_png(
         hud.sync_action_slots(scene, &all, armed);
     }
 
-    hud.draw(&mut ui, &cam, 0)?;
+    ui.scaled(scale, |ui| hud.draw(ui, &cam, 0))?;
     if let Some(b) = code.and_then(|code| sys.briefing(code))
         && let Some(d) = b.dialogs.first()
     {

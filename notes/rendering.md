@@ -638,6 +638,11 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   that leave the line are pressed together; the centring height is that of the new capitals, so labels sit in the middle of
   buttons. `BitmapFont::scaled` draws them anew instead of enlarging, and `Ui::scaled` uses its 2× layer. The parchment is
   cut to length, not stretched; new pictures are `REMADE` in `ui/paint.rs`.
+- **Small pictures** (`ui/icons.rs`, `art/remade/ui/`, made by `tools/art/make_ui.py`): `UiTextures::picture` takes the new picture
+  of an id and slot when there is one of the original's size; so everything drawn through `Ui::image` gets it, marks over heads
+  too. Colour-blind cursors are the new ones remapped (`CB_CURSOR`, a bit of the id: slots are frame numbers, up to 127 in
+  `PICC 0x36`). A sheet is unpacked when its first picture is drawn. Not replaced: the camp map's towns and armies, film
+  stills, the minimap, `PIC 0x46` and what `render.rs` draws itself (splashes, circles, the ghost).
 - Try other pictures: `RH_REMADE_DIR=DIR`; `rhshots ... --remade` writes `<mission>_remade.png`.
 
 ## HD interface and cutscenes [eng]

@@ -74,6 +74,12 @@ The white rims round the stones of `Croisement03` were toned down once in the gr
 - `faces/ID.jpg` and `ID.png`: the speakers' portraits (`src/ui/faces.rs`), cut out of their square of paper by
   `tools/art/cut_faces.py` from the upscaled originals of `rhhdpack --interface`.
 
+- `ui/`: hero cards, action icons, HUD buttons and leaves, seals, cursors, signs over heads and menu pieces, every state
+  and frame (`src/ui/icons.rs`). `tools/art/make_ui.py HD_FOLDER engine/art/remade/ui [GROUP...]` makes them from the
+  upscaled originals: grain filtered out, brightness taken back from the original, a smooth outline instead of the key
+  colour's steps. The wax seals are drawn anew as a relief (`tools/art/seals.py`). A group is a sheet of colours (`.jpg`),
+  one of opacity (`.png`) and a list (`.txt`: id, slot, place, original size); a picture not listed stays the original.
+
 `fonts/`: the lettering (`src/text/lettering.rs`) is drawn from two typefaces under the SIL Open Font License (texts
 beside them): New Rocker by Pablo Impallari, Brenda Gallo and Rodrigo Fuenzalida for all text, Pirata One by Rodrigo Fuenzalida and Nicolas Massi for
 titles. Size, average width and colours are measured from the game's own bitmap fonts when it starts.

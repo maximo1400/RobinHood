@@ -26,7 +26,7 @@ macro_rules! sheets {
     };
 }
 
-static SHEETS: [Sheet; 7] = sheets!["cards" "actions" "hud" "seals" "cursors" "signs" "menu"];
+static SHEETS: [Sheet; 8] = sheets!["cards" "actions" "hud" "leaves" "seals" "cursors" "signs" "menu"];
 
 /// A picture's sheet, its place there and the size of the original.
 #[derive(Clone, Copy)]
@@ -84,7 +84,7 @@ mod tests {
         Some(ResArchive::parse(&gd.read(&["DATA", "Interface", "DEFAULT.RES"]).unwrap()).unwrap())
     }
 
-    /// Mean of the premultiplied colours, and of the opacity.
+    /// Mean colour of what is opaque, and the mean opacity in percent.
     fn mean(px: &[u8]) -> [f32; 4] {
         let mut sum = [0.; 4];
         for p in px.as_chunks::<4>().0 {
@@ -93,7 +93,8 @@ mod tests {
                 *s += f32::from(c) * a;
             }
         }
-        sum.map(|s| s * 4. / px.len() as f32)
+        let n = px.len() as f32 / 4.;
+        [0, 1, 2, 3].map(|c| if c < 3 { sum[c] / (sum[3] / 255.).max(1.) } else { sum[3] / 2.55 / n })
     }
 
     #[test]
@@ -118,8 +119,10 @@ mod tests {
                 }
                 assert!(has(id, slot, img.width.into(), img.height.into()), "{id:#x} {slot}");
                 let (old, new) = (mean(&img.decode_rgba().unwrap()), mean(&pixels(id, slot).unwrap()));
+                // Soft edges weigh more in a sign of a few pixels; the seals lost the opaque rim of paper round them.
+                let limit = if img.width.max(img.height) <= 24 { 28. } else { 20. };
                 for (a, b) in old.iter().zip(new) {
-                    assert!((a - b).abs() < 14., "{id:#x} {slot}: {old:?} became {new:?}");
+                    assert!((a - b).abs() < limit, "{id:#x} {slot}: {old:?} became {new:?}");
                 }
                 old_light.push((old[..3].iter().sum::<f32>(), new[..3].iter().sum::<f32>()));
             }
@@ -127,6 +130,22 @@ mod tests {
             for w in old_light.windows(2).filter(|w| (w[1].0 - w[0].0).abs() > 24.) {
                 assert_eq!(w[1].0 > w[0].0, w[1].1 > w[0].1, "{id:#x}");
             }
+        }
+    }
+
+    /// The colour-blind palette finds the green and red of the cursors in the new pictures too.
+    #[test]
+    fn cursors_change_as_much_for_the_colour_blind() {
+        let Some(res) = originals() else { return };
+        let changed = |mut px: Vec<u8>| {
+            let old = px.clone();
+            crate::accessibility::remap_cursor_rgba(&mut px);
+            let n = old.as_chunks::<4>().0.iter().zip(px.as_chunks::<4>().0).filter(|(a, b)| a[3] > 127 && a != b).count();
+            n as f32 * 4. / px.len() as f32
+        };
+        for (id, _, frames) in res.cursors() {
+            let (old, new) = (changed(frames[0].decode_rgba().unwrap()), changed(pixels(id, 0).unwrap()));
+            assert!((old - new).abs() < 0.06 && (old < 0.02 || new > old * 0.5), "{id:#x}: {old} became {new}");
         }
     }
 }
