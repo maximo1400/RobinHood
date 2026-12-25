@@ -8,8 +8,8 @@ use anyhow::{Context, Result, bail};
 use std::path::Path;
 
 /// 2: WASD default; 3: comment volume / frequency; 4: user-defined keys; 5: animation toggles; 6: `upscale_mode`
-/// dropped; 7: `wide_zoom`, `ui_scale`, `hd_backgrounds` (defaults for older files) [eng].
-pub const SETTINGS_VERSION: u32 = 7;
+/// dropped; 7: `wide_zoom`, `ui_scale`, `hd_backgrounds`; 8: `hd_characters` (off in older files) [eng].
+pub const SETTINGS_VERSION: u32 = 8;
 
 /// Serialize [`MenuSettings`] to a human-readable TOML string.
 pub fn encode_settings(s: &MenuSettings) -> String {
@@ -42,6 +42,7 @@ pub fn encode_settings(s: &MenuSettings) -> String {
          wide_zoom = {}\n\
          ui_scale = \"{}\"\n\
          hd_backgrounds = {}\n\
+         hd_characters = {}\n\
          difficulty = \"{diff}\"\n\
          key_set = \"{key_set}\"\n",
         s.fx_volume.clamp(0.0, 1.0),
@@ -59,6 +60,7 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         s.wide_zoom,
         s.ui_scale.config_str(),
         s.hd_backgrounds,
+        s.hd_characters,
     );
     if s.has_custom_keys() {
         out.push_str("\n[custom_keys]\n");
@@ -172,6 +174,9 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             }
             "hd_backgrounds" => {
                 out.hd_backgrounds = parse_bool(val, line_no + 1, "hd_backgrounds")?;
+            }
+            "hd_characters" => {
+                out.hd_characters = parse_bool(val, line_no + 1, "hd_characters")?;
             }
             "wide_zoom" => {
                 out.wide_zoom = parse_bool(val, line_no + 1, "wide_zoom")?;

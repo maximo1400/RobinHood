@@ -44,6 +44,7 @@ fn settings_round_trip() {
         comments_frequency: 7,
         transparent_shadows: false,
         stronger_shadows: true,
+        hd_characters: true,
         alpha_fov: false,
         background_animations: false,
         effect_animations: false,
@@ -66,6 +67,7 @@ fn settings_round_trip() {
     assert_eq!((loaded.wide_zoom, loaded.ui_scale), (orig.wide_zoom, orig.ui_scale));
     assert_eq!(loaded.transparent_shadows, orig.transparent_shadows);
     assert_eq!(loaded.stronger_shadows, orig.stronger_shadows);
+    assert!(loaded.hd_characters && !loaded.hd_backgrounds);
     assert_eq!(loaded.alpha_fov, orig.alpha_fov);
     assert_eq!(loaded.background_animations, orig.background_animations);
     assert_eq!(loaded.effect_animations, orig.effect_animations);
@@ -98,7 +100,7 @@ fn settings_round_trip() {
     let mut v5 = v4.clone();
     v5.effect_animations = false;
     let text = encode_settings(&v5);
-    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 7);
+    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 8);
     let back = decode_settings(&text).unwrap();
     assert!(back.background_animations && !back.effect_animations);
 
@@ -125,6 +127,7 @@ fn settings_round_trip() {
     // [eng] a saved "auto" (the v7 default) now means the conservative size: 1x up to
     // 1440p. The new 1.25x step round-trips.
     let auto = decode_settings("version = 7\nui_scale = \"auto\"\n").unwrap();
+    assert!(!auto.hd_characters);
     assert_eq!(auto.ui_scale, crate::ui::UiScale::Auto);
     assert_eq!(auto.ui_scale.factor((2560, 1440)), 1.0);
     assert_eq!(auto.ui_scale.factor((1920, 1080)), 1.0);

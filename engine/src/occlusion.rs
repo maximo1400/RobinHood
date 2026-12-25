@@ -236,11 +236,18 @@ pub fn in_lit_zone(level: &Level, mode: u32, layer: u16, p: (f32, f32)) -> bool 
 /// Without `outline`: covered pixels become transparent (`FUN_005bbf20`).
 /// FUN_005bc3c0
 pub fn apply_mask(buf: &mut [u16], w: i32, h: i32, fx: i32, fy: i32, m: &DecodedMask, outline: Option<u16>) {
-    let (ox, oy) = (m.x - fx, m.y - fy);
+    apply_mask_scaled::<1>(buf, w, h, fx, fy, m, outline);
+}
+
+/// Texture dimensions are texels. FACE bits, placement and outline width stay in map pixels.
+pub(crate) fn apply_mask_scaled<const S: i32>(
+    buf: &mut [u16], w: i32, h: i32, fx: i32, fy: i32, m: &DecodedMask, outline: Option<u16>,
+) {
+    let (ox, oy) = ((m.x - fx) * S, (m.y - fy) * S);
     let x0 = ox.max(0);
-    let x1 = (ox + m.w).min(w);
+    let x1 = (ox + m.w * S).min(w);
     let y0 = oy.max(0);
-    let y1 = (oy + m.h).min(h);
+    let y1 = (oy + m.h * S).min(h);
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -248,7 +255,7 @@ pub fn apply_mask(buf: &mut [u16], w: i32, h: i32, fx: i32, fy: i32, m: &Decoded
     for y in y0..y1 {
         let row = (y * w) as usize;
         for x in x0..x1 {
-            if !m.bit(x - ox, y - oy) {
+            if !m.bit((x - ox) / S, (y - oy) / S) {
                 continue;
             }
             let i = row + x as usize;
@@ -256,8 +263,8 @@ pub fn apply_mask(buf: &mut [u16], w: i32, h: i32, fx: i32, fy: i32, m: &Decoded
                 None => KEY_TRANSPARENT,
                 Some(col) => {
                     let a = solid(buf[i]);
-                    let edge = x < x1 - 1 && {
-                        let b = solid(buf[i + 1]);
+                    let edge = x < x1 - S && {
+                        let b = solid(buf[i + S as usize]);
                         a != b && (a == KEY_TRANSPARENT || b == KEY_TRANSPARENT)
                     };
                     if edge { col } else { KEY_TRANSPARENT }
@@ -310,6 +317,21 @@ mod tests {
         let mut b = vec![1, 2, 3, 4];
         apply_mask(&mut b, 4, 1, 10, 5, &m, None);
         assert_eq!(b, vec![1, 2, KEY_TRANSPARENT, 4]);
+    }
+
+    #[test]
+    fn hd_masks_expand_each_face_bit_and_outline_to_two_texels() {
+        let m = DecodedMask { x: 11, y: 6, w: 4, h: 1, stride: 1, bits: vec![0xE0] };
+        for col in [None, Some(0xf800)] {
+            let mut one = [KEY_SHADOW, 42, 42, KEY_TRANSPARENT, 42].repeat(3);
+            let double = |px: &[u16]| -> Vec<u16> {
+                px.chunks_exact(5).flat_map(|row| row.iter().flat_map(|&c| [c, c]).collect::<Vec<_>>().repeat(2)).collect()
+            };
+            let mut two = double(&one);
+            apply_mask(&mut one, 5, 3, 10, 5, &m, col);
+            apply_mask_scaled::<2>(&mut two, 10, 6, 10, 5, &m, col);
+            assert_eq!(two, double(&one));
+        }
     }
 
     /// The grid finds exactly what the full scan finds, on every level's masks.

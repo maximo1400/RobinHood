@@ -61,6 +61,7 @@ usage: rhviewer [MISSION] [options]
   --skip-briefing         start --mission without its briefing
   --no-cinematics         do not play the intro / outro movies (they also skip without ffmpeg)
   --seed N                campaign random seed (default: time)
+  --hd-characters         use local HD characters in a mission screenshot
   --screenshot OUT.png    render one frame offscreen to OUT.png and exit (no window)
   --ui SCREEN             with --screenshot: draw a game screen: menu, select, options, saveload, loading,
                           map, team, team-big, camp (no mission needed), briefing, hud, hud-bow, pause, victory, defeat,
@@ -139,6 +140,7 @@ struct Args {
     no_cinematics: bool,
     seed: Option<u32>,
     screenshot: Option<PathBuf>,
+    hd_characters: bool,
     ui: Option<String>,
     mouse: Option<(f32, f32)>,
     at: Option<(f32, f32)>,
@@ -192,6 +194,7 @@ fn parse_args() -> Result<Args> {
             "--skip-briefing" => a.skip_briefing = true,
             "--no-cinematics" => a.no_cinematics = true,
             "--seed" => a.seed = Some(val()?.parse().context("--seed")?),
+            "--hd-characters" => a.hd_characters = true,
             "--screenshot" => a.screenshot = Some(val()?.into()),
             "--ui" => a.ui = Some(val()?),
             "--mouse" => a.mouse = Some(parse_pair(&val()?, ',')?),
@@ -503,6 +506,7 @@ impl<'tc, C> Session<'tc, C> {
         renderer.occluded_outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
         renderer.stronger_shadows = settings.stronger_shadows;
+        renderer.set_hd_characters(settings.hd_characters, None);
         if settings.hd_backgrounds {
             eprintln!("{}", renderer.set_hd_backgrounds(true, None));
         }
@@ -1001,6 +1005,7 @@ impl<'tc, C> Session<'tc, C> {
         self.renderer.occluded_outlines = s.display_outlines;
         self.renderer.transparent_shadows = s.transparent_shadows;
         self.renderer.stronger_shadows = s.stronger_shadows;
+        self.renderer.set_hd_characters(s.hd_characters, None);
         if s.hd_backgrounds != self.renderer.hd_requested() {
             eprintln!("{}", self.renderer.set_hd_backgrounds(s.hd_backgrounds, None));
         }
@@ -3937,6 +3942,7 @@ fn screenshot(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
     let mut canvas = Canvas::from_surface(surface)?;
     let creator = canvas.texture_creator();
     let mut renderer = SceneRenderer::new(&creator, bank, scene)?;
+    renderer.set_hd_characters(args.hd_characters, None);
     renderer.draw(&mut canvas, scene, &cam, tick, DrawOptions { overlay: args.overlay, labels: false, ..Default::default() })?;
     if args.order.is_some() || args.overlay || args.graph {
         let sel = Selection { heroes: ordered, ..Default::default() };
