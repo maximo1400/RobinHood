@@ -38,6 +38,17 @@ trees keep the original's outlines. The four pictures moved at most 1 px.
 which shows beside the new crown and was filled with leaf litter.
 `tools/art/repaint_ground.py` cuts the tiles and puts the painted ones together (the prompt is in it).
 
+## Running water
+
+`water/` lets the streams of `Croisement03` and `Sherwood` run (`src/render/remade/water.rs`; the other two maps have none).
+It is the ground's own painted water: `NAME.jpg` has it alone, with banks, stones and leaves filled in, `NAME.png` tells where
+it shows, `NAME-flow.png` how fast it goes and where to. The engine lets three copies of it drift along the stream and take
+turns, and lays the still ground back over them, so stones, logs and banks stay as painted.
+
+`tools/art/make_water.py` makes all of it again from the ground pictures and the original's river sprites: run it after a
+change to either ground. A stone or branch that drifts along with the water goes into its list `still`
+(`--debug DIR` draws the stream over the ground).
+
 ## Interface
 
 `src/ui/paint.rs` (`REMADE`) draws these at twice the size of the pictures of `DEFAULT.RES` they stand for.

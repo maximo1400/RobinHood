@@ -1109,8 +1109,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, outline_color, self.outlines)),
             };
             if matches!(si.style, Style::ElementSoft | Style::ElementHard)
-                && self.draw_remade(canvas, &p, cam)?
+                && self.draw_remade(canvas, &p, cam, tick)?
             {
+                self.draw_leaves_over_water(canvas, scene, &p, cam, tick)?;
                 continue;
             }
             let tex = if cam.zoom > 1.0 && self.prepare_hd_character(key, &sc.masks) {

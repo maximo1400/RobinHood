@@ -615,10 +615,19 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   2× picture (half size at zoom ≤ 1; it goes before an HD pack), and the canopies are cut from it along the sprites' outlines.
   Each is bent by the wind twice, opaque on the ground and 50 % at the sprite's depth, so leaves never show double. Still
   sprites that match the backdrop (a trunk before the characters) are cut anew as well. ~0.2 s when the map loads.
-  Moving water (`Riviere`) is still the original's; leaves that hang over it are drawn again after it.
+  Leaves that hang over moving water (`Riviere`) are drawn again after it.
   Elsewhere `smooth_checker` averages each pixel half and half with its four
   neighbours: exactly even 50 % opacity, same colour and see-through, no dots. Any element frame that `is_checkered`
   gets it, HD packs' too.
+- **Running water** (`render/remade/water.rs`, `engine/art/remade/water/`, made by `tools/art/make_water.py`) [data]: the maps' `Riviere`
+  sprites, 2 on Croisement03 (5 frames of 3 ticks) and 10 in Sherwood (10 frames of 1 tick), are opaque pieces of the
+  backdrop's water with stones left out; Croisement01 and 02 have no water. Drawn instead, at the sprites' own depth: the
+  new ground's painted water, three copies drifting along a stream map (16-px mesh, texture coordinates move), each fading in and
+  out with a third of a life between them. With sin² fades their shares add up to 1 and the shares' squares to 1/2, so
+  neither light nor sharpness pulses; the picture has its fine detail raised to make up for the mixing. Calm water (≤ 14 px/s)
+  lives 2.4 s, rapids (to 52 px/s, about the original's foam) 0.6 s in a second set. Then the still ground, clear where water shows.
+  The time is the scene tick's. With all of Sherwood's stream in
+  view a frame costs about 0.1–0.15 ms more (`--bench`, zoom 1), half of that at zoom 2; the map loads about 15 MB of textures more.
 - **Interface**: `TextSystem::set_remade` swaps the 11 bitmap fonts for `text/lettering.rs`: outlines (Fondamento, Pirata
   One) filled 4 × 4 finer, in the original's line height, capital height, average width and row colours. Tails and accents
   that leave the line are pressed together; the centring height is that of the new capitals, so labels sit in the middle of
