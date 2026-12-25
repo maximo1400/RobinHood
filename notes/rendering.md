@@ -615,7 +615,7 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   frames (bending on the CPU cost ~50 ms per crown and frame). Loaded with the scene, about 18 MB. Halved to the original's size at zoom ≤ 1.
   Depth, picking, hidden-character outlines and coverage tests still use the original frame.
 - **Crossroads** [data]: the 25 `Treecr0N` canopies clear every other pixel (50 % checker) over a canopy that is *also*
-  painted in the backdrop. On a map in `GROUNDS` (`render/remade/ground.rs`: all three crossroads, and Sherwood by day) the whole backdrop is a new
+  painted in the backdrop. On a map in `GROUNDS` (`render/remade/ground.rs`: all three crossroads, and Sherwood by day and, for the epilogue, by night: `NAME-night`) the whole backdrop is a new
   2× picture (half size at zoom ≤ 1; it goes before an HD pack), and the canopies are cut from it along the sprites' outlines.
   Each is bent by the wind twice, opaque on the ground and 50 % at the sprite's depth, so leaves never show double. Still
   sprites that match the backdrop (a trunk before the characters) are cut anew as well. ~0.2 s when the map loads.
@@ -628,7 +628,12 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   in all frames. `*_ombre` and `hidden archer03o` are copies of the old ground, darkened [data]: their brightness against the
   backdrop, smoothed over 1.5 px, becomes black with opacity over the new one, made when a frame is first drawn.
   The camp fire (`5708`–`5727`) had the old ground in its frames; the new one is see-through.
-- **What moves** (`render/remade/moving.rs`) [data]: flags, carts, rolling logs, falling rocks, and 3,900 frames of butterflies, hens, cows and their flies, ducks, pigs, pigeons, frogs and crows,
+- **Calm water and flat shade** (`render/remade/calm.rs`): on maps without a new ground, the water sprites (`eau`, `riviere`,
+  `flotte`) and the backdrop lose the steps of 16-bit colour where they have next to no marks of their own (contrast within 4 px, for
+  backdrops and for water in fog much less than for other water, as walls, grass and weeds in fog have little more than the steps;
+  in the dark the limits shrink with the light, or the weeds of Nottingham's night pond would go). All done when a town
+  loads: 0.2 s for the water, 0.4 to 0.8 s for the backdrop, on four threads.
+- **What moves** (`render/remade/moving.rs`) [data]: signs, targets, torches, braziers, cages, windmills, woodpeckers, flags, carts, rolling logs, falling rocks, and 3,900 frames of butterflies, hens, cows and their flies, ducks, pigs, pigeons, frogs and crows,
   from the HD pack if it has them (even with *HD scenery* off), outline softened (`soften_edges`); else the original's. Where a
   town has only daylight animals (Nottingham's cow, York's crows) the original draws them so in fog and at night too; here they get
   the people's tint.
@@ -663,6 +668,7 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   (`tools/art/campaign.py`); glow and shine follow the new outline. Splashes and the QuickAction ghost (`marks`, in
   `set_mark_art`) are twice as fine; a new splash brings its opacity instead of taking it from its blue. Not replaced:
   the minimap, the title picture, the credits, the menu column and what is drawn as lines (circles).
+- `rhshots OUT MISSION --map --remade` draws whole maps and lists every sprite, `new` or `old`, with its place and frame.
 - Try other pictures: `RH_REMADE_DIR=DIR`; `rhshots ... --remade` writes `<mission>_remade.png`.
 
 ## HD interface and cutscenes [eng]

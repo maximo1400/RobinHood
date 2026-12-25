@@ -17,12 +17,14 @@ use std::path::Path;
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
-/// By the name of the daylight backdrop; its size.
-const GROUNDS: [(&str, (u32, u32), &[u8]); 4] = [
+/// By the name of the backdrop, `-night` for the night's; its size.
+const GROUNDS: [(&str, (u32, u32), &[u8]); 5] = [
     ("Croisement01", (1408, 960), include_bytes!("../../../art/remade/ground/Croisement01.jpg")),
     ("Croisement02", (1792, 1152), include_bytes!("../../../art/remade/ground/Croisement02.jpg")),
     ("Croisement03", (1408, 960), include_bytes!("../../../art/remade/ground/Croisement03.jpg")),
     ("Sherwood", (1920, 1088), include_bytes!("../../../art/remade/ground/Sherwood.jpg")),
+    // The epilogue. Its crowns are painted in, and the engine cuts them out again.
+    ("Sherwood-night", (1920, 1088), include_bytes!("../../../art/remade/ground/Sherwood-night.jpg")),
 ];
 
 /// A picture without holes, RGBA.
@@ -86,9 +88,15 @@ pub(super) struct Ground<'tc> {
     water: Vec<u32>,
     /// The new water, if this map has a river.
     pub(super) stream: Option<Water<'tc>>,
+    /// The whole picture, if it was made for the night: for the crowns that stand in it.
+    pub(super) night: Option<Rgb>,
 }
 
 impl Ground<'_> {
+    pub(super) fn has(&self, frame: u32) -> bool {
+        self.water.contains(&frame) || self.pieces.iter().any(|p| p.frames.contains(&frame))
+    }
+
     pub(super) fn draw_piece<T: RenderTarget>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera, tick: u64) -> Result<bool> {
         if self.stream.as_ref().map_or(Ok(false), |s| s.draw(canvas, p, cam, tick))? {
             return Ok(true);
@@ -123,6 +131,16 @@ impl<'tc> Remade<'tc> {
     /// The new picture of a backdrop tile.
     pub(in crate::render) fn ground_tile(&self, i: usize, zoom: f32) -> Option<(&Texture<'tc>, FRect)> {
         self.ground.as_ref()?.tiles[usize::from(zoom <= 1.)].get(i).map(|(t, src)| (t, *src))
+    }
+
+    /// The original's backdrop tile, smoothed.
+    pub(in crate::render) fn calm_tile(&self, i: usize) -> Option<(&Texture<'tc>, FRect)> {
+        self.backdrop.get(i).map(|(t, src)| (t, *src))
+    }
+
+    /// The original's water, smoothed.
+    pub(in crate::render) fn calm_water(&self, frame: u32) -> Option<&[u8]> {
+        self.water.get(&frame).map(Vec::as_slice)
     }
 }
 
@@ -183,9 +201,10 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     pub(super) fn load_ground(&self, scene: &Scene, dir: Option<&Path>) -> Result<Option<Ground<'tc>>> {
         let name = scene.backdrop_path.file_stem().unwrap_or_default().to_string_lossy();
         let size = (scene.backdrop.width, scene.backdrop.height);
-        // The outro's camp at night is another picture of the same name.
-        let day = scene.backdrop_path.parent().and_then(Path::file_name).is_some_and(|d| d.eq_ignore_ascii_case("Day"));
-        let Some((name, _, jpeg)) = GROUNDS.iter().find(|g| g.0.eq_ignore_ascii_case(&name) && g.1 == size && day) else { return Ok(None) };
+        // The epilogue's camp at night is another picture of the same name.
+        let time = scene.backdrop_path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().to_lowercase();
+        let name = if time == "day" { name.into_owned() } else { format!("{name}-{time}") };
+        let Some((name, _, jpeg)) = GROUNDS.iter().find(|g| g.0.eq_ignore_ascii_case(&name) && g.1 == size) else { return Ok(None) };
         let full = match dir {
             Some(dir) => Rgb::decode(&std::fs::read(dir.join(format!("{name}.jpg")))?)?,
             None => Rgb::decode(jpeg)?,
@@ -209,7 +228,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let water = water.flat_map(|i| scene.sprites[i].group().frames.iter().map(|f| f.bank_frame)).collect();
         // Without it, the original's.
         let stream = self.load_water(scene, name, levels, dir).map_err(|e| eprintln!("warning: remade water: {e:#}")).ok().flatten();
-        Ok(Some(Ground { tiles, pieces, water, stream }))
+        let night = (time == "night").then_some(full);
+        Ok(Some(Ground { tiles, pieces, water, stream, night }))
     }
 
     /// What the sprite shows of the ground, from the new picture. `None`: it is something else.
@@ -289,7 +309,7 @@ mod tests {
     use sdl3::surface::Surface;
 
     /// A mission on each map, and the pieces of its ground that stand still.
-    const MISSIONS: [(&str, usize); GROUNDS.len()] = [("Tac01_FoA_MP", 1), ("Tac02_FoB_EC", 0), ("Tac03_FoC_MP", 1), ("Sherwood", 0)];
+    const MISSIONS: [(&str, usize); GROUNDS.len()] = [("Tac01_FoA_MP", 1), ("Tac02_FoB_EC", 0), ("Tac03_FoC_MP", 1), ("Sherwood", 0), ("SherwoodOutro", 0)];
 
     #[test]
     fn new_grounds_lie_where_the_old_ones_did() {
@@ -308,8 +328,12 @@ mod tests {
                 r.draw(&mut canvas, &scene, &cam, 20, DrawOptions::default()).unwrap();
                 canvas.read_pixels(None).unwrap().with_lock(|px| px.to_vec())
             };
-            let (old, new) = (shot(false), shot(true));
+            let (mut old, new) = (shot(false), shot(true));
             assert!(old != new);
+            if name.ends_with("-night") {
+                // Over it, the original draws the crowns and the water of the day.
+                old = scene.backdrop.pixels.iter().map(|&c| rgb565_to_rgb888(c)).flat_map(|[r, g, b]| [r, g, b, 255]).collect();
+            }
             // The same light on every part of the map.
             const CELL: usize = 64;
             let w = size.0 as usize;
@@ -328,7 +352,7 @@ mod tests {
                 s.object().name.contains("Arbre") && is_checkered(&px, w as usize, 1)
             };
             let trees = scene.sprites.iter().filter(see_through).count();
-            assert_eq!(trees, if *name == "Sherwood" { 0 } else { 8 });
+            assert_eq!(trees, if name.starts_with("Sherwood") { 0 } else { 8 });
             assert_eq!(pieces.iter().filter(|p| p.wind.is_some()).count(), trees, "{name}");
             let others: Vec<_> = pieces.iter().filter(|p| p.wind.is_none()).map(|p| (&scene.sprites[p.sprite].object().name, p.world)).collect();
             assert_eq!(others.len(), *still, "{name}: {others:?}");

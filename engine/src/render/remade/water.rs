@@ -35,7 +35,7 @@ struct River {
     flow: &'static [u8],
 }
 
-const RIVERS: [River; 2] = [
+const RIVERS: [River; 3] = [
     River {
         name: "Croisement03",
         at: (594, 494),
@@ -47,6 +47,14 @@ const RIVERS: [River; 2] = [
         name: "Sherwood",
         at: (1160, 84),
         jpeg: include_bytes!("../../../art/remade/water/Sherwood.jpg"),
+        mask: include_bytes!("../../../art/remade/water/Sherwood.png"),
+        flow: include_bytes!("../../../art/remade/water/Sherwood-flow.png"),
+    },
+    // The same river by night.
+    River {
+        name: "Sherwood-night",
+        at: (1160, 84),
+        jpeg: include_bytes!("../../../art/remade/water/Sherwood-night.jpg"),
         mask: include_bytes!("../../../art/remade/water/Sherwood.png"),
         flow: include_bytes!("../../../art/remade/water/Sherwood-flow.png"),
     },
@@ -166,8 +174,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             Ok(path.map(std::fs::read).transpose()?.map_or(own.into(), Into::into))
         };
         let water = Rgb::decode(&read(&format!("{name}.jpg"), river.jpeg)?)?;
-        let (mw, mh, mask) = png(&read(&format!("{name}.png"), river.mask)?, 1)?;
-        let (fw, fh, flow) = png(&read(&format!("{name}-flow.png"), river.flow)?, 3)?;
+        let bed = name.trim_end_matches("-night");
+        let (mw, mh, mask) = png(&read(&format!("{bed}.png"), river.mask)?, 1)?;
+        let (fw, fh, flow) = png(&read(&format!("{bed}-flow.png"), river.flow)?, 3)?;
         ensure!((mw, mh) == (water.w, water.h), "{name}: water {}x{}, mask {mw}x{mh}", water.w, water.h);
         ensure!((fw, fh) == (ground[1].w / CELL as usize + 1, ground[1].h / CELL as usize + 1), "{name}: stream {fw}x{fh}");
         let (ox, oy) = river.at;
@@ -287,7 +296,7 @@ mod tests {
     fn water_runs_and_stones_stand() {
         let Some(gd) = test_game_data() else { return };
         let bank = SpriteBank::open_game_shared(&gd).unwrap();
-        for (river, mission) in RIVERS.iter().zip(["Tac03_FoC_MP", "Sherwood"]) {
+        for (river, mission) in RIVERS.iter().zip(["Tac03_FoC_MP", "Sherwood", "SherwoodOutro"]) {
             let scene = Scene::load(&gd, mission).unwrap();
             let (w, h, mask) = png(river.mask, 1).unwrap();
             let mut canvas = Canvas::from_surface(Surface::new(w as u32, h as u32, PixelFormat::RGBA32).unwrap()).unwrap();

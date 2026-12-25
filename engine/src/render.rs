@@ -914,9 +914,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Ok(())
     }
 
-    /// Whether the frame is an animal, flag, cart or the like, whose looks are mended.
+    /// Whether the frame is an animal, flag, cart, sign or the like, whose looks are mended.
     fn is_mended(&self, key: FrameKey) -> bool {
-        self.remade.is_some() && matches!(key.style, Style::ElementSoft | Style::ElementHard) && remade::moving::has(key.frame)
+        self.remade.is_some() && key.style != Style::Character && remade::moving::has(key.frame)
     }
 
     fn build(&self, key: FrameKey, masks: &[usize]) -> Option<FrameTex<'tc>> {
@@ -969,6 +969,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         }
         if self.remade.is_some() && matches!(key.style, Style::ElementSoft | Style::ElementHard) && remade::is_checkered(&px, w as usize, SCALE as usize) {
             remade::smooth_checker(&mut rgba, w as usize, SCALE as usize);
+        }
+        if let Some(calm) = self.remade.as_ref().and_then(|r| r.calm_water(key.frame)).filter(|c| c.len() == rgba.len()) {
+            rgba.copy_from_slice(calm);
         }
         let any_color = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
         if any_color && self.filter == ScaleMode::Linear {
@@ -1191,8 +1194,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 lighting: self.lighting,
                 masked: (!sc.masks.is_empty()).then_some((p.x, p.y, si.layer, outline_color, self.outlines)),
             };
-            // Of characters, only a hero under a leaf pile has a new picture.
-            let tex = if (!character || sc.masks.is_empty()) && self.draw_remade(canvas, &p, cam, tick)? {
+            // Of characters, only a hero under a leaf pile has a new picture: a pile like the one he lies in, which is
+            // never cut off by what stands before it either.
+            let tex = if (!character || sc.masks.is_empty() || remade::is_pile(p.bank_frame)) && self.draw_remade(canvas, &p, cam, tick)? {
                 None
             } else if cam.zoom > 1.0 && self.prepare_hd_character(key, &sc.masks) {
                 Some(&self.hd_characters.as_ref().unwrap().frames[&key].0)
@@ -1305,7 +1309,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 let new = self.remade.as_ref().and_then(|r| r.ground_tile(i, cam.zoom));
                 let (tex, src) = match new.or_else(|| self.hd.as_ref().filter(|_| hd_on)?.tile(i)) {
                     Some((t, src)) => (t, src),
-                    None => (&tile.tex, tile.src),
+                    None => self.remade.as_ref().and_then(|r| r.calm_tile(i)).unwrap_or((&tile.tex, tile.src)),
                 };
                 canvas.copy(tex, Some(src), dst).map_err(|e| anyhow!("{e}"))?;
                 profile::copies(1);
