@@ -3,29 +3,38 @@
 //! Usage:
 //!   `rhvideo Intro`
 //!   `rhvideo Intro --frames ../extracted/round6 --at 5,10,20`
+//!   `rhvideo Intro --bench`
 
 use anyhow::{Context, Result, bail};
 use rhviewer::audio::Audio;
 use rhviewer::gamedata::GameData;
+use rhviewer::video::bink::audio::AudioDecoder;
+use rhviewer::video::bink::video::VideoDecoder;
+use rhviewer::video::bink::{BinkFile, load_tables, resolve_cinematic_path};
 use rhviewer::video::{Cinematic, VideoTexture, write_frame_png};
 use sdl3::event::Event;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
 usage: rhvideo [--data DIR] MOVIE
        rhvideo [--data DIR] MOVIE --frames OUTDIR --at T1,T2,...
+       rhvideo [--data DIR] MOVIE --bench
 
   MOVIE            cinematic name (e.g. Intro, Outro) or path to .vid file
   --data DIR       game directory containing DATA/ (default ../game or ./game)
   --frames OUTDIR  headless mode: dump PNG frames at --at timestamps and exit
-  --at T1,T2,...   comma-separated timestamps in seconds (default 5,10,20)";
+  --at T1,T2,...   comma-separated timestamps in seconds (default 5,10,20)
+  --bench          decode the whole movie (video to RGBA, and audio) as fast as possible
+                   on one thread and report the speed";
 
 struct Args {
     data: PathBuf,
     movie: String,
     frames_dir: Option<PathBuf>,
     at: Vec<f64>,
+    bench: bool,
 }
 
 fn default_data_dir() -> PathBuf {
@@ -60,6 +69,7 @@ fn parse_args() -> Result<Args> {
     let mut movie: Option<String> = None;
     let mut frames_dir: Option<PathBuf> = None;
     let mut at: Option<Vec<f64>> = None;
+    let mut bench = false;
 
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -72,6 +82,7 @@ fn parse_args() -> Result<Args> {
             "--data" => data = Some(val()?.into()),
             "--frames" => frames_dir = Some(val()?.into()),
             "--at" => at = Some(parse_at_list(&val()?)?),
+            "--bench" => bench = true,
             s if s.starts_with('-') => bail!("unknown option {s}\n\n{USAGE}"),
             s if movie.is_none() => movie = Some(s.to_string()),
             s => bail!("unexpected argument {s}\n\n{USAGE}"),
@@ -84,6 +95,7 @@ fn parse_args() -> Result<Args> {
         movie,
         frames_dir,
         at: at.unwrap_or_else(|| vec![5.0, 10.0, 20.0]),
+        bench,
     })
 }
 
@@ -109,7 +121,7 @@ fn run_headless(gd: &GameData, movie: &str, out_dir: &std::path::Path, at: &[f64
         info.has_audio
     );
     if cin.finished() {
-        bail!("cinematic skipped (ffmpeg unavailable?)");
+        bail!("cinematic has no frames");
     }
 
     std::fs::create_dir_all(out_dir)?;
@@ -228,9 +240,52 @@ fn run_window(gd: &GameData, movie: &str) -> Result<()> {
     Ok(())
 }
 
+fn run_bench(gd: &GameData, movie: &str) -> Result<()> {
+    let file = BinkFile::open(&resolve_cinematic_path(gd, movie)?)?;
+    let tables = Arc::new(load_tables(gd)?);
+    let (w, h) = (file.header.width as usize, file.header.height as usize);
+    let mut video = VideoDecoder::new(tables, w, h)?;
+    let mut rgba = vec![0u8; w * h * 4];
+    let n = file.frame_count();
+    let t0 = Instant::now();
+    for i in 0..n {
+        video.decode(file.frame(i)?.video)?;
+    }
+    let t_video = t0.elapsed().as_secs_f64();
+    let t0 = Instant::now();
+    for i in 0..n {
+        video.decode(file.frame(i)?.video)?;
+        video.planes().to_rgba(&mut rgba);
+    }
+    let t_rgba = t0.elapsed().as_secs_f64();
+    let mut t_audio = 0.0;
+    if let Some(a) = file.audio {
+        let mut audio = AudioDecoder::new(a.sample_rate, a.channels)?;
+        let mut pcm = Vec::new();
+        let t0 = Instant::now();
+        for i in 0..n {
+            pcm.clear();
+            audio.decode_packet(file.frame(i)?.audio, &mut pcm);
+        }
+        t_audio = t0.elapsed().as_secs_f64();
+    }
+    let secs = n as f64 / file.header.fps();
+    println!(
+        "{movie}: {n} frames ({secs:.1} s): video {:.0} fps, video+RGBA {:.0} fps ({:.1}x real time), audio {:.0}x real time",
+        n as f64 / t_video,
+        n as f64 / t_rgba,
+        secs / t_rgba,
+        secs / t_audio.max(1e-9)
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = parse_args()?;
     let gd = GameData::new(&args.data)?;
+    if args.bench {
+        return run_bench(&gd, &args.movie);
+    }
     match args.frames_dir {
         Some(dir) => run_headless(&gd, &args.movie, &dir, &args.at),
         None => run_window(&gd, &args.movie),
