@@ -1,5 +1,6 @@
 //! Persistent options (`settings.toml` in the platform config directory).
 
+use crate::input::gamepad::clamp_speed;
 use crate::input::{BindAction, InputBindings, dik_from_toml, dik_to_scancode, dik_to_toml, is_reserved_dik};
 use crate::save::paths::{settings_path, write_atomic};
 use crate::ui::menu::MAX_COMMENTS_FREQUENCY;
@@ -8,8 +9,9 @@ use anyhow::{Context, Result, bail};
 use std::path::Path;
 
 /// 2: WASD default; 3: comment volume / frequency; 4: user-defined keys; 5: animation toggles; 6: `upscale_mode`
-/// dropped; 7: `wide_zoom`, `ui_scale`, `hd_backgrounds`; 8: `hd_characters` (off in older files) [eng].
-pub const SETTINGS_VERSION: u32 = 8;
+/// dropped; 7: `wide_zoom`, `ui_scale`, `hd_backgrounds`; 8: `hd_characters` (off in older files); 9: `gamepad`,
+/// `gamepad_cursor_speed` (on and 1.0 in older files) [eng].
+pub const SETTINGS_VERSION: u32 = 9;
 
 /// Serialize [`MenuSettings`] to a human-readable TOML string.
 pub fn encode_settings(s: &MenuSettings) -> String {
@@ -43,6 +45,8 @@ pub fn encode_settings(s: &MenuSettings) -> String {
          ui_scale = \"{}\"\n\
          hd_backgrounds = {}\n\
          hd_characters = {}\n\
+         gamepad = {}\n\
+         gamepad_cursor_speed = {:.2}\n\
          difficulty = \"{diff}\"\n\
          key_set = \"{key_set}\"\n",
         s.fx_volume.clamp(0.0, 1.0),
@@ -61,6 +65,8 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         s.ui_scale.config_str(),
         s.hd_backgrounds,
         s.hd_characters,
+        s.gamepad,
+        clamp_speed(s.gamepad_cursor_speed),
     );
     if s.has_custom_keys() {
         out.push_str("\n[custom_keys]\n");
@@ -178,6 +184,15 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             "hd_characters" => {
                 out.hd_characters = parse_bool(val, line_no + 1, "hd_characters")?;
             }
+            "gamepad" => {
+                out.gamepad = parse_bool(val, line_no + 1, "gamepad")?;
+            }
+            "gamepad_cursor_speed" => {
+                let f: f32 = val
+                    .parse()
+                    .with_context(|| format!("settings line {}: invalid gamepad_cursor_speed", line_no + 1))?;
+                out.gamepad_cursor_speed = clamp_speed(f);
+            }
             "wide_zoom" => {
                 out.wide_zoom = parse_bool(val, line_no + 1, "wide_zoom")?;
             }
@@ -219,6 +234,11 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
     if version.unwrap_or(1) < 7 {
         out.wide_zoom = true;
         out.ui_scale = UiScale::Auto;
+    }
+    // Files before version 9 predate the gamepad: it is on, at the normal speed [eng].
+    if version.unwrap_or(1) < 9 {
+        out.gamepad = true;
+        out.gamepad_cursor_speed = 1.0;
     }
     Ok(out)
 }

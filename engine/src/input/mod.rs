@@ -3,6 +3,8 @@
 //! See `notes/keys.md` for the binary format (`MD5("RHKeyConfig") + u16 keyset_id + u16[29]`),
 //! DirectInput `DIK_*` scan codes, and the 1-to-1 slot mapping against `Level.res TEXT 0xF443B[151..=178]`.
 
+pub mod gamepad;
+
 use crate::formats::reader::Reader;
 use crate::gamedata::GameData;
 use crate::text::TextSystem;

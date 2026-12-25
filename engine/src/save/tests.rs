@@ -100,7 +100,7 @@ fn settings_round_trip() {
     let mut v5 = v4.clone();
     v5.effect_animations = false;
     let text = encode_settings(&v5);
-    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 8);
+    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 9);
     let back = decode_settings(&text).unwrap();
     assert!(back.background_animations && !back.effect_animations);
 
@@ -134,6 +134,23 @@ fn settings_round_trip() {
     let mut q = auto.clone();
     q.ui_scale = crate::ui::UiScale::X1_25;
     assert_eq!(decode_settings(&encode_settings(&q)).unwrap().ui_scale, crate::ui::UiScale::X1_25);
+
+    // v8 -> v9 [eng]: the gamepad is on at the normal cursor speed in older files (even one
+    // that somehow carries the keys); its two keys round-trip, the speed clamped.
+    let v8 = decode_settings("version = 8\nhd_characters = true\ngamepad = false\ngamepad_cursor_speed = 2.0\n").unwrap();
+    assert!(v8.hd_characters && v8.gamepad && v8.gamepad_cursor_speed == 1.0);
+    let mut v9 = v8.clone();
+    v9.gamepad = false;
+    v9.gamepad_cursor_speed = 1.5;
+    let text = encode_settings(&v9);
+    assert!(text.contains("gamepad = false") && text.contains("gamepad_cursor_speed = 1.50"));
+    let back = decode_settings(&text).unwrap();
+    assert!(!back.gamepad && (back.gamepad_cursor_speed - 1.5).abs() < 1e-4);
+    let wild = decode_settings("version = 9\ngamepad_cursor_speed = 40\n").unwrap();
+    assert_eq!(wild.gamepad_cursor_speed, crate::input::gamepad::MAX_CURSOR_SPEED);
+    assert!(decode_settings("version = 9\ngamepad = maybe\n").is_err());
+    let defaults = MenuSettings::default();
+    assert!(defaults.gamepad && defaults.gamepad_cursor_speed == 1.0);
 
     assert!(decode_settings("version = 999\n").is_err());
     // Version-1 "default1" (the old default) migrates to WASD; an explicit v2 choice is kept.
