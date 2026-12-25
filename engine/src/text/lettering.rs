@@ -8,8 +8,8 @@ use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// A broad-nib hand like the original's.
-const HAND: &[u8] = include_bytes!("../../art/remade/fonts/Fondamento-Regular.ttf");
+/// A dark, broken hand like the original's.
+const HAND: &[u8] = include_bytes!("../../art/remade/fonts/NewRocker-Regular.ttf");
 /// Blackletter for titles.
 const TITLE: &[u8] = include_bytes!("../../art/remade/fonts/PirataOne-Regular.ttf");
 
@@ -35,16 +35,16 @@ struct Style {
 }
 
 fn style(file: &str) -> Option<Style> {
-    let hand = Style { face: HAND, weight: 0.2, edge: Edge::None, size: 1.0, light: 1.0, shaded: false };
+    let hand = Style { face: HAND, weight: 0., edge: Edge::None, size: 1.12, light: 1.0, shaded: false };
     Some(match file {
         "scroll.bfn" | "debrief.bfn" => hand,
-        "infoscroll.bfn" => Style { edge: Edge::Halo(1.2), weight: 0.35, ..hand },
-        "tooltips.bfn" => Style { edge: Edge::Halo(1.3), weight: 0.35, shaded: true, ..hand },
+        "infoscroll.bfn" => Style { edge: Edge::Halo(1.2), weight: 0.1, ..hand },
+        "tooltips.bfn" => Style { edge: Edge::Halo(1.3), weight: 0.1, shaded: true, ..hand },
         "editfields.bfn" | "menubuttonenabled.bfn" | "menubuttondisabled.bfn" => {
-            Style { edge: Edge::Halo(1.7), weight: 0.55, shaded: true, ..hand }
+            Style { edge: Edge::Halo(1.7), weight: 0.2, shaded: true, ..hand }
         }
-        "dialog.fnt" => Style { edge: Edge::Halo(1.8), weight: 0.35, shaded: true, ..hand },
-        "shortbriefingactive.bfn" | "shortbriefinginactive.bfn" => Style { edge: Edge::Halo(0.9), weight: 0.35, size: 1.05, ..hand },
+        "dialog.fnt" => Style { edge: Edge::Halo(1.8), weight: 0.1, shaded: true, ..hand },
+        "shortbriefingactive.bfn" | "shortbriefinginactive.bfn" => Style { edge: Edge::Halo(0.9), weight: 0.1, size: 1.15, ..hand },
         "title.bfn" => Style { face: TITLE, weight: 0.05, light: 1.25, shaded: true, ..hand },
         _ => return None,
     })

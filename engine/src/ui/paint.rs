@@ -73,6 +73,8 @@ enum Key {
     Image(String),
     /// New art that stands for a picture ([`REMADE`]).
     Remade(u32),
+    /// New portrait of a speaker and its mouth (`faces.rs`).
+    Face(u32, u8),
     /// Font name and strip size; `true` = its drop shadow.
     Font(String, u32, u32, bool),
 }
@@ -261,6 +263,13 @@ impl<'tc, C> UiTextures<'tc, C> {
 
     /// Picture `slot` of `id`, the new one if there is one and `remade` asks for it.
     fn picture(&mut self, remade: bool, id: u32, slot: u8, img: &ResImage) -> Result<&mut Tex<'tc>> {
+        if remade && slot & RAW != 0 && super::faces::has(id) {
+            let (frame, (w, h)) = (slot & !RAW, super::faces::SIZE);
+            let t = self.get(Key::Face(id, frame), PixelFormat::RGBA32, 2 * w, 2 * h, || super::faces::pixels(id, frame.into()))?;
+            (t.w, t.h, t.k) = (w as i32, h as i32, 2);
+            t.tex.set_scale_mode(ScaleMode::Linear);
+            return Ok(t);
+        }
         if remade && slot == 0 && id == PIC_CAMPAIGN_SCROLL { self.remade(id) } else { self.res(id, slot, img) }
     }
 

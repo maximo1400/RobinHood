@@ -81,6 +81,7 @@ struct Stills {
     save: Option<PathBuf>,
     /// Draw the walk areas, and list the characters at every still.
     areas: bool,
+    remade: bool,
 }
 
 fn parse_event(kind: &str, v: &str) -> Result<(f64, Event)> {
@@ -186,7 +187,7 @@ fn main() -> Result<()> {
     let gd = GameData::new(data)?;
     let bank = SpriteBank::open_game(&gd)?;
     if script {
-        return scripted(&gd, &bank, &out, &pos, &times, &events, &Stills { zoom, size, log, hover, pointer, armed, behind, background, save, areas });
+        return scripted(&gd, &bank, &out, &pos, &times, &events, &Stills { zoom, size, log, hover, pointer, armed, behind, background, save, areas, remade });
     }
     let sys = cursor.map(|_| rhviewer::text::TextSystem::load(&gd)).transpose()?;
     let tick = (time / TICK_SECONDS) as u64;
@@ -298,7 +299,7 @@ fn main() -> Result<()> {
             r.lighting = on;
             r.stronger_shadows = suffix == "strong";
             r.outlines = outline;
-            r.occluded_outlines = outline;
+            r.occluded_outlines = outline || suffix == "remade";
             r.set_remade_art(suffix == "remade", &scene);
             if suffix == "hd" {
                 eprintln!("  {}", r.set_hd_backgrounds(true, hd.as_deref()));
@@ -352,7 +353,7 @@ fn scripted(
     missions: &[String],
     times: &[f64],
     events: &[(f64, Event)],
-    &Stills { zoom, size, log, ref hover, pointer, armed, behind, background, ref save, areas }: &Stills,
+    &Stills { zoom, size, log, ref hover, pointer, armed, behind, background, ref save, areas, remade }: &Stills,
 ) -> Result<()> {
     let ticks = |s: f64| (s / TICK_SECONDS).round() as u64;
     let last = times.iter().copied().fold(0.0, f64::max);
@@ -420,6 +421,8 @@ fn scripted(
                 let creator = canvas.texture_creator();
                 let mut r = SceneRenderer::new(&creator, bank, &scene)?;
                 r.set_mark_art(&sys.default_res)?;
+                r.occluded_outlines = remade;
+                r.set_remade_art(remade, &scene);
                 highlights.hover = hover.as_ref().map(|w| resolve(&scene, &rt, w)).transpose()?.map(|x| x.1);
                 highlights.pointed = if behind { Pointed::Everything } else { Pointed::Nothing };
                 let mut shown = None;

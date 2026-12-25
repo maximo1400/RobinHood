@@ -108,7 +108,9 @@ impl TextSystem {
     fn load_uncached(gd: &GameData) -> Result<Self> {
         let default_res = ResArchive::parse(&gd.read(&["DATA", "Interface", "DEFAULT.RES"])?).context("parsing DEFAULT.RES")?;
         let level_res = ResArchive::parse(&std::fs::read(find_level_res(gd)?)?).context("parsing Level.res")?;
-        let fonts = read_all(&gd.require(&["DATA", "Interface", "Fonts"])?, &[".bfn", ".fnt"], BitmapFont::parse)?.into_iter().collect();
+        let mut fonts: HashMap<String, BitmapFont> = read_all(&gd.require(&["DATA", "Interface", "Fonts"])?, &[".bfn", ".fnt"], BitmapFont::parse)?.into_iter().collect();
+        // Several files bear the same name inside (the buttons' two), and textures are kept by name.
+        fonts.iter_mut().for_each(|(file, font)| font.name.clone_from(file));
 
         let mut roles = HashMap::new();
         if let Some(cfg) = gd.find(&["DATA", "Interface", "Fonts", "manager.cfg"]) {

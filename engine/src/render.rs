@@ -261,6 +261,19 @@ type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 /// A sprite to draw this frame: (sprite index, placement, frame width, height, screen rect).
 type DrawItem = (usize, Placement, i32, i32, FRect);
 
+/// A character who gets an outline if scenery hides him: place in the draw order, FACE masks over him, outline colour.
+struct Veiled {
+    order: usize,
+    at: Placement,
+    masks: Vec<usize>,
+    colour: u16,
+    /// A hero's own uncut picture, to be seen through what hides him.
+    ghost: Option<FrameKey>,
+}
+
+/// Opacity of a hidden hero's picture over what hides him **[eng]**.
+const VEILED_HERO_ALPHA: u8 = 190;
+
 /// Per-frame buffers kept between frames so drawing does not allocate.
 #[derive(Default)]
 struct Scratch {
@@ -268,7 +281,7 @@ struct Scratch {
     sorted: Vec<(usize, DrawItem)>,
     rest: Vec<(usize, DrawItem)>,
     masks: Vec<usize>,
-    enemies: Vec<(usize, Placement, Vec<usize>, u16)>,
+    veiled: Vec<Veiled>,
     scenery: Vec<(usize, Placement)>,
 }
 
@@ -445,9 +458,10 @@ pub struct SceneRenderer<'tc, C> {
     pub lighting: bool,
     pub transparent_shadows: bool,
     pub stronger_shadows: bool,
-    /// Readability aid **[eng]**: an enemy soldier mostly hidden behind scenery (FACE masks, or map
+    /// Readability aid **[eng]**: a hero or an enemy soldier mostly hidden behind scenery (FACE masks, or map
     /// elements drawn over him such as the 50 %-dithered animated tree canopies) gets a thick
-    /// outline of his whole silhouette in his outline colour, drawn over everything. Game.exe
+    /// outline of his whole silhouette in his outline colour, drawn over everything; a hero himself
+    /// also shows through. Game.exe
     /// draws him exactly as hidden (the canopy's checker leaves him a ghost), so this is off
     /// unless the player's "Display outlines" option is on (`MenuSettings::display_outlines`).
     pub occluded_outlines: bool,
@@ -818,7 +832,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         &mut self,
         canvas: &mut Canvas<T>,
         cam: &Camera,
-        enemies: &[(usize, Placement, Vec<usize>, u16)],
+        veiled: &[Veiled],
         scenery: &[(usize, Placement)],
     ) -> Result<()> {
         let r = ring_width(cam.zoom);
@@ -828,7 +842,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if self.hidden.len() > HIDDEN_CACHE_LIMIT {
             self.hidden.clear();
         }
-        for (order, p, masks, colour) in enemies {
+        for Veiled { order, at: p, masks, colour, ghost } in veiled {
             let Some(body) = self.body(p.bank_frame) else { continue };
             let (x0, y0, x1, y1) = (p.x, p.y, p.x + body.w, p.y + body.h);
             // The scenery drawn over him, as (frame, x, y): with his frame, place and masks it
@@ -856,6 +870,21 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             };
             if !hidden {
                 continue;
+            }
+            if let Some(key) = *ghost {
+                let hd = cam.zoom > 1.0 && self.prepare_hd_character(key, &[]);
+                if !hd && !self.frames.contains_key(&key) {
+                    let Some(tex) = self.build(key, &[]) else { continue };
+                    self.frames.insert(key, tex);
+                }
+                let tex = if hd { self.hd_characters.as_mut().and_then(|c| c.frames.get_mut(&key)).map(|f| &mut f.0) } else { self.frames.get_mut(&key) };
+                if let Some(FrameTex { src, color: Some(t), .. }) = tex {
+                    t.set_alpha_mod(VEILED_HERO_ALPHA);
+                    let drawn = canvas.copy(t, Some(*src), cam.rect(p.x as f32, p.y as f32, body.w as f32, body.h as f32));
+                    t.set_alpha_mod(255);
+                    drawn.map_err(|e| anyhow!("{e}"))?;
+                    profile::copies(1);
+                }
             }
             let key = (p.bank_frame, r, *colour);
             self.add_ring(key, &body);
@@ -971,7 +1000,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Ok(())
     }
 
-    /// The sprites in draw order (baked patches, then by depth), then the occluded-enemy outlines.
+    /// The sprites in draw order (baked patches, then by depth), then the outlines of the hidden.
     #[allow(clippy::too_many_arguments)]
     fn draw_sprites<T: RenderTarget<Context = C>>(
         &mut self,
@@ -1028,7 +1057,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let transparent_shadows = self.transparent_shadows && opts.transparent_shadows;
         // Occluded-enemy outlines [eng]: enemies drawn (with their FACE masks and outline colour)
         // and the scenery drawn after them, in draw order.
-        sc.enemies.clear();
+        sc.veiled.clear();
         sc.scenery.clear();
         fills.retain(|f| f.after.is_none_or(|(s, always)| always || !scene.sprites[s].hidden));
         // On the ground when its sprite is off the screen: some are a single pixel far from their zone.
@@ -1140,13 +1169,13 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 after(canvas, idx)?;
             }
             if self.occluded_outlines {
-                if character
-                    && si.enemy
-                    && !scene.is_blipped(idx)
-                    && scene.npc_state(idx) != Some(crate::actions::NpcState::Dead)
-                {
-                    sc.enemies.push((order, p, sc.masks.clone(), outline_color));
-                } else if matches!(si.style, Style::ElementSoft | Style::ElementHard) && !sc.enemies.is_empty() {
+                // Who lies in ambush shows his portrait instead ([`state_icons`]).
+                let hero = scene.sprites[idx].kind == SpriteKind::Hero && !scene.ambush_posture(idx) && !scene.contest_posture(idx);
+                let enemy = si.enemy && !scene.is_blipped(idx) && scene.npc_state(idx) != Some(crate::actions::NpcState::Dead);
+                if character && (hero || enemy) {
+                    let ghost = hero.then_some(FrameKey { masked: None, ..key });
+                    sc.veiled.push(Veiled { order, at: p, masks: sc.masks.clone(), colour: outline_color, ghost });
+                } else if matches!(si.style, Style::ElementSoft | Style::ElementHard) && !sc.veiled.is_empty() {
                     sc.scenery.push((order, p));
                 }
             }
@@ -1157,8 +1186,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         while let Some((_, at, mark)) = marks.pop() {
             self.draw_mark(canvas, cam, at, mark)?;
         }
-        if !sc.enemies.is_empty() {
-            self.draw_occluded_outlines(canvas, cam, &sc.enemies, &sc.scenery)?;
+        if !sc.veiled.is_empty() {
+            self.draw_occluded_outlines(canvas, cam, &sc.veiled, &sc.scenery)?;
         }
         Ok(())
     }
@@ -1250,7 +1279,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         }
         let mut sc = std::mem::take(&mut self.scratch);
         let r = self.draw_sprites(canvas, scene, cam, tick, opts, (vw, vh), &mut sc, after);
-        sc.enemies.clear();
+        sc.veiled.clear();
         self.scratch = sc;
         r?;
         self.draw_hero_outlines(canvas, scene, cam, tick)?;
@@ -2995,5 +3024,38 @@ mod tests {
             assert_eq!(infos[i].outline, want, "sprite {i} {:?}", a.kind);
         }
         assert!(infos.iter().any(|x| x.outline == OUTLINE_ENEMY));
+    }
+
+    /// A hero under a tree shows through it, unless he lies in ambush.
+    #[test]
+    fn a_hidden_hero_shows_through() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
+        let mut scene = Scene::load(&gd, "Tac03_FoC_MP").unwrap();
+        let h = scene.heroes()[0];
+        let shot = |scene: &Scene, on: bool| {
+            let mut canvas = Canvas::from_surface(sdl3::surface::Surface::new(200, 200, PixelFormat::RGBA32).unwrap()).unwrap();
+            let creator = canvas.texture_creator();
+            let mut r = SceneRenderer::new(&creator, &bank, scene).unwrap();
+            r.occluded_outlines = on;
+            r.draw(&mut canvas, scene, &Camera::centered_on((960., 400.), (200, 200), 1.), 0, DrawOptions::default()).unwrap();
+            canvas.read_pixels(None).unwrap().with_lock(|px| px.to_vec())
+        };
+        let s = &mut scene.sprites[h];
+        let m = s.motion.as_deref_mut().unwrap();
+        (m.pos, m.layer, m.anim) = ((960., 430.), 0, 0);
+        s.anim = 0;
+        s.pos = (960, 430);
+        s.sort_y = 430;
+        let a = s.object().anchor;
+        s.origin = (960 - a.0 as i32, 430 - a.1 as i32);
+        assert!(!scene.ambush_posture(h));
+        let changed = |scene: &Scene| shot(scene, true).chunks(4).zip(shot(scene, false).chunks(4)).filter(|(a, b)| a != b).count();
+        let shown = changed(&scene);
+        assert!(shown > 400, "{shown} pixels of him and his outline");
+        scene.sprites[h].anim = crate::actions::bush::HIDE_START;
+        assert!(scene.ambush_posture(h));
+        let lying = changed(&scene);
+        assert!(lying + 200 < shown, "{lying} of {shown}");
     }
 }

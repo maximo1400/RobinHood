@@ -1833,6 +1833,10 @@ pub fn movement_pick(scene: &Scene, selected: &[usize], p: (f32, f32)) -> MovePi
             if l.kind != crate::nav::LinkKind::Door || !l.trigger_active || !nav.is_door_open_for_pc(li) {
                 continue;
             }
+            // What it passes under, such as the rock at the third crossroads, is meant itself.
+            if landing.is_some() && nav.locate(p, None).is_some_and(|on| on != l.a.area && on != l.b.area) {
+                continue;
+            }
             let d = segment_distance(p, l.a.pos, l.b.pos);
             if d < distance && nav.door_of_link(li)
                 .and_then(|i| scene.level.buildings.iter().flat_map(|b| &b.doors).nth(i))

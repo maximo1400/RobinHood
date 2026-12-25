@@ -3,7 +3,7 @@
 remake_props.py OUTDIR [FRAME...]     (run from the project's root; needs numpy, pillow, scipy)
 
 The places, colours and outlines are the original sprites', the detail comes from the painted grounds: bushes are
-quilted like the crowns (quilt_crowns.py), pits and piles are strewn with single leaves cut from the trees
+quilted like the crowns (quilt_crowns.py), pits, piles and nets are strewn with single leaves cut from the trees
 (litter.py), logs and rocks are the original drawn finer, with painted bark and stone on them. Always the same result.
 """
 import sys
@@ -20,6 +20,8 @@ BUSHES = [*range(7251, 7259), *range(7552, 7556), *range(7994, 8014), *range(877
 PITS, PIT_ENDS = [7275, 8137, 8570], [7305, 8167, 8600]
 WOOD = [7601, 7647, 8240, 8276, 8693, 8729]
 STONE = [7648, 7700, 8168, 8203, 8601, 8646]
+# Nets under leaves, set and sprung: the row where the leaves begin, below the rope.
+NETS = {7384: 262, 7507: 185, 7826: 148, 8092: 183, 8402: 188, 8525: 146, 7383: 0, 7506: 0, 7825: 0, 8091: 0, 8401: 0, 8524: 0}
 PILES, PILE_ENDS = [7259, 8308, 8761], [7274, 8323, 8776]
 
 # Where the original's pit has its leaves: middle and length; its twigs, from the thick end;
@@ -59,9 +61,11 @@ def bush(im, leaves):
     local = g(light * near, 7) / np.maximum(g(near, 7), .05)
     reach = np.clip((light - local) / np.maximum(local, 12), -1, 1)
     cover = np.clip((near + .28 * g(reach, .7) - .42) * 5, 0, 1) * (near > .1)
-    # A little livelier than the trees around: that is how a hiding place is told from a hedge.
+    # The originals are of a purer green than anything in the painted grounds: nearer to that.
     around = blur(rgb * near[..., None], 6) / np.maximum(blur(near[..., None], 6), .05)
-    rgb = around + 1.25 * (rgb - around) + .15 * (around - around.mean(2, keepdims=True))
+    rgb = around + 1.15 * (rgb - around)
+    grey = rgb.mean(2, keepdims=True)
+    rgb = .92 * (grey + .76 * (rgb - grey))
     return np.dstack([rgb, cover * 255])
 
 
@@ -109,11 +113,11 @@ def open_pit(im):
     return sheet.rgba()
 
 
-def strew(sheet, im, length, rng, dim=1., inside=0., limit=.35):
+def strew(sheet, im, length, rng, dim=1., inside=0., limit=.35, seen=None):
     """Cover what the sprite covers with small leaves in its colours, from the back to the front."""
     a = im[..., 3] / 255
     bare = np.where(g(a, max(inside, .01)) > (.85 if inside else .5), a, 0)
-    seen = colours(im)
+    seen = colours(im) if seen is None else seen
     y, x = np.mgrid[0:a.shape[0], 0:a.shape[1]]
     found = []
     while True:
@@ -133,6 +137,40 @@ def pile(im, limit):
     rng = rng_for(im)
     sheet = Sheet(2 * im.shape[0], 2 * im.shape[1])
     strew(sheet, im, 7.5, rng, dim=1.08, limit=limit)
+    return sheet.rgba()
+
+
+def net(im, row):
+    """The rope stays the original's. The leaves are laid anew, as large as those of the pits; the
+    original's few pixels a leaf only tell how light it is at each place."""
+    rng = rng_for(im)
+    scene, mask, cover = solid(im)
+    sheet = Sheet(*mask.shape)
+    if row == 0:
+        # Sprung: single leaves lie about, and the bag hangs there.
+        sheet.over(np.dstack([scene / 255, cover]), 0, 0)
+        lit = im * 1
+        lit[..., 3] *= g(im[..., :3].max(2), .7) > 60
+        strew(sheet, lit, 7, rng, dim=1.05, limit=.4)
+        return sheet.rgba()
+    above = np.arange(len(mask))[:, None] < 2 * row
+    sheet.over(np.dstack([scene / 255, np.where(above, mask, 0)]), 0, 0)
+    bed = im * 1
+    bed[:row, :, 3] = 0
+    a = bed[..., 3:] / 255
+    light = blur(bed[..., :3] * a, 5) / np.maximum(blur(a, 5), .02)
+    strew(sheet, bed, 6, rng, dim=.4, limit=.3, seen=light)
+    # Not from the back to the front, or only strips of them would show: any one may lie on top, whole.
+    spots = np.argwhere(g(bed[..., 3] / 255, 1.5) > .62)
+    left = [spots[i] for i in rng.permutation(len(spots))]
+    laid = []
+    for apart in (6.5, 4.5):
+        for y, x in left:
+            if all(np.hypot(x - i, (y - j) * 1.3) > apart for j, i in laid):
+                laid.append((y, x))
+    for j, i in laid:
+        c = light[j, i] * rng.uniform(.9, 1.55) * (1, rng.uniform(.84, 1.08), rng.uniform(.6, 1.1))
+        sheet.lay(leaf(CUTS, 2 * rng.uniform(8.5, 12), rng.uniform(0, 7), np.clip(c, 0, 255), rng), 2 * i + 1, 2 * j + 1, shadow=.6)
     return sheet.rgba()
 
 
@@ -208,7 +246,7 @@ def stone(im):
 
 def main():
     out, bank = Path(sys.argv[1]), SpriteBank()
-    frames = [int(f) for f in sys.argv[2:]] or BUSHES + PITS + PIT_ENDS + PILES + PILE_ENDS + WOOD + STONE
+    frames = [int(f) for f in sys.argv[2:]] or BUSHES + PITS + PIT_ENDS + PILES + PILE_ENDS + WOOD + STONE + [*NETS]
     CUTS.extend(painted(list(donors(bank))))
     leaves = painted_leaves() if set(frames) & set(BUSHES) else None
     for f in frames:
@@ -219,6 +257,8 @@ def main():
             rgba = pit(im)
         elif f in PIT_ENDS:
             rgba = open_pit(im)
+        elif f in NETS:
+            rgba = net(im, NETS[f])
         elif f in WOOD:
             rgba = wood(im)
         elif f in STONE:

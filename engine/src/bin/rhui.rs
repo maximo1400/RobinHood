@@ -259,6 +259,7 @@ fn render_popup_png(
     let popup = Popup {
         text_id: 0,
         speaker: with_buttons.then(|| "Robin Hood".to_string()),
+        portrait_id: with_buttons.then(|| rhviewer::formats::red::speaker_portrait_id(0)),
         ..Popup::default()
     };
     let reserve = if with_buttons { rhviewer::ui::dialogue::BUTTON_ROW_RESERVE } else { 0 };

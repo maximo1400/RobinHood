@@ -31,7 +31,7 @@ To try others without a build: `RH_REMADE_DIR=/folder/with/ArbreNN.png rhviewer 
 ## Props of the crossroads
 
 `props/FRAME.png`, by bank frame and twice its size, drawn by `src/render/remade/props.rs`: the bushes archers hide in
-(at rest and the three frames in which they open), pits, leaf piles, logs and rocks (at rest and set
+(at rest and the three frames in which they open), pits, leaf piles, nets under leaves, logs and rocks (at rest and set
 off; while they roll or fall the original's frames are drawn). `tools/art/remake_props.py engine/art/remade/props` makes
 all of them again: places, colours and outlines from the original, leaves, bark and stone from the pictures in
 `ground/`. A player must find a pit or a hiding place as easily as before, so keep them as bright as the original.
@@ -58,6 +58,9 @@ turns, and lays the still ground back over them, so stones, logs and banks stay 
 change to either ground. A stone or branch that drifts along with the water goes into its list `still`
 (`--debug DIR` draws the stream over the ground).
 
+The white rims round the stones of `Croisement03` were toned down once in the ground picture itself
+(`make_water.py --calm Croisement03`).
+
 ## Interface
 
 `src/ui/paint.rs` (`REMADE`) draws these at twice the size of the pictures of `DEFAULT.RES` they stand for.
@@ -67,8 +70,12 @@ change to either ground. A stone or branch that drifts along with the water goes
 - `astra/map.png`, 1258×960, for the campaign map `PIC 0x7b`: painted with GPT Astra, every place where it was, since
   markers and buttons lie over it. Towns with a mission light up in this map's own drawing.
 
+- `astra/scroll.png` has a paper's grain laid on it by `tools/art/paper_grain.py`, two fifths as strong as the original's.
+- `faces/ID.jpg` and `ID.png`: the speakers' portraits (`src/ui/faces.rs`), cut out of their square of paper by
+  `tools/art/cut_faces.py` from the upscaled originals of `rhhdpack --interface`.
+
 `fonts/`: the lettering (`src/text/lettering.rs`) is drawn from two typefaces under the SIL Open Font License (texts
-beside them): Fondamento by Astigmatic for the calligraphic hand, Pirata One by Rodrigo Fuenzalida and Nicolas Massi for
+beside them): New Rocker by Pablo Impallari, Brenda Gallo and Rodrigo Fuenzalida for all text, Pirata One by Rodrigo Fuenzalida and Nicolas Massi for
 titles. Size, average width and colours are measured from the game's own bitmap fonts when it starts.
 
 Look at them: `rhui --remade --out-dir DIR` (menus, HUD, map), `rhtext MISSION --show-text 0 --remade --out FILE`.

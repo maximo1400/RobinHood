@@ -270,11 +270,29 @@ def make(name, game, debug):
         im.crop((x0, y0, x1, y1)).save(debug / f"{name}-flow.png")
 
 
+def calm(name, game):
+    """Tone down the white rims round the stones, in the ground picture itself. To be done once after it is painted."""
+    ground, water, _, _, _, _ = load_river(game, name, MAPS[name]["level"])
+    water = np.kron(water, np.ones((2, 2))) > 0
+    pure = nd.binary_erosion(water, iterations=6)
+    tone = spread(ground, pure * 1.0, 8)
+    light, usual = ground.mean(2), tone.mean(2)
+    keep = np.clip(nd.distance_transform_edt(water) / 60, 0.25, 0.6)  # of the white, less near the stones
+    over = np.maximum(light - usual - 5, 0) * (1 - keep)
+    part = np.clip(nd.gaussian_filter(water * 1.0, 1.0) * 2 - 0.6, 0, 1)
+    k = np.clip(over / np.maximum(light - usual, 1), 0, 1) * part
+    out = ground + (tone - ground) * k[..., None]
+    Image.fromarray(out.clip(0, 255).round().astype(np.uint8)).save(ART / "ground" / f"{name}.jpg", quality=90, subsampling=0)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--game", type=Path, default=ROOT / "game/DATA")
     ap.add_argument("--debug", type=Path, help="also write the stream drawn over the ground there")
+    ap.add_argument("--calm", metavar="NAME", help="first take most of the foam round the stones out of this ground picture")
     a = ap.parse_args()
+    if a.calm:
+        calm(a.calm, a.game)
     for name in MAPS:
         make(name, a.game, a.debug)
 

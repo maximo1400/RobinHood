@@ -220,7 +220,7 @@ Engine extra, not original parity: the player can play from higher up.
   eye, QuickAction icons) keep their size on screen at every zoom; their bottom edge stays at the same place over the
   head (`Camera::icon_y`). Below 0.8× they are drawn over everything, else right after their character.
 - A character showing the parchment (`PICC 0xdd`) shows no `?` / `!`: both sit at the same spot **[eng]**.
-- **Occluded-enemy outline** (`SceneRenderer::occluded_outlines`, on with the "Display
+- **Outline of hidden heroes and enemies** (`SceneRenderer::occluded_outlines`, on with the "Display
   outlines" option, enabled by default): animated tree canopies (bank frames 8793-8864, 8866-8929,
 
   8994-9057, e.g. 424×337 / 140×241 swaying leaves) are drawn with every other leaf pixel clear (a
@@ -234,7 +234,8 @@ Engine extra, not original parity: the player can play from higher up.
   as 100 % (`hidden_share`) — gets a ring around his whole silhouette in his outline colour (red, or
   purple for armoured / VIP) with one dark edge pixel, drawn over everything. The ring is
   `ring_width(zoom) = clamp(round(1.6 / zoom), 1, 4)` sprite pixels (≈1.6–2 screen px from 0.4× to
-  2×). Heroes keep only their original green FACE outline. Bodies and ring textures are cached
+  2×). Heroes get the same ring in green, and
+  their own uncut frame at 190/255 opacity under it (`VEILED_HERO_ALPHA`), so one sees who it is and what he does; not in ambush, where his portrait shows. Bodies and ring textures are cached
   per bank frame.
 - **Hover ring**: below zoom 1, the character the cursor would act on gets a thin ring (red hostile,
   white otherwise), using the same pick as the click (`draw_hover_ring`).
@@ -619,8 +620,8 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   Elsewhere `smooth_checker` averages each pixel half and half with its four
   neighbours: exactly even 50 % opacity, same colour and see-through, no dots. Any element frame that `is_checkered`
   gets it, HD packs' too.
-- **Props** [data]: 72 pictures by bank frame (`render/remade/props.rs`, `art/remade/props/`) for the crossroads' bushes with
-  hidden archers, `hole`, `hiding Pc`, `buche` and `rocher`: the still states only, the bushes
+- **Props** [data]: 84 pictures by bank frame (`render/remade/props.rs`, `art/remade/props/`) for the crossroads' bushes with
+  hidden archers, `hole`, `hiding Pc`, nets (`piegeNNh`, and `g` once sprung), `buche` and `rocher`: the still states only, the bushes
   in all frames. `*_ombre` and `hidden archer03o` are copies of the old ground, darkened [data]: their brightness against the
   backdrop, smoothed over 1.5 px, becomes black with opacity over the new one, made when a frame is first drawn.
 - **Running water** (`render/remade/water.rs`, `engine/art/remade/water/`, made by `tools/art/make_water.py`) [data]: the maps' `Riviere`
@@ -632,7 +633,7 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   lives 2.4 s, rapids (to 52 px/s, about the original's foam) 0.6 s in a second set. Then the still ground, clear where water shows.
   The time is the scene tick's. With all of Sherwood's stream in
   view a frame costs about 0.1–0.15 ms more (`--bench`, zoom 1), half of that at zoom 2; the map loads about 15 MB of textures more.
-- **Interface**: `TextSystem::set_remade` swaps the 11 bitmap fonts for `text/lettering.rs`: outlines (Fondamento, Pirata
+- **Interface**: `TextSystem::set_remade` swaps the 11 bitmap fonts for `text/lettering.rs`: outlines (New Rocker, Pirata
   One) filled 4 × 4 finer, in the original's line height, capital height, average width and row colours. Tails and accents
   that leave the line are pressed together; the centring height is that of the new capitals, so labels sit in the middle of
   buttons. `BitmapFont::scaled` draws them anew instead of enlarging, and `Ui::scaled` uses its 2× layer. The parchment is

@@ -1077,3 +1077,20 @@ fn a_walker_steps_around_a_standing_man() {
     let gap = (m.pos.0 - mid.0).hypot(m.pos.1 - mid.1);
     assert!(!m.is_moving() && (4.0..16.0).contains(&gap), "stopped {gap} from him");
 }
+
+/// A frameless passage runs behind the rock at the third crossroads: the pointer on the rock's top means the rock.
+#[test]
+fn a_rock_over_a_passage_is_no_door() {
+    use crate::game::{MovePick, movement_pick};
+
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "Tac03_FoC_MP").unwrap();
+    let h = s.heroes()[0];
+    let nav = s.nav.as_ref().unwrap();
+    let (area, at) = nav.resolve((100., 500.), Some(0), 48).unwrap();
+    let m = s.sprites[h].motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer) = (at, Some(area), 0);
+    for p in [(128., 474.), (122., 478.), (130., 466.)] {
+        assert!(matches!(movement_pick(&s, &[h], p), MovePick::Landing(_)), "{p:?}: {:?}", movement_pick(&s, &[h], p));
+    }
+}
