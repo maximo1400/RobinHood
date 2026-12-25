@@ -13,11 +13,11 @@ notes; keep this list in sync when an item is closed or found.
 Engine-only improvements over Game.exe, in the order they are being done. Move an item to "done" with its commit.
 - In progress: characters made from scratch. The first prototype ("Sorrel", 30 of 142 actions, `RH_ARCHER`) is on branch
   `t3/prototype-original-archer-pipeline`, not merged; next would be a ladder climb, a sword exchange and a paired lift.
-- Waiting (asked for on 2026-12-25, put off because the computer was overloaded): Robin remade, standing (3) and walking (6)
-  first, in the original's style. Every frame is one 3D pose drawn from 16 sides, so: fit a skeleton to the 16 views of
-  each original frame (soft capsules in the costume's colours), pose a detailed Robin in Blender with it, render at 2x
-  in the original's boxes and pack as `Characters/*.rhc`, which needs no change to the engine. Unlike Sorrel he keeps the
-  original's gait and costume. Begun in `~/.cache/robinhood-rs/remake/robin` (`look.py`, `hull.py`: finding the camera).
+- Trial done (2026-12-25), waiting for a verdict: Robin remade as a 3D figure, standing (3), walking (6), walk start and
+  stop (5, 8), 448 frames. The poses are fitted to the original's 16 views (camera at 35°), the shadow falls straight
+  down. Scripts and the trial pack (`hd/`, used through `RH_HD_DIR`) are in `~/.cache/robinhood-rs/remake/robin`; the
+  real HD pack is unchanged. His other animations are still the upscaled ones, so he changes look between them.
+  Film a walk with `rhshots --script --order ... --hd PACK`.
 - Waiting for the same reason: trees of the towns, third try (branch `remake-town-trees-3`), and a check of the upscaled
   characters on the remade ground.
 - Done: built-in Bink decoder, no ffmpeg (`engine/src/video/bink/`; reads its tables from the game's `binkw32.dll`).

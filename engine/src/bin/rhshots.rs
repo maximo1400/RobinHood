@@ -6,7 +6,7 @@
 //! `<mission>_hd_remade.png`).
 //!
 //! `--script` plays the mission with its script instead, as the game loop does, and writes
-//! `<mission>_<x>_<y>_t<S>.png` at every `--time S` (comma-separated seconds). Events, applied at second `T`:
+//! `<mission>_<x>_<y>_t<S>.png` at every `--time S` (comma-separated seconds; with the HD characters if `--hd` is given). Events, applied at second `T`:
 //! `--use HERO:TARGET@T` (hero label prefix walks up to and uses the `BOOM` target whose script starts with
 //! `TARGET`), `--put WHO:X,Y@T` (script actor index or sprite label prefix placed at a point), `--walk WHO:X,Y@T`
 //! (the actor walks straight there at 2 px/tick), `--order WHO[+WHO...]:X,Y@T` / `--order-run ...` (heroes sent
@@ -83,6 +83,8 @@ struct Stills {
     /// Draw the walk areas, and list the characters at every still.
     areas: bool,
     remade: bool,
+    /// Draw the HD characters of this pack.
+    hd: Option<PathBuf>,
 }
 
 fn parse_event(kind: &str, v: &str) -> Result<(f64, Event)> {
@@ -188,7 +190,7 @@ fn main() -> Result<()> {
     let gd = GameData::new(data)?;
     let bank = SpriteBank::open_game(&gd)?;
     if script {
-        return scripted(&gd, &bank, &out, &pos, &times, &events, &Stills { zoom, size, log, hover, pointer, armed, behind, background, save, areas, remade });
+        return scripted(&gd, &bank, &out, &pos, &times, &events, &Stills { zoom, size, log, hover, pointer, armed, behind, background, save, areas, remade, hd });
     }
     let sys = cursor.map(|_| rhviewer::text::TextSystem::load(&gd)).transpose()?;
     let tick = (time / TICK_SECONDS) as u64;
@@ -360,7 +362,7 @@ fn scripted(
     missions: &[String],
     times: &[f64],
     events: &[(f64, Event)],
-    &Stills { zoom, size, log, ref hover, pointer, armed, behind, background, ref save, areas, remade }: &Stills,
+    &Stills { zoom, size, log, ref hover, pointer, armed, behind, background, ref save, areas, remade, ref hd }: &Stills,
 ) -> Result<()> {
     let ticks = |s: f64| (s / TICK_SECONDS).round() as u64;
     let last = times.iter().copied().fold(0.0, f64::max);
@@ -430,6 +432,9 @@ fn scripted(
                 r.set_mark_art(&sys.default_res)?;
                 r.occluded_outlines = remade;
                 r.set_remade_art(remade, &scene);
+                if hd.is_some() {
+                    r.set_hd_characters(true, hd.as_deref());
+                }
                 highlights.hover = hover.as_ref().map(|w| resolve(&scene, &rt, w)).transpose()?.map(|x| x.1);
                 highlights.pointed = if behind { Pointed::Everything } else { Pointed::Nothing };
                 let mut shown = None;
