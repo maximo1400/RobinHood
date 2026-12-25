@@ -435,7 +435,7 @@ impl Menu {
     }
 
     pub fn with_screen(gd: &GameData, sys: &TextSystem, screen: MenuScreen) -> Result<Self> {
-        let start = gd.find(&["2047", "data", "Interface", "Start.sxt"]);
+        let start = gd.find_lang(&["Interface", "Start.sxt"]);
         let start = start.or_else(|| gd.find(&["DATA", "Interface", "Start.sxt"]));
         Ok(Self {
             screen,

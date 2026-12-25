@@ -21,19 +21,53 @@ pub fn mode_dir(mode: u32) -> Option<&'static str> {
     MODE_DIRS.iter().find(|(bit, _)| mode & bit != 0).map(|(_, d)| *d)
 }
 
+/// Language folders the launcher tries, in its order (`0x40910a..0x4091a5`, strings `0x6a6d34..0x6a6dac`):
+/// Windows LANGIDs in decimal, `2047` for English; the table ends with `0000` **[bin]**.
+pub const LANGUAGE_DIRS: [&str; 15] = [
+    "1031", "2047", "1036", "1040", "2070", "3082", "1049", "1041", "1029", "1045", "1046", "1028", "1042", "2052", "1054",
+];
+
 #[derive(Debug, Clone)]
 pub struct GameData {
     /// Installation root (the directory that contains `DATA/`).
     pub root: PathBuf,
+    /// The language folder under the root (`2047` in the English edition), see [`GameData::lang`].
+    lang: String,
 }
 
 impl GameData {
     pub fn new(root: impl Into<PathBuf>) -> Result<Self> {
-        let gd = GameData { root: root.into() };
+        let mut gd = GameData { root: root.into(), lang: "2047".into() };
         if gd.find(&["DATA"]).is_none() {
             bail!("{} does not look like a game directory (no DATA/)", gd.root.display());
         }
+        gd.lang = gd.pick_language(std::env::var("RH_LANG").ok().as_deref());
         Ok(gd)
+    }
+
+    /// The language folder: `wanted` (`$RH_LANG`, standing in for the registry value
+    /// `HKLM\Software\Spellbound Software\Robin Hood 1.0\Language` that `0x4091a5..0x4092ef` reads first)
+    /// when that folder exists, else the first folder of [`LANGUAGE_DIRS`] that holds a `data` folder
+    /// (`0x4092f4..0x409439`) **[bin]**, else `2047`.
+    fn pick_language(&self, wanted: Option<&str>) -> String {
+        let has_data = |d: &str| self.find(&[d, "data"]).is_some_and(|p| p.is_dir());
+        wanted
+            .filter(|w| has_data(w))
+            .or_else(|| LANGUAGE_DIRS.into_iter().find(|d| has_data(d)))
+            .unwrap_or("2047")
+            .to_string()
+    }
+
+    /// The language folder name (`2047`, `1036`, ...).
+    pub fn lang(&self) -> &str {
+        &self.lang
+    }
+
+    /// `<lang>/data/<parts>`, the language overlay of the data.
+    pub fn find_lang(&self, parts: &[&str]) -> Option<PathBuf> {
+        let mut full = vec![self.lang(), "data"];
+        full.extend_from_slice(parts);
+        self.find(&full)
     }
 
     /// Resolve a relative path component by component, ignoring ASCII case.
@@ -101,6 +135,15 @@ pub fn test_game_data() -> Option<GameData> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn language_folder_is_found_like_the_launcher() {
+        let gd = game_data!();
+        assert_eq!(gd.lang(), "2047", "the English edition");
+        assert_eq!(gd.pick_language(Some("1036")), "2047", "a missing folder is passed over");
+        assert_eq!(gd.pick_language(Some("2047")), "2047");
+        assert!(gd.find_lang(&["Text", "Level.res"]).is_some());
+    }
+
     #[test]
     fn backdrop_fallbacks() {
         let gd = game_data!();

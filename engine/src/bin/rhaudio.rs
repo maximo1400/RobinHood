@@ -182,8 +182,8 @@ fn resolve_play_path(gd: &GameData, file: &str) -> Result<PathBuf> {
         &[][..],
         &["DATA", "Sounds"][..],
         &["DATA", "Musics"][..],
-        &["2047", "data", "Sounds"][..],
-        &["2047", "data", "Text", "Dialogues"][..],
+        &[gd.lang(), "data", "Sounds"][..],
+        &[gd.lang(), "data", "Text", "Dialogues"][..],
     ] {
         let mut parts = prefix.to_vec();
         parts.extend_from_slice(&rel);

@@ -361,7 +361,7 @@ impl Audio {
         if let Some(p) = self.gd.find(&data_parts) {
             return Some(p);
         }
-        let mut overlay_parts = vec!["2047", "data", "Sounds"];
+        let mut overlay_parts = vec![self.gd.lang(), "data", "Sounds"];
         overlay_parts.extend_from_slice(&rel);
         self.gd.find(&overlay_parts)
     }
@@ -602,7 +602,7 @@ impl Audio {
             return None;
         }
         let has_dir = parts.len() > 1;
-        for root in [&["2047", "data", "Text"][..], &["DATA", "Text"][..]] {
+        for root in [&[self.gd.lang(), "data", "Text"][..], &["DATA", "Text"][..]] {
             let mut full: Vec<&str> = root.to_vec();
             if !has_dir {
                 full.push("Dialogues");

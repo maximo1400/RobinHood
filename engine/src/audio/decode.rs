@@ -476,8 +476,8 @@ mod tests {
         for parts in [
             &["DATA", "Sounds"][..],
             &["DATA", "Musics"][..],
-            &["2047", "data", "Sounds"][..],
-            &["2047", "data", "Text", "Dialogues"][..],
+            &[gd.lang(), "data", "Sounds"][..],
+            &[gd.lang(), "data", "Text", "Dialogues"][..],
         ] {
             if let Some(dir) = gd.find(parts) {
                 walk_wavs(&dir, &mut files);

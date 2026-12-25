@@ -292,7 +292,7 @@ fn is_empty_marker(rel: &str) -> bool {
 
 fn resolve_exclamation_wav(gd: &GameData, rel: &str) -> Option<PathBuf> {
     let parts: Vec<&str> = rel.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
-    let mut overlay = vec!["2047", "data", "Sounds", "Exclamations"];
+    let mut overlay = vec![gd.lang(), "data", "Sounds", "Exclamations"];
     overlay.extend_from_slice(&parts);
     if let Some(p) = gd.find(&overlay) {
         return Some(p);

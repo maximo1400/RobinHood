@@ -73,7 +73,12 @@ Contents:
   `2047` in its language folders (`0x409112`, string `0x6a6da4`) and registers a search prefix
   via `0x4094ac` → `0x5f56b0`. SRES opens in mode 1 (`0x5fd608`), trying the direct path
   first (`0x5f510d..0x5f5135`), then each prefix + backslash + path (`0x5f58d8..0x5f5a4a`).
-  This install has only `2047/data/Text/Level.res` [data]. IDs 1,000,000+ (0xF4240+): level titles/briefings/hints/objectives/
+  This install has only `2047/data/Text/Level.res` [data]. The language folder [bin]: the launcher reads the
+  registry value `HKLM\Software\Spellbound Software\Robin Hood 1.0\Language` (`0x4091a5..0x4092ef`) and uses that
+  folder if it exists; else it tries the folders `1031 2047 1036 1040 2070 3082 1049 1041 1029 1045 1046 1028 1042 2052
+  1054` in that order (`0x40910a`, strings `0x6a6d34..0x6a6dac`, `0000` ends the table) and takes the first that is
+  there. Windows LANGIDs in decimal, with `2047` for English. Engine: `GameData::lang` / `find_lang`, `$RH_LANG` in
+  place of the registry value. Only the English edition was tried; Asian editions may also need their TTF fonts. IDs 1,000,000+ (0xF4240+): level titles/briefings/hints/objectives/
   victory/defeat texts, dialogue text, briefing portraits (158x154, 120x160) and WAVE dialogue lists
   (`Dialogues\DLG_HB_D00_S00_Robin.wav`). `TEXT 0xF443B` holds the English menu strings
   and tooltips (e.g. `0x492d30`).

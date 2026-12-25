@@ -83,7 +83,7 @@ pub fn resolve_cinematic_path(gd: &GameData, name: &str) -> Result<PathBuf> {
     if let Some(p) = gd.find(&parts) {
         return Ok(p);
     }
-    let mut overlay = vec!["2047", "data", "Cinematics"];
+    let mut overlay = vec![gd.lang(), "data", "Cinematics"];
     overlay.extend_from_slice(&parts);
     if let Some(p) = gd.find(&overlay) {
         return Ok(p);

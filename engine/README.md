@@ -26,6 +26,7 @@ cargo run --release -- H01_Lin_VL --data /path/to/game --zoom 2 --debug --skip-b
 ```
 
 `--data` is the game directory that contains `DATA/`. The default is `../game`, relative to the current directory.
+Other language editions are found as the original launcher finds them (the first language folder present, `2047` = English); set `RH_LANG=1036` (a folder name) to pick one when several are installed.
 
 The engine caches decoded mission backdrops and menu artwork in
 `$XDG_CACHE_HOME/robinhood/rgb565-v1` (default `~/.cache/robinhood/rgb565-v1`).

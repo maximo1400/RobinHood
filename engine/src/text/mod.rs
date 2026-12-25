@@ -63,7 +63,7 @@ fn find_level_res(gd: &GameData) -> Result<PathBuf> {
         dirs.flat_map(|d| ["data", "DATA"].map(|sub| d.join(sub).join("Text/Level.res"))).find(|p| p.is_file())
     };
     gd.find(&["DATA", "Text", "Level.res"])
-        .or_else(|| gd.find(&["2047", "data", "Text", "Level.res"]))
+        .or_else(|| gd.find_lang(&["Text", "Level.res"]))
         .or_else(in_overlay)
         .map_or_else(|| gd.require(&["DATA", "Text", "Level.res"]), Ok)
 }
