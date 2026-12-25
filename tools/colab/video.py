@@ -65,14 +65,14 @@ def main():
         print(f"{a.movie.name}: {count} frames {w}x{h}, {len(parts)} parts to do; {start:.2f} compute units", flush=True)
         try:
             new_session(a.gpu)
-            retry("upload", "-s", SESSION, str(a.movie), "/content/movie.vid")
+            retry("upload", "-s", SESSION, str(a.movie), "/content/movie.vid", limit=900)
             for k, (i, n) in enumerate(parts):
                 t, left = time.time(), balance()
                 if left <= a.reserve:
                     sys.exit(f"stopping: {left:.2f} units left, --reserve is {a.reserve}")
                 env = {"RH_MODEL": a.model, "RH_W": w, "RH_H": h, "RH_FIRST": i, "RH_COUNT": n, "RH_DETAIL": a.detail}
-                colab("exec", "-s", SESSION, "--timeout", "1800", *(x for kv in env.items() for x in ("--env", "%s=%s" % kv)),
-                      "-f", str(Path(__file__).with_name("remote_video.py")))
+                retry("exec", "-s", SESSION, "--timeout", "900", *(x for kv in env.items() for x in ("--env", "%s=%s" % kv)),
+                      "-f", str(Path(__file__).with_name("remote_video.py")), quiet=False, limit=960)
                 retry("download", "-s", SESSION, "/content/out.tar", str(tout))
                 unpack(tout, out, {frame(j).name for j in range(i, i + n)})
                 print(f"part {k + 1}/{len(parts)}: {time.time() - t:.0f} s, {left:.2f} units before it", flush=True)

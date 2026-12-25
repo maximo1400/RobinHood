@@ -25,9 +25,16 @@ from pathlib import Path
 SESSION = f"rhhd-{os.getpid()}"  # two runs on different folders can work side by side
 
 
-def colab(*args, quiet=False, check=True):
-    r = subprocess.run(["colab", *args], stdin=subprocess.DEVNULL, text=True,
-                       stdout=subprocess.PIPE if quiet else None, stderr=subprocess.STDOUT if quiet else None)
+def colab(*args, quiet=False, check=True, limit=300):
+    """Run the CLI for at most `limit` seconds: after a lost connection it can hang instead of exiting."""
+    try:
+        r = subprocess.run(["colab", *args], stdin=subprocess.DEVNULL, text=True, timeout=limit,
+                           stdout=subprocess.PIPE if quiet else None, stderr=subprocess.STDOUT if quiet else None)
+    except subprocess.TimeoutExpired:
+        if check:
+            raise RuntimeError(f"colab {args[0]} hung for {limit} s") from None
+        print(f"colab {args[0]} hung for {limit} s", flush=True)
+        return ""
     if check and r.returncode:
         raise RuntimeError(f"colab {args[0]} failed ({r.returncode}) {r.stdout or ''}")
     return r.stdout or ""
@@ -55,10 +62,10 @@ def balance():
     return float(m[1].replace(",", ""))
 
 
-def retry(what, *args):
+def retry(what, *args, quiet=True, limit=300):
     for i in range(4):
         try:
-            return colab(what, *args, quiet=True)
+            return colab(what, *args, quiet=quiet, limit=limit)
         except RuntimeError as e:
             if i == 3:
                 raise
@@ -123,8 +130,8 @@ def main():
                     tar.add(f, f.name)
             retry("upload", "-s", SESSION, str(tin), "/content/in.tar")
             up = time.time() - t
-            colab("exec", "-s", SESSION, "--timeout", "900", "--env", f"RH_MODEL={a.model}",
-                  "-f", str(Path(__file__).with_name("remote.py")))
+            retry("exec", "-s", SESSION, "--timeout", "600", "--env", f"RH_MODEL={a.model}",
+                  "-f", str(Path(__file__).with_name("remote.py")), quiet=False, limit=660)
             mid = time.time()
             retry("download", "-s", SESSION, "/content/out.tar", str(tout))
             unpack(tout, out, {f.name for f in part})
