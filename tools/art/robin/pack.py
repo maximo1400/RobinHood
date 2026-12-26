@@ -2,17 +2,22 @@
 import sys,os,struct,zlib;sys.path[:0]=['tools',str(__import__('pathlib').Path(__file__).parent)]
 from compare import *;from shadow import verts,shade;import rhc
 REAL=Path.home()/'.local/share/robinhood-rs/hd'  # only for the checksums of the original frames
+CARRIED={118,119,120,121,178,179}
 def frame(job):
     a,k,ids=job;v,f=verts(a,k);out={};lost=[]
     for d in range(16):
         fr=byid[a][d]['frames'][k]
         if fr[0] not in ids: continue
-        n=new(a,k,d);W_=n.shape[0];p_=(W_//2-110)//2;sh=shade(v,f,d,0,0,2,W_//2,p_);C=np.full((W_,W_),0x7c0,'<u2');C[sh]=0x1f
+        n=new(a,k,d);W_=n.shape[0];p_=(W_//2-110)//2;sh=shade(v,f,d,0,0,2,W_//2,p_);C=np.full((W_,W_),0x7c0,'<u2');
+        w,h,px=B.decode(fr[0]);old=np.frombuffer(px,np.uint8).reshape(h,w,4)[...,3]
+        if a not in CARRIED and (old==110).any(): C[sh]=0x1f   # some frames have no shadow (on a ladder, on a shoulder)
         q=n[...,:3];c=((q[...,0]*31/255+.5).astype(int)<<11)|((q[...,1]*63/255+.5).astype(int)<<5)|(q[...,2]*31/255+.5).astype(int)
         c[c==0x7c0]=0x7a0;c[c==0x7e0]=0x7a0;c[c==0x1f]=0x1e
         m=n[...,3]>=112;C[m]=c[m]
-        w,h=B.frames[fr[0]][:2];X,Y=2*(fr[2]-95+p_),2*(fr[3]-65+p_);o=np.full((2*h,2*w),0x7c0,'<u2')
+        X,Y=2*(fr[2]-95+p_),2*(fr[3]-65+p_);o=np.full((2*h,2*w),0x7c0,'<u2')
         y1,x1,y2,x2=max(Y,0),max(X,0),min(Y+2*h,W_),min(X+2*w,W_);o[y1-Y:y2-Y,x1-X:x2-X]=C[y1:y2,x1:x2]
+        if a in CARRIED:   # cut out as the original where the one who carries him covers him, one pixel looser
+            big=np.kron(old>200,np.ones((2,2),bool));q_=np.pad(big,2);o[~np.any([np.roll(q_,(i,j),(0,1)) for i in range(-2,3) for j in range(-2,3)],0)[2:-2,2:-2]]=0x7c0
         lost.append((int(m.sum()-((o!=0x7c0)&(o!=0x1f)).sum()),a,k,d));out[fr[0]]=o.tobytes()
     return out,lost
 new_={};lost=[];jobs=[];seen=set()

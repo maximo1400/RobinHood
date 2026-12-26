@@ -58,11 +58,11 @@ def smooth(a,b,x): x=min(max((x-a)/(b-a),0),1);return x*x*(3-2*x)
 def build(J):
     m=Mesh();up=A(0,0,1)
     # Up is the world's while he is more or less upright (all the walking and standing), and the body's own when he lies, rolls or crouches low.
-    hc=(J['hiL']+J['hiR'])/2;bz=unit((J['shL']+J['shR'])/2-hc);lie=0. if 'bowF' in J else 1-smooth(cos(radians(65)),cos(radians(28)),bz[2]);UP=up   # the crouches of poses_bow go by st, below
+    hc=(J['hiL']+J['hiR'])/2;bz=unit((J['shL']+J['shR'])/2-hc);lie=0. if 'bowF' in J and 'hdf' not in J else 1-smooth(cos(radians(65)),cos(radians(28)),bz[2]);UP=up   # the crouches of poses_bow go by st, below
     thm=(unit(J['knL']-J['hiL'])+unit(J['knR']-J['hiR']))/2;curl=lie*(1-smooth(.1,.75,-thm.dot(bz)));down=unit(lerp(-up,unit(-bz+.55*(1-curl)*thm),lie));up=unit(lerp(up,bz,lie))   # down: the way the skirt falls
     px=unit(J['hiR']-J['hiL']);cx=unit(J['shR']-J['shL']);hips=(J['hiL']+J['hiR'])/2
     # Crouched on his feet (st: 0 upright, 1 crouched; only poses with the joint bowF): the trunk's own axis takes the place of the vertical
-    st=smooth(.9,.62,bz[2]) if 'bowF' in J else 0;tup=unit(lerp(up,bz,st)) if st else up
+    st=smooth(.9,.62,bz[2]) if 'bowF' in J and 'hdf' not in J else 0;tup=unit(lerp(up,bz,st)) if st else up
     pel=lerp(J['pelvis'],hips+tup*1.5,.6);neck=(J['shL']+J['shR'])/2+tup*4.6+unit(np.cross(up,cx))*.6;sp=unit(neck-pel);H=np.linalg.norm(neck-pel)
     if st: down=-unit(lerp(up,sp,.55*st))   # how the skirt hangs
     def ring(t,w,d,off=0,tw=None):
