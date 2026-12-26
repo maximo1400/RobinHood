@@ -67,7 +67,7 @@ draws the day's bright crowns and river over its night.
 
 ### Towns
 
-`Derby.jpg` (3840×5504), `York.jpg` (6272×4636) and `Lincoln.jpg` (5888×4352), JPEG quality 92 without colour subsampling. A town is painted only by day and ships only that:
+`Derby.jpg` (3840×5504), `York.jpg` (6272×4636), `Lincoln.jpg` (5888×4352) and `Leicester.jpg` (6272×3968), JPEG quality 92 without colour subsampling. A town is painted only by day and ships only that:
 the engine puts the light of the original's fog and night on it when the map loads (`src/render/remade/relight.rs`; `repaint_ground.py
 light` is a rough preview). Walls in front of rooms, doors, drawbridges, candles and fires stay sprites: `src/render/remade/facing.rs` shows
 the painting where they repeat the old ground, else the HD pack's or the original's frame in the original's light. Of moving water

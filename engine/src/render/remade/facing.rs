@@ -25,6 +25,8 @@ const OTHER: f32 = 21.;
 const EDGE: f32 = 45.;
 /// Frames of a wall with more pixels than this are made when the map loads.
 const BIG: u32 = 2000;
+/// By its name a river, it is the turning wheel of Leicester's mill, with some water at its foot [data].
+const WHEEL: &str = "Leicester - riviere_b3";
 
 /// The ground around one sprite, old and new.
 struct Site {
@@ -36,6 +38,9 @@ struct Site {
     /// The mean of its frames, if it is water.
     water: Option<Vec<[u8; 3]>>,
     smoke: bool,
+    /// Where a frame shows the old ground only if it is exactly that, by pixel; empty: nowhere. By night a dark wall is
+    /// much like the dark room behind it, and a drawbridge like the moat.
+    exact: Vec<bool>,
 }
 
 pub(super) struct Facings<'tc> {
@@ -184,8 +189,12 @@ impl Site {
         let (w2, h2) = (2 * w, 2 * h);
         let here: Vec<f32> = px.iter().map(|&c| f32::from(u8::from(!clear(c)))).collect();
         let off = |i: usize| {
-            let old = self.old[(y + i / w) * self.size.0 + x + i % w];
-            rgb565_to_rgb888(px[i]).iter().zip(old).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0)
+            let at = (y + i / w) * self.size.0 + x + i % w;
+            let old = self.old[at];
+            match rgb565_to_rgb888(px[i]).iter().zip(old).map(|(a, b)| a.abs_diff(b)).max() {
+                Some(1..) if self.exact.get(at) == Some(&true) => u8::MAX,
+                off => off.unwrap_or(0),
+            }
         };
         let off: Vec<f32> = (0..px.len()).map(|i| if here[i] > 0. { f32::from(off(i)).min(40.) } else { 0. }).collect();
         let (off, near) = (blur(&off, w, 1.2), blur(&here, w, 1.2));
@@ -252,7 +261,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let at = |v: i32, n: u32| v.clamp(0, n as i32 - 1) as usize;
             let under = (t..b).flat_map(|y| (l..r).map(move |x| (x, y)));
             let old: Vec<_> = under.map(|(x, y)| rgb565_to_rgb888(old.pixels[at(y, old.height) * old.width as usize + at(x, old.width)])).collect();
-            let water = if calm::is_water(&s.object().name) {
+            let wheel = s.object().name == WHEEL;
+            let water = if !wheel && (calm::is_water(&s.object().name) || s.object().name.contains("bulles")) {
                 let mut sums = vec![[0u32; 4]; old.len()];
                 for f in &frames {
                     let (w, _, px) = self.bank.decode_565(f.bank_frame)?;
@@ -266,6 +276,27 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             } else {
                 None
             };
+            // Walls and roofs repeat the old ground exactly or not at all [data]. What moves, a drawbridge or its winch,
+            // may have a piece of ground with it, in every frame.
+            let exact = if wheel || s.object().name.to_lowercase().contains("patch") {
+                vec![true; old.len()]
+            } else if s.kind == SpriteKind::Element {
+                Vec::new()
+            } else {
+                let (mut covered, mut all) = (vec![0; old.len()], 0);
+                for f in &frames {
+                    let (w, _, px) = self.bank.decode_565(f.bank_frame)?;
+                    if px.len() < 2 {
+                        continue;
+                    }
+                    all += 1;
+                    let (x, y) = ((s.origin.0 + i32::from(f.x) - l) as usize, (s.origin.1 + i32::from(f.y) - t) as usize);
+                    for i in (0..px.len()).filter(|&i| !clear(px[i])) {
+                        covered[(y + i / w as usize) * size.0 + x + i % w as usize] += 1;
+                    }
+                }
+                covered.into_iter().map(|n| n < all).collect()
+            };
             sites.push(Site {
                 at: (l, t),
                 size,
@@ -273,6 +304,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 new: new.cut(2 * l, 2 * t, 2 * size.0, 2 * size.1),
                 water,
                 smoke: s.object().name.contains("fumee"),
+                exact,
             });
             frames.iter().for_each(|f| sites_of.entry(f.bank_frame).or_default().push(sites.len() - 1));
         }
@@ -335,7 +367,7 @@ mod tests {
     #[test]
     fn only_what_is_not_ground_covers_the_painting() {
         let n = 40;
-        let site = Site { at: (0, 0), size: (n, n), old: vec![[80; 3]; n * n], new: vec![[90, 90, 90, 255]; 4 * n * n], water: None, smoke: false };
+        let site = Site { at: (0, 0), size: (n, n), old: vec![[80; 3]; n * n], new: vec![[90, 90, 90, 255]; 4 * n * n], water: None, smoke: false, exact: Vec::new() };
         let px: Vec<u16> = (0..n * n).map(|i| match (i % n, i / n) {
             (10..30, 10..30) => rgb565(200, 40, 40),
             (0..5, _) => KEY_TRANSPARENT,
@@ -350,6 +382,19 @@ mod tests {
         assert!((own[0] - 200.).abs() < 9. && (own[1] - 40.).abs() < 9., "{own:?}");
     }
 
+    /// A dark wall over a dark room, two steps of 16-bit colour apart: nothing of the room shows through.
+    #[test]
+    fn a_wall_hides_the_room_by_night() {
+        let n = 40;
+        let px: Vec<u16> = (0..n * n).map(|i| if i % n < 20 { rgb565(16, 16, 16) } else { rgb565(24, 24, 24) }).collect();
+        let art: Vec<_> = (0..4 * n * n).map(|i| sprite_pixel_rgba(px[i / (2 * n) / 2 * n + i % (2 * n) / 2])).collect();
+        let old = vec![rgb565_to_rgb888(rgb565(16, 16, 16)); n * n];
+        let site = Site { at: (0, 0), size: (n, n), old, new: vec![[90, 40, 0, 255]; 4 * n * n], water: None, smoke: false, exact: vec![true; n * n] };
+        let made = site.picture((0, 0), n, &px, &art);
+        let at = |x: usize| made.px[2 * 20 * made.w + 2 * x][0];
+        assert!((at(5) - 90.).abs() < 1. && (at(32) - 24.).abs() < 3., "{} {}", at(5), at(32));
+    }
+
     /// Still water is the painting alone; a ring on it and a floe that only the frames have are as strong as in the original.
     #[test]
     fn water_ripples_on_the_painting() {
@@ -357,7 +402,7 @@ mod tests {
         let [low, mid, high] = [80, 100, 120].map(|v| rgb565_to_rgb888(rgb565(v, v, v)));
         let row = |i: usize| i / n;
         let mean: Vec<_> = (0..n * n).map(|i| match row(i) { 8..12 => mid, 14..18 => high, _ => low }).collect();
-        let site = Site { at: (0, 0), size: (n, n), old: vec![low; n * n], new: vec![[60, 90, 100, 255]; 4 * n * n], water: None, smoke: false };
+        let site = Site { at: (0, 0), size: (n, n), old: vec![low; n * n], new: vec![[60, 90, 100, 255]; 4 * n * n], water: None, smoke: false, exact: Vec::new() };
         let px: Vec<u16> = (0..n * n).map(|i| match (i % n, row(i)) {
             (0, _) => KEY_TRANSPARENT,
             (_, 8..12 | 14..18) => rgb565(120, 120, 120),
@@ -379,7 +424,7 @@ mod tests {
         let marks = |i: usize, low: u8, high: u8| if (i / n + i % n) % 4 < 2 { low } else { high };
         let old: Vec<_> = (0..n * n).map(|i| [marks(i, 41, 121); 3]).collect();
         let new = (0..4 * n * n).map(|i| { let v = marks(i / (2 * n) / 2 * n + i % (2 * n) / 2, 60, 100); [v, v, v, 255] }).collect();
-        let site = Site { at: (0, 0), size: (n, n), old: old.clone(), new, water: None, smoke: true };
+        let site = Site { at: (0, 0), size: (n, n), old: old.clone(), new, water: None, smoke: true, exact: Vec::new() };
         let px: Vec<u16> = (0..n * n).map(|i| {
             let v = if i % n < 20 { old[i][0] } else { old[i][0] / 2 + 80 };
             rgb565(v, v, v)
@@ -395,8 +440,8 @@ mod tests {
     /// Every wall, door, drawbridge, candle, fire and water of the towns lies on the painting, in each state.
     #[test]
     fn facings_are_drawn_in_every_light() {
-        const NAMES: [&str; 12] = ["Patch0", "Pont_levis", "bougie", "feu", "torche", "herse", "mecanisme", "porte0", "flotte", "Riviere", "fumee", "patch08"];
-        const SEEN: [(&str, usize); 9] = [("Str02_Der_MP", 20), ("H03_Der_MK", 20), ("S04_Der_EC", 20), ("Str03_Yor_MK", 62), ("H10_Yor_VL", 60), ("S05_Yrk_EC", 60), ("H01_Lin_VL", 41), ("Str01_Lin_EC", 41), ("H05_Lin_EC", 41)];
+        const NAMES: [&str; 15] = ["Patch0", "Pont_levis", "bougie", "feu", "torche", "herse", "mecanisme", "porte0", "flotte", "Riviere", "fumee", "patch08", "riviere", "bulles", "Pontlevis"];
+        const SEEN: [(&str, usize); 11] = [("Str02_Der_MP", 20), ("H03_Der_MK", 20), ("S04_Der_EC", 20), ("Str03_Yor_MK", 62), ("H10_Yor_VL", 60), ("S05_Yrk_EC", 60), ("H01_Lin_VL", 41), ("Str01_Lin_EC", 41), ("H05_Lin_EC", 41), ("H04_Lei_VL", 49), ("S02_Lei_MP", 49)];
         let Some(gd) = test_game_data() else { return };
         let bank = SpriteBank::open_game_shared(&gd).unwrap();
         let mut all = Vec::new();
