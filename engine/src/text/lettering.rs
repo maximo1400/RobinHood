@@ -320,17 +320,26 @@ pub(crate) fn blurred(mask: &[f32], w: usize, sigma: f32) -> Vec<f32> {
     let kernel: Vec<f32> = (-n..=n).map(|i| (-(i * i) as f32 / (2. * sigma * sigma)).exp()).collect();
     let total: f32 = kernel.iter().sum();
     let h = mask.len() / w;
-    let pass = |src: &[f32], step: usize| -> Vec<f32> {
-        let (len, at): (usize, fn(usize, usize) -> usize) = if step == 1 { (w, |i, w| i % w) } else { (h, |i, w| i / w) };
-        (0..src.len())
-            .map(|i| {
-                let here = at(i, w) as isize;
-                let part = kernel.iter().zip(-n..=n).filter(|(_, d)| (0..len as isize).contains(&(here + d)));
-                part.map(|(k, d)| k * src[(i as isize + d * step as isize) as usize]).sum::<f32>() / total
-            })
-            .collect()
+    // Whole rows for one distance after another: far quicker than pixel by pixel.
+    let pass = |src: &[f32], down: bool| -> Vec<f32> {
+        let mut out = vec![0.; src.len()];
+        for (y, out) in out.chunks_exact_mut(w).enumerate() {
+            let row = &src[y * w..][..w];
+            for (k, d) in kernel.iter().zip(-n..=n) {
+                let off = d.unsigned_abs();
+                let (to, from): (&mut [f32], &[f32]) = match y.checked_add_signed(d).filter(|y| *y < h) {
+                    Some(y) if down => (&mut *out, &src[y * w..][..w]),
+                    _ if down || off >= w => continue,
+                    _ if d < 0 => (&mut out[off..], &row[..w - off]),
+                    _ => (&mut out[..w - off], &row[off..]),
+                };
+                to.iter_mut().zip(from).for_each(|(o, s)| *o += k * s);
+            }
+            out.iter_mut().for_each(|o| *o /= total);
+        }
+        out
     };
-    pass(&pass(mask, 1), w)
+    pass(&pass(mask, false), true)
 }
 
 #[cfg(test)]

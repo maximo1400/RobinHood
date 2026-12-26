@@ -3,7 +3,8 @@
 //! Their painted shadows are pieces of the old ground, only darker [data]: here the new ground is darkened as much.
 
 use super::super::{Camera, SceneRenderer, profile};
-use super::Picture;
+use super::ahead::Ahead;
+use super::{Image, Picture};
 use crate::formats::backdrop::Image565;
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT, rgb565_to_rgb888};
 use crate::scene::{Placement, Scene};
@@ -11,7 +12,7 @@ use crate::text::lettering::blurred;
 use anyhow::Result;
 use sdl3::render::{Canvas, RenderTarget, Texture};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -63,8 +64,11 @@ fn is_shade(name: &str) -> bool {
 }
 
 pub(super) struct Props<'tc> {
-    /// By bank frame, at twice the original's size and at that size.
-    pictures: HashMap<u32, [Texture<'tc>; 2]>,
+    /// By bank frame, its place in `ahead`, and once it was drawn, at twice the original's size and at that size; `None`
+    /// if it cannot be read.
+    pictures: RefCell<HashMap<u32, (usize, Option<Option<[Texture<'tc>; 2]>>)>>,
+    /// Read by other threads.
+    ahead: Ahead<Result<[Image; 2]>>,
     /// By bank frame, at the original's size: shadows are soft. Made when first drawn, as most are of things that roll.
     shades: RefCell<HashMap<u32, Option<Texture<'tc>>>>,
     /// The old ground they are measured against; none if it is still drawn.
@@ -73,14 +77,21 @@ pub(super) struct Props<'tc> {
 
 impl Props<'_> {
     pub(super) fn has(&self, frame: u32) -> bool {
-        self.pictures.contains_key(&frame) || self.ground.is_some() && self.shades.borrow().contains_key(&frame)
+        self.pictures.borrow().contains_key(&frame) || self.ground.is_some() && self.shades.borrow().contains_key(&frame)
     }
 }
 
 impl<'tc, C> SceneRenderer<'tc, C> {
     pub(super) fn draw_prop<T: RenderTarget<Context = C>>(&self, props: &Props<'tc>, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera) -> Result<bool> {
-        let mut shades = props.shades.borrow_mut();
-        let (tex, k) = if let Some(t) = props.pictures.get(&p.bank_frame) {
+        let (mut shades, mut pictures) = (props.shades.borrow_mut(), props.pictures.borrow_mut());
+        let picture = pictures.get_mut(&p.bank_frame).and_then(|(i, made)| {
+            let make = || {
+                let textures = props.ahead.take(*i)?.and_then(|images| self.textures(&images));
+                textures.map_err(|e| eprintln!("warning: repainted prop {}: {e:#}", p.bank_frame)).ok()
+            };
+            made.get_or_insert_with(make).as_ref()
+        });
+        let (tex, k) = if let Some(t) = picture {
             if cam.zoom <= 1. { (&t[1], 1.) } else { (&t[0], 0.5) }
         } else if let (Some(shade), Some(ground)) = (shades.get_mut(&p.bank_frame), &props.ground) {
             if shade.is_none() {
@@ -97,18 +108,23 @@ impl<'tc, C> SceneRenderer<'tc, C> {
 
     /// `ground`: the map has a new one.
     pub(super) fn load_props(&self, scene: &Scene, ground: bool, dir: Option<&PathBuf>) -> Props<'tc> {
-        let used: HashSet<u32> = scene.sprites.iter().flat_map(|s| &s.object().groups).flat_map(|g| &g.frames).map(|f| f.bank_frame).collect();
-        let load = |Prop(frame, size, png): &Prop| {
-            let full = Picture::load(&frame.to_string(), *size, png, dir)?;
-            Ok::<_, anyhow::Error>([self.picture_texture(&full)?, self.picture_texture(&full.half())?])
-        };
+        // People have thousands of frames.
+        let mut used = vec![false; self.bank.frames.len()];
+        for f in scene.sprites.iter().flat_map(|s| &s.object().groups).flat_map(|g| &g.frames) {
+            used.get_mut(f.bank_frame as usize).into_iter().for_each(|u| *u = true);
+        }
         // Another edition of the game may number its frames differently.
         let same = |p: &Prop| self.bank.frame(p.0).is_some_and(|f| (u32::from(f.width), u32::from(f.height)) == p.1);
-        let pictures = PROPS.iter().chain(&FIRE).filter(|p| used.contains(&p.0) && same(p));
-        let pictures = pictures.filter_map(|p| Some((p.0, load(p).map_err(|e| eprintln!("warning: repainted prop {}: {e:#}", p.0)).ok()?))).collect();
+        let wanted: Vec<_> = PROPS.iter().chain(&FIRE).filter(|p| used.get(p.0 as usize) == Some(&true) && same(p)).collect();
+        let pictures = RefCell::new(wanted.iter().enumerate().map(|(i, p)| (p.0, (i, None))).collect());
+        let dir = dir.cloned();
+        let ahead = Ahead::new(wanted.len(), move |i| {
+            let Prop(frame, size, png) = wanted[i];
+            Ok(Picture::load(&frame.to_string(), *size, png, dir.as_ref())?.images())
+        });
         let shades = scene.sprites.iter().filter(|s| is_shade(&s.object().name)).flat_map(|s| &s.object().groups).flat_map(|g| &g.frames);
         let shades = RefCell::new(shades.map(|f| (f.bank_frame, None)).collect());
-        Props { pictures, shades, ground: ground.then(|| Arc::clone(&scene.backdrop)) }
+        Props { pictures, ahead, shades, ground: ground.then(|| Arc::clone(&scene.backdrop)) }
     }
 
     /// Black, as opaque as this frame is darker than the ground it lies on.
@@ -131,7 +147,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let dark = 1. - (here[i] / below[i].max(1.)).min(1.);
             [0., 0., 0., 255. * dark * (edge[i] * 1.5).min(1.)]
         });
-        self.picture_texture(&Picture { w: w as usize, h: h as usize, px: px.collect() })
+        self.texture(&Picture { w: w as usize, h: h as usize, px: px.collect() }.image())
     }
 }
 
@@ -187,7 +203,7 @@ mod tests {
         let creator = canvas.texture_creator();
         let mut r = SceneRenderer::new(&creator, &bank, &scene).unwrap();
         r.set_remade_art(true, &scene);
-        let props = &r.remade.as_ref().unwrap().props.pictures;
+        let props = r.remade.as_ref().unwrap().props.pictures.borrow();
         let piles: Vec<_> = PROPS.iter().map(|p| p.0).filter(|f| *f > 90_000).collect();
         assert_eq!(piles, PILES);
         for h in scene.heroes() {

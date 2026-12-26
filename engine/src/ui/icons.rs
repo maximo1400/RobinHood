@@ -4,6 +4,7 @@
 
 use anyhow::{Result, ensure};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
@@ -59,6 +60,22 @@ pub fn pixels(id: u32, slot: u8) -> Option<Vec<u8>> {
     let (width, px) = sheet.pixels.get_or_init(|| decode(sheet).ok()).as_ref()?;
     let (w, h) = (2 * size.0 as usize, 2 * size.1 as usize);
     Some((y..y + h).flat_map(|y| &px[4 * (y * width + x)..][..4 * w]).copied().collect())
+}
+
+/// Unpack all sheets, and the large scrolls, on other threads: in the middle of the game one would hold up a frame for up to a fifth of a second.
+pub fn load_ahead() {
+    static BEGUN: AtomicUsize = AtomicUsize::new(0);
+    const THREADS: usize = 3;
+    if BEGUN.load(Ordering::Relaxed) == 0 {
+        super::paint::load_remade_ahead();
+        for _ in 0..THREADS {
+            std::thread::spawn(|| {
+                while let Some(sheet) = SHEETS.get(BEGUN.fetch_add(1, Ordering::Relaxed)) {
+                    sheet.pixels.get_or_init(|| decode(sheet).ok());
+                }
+            });
+        }
+    }
 }
 
 fn decode(sheet: &Sheet) -> Result<(usize, Vec<u8>)> {

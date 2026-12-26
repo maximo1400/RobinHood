@@ -282,7 +282,7 @@ def calm(name, game):
     part = np.clip(nd.gaussian_filter(water * 1.0, 1.0) * 2 - 0.6, 0, 1)
     k = np.clip(over / np.maximum(light - usual, 1), 0, 1) * part
     out = ground + (tone - ground) * k[..., None]
-    Image.fromarray(out.clip(0, 255).round().astype(np.uint8)).save(ART / "ground" / f"{name}.jpg", quality=90, subsampling=0)
+    Image.fromarray(out.clip(0, 255).round().astype(np.uint8)).save(ART / "ground" / f"{name}.jpg", quality=90, subsampling=0, restart_marker_rows=32)
 
 
 def main():

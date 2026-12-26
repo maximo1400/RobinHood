@@ -192,8 +192,8 @@ struct FrameTex<'tc> {
 
 struct BackdropTile<'tc> {
     world: FRect,
-    src: FRect,
-    tex: Texture<'tc>,
+    /// Made when it is first wanted ([`SceneRenderer::prepare_tiles`]).
+    tex: Option<Texture<'tc>>,
 }
 
 /// Masked frames are cached by position; past this many entries the ones not drawn for
@@ -314,62 +314,58 @@ fn preferred_format<C>(creator: &TextureCreator<C>) -> PixelFormat {
         .unwrap_or_else(|| creator.default_pixel_format())
 }
 
-fn build_backdrop_tiles<'tc, C>(
-    creator: &'tc TextureCreator<C>,
-    img: &Image565,
-    filter: ScaleMode,
-) -> Result<Vec<BackdropTile<'tc>>> {
+fn backdrop_tiles<'tc>(img: &Image565) -> Vec<BackdropTile<'tc>> {
     let mut tiles = Vec::new();
-    if img.width == 0 || img.height == 0 {
-        return Ok(tiles);
-    }
     for ty in (0..img.height).step_by(TILE as usize) {
         for tx in (0..img.width).step_by(TILE as usize) {
             let (w, h) = (TILE.min(img.width - tx), TILE.min(img.height - ty));
-            let world = FRect::new(tx as f32, ty as f32, w as f32, h as f32);
-            let bw = w + 2;
-            let bh = h + 2;
-            // A one-pixel filtering border samples the neighbouring tile, or
-            // repeats the outermost pixel at the edge of the map. Copy whole
-            // interior rows instead of clamping and packing every pixel.
-            let mut pixels = Vec::with_capacity((bw * bh) as usize);
-            let left = tx.saturating_sub(1) as usize;
-            let right = (tx + w).min(img.width - 1) as usize;
-            for oy in 0..bh {
-                let sy = (ty + oy).saturating_sub(1).min(img.height - 1);
-                let row = &img.pixels[(sy * img.width) as usize..];
-                pixels.push(row[left]);
-                pixels.extend_from_slice(&row[tx as usize..(tx + w) as usize]);
-                pixels.push(row[right]);
-            }
-            #[cfg(target_endian = "big")]
-            pixels.iter_mut().for_each(|p| *p = p.to_le());
-            let bytes = bytemuck::cast_slice_mut(&mut pixels);
-            let src = FRect::new(1.0, 1.0, w as f32, h as f32);
-            let fmt = preferred_format(creator);
-            let mut tex = if fmt.bytes_per_pixel() == 4 && !fmt.is_10bit() && !fmt.is_fourcc() && !fmt.is_indexed() {
-                // Stored in the target's own 32-bit format, converted by SDL exactly as it would
-                // convert RGB565 itself: a GPU renderer has no 565 textures and expands on upload
-                // anyway, and the software renderer then scales straight into its surface instead
-                // of converting the visible part of every tile to an intermediate every frame.
-                let surf = Surface::from_data(bytes, bw, bh, bw * 2, PixelFormat::RGB565)?.convert_format(fmt)?;
-                let mut tex = creator.create_texture_static(fmt, bw, bh)?;
-                let pitch = surf.pitch() as usize;
-                surf.with_lock(|px| tex.update(None, px, pitch))?;
-                profile::texture((bw * bh * 4) as usize);
-                tex.set_blend_mode(BlendMode::None);
-                tex
-            } else {
-                let mut tex = creator.create_texture_static(PixelFormat::RGB565, bw, bh)?;
-                tex.update(None, bytes, (bw * 2) as usize)?;
-                profile::texture(bytes.len());
-                tex
-            };
-            tex.set_scale_mode(filter);
-            tiles.push(BackdropTile { world, src, tex });
+            tiles.push(BackdropTile { world: FRect::new(tx as f32, ty as f32, w as f32, h as f32), tex: None });
         }
     }
-    Ok(tiles)
+    tiles
+}
+
+fn backdrop_texture<'tc, C>(creator: &'tc TextureCreator<C>, img: &Image565, world: FRect, filter: ScaleMode) -> Result<Texture<'tc>> {
+    let (tx, ty, w, h) = (world.x as u32, world.y as u32, world.w as u32, world.h as u32);
+    let bw = w + 2;
+    let bh = h + 2;
+    // A one-pixel filtering border samples the neighbouring tile, or
+    // repeats the outermost pixel at the edge of the map. Copy whole
+    // interior rows instead of clamping and packing every pixel.
+    let mut pixels = Vec::with_capacity((bw * bh) as usize);
+    let left = tx.saturating_sub(1) as usize;
+    let right = (tx + w).min(img.width - 1) as usize;
+    for oy in 0..bh {
+        let sy = (ty + oy).saturating_sub(1).min(img.height - 1);
+        let row = &img.pixels[(sy * img.width) as usize..];
+        pixels.push(row[left]);
+        pixels.extend_from_slice(&row[tx as usize..(tx + w) as usize]);
+        pixels.push(row[right]);
+    }
+    #[cfg(target_endian = "big")]
+    pixels.iter_mut().for_each(|p| *p = p.to_le());
+    let bytes = bytemuck::cast_slice_mut(&mut pixels);
+    let fmt = preferred_format(creator);
+    let mut tex = if fmt.bytes_per_pixel() == 4 && !fmt.is_10bit() && !fmt.is_fourcc() && !fmt.is_indexed() {
+        // Stored in the target's own 32-bit format, converted by SDL exactly as it would
+        // convert RGB565 itself: a GPU renderer has no 565 textures and expands on upload
+        // anyway, and the software renderer then scales straight into its surface instead
+        // of converting the visible part of every tile to an intermediate every frame.
+        let surf = Surface::from_data(bytes, bw, bh, bw * 2, PixelFormat::RGB565)?.convert_format(fmt)?;
+        let mut tex = creator.create_texture_static(fmt, bw, bh)?;
+        let pitch = surf.pitch() as usize;
+        surf.with_lock(|px| tex.update(None, px, pitch))?;
+        profile::texture((bw * bh * 4) as usize);
+        tex.set_blend_mode(BlendMode::None);
+        tex
+    } else {
+        let mut tex = creator.create_texture_static(PixelFormat::RGB565, bw, bh)?;
+        tex.update(None, bytes, (bw * 2) as usize)?;
+        profile::texture(bytes.len());
+        tex
+    };
+    tex.set_scale_mode(filter);
+    Ok(tex)
 }
 
 /// Copy nearest non-transparent neighbor RGB into `a == 0` pixels (keeping `a = 0`) so GPU
@@ -643,7 +639,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         scene: &Scene,
         filter: ScaleMode,
     ) -> Result<Self> {
-        let tiles = build_backdrop_tiles(creator, &scene.backdrop, filter)?;
+        let tiles = backdrop_tiles(&scene.backdrop);
         let masks = scene
             .level
             .masks
@@ -1274,6 +1270,24 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         self.draw_with(canvas, scene, cam, tick, opts, &mut |_, _| Ok(()))
     }
 
+    /// Make the textures of the tiles in view, and each time of one more: together they would take longer than a frame.
+    fn prepare_tiles(&mut self, img: &Image565, cam: &Camera, visible: impl Fn(&FRect) -> bool) -> Result<()> {
+        let seen = |r: &FRect| visible(&cam.rect(r.x, r.y, r.w, r.h));
+        if let Some(mut tiles) = self.remade.as_mut().and_then(|r| r.tiles.take()) {
+            let world: Vec<_> = self.tiles.iter().map(|t| t.world).collect();
+            let done = tiles.prepare(self, cam.zoom, &world, seen);
+            self.remade.as_mut().expect("just seen").tiles = Some(tiles);
+            return done;
+        }
+        let mut more = true;
+        for tile in self.tiles.iter_mut().filter(|t| t.tex.is_none()) {
+            if seen(&tile.world) || std::mem::take(&mut more) {
+                tile.tex = Some(backdrop_texture(self.creator, img, tile.world, self.filter)?);
+            }
+        }
+        Ok(())
+    }
+
     /// [`Self::draw`], with `after` called right after each character is drawn, for the marks over his head.
     pub fn draw_with<T: RenderTarget<Context = C>>(
         &mut self,
@@ -1302,17 +1316,17 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
             hd.poll(self.creator, self.filter, 2, false);
         }
+        self.prepare_tiles(&scene.backdrop, cam, visible)?;
         for (i, tile) in self.tiles.iter().enumerate() {
             let r = tile.world;
             let p0 = cam.to_screen(r.x, r.y);
             let p1 = cam.to_screen(r.x + r.w, r.y + r.h);
             let dst = FRect::new(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
             if visible(&dst) {
-                let new = self.remade.as_ref().and_then(|r| r.ground_tile(i, cam.zoom));
-                let (tex, src) = match new.or_else(|| self.hd.as_ref().filter(|_| hd_on)?.tile(i)) {
-                    Some((t, src)) => (t, src),
-                    None => self.remade.as_ref().and_then(|r| r.calm_tile(i)).unwrap_or((&tile.tex, tile.src)),
-                };
+                let hd = self.hd.as_ref().filter(|_| hd_on).and_then(|hd| hd.tile(i));
+                let new = || self.remade.as_ref()?.tiles.as_ref()?.get(i, cam.zoom);
+                let old = || Some((tile.tex.as_ref()?, FRect::new(1., 1., r.w, r.h)));
+                let Some((tex, src)) = hd.or_else(new).or_else(old) else { continue };
                 canvas.copy(tex, Some(src), dst).map_err(|e| anyhow!("{e}"))?;
                 profile::copies(1);
             }
@@ -2368,7 +2382,6 @@ mod tests {
             assert!(scene.backdrop.width > TILE, "{mission} must span x={TILE}");
             let mut renderer = SceneRenderer::new(&creator, &bank, &scene).unwrap();
 
-            assert!(renderer.tiles.iter().all(|t| t.tex.scale_mode() == ScaleMode::Linear));
             for &zoom in &[1.0f32, 0.73, 1.37, 1.85] {
                 // Place the tile seam inside the viewport with fractional camera coordinates,
                 // keeping the entire viewport strictly within the backdrop bounds.
@@ -2381,6 +2394,7 @@ mod tests {
                 assert!(cam.y >= 0.0 && cam.y + vh as f32 / zoom <= scene.backdrop.height as f32);
 
                 renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
+                assert!(renderer.tiles.iter().flat_map(|t| &t.tex).all(|t| t.scale_mode() == ScaleMode::Linear));
                 let (w, h, px) = read_canvas_rgba(&mut canvas);
 
                 for y in 0..h {

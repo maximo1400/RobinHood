@@ -3,11 +3,13 @@
 //! still show just that, the painting is drawn; what is theirs comes from the HD pack if there is one, whatever its
 //! options say, and fades into the painting.
 
+use super::ahead::{Ahead, for_all, spread_out};
 use super::ground::Rgb;
 use super::relight::{blur, stretched};
-use super::{Picture, calm, is_checkered, moving};
+use super::{Image, Picture, calm, is_checkered, moving};
 use crate::formats::backdrop::Image565;
 use crate::formats::bank::SpriteBank;
+use crate::formats::rhs::{RhsFrame, RhsObject};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT, rgb565_to_rgb888, sprite_pixel_rgba};
 use crate::render::{Camera, SceneRenderer, profile};
 use crate::scene::{Placement, Scene, SpriteKind};
@@ -23,7 +25,7 @@ const SAME: f32 = 9.;
 const OTHER: f32 = 21.;
 /// The pack's masonry has harder edges than the painting's: no finer mark stands out by more than this.
 const EDGE: f32 = 45.;
-/// Frames of a wall with more pixels than this are made when the map loads.
+/// Frames with more pixels than this are made ahead of time.
 const BIG: u32 = 2000;
 /// By its name a river, it is the turning wheel of Leicester's mill, with some water at its foot [data].
 const WHEEL: &str = "Leicester - riviere_b3";
@@ -44,13 +46,19 @@ struct Site {
 }
 
 pub(super) struct Facings<'tc> {
-    sites: Vec<Site>,
+    sites: Arc<Vec<Site>>,
     /// By bank frame: an object may stand in several places.
     sites_of: HashMap<u32, Vec<usize>>,
     /// Each frame where it is drawn, at twice the original's size and at that size; made when first drawn, `None` if
     /// the original's own is drawn.
-    made: RefCell<HashMap<(u32, i32, i32), Option<[Texture<'tc>; 2]>>>,
+    made: RefCell<HashMap<Key, Option<[Texture<'tc>; 2]>>>,
+    /// The big ones, walls, rooms and water, are made by other threads: their places in that work.
+    big: HashMap<Key, usize>,
+    ahead: Ahead<Result<Option<[Image; 2]>>>,
 }
+
+/// Bank frame and where it lies.
+type Key = (u32, i32, i32);
 
 fn clear(c: u16) -> bool {
     matches!(c, KEY_TRANSPARENT | KEY_TRANSPARENT_ALT)
@@ -82,11 +90,22 @@ impl Facings<'_> {
         self.sites_of.contains_key(&frame)
     }
 
-    /// The site of a placed frame, and where in it.
-    fn site(&self, bank: &SpriteBank, p: &Placement) -> Option<(&Site, (usize, usize))> {
-        let size = bank.frame(p.bank_frame).map(|f| (f.width.into(), f.height.into()))?;
-        self.sites_of.get(&p.bank_frame)?.iter().find_map(|&i| Some((&self.sites[i], self.sites[i].place(p, size)?)))
-    }
+}
+
+/// The site of a placed frame, and where in it.
+fn site(sites: &[Site], sites_of: &HashMap<u32, Vec<usize>>, bank: &SpriteBank, p: &Placement) -> Option<(usize, (usize, usize))> {
+    let size = bank.frame(p.bank_frame).map(|f| (f.width.into(), f.height.into()))?;
+    sites_of.get(&p.bank_frame)?.iter().find_map(|&i| Some((i, sites[i].place(p, size)?)))
+}
+
+/// How opaque a sprite is, by its blurred outline.
+fn opacity(edge: f32) -> f32 {
+    (edge * 1.6 - 0.3).clamp(0., 1.)
+}
+
+/// A pixel of the painting, seen as much as the sprite is opaque.
+fn uncovered(ground: [u8; 4], a: f32) -> [f32; 4] {
+    [a * f32::from(ground[0]), a * f32::from(ground[1]), a * f32::from(ground[2]), a * 255.]
 }
 
 impl Site {
@@ -97,8 +116,8 @@ impl Site {
     }
 
     /// A frame at twice the original's size and at that size. `None`: it stays the original's.
-    fn make(&self, bank: &SpriteBank, at: (usize, usize), p: &Placement) -> Result<Option<[Picture; 2]>> {
-        let (w, h, px) = bank.decode_565(p.bank_frame)?;
+    fn make(&self, bank: &SpriteBank, at: (usize, usize), frame: u32) -> Result<Option<[Image; 2]>> {
+        let (w, h, px) = bank.decode_565(frame)?;
         let (w, h) = (w as usize, h as usize);
         if w * h <= 1 || px.contains(&KEY_SHADOW) || is_checkered(&px, w, 1) {
             return Ok(None);
@@ -106,10 +125,9 @@ impl Site {
         let full = match &self.water {
             Some(mean) => self.ripples(at, w, &px, mean),
             None if self.smoke => self.veil(at, w, &px),
-            None => self.picture(at, w, &px, &doubled(bank, p.bank_frame, w, &px)),
+            None => self.picture(at, w, &px, &doubled(bank, frame, w, &px)),
         };
-        let half = full.half();
-        Ok(Some([full, half]))
+        Ok(Some(full.images()))
     }
 
     /// Water `px`: the painting's own, on it the rings and ripples that move in the frame, and what lies in all of them
@@ -183,6 +201,16 @@ impl Site {
         Picture { w: w2, h: h2, px: out }
     }
 
+    /// The painting alone, where `art` is.
+    fn painting(&self, (x, y): (usize, usize), w: usize, art: &[[u8; 4]]) -> Picture {
+        let (w2, h2) = (2 * w, art.len() / (2 * w));
+        let solid: Vec<f32> = art.iter().map(|p| f32::from(u8::from(p[3] > 0))).collect();
+        let edge = blur(&solid, w2, 0.7);
+        let ground = |v: usize| &self.new[(2 * y + v) * 2 * self.size.0 + 2 * x..][..w2];
+        let px = edge.chunks_exact(w2).enumerate().flat_map(|(v, edge)| edge.iter().zip(ground(v)).map(|(e, g)| uncovered(*g, opacity(*e))));
+        Picture { w: w2, h: h2, px: px.collect() }
+    }
+
     /// `art` at twice the size of the sprite `px`, on the painting. `x`, `y`: where in the site it is.
     fn picture(&self, (x, y): (usize, usize), w: usize, px: &[u16], art: &[[u8; 4]]) -> Picture {
         let h = px.len() / w;
@@ -200,12 +228,16 @@ impl Site {
         let (off, near) = (blur(&off, w, 1.2), blur(&here, w, 1.2));
         let own: Vec<f32> = off.iter().zip(&near).map(|(o, n)| ((o / n.max(0.001) - SAME) / (OTHER - SAME)).clamp(0., 1.)).collect();
 
+        if own.iter().all(|k| *k == 0.) {
+            return self.painting((x, y), w, art);
+        }
         let solid: Vec<f32> = art.iter().map(|p| f32::from(u8::from(p[3] > 0))).collect();
         let edge = blur(&solid, w2, 0.7);
         let room = blur(&solid, w2, 2.5);
-        let wide: [Vec<f32>; 3] = std::array::from_fn(|c| {
+        let mut wide: [Vec<f32>; 3] = Default::default();
+        for_all(wide.iter_mut().enumerate().collect(), |(c, wide)| {
             let light: Vec<f32> = art.iter().zip(&solid).map(|(p, s)| s * f32::from(p[c])).collect();
-            blur(&light, w2, 2.5)
+            *wide = blur(&light, w2, 2.5);
         });
         // The pack's nights lean to green and rust: the light over a few pixels is the original's.
         let around = blur(&here, w, 1.25);
@@ -213,28 +245,35 @@ impl Site {
             let light: Vec<f32> = px.iter().zip(&here).map(|(&p, h)| h * f32::from(rgb565_to_rgb888(p)[c])).collect();
             blur(&light, w, 1.25).iter().zip(&around).map(|(l, n)| l / n.max(0.001)).collect()
         });
-        let mut out = Vec::with_capacity(w2 * h2);
-        let mut share = Vec::new();
-        let mut lights: [Vec<f32>; 3] = Default::default();
-        for v in 0..h2 {
-            stretched::<2>(&own, w, v, &mut share);
-            lights.iter_mut().zip(&true_light).for_each(|(row, light)| stretched::<2>(light, w, v, row));
-            let ground = &self.new[(2 * y + v) * 2 * self.size.0 + 2 * x..][..w2];
-            for u in 0..w2 {
-                let i = v * w2 + u;
-                // Far from any pixel of its own `true_light` knows nothing, but there it is clear.
-                let a = (edge[i] * 1.6 - 0.3).clamp(0., 1.);
-                let k = if a > 0. { share[u] } else { 0. };
-                let colour = |c: usize| {
-                    let wide = wide[c][i] / room[i].max(0.001);
-                    // Under the soft edge its own clear pixels have no colour.
-                    let fine = if solid[i] > 0. { f32::from(art[i][c]) - wide } else { 0. };
-                    let own = (lights[c][u] + EDGE * (fine / EDGE).tanh()).clamp(0., 255.);
-                    a * (f32::from(ground[u][c]) * (1. - k) + own * k)
-                };
-                out.push([colour(0), colour(1), colour(2), a * 255.]);
+        let mut out = vec![[0.; 4]; w2 * h2];
+        const ROWS: usize = 64;
+        for_all(out.chunks_mut(ROWS * w2).enumerate().collect(), |(part, out)| {
+            let mut share = Vec::new();
+            let mut lights: [Vec<f32>; 3] = Default::default();
+            for (v, out) in (part * ROWS..).zip(out.chunks_exact_mut(w2)) {
+                stretched::<2>(&own, w, v, &mut share);
+                lights.iter_mut().zip(&true_light).for_each(|(row, light)| stretched::<2>(light, w, v, row));
+                let ground = &self.new[(2 * y + v) * 2 * self.size.0 + 2 * x..][..w2];
+                for u in 0..w2 {
+                    let i = v * w2 + u;
+                    // Far from any pixel of its own `true_light` knows nothing, but there it is clear.
+                    let a = opacity(edge[i]);
+                    let k = if a > 0. { share[u] } else { 0. };
+                    if k == 0. {
+                        out[u] = uncovered(ground[u], a);
+                        continue;
+                    }
+                    let colour = |c: usize| {
+                        let wide = wide[c][i] / room[i].max(0.001);
+                        // Under the soft edge its own clear pixels have no colour.
+                        let fine = if solid[i] > 0. { f32::from(art[i][c]) - wide } else { 0. };
+                        let own = (lights[c][u] + EDGE * (fine / EDGE).tanh()).clamp(0., 255.);
+                        a * (f32::from(ground[u][c]) * (1. - k) + own * k)
+                    };
+                    out[u] = [colour(0), colour(1), colour(2), a * 255.];
+                }
             }
-        }
+        });
         Picture { w: w2, h: h2, px: out }
     }
 }
@@ -243,30 +282,35 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     /// Remember the ground under everything in this town that `skip` does not name. `new` is twice the size of the old.
     pub(super) fn find_facings(&self, scene: &Scene, new: &Rgb, skip: impl Fn(u32) -> bool) -> Result<Facings<'tc>> {
         let old: &Arc<Image565> = &scene.backdrop;
-        let (mut sites, mut sites_of) = (Vec::new(), HashMap::<u32, Vec<usize>>::new());
-        for s in scene.sprites.iter().filter(|s| matches!(s.kind, SpriteKind::Element | SpriteKind::Patch | SpriteKind::Target)) {
-            let frames: Vec<_> = s.object().groups.iter().flat_map(|g| &g.frames).collect();
+        let bank = self.bank;
+        fn frames(object: &RhsObject) -> Vec<&RhsFrame> {
+            object.groups.iter().flat_map(|g| &g.frames).collect()
+        }
+        let things = scene.sprites.iter().filter(|s| matches!(s.kind, SpriteKind::Element | SpriteKind::Patch | SpriteKind::Target));
+        let things: Vec<_> = things.map(|s| (s.object(), s.origin, s.kind)).filter(|(object, ..)| {
+            let frames = frames(object);
             // Others are stand-ins of a pixel.
-            let big = frames.iter().any(|f| self.bank.frame(f.bank_frame).is_some_and(|b| b.width > 1 && b.height > 1));
-            if !big || frames.iter().any(|f| skip(f.bank_frame) || moving::has(f.bank_frame)) {
-                continue;
-            }
+            let big = frames.iter().any(|f| bank.frame(f.bank_frame).is_some_and(|b| b.width > 1 && b.height > 1));
+            big && !frames.iter().any(|f| skip(f.bank_frame) || moving::has(f.bank_frame))
+        }).collect();
+        let study = |(object, origin, kind): (&RhsObject, (i32, i32), SpriteKind)| -> Result<Option<Site>> {
+            let frames = frames(object);
             let rects = frames.iter().filter_map(|f| {
-                let b = self.bank.frame(f.bank_frame)?;
-                let (x, y) = (s.origin.0 + i32::from(f.x), s.origin.1 + i32::from(f.y));
+                let b = bank.frame(f.bank_frame)?;
+                let (x, y) = (origin.0 + i32::from(f.x), origin.1 + i32::from(f.y));
                 Some((x, y, x + i32::from(b.width), y + i32::from(b.height)))
             });
-            let Some((l, t, r, b)) = rects.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else { continue };
+            let Some((l, t, r, b)) = rects.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else { return Ok(None) };
             let size = ((r - l) as usize, (b - t) as usize);
             let at = |v: i32, n: u32| v.clamp(0, n as i32 - 1) as usize;
             let under = (t..b).flat_map(|y| (l..r).map(move |x| (x, y)));
             let old: Vec<_> = under.map(|(x, y)| rgb565_to_rgb888(old.pixels[at(y, old.height) * old.width as usize + at(x, old.width)])).collect();
-            let wheel = s.object().name == WHEEL;
-            let water = if !wheel && (calm::is_water(&s.object().name) || s.object().name.contains("bulles")) {
+            let wheel = object.name == WHEEL;
+            let water = if !wheel && (calm::is_water(&object.name) || object.name.contains("bulles")) {
                 let mut sums = vec![[0u32; 4]; old.len()];
                 for f in &frames {
-                    let (w, _, px) = self.bank.decode_565(f.bank_frame)?;
-                    let (x, y) = ((s.origin.0 + i32::from(f.x) - l) as usize, (s.origin.1 + i32::from(f.y) - t) as usize);
+                    let (w, _, px) = bank.decode_565(f.bank_frame)?;
+                    let (x, y) = ((origin.0 + i32::from(f.x) - l) as usize, (origin.1 + i32::from(f.y) - t) as usize);
                     for (i, &c) in px.iter().enumerate().filter(|(_, c)| !clear(**c)) {
                         let sum = &mut sums[(y + i / w as usize) * size.0 + x + i % w as usize];
                         sum.iter_mut().zip(rgb565_to_rgb888(c).into_iter().chain([1])).for_each(|(s, v)| *s += u32::from(v));
@@ -278,50 +322,59 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             };
             // Walls and roofs repeat the old ground exactly or not at all [data]. What moves, a drawbridge or its winch,
             // may have a piece of ground with it, in every frame.
-            let exact = if wheel || s.object().name.to_lowercase().contains("patch") {
+            let exact = if wheel || object.name.to_lowercase().contains("patch") {
                 vec![true; old.len()]
-            } else if s.kind == SpriteKind::Element {
+            } else if kind == SpriteKind::Element {
                 Vec::new()
             } else {
                 let (mut covered, mut all) = (vec![0; old.len()], 0);
                 for f in &frames {
-                    let (w, _, px) = self.bank.decode_565(f.bank_frame)?;
+                    let (w, _, px) = bank.decode_565(f.bank_frame)?;
                     if px.len() < 2 {
                         continue;
                     }
                     all += 1;
-                    let (x, y) = ((s.origin.0 + i32::from(f.x) - l) as usize, (s.origin.1 + i32::from(f.y) - t) as usize);
+                    let (x, y) = ((origin.0 + i32::from(f.x) - l) as usize, (origin.1 + i32::from(f.y) - t) as usize);
                     for i in (0..px.len()).filter(|&i| !clear(px[i])) {
                         covered[(y + i / w as usize) * size.0 + x + i % w as usize] += 1;
                     }
                 }
                 covered.into_iter().map(|n| n < all).collect()
             };
-            sites.push(Site {
+            Ok(Some(Site {
                 at: (l, t),
                 size,
                 old,
                 new: new.cut(2 * l, 2 * t, 2 * size.0, 2 * size.1),
                 water,
-                smoke: s.object().name.contains("fumee"),
+                smoke: object.name.contains("fumee"),
                 exact,
-            });
-            frames.iter().for_each(|f| sites_of.entry(f.bank_frame).or_default().push(sites.len() - 1));
+            }))
+        };
+        let mut found = spread_out(things.len(), |i| study(things[i]).transpose().map(|site| (i, site)));
+        found.sort_unstable_by_key(|f| f.0);
+        let (mut sites, mut sites_of) = (Vec::new(), HashMap::<u32, Vec<usize>>::new());
+        for (i, site) in found {
+            frames(things[i].0).iter().for_each(|f| sites_of.entry(f.bank_frame).or_default().push(sites.len()));
+            sites.push(site?);
         }
-        let facings = Facings { sites, sites_of, made: RefCell::default() };
-        // The walls and the rooms behind them are big: not in the middle of the game.
         let mut big = Vec::new();
-        for s in scene.sprites.iter().filter(|s| s.kind == SpriteKind::Patch) {
-            for f in s.object().groups.iter().filter_map(|g| g.frames.first()) {
-                let p = Placement { bank_frame: f.bank_frame, x: s.origin.0 + i32::from(f.x), y: s.origin.1 + i32::from(f.y) };
-                big.extend(facings.site(self.bank, &p).filter(|_| self.bank.frame(p.bank_frame).is_some_and(|b| u32::from(b.width) * u32::from(b.height) > BIG)).map(|s| (p, s)));
+        let patches = scene.sprites.iter().filter(|s| s.kind == SpriteKind::Patch).flat_map(|s| s.object().groups.iter().filter_map(|g| g.frames.first()).map(move |f| (s, f)));
+        let others = scene.sprites.iter().filter(|s| s.kind != SpriteKind::Patch).flat_map(|s| s.group().frames.iter().map(move |f| (s, f)));
+        for (s, f) in patches.chain(others) {
+            let p = Placement { bank_frame: f.bank_frame, x: s.origin.0 + i32::from(f.x), y: s.origin.1 + i32::from(f.y) };
+            if bank.frame(p.bank_frame).is_some_and(|b| u32::from(b.width) * u32::from(b.height) > BIG) {
+                big.extend(site(&sites, &sites_of, bank, &p).map(|(i, at)| ((p.bank_frame, p.x, p.y), i, at)));
             }
         }
-        let bank = self.bank;
-        for (p, made) in calm::spread_out(big.len(), |i| big[i].1.0.make(bank, big[i].1.1, &big[i].0).transpose().map(|m| (big[i].0, m))) {
-            facings.made.borrow_mut().insert((p.bank_frame, p.x, p.y), Some(self.upload(&made?)?));
-        }
-        Ok(facings)
+        big.sort_by_key(|&((frame, ..), ..)| bank.frame(frame).map(|b| std::cmp::Reverse(u32::from(b.width) * u32::from(b.height))));
+        let (sites, bank) = (Arc::new(sites), bank.clone());
+        let places = big.iter().enumerate().map(|(n, b)| (b.0, n)).collect();
+        let ahead = {
+            let sites = Arc::clone(&sites);
+            Ahead::new(big.len(), move |n| sites[big[n].1].make(&bank, big[n].2, big[n].0.0))
+        };
+        Ok(Facings { sites, sites_of, made: RefCell::default(), big: places, ahead })
     }
 
     pub(super) fn draw_facing<T: RenderTarget<Context = C>>(
@@ -344,14 +397,11 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if facings.made.borrow().contains_key(&key) {
             return Ok(());
         }
-        let made = facings.site(self.bank, p).map(|(site, at)| site.make(self.bank, at, p)).transpose()?.flatten();
-        let textures = made.map(|m| self.upload(&m)).transpose()?;
+        let make = || site(&facings.sites, &facings.sites_of, self.bank, p).map(|(i, at)| facings.sites[i].make(self.bank, at, p.bank_frame));
+        let made = facings.big.get(&key).and_then(|&n| facings.ahead.take(n)).or_else(make).transpose()?.flatten();
+        let textures = made.map(|m| self.textures(&m)).transpose()?;
         facings.made.borrow_mut().insert(key, textures);
         Ok(())
-    }
-
-    fn upload(&self, made: &[Picture; 2]) -> Result<[Texture<'tc>; 2]> {
-        Ok([self.picture_texture(&made[0])?, self.picture_texture(&made[1])?])
     }
 }
 

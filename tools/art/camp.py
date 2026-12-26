@@ -42,7 +42,7 @@ def painted(path):
 
 
 def save(a, path, quality=92):
-    Image.fromarray(np.clip(a + .5, 0, 255).astype('uint8')).save(ART / path, quality=quality, subsampling=0)
+    Image.fromarray(np.clip(a + .5, 0, 255).astype('uint8')).save(ART / path, quality=quality, subsampling=0, restart_marker_rows=32)
 
 
 def over(ground, picture, x, y):

@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 use memmap2::Mmap;
 use std::fs::File;
 use std::path::Path;
+use std::sync::Arc;
 
 pub const MAGIC: u32 = 0x0003_EBC9;
 pub const RAW_PALETTE: u16 = 0xFFFF;
@@ -42,11 +43,13 @@ pub struct RgbaFrame {
     pub rgba: Vec<u8>,
 }
 
+/// Clones share everything.
+#[derive(Clone)]
 pub struct SpriteBank {
     /// Each palette is a flat list of colours; entry `i` covers `colors[4i..4i+4]`.
-    pub palettes: Vec<Vec<u16>>,
-    pub frames: Vec<FrameInfo>,
-    bks: Mmap,
+    pub palettes: Arc<Vec<Vec<u16>>>,
+    pub frames: Arc<Vec<FrameInfo>>,
+    bks: Arc<Mmap>,
 }
 
 impl SpriteBank {
@@ -66,9 +69,9 @@ impl SpriteBank {
             }
         }
         Ok(SpriteBank {
-            palettes,
-            frames,
-            bks,
+            palettes: Arc::new(palettes),
+            frames: Arc::new(frames),
+            bks: Arc::new(bks),
         })
     }
 

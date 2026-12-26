@@ -90,7 +90,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         ensure!(layout.is_some(), "no such frames");
         let (cell, rows) = layout.expect("just checked");
         let full = t.load(cell, rows, dir)?;
-        Ok(Sheet { tex: [self.picture_texture(&full)?, self.picture_texture(&full.half())?], cell, rows })
+        Ok(Sheet { tex: self.textures(&full.images())?, cell, rows })
     }
 
     pub(super) fn draw_pickup<T: RenderTarget<Context = C>>(&self, pickups: &Pickups<'tc>, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera) -> Result<bool> {
