@@ -2,7 +2,8 @@
 //! is one, whatever its options say, with a softened outline.
 
 use crate::formats::bank::SpriteBank;
-use crate::{hdcharacters, hdpack};
+use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT, rgb565_to_rgb888};
+use crate::{hdcharacters, hdpack, occlusion};
 use std::ops::RangeInclusive;
 
 /// Bank frames of butterflies, hens, cows and their flies, ducks, pigs, pigeons, frogs, crows and woodpeckers, of flags,
@@ -23,9 +24,28 @@ pub(in crate::render) fn has(frame: u32) -> bool {
 }
 
 /// Whether it was made for daylight. Where a town has no other, the original shows it as it is in fog and at night;
-/// here it gets the tint of the people.
+/// here it gets [`dimmed`].
 pub(in crate::render) fn by_day(frame: u32) -> bool {
     frame <= LAST_BY_DAY
+}
+
+/// A daylight colour in fog or at night. Unlike the tint of the people it leaves black nearly black: these pictures
+/// have their shadow painted in, which would become paler than the ground.
+pub(in crate::render) fn dimmed(c: u16, mode: u32) -> u16 {
+    // Share of each colour kept, in percent, and the haze added.
+    let (keep, haze): ([u32; 3], [u32; 3]) = match mode {
+        occlusion::MODE_FOG => ([68; 3], [27, 23, 27]),
+        occlusion::MODE_NIGHT => ([55, 60, 75], [0; 3]),
+        _ => return c,
+    };
+    if matches!(c, KEY_TRANSPARENT | KEY_TRANSPARENT_ALT | KEY_SHADOW) {
+        return c;
+    }
+    let rgb = rgb565_to_rgb888(c);
+    let [r, g, b] = std::array::from_fn(|i| (u32::from(rgb[i]) * keep[i] / 100 + haze[i]) as u8);
+    // Pure green and blue are the keys: a colour that comes out as one stays what it was.
+    let out = occlusion::rgb565(r, g, b);
+    if matches!(out, KEY_TRANSPARENT | KEY_TRANSPARENT_ALT | KEY_SHADOW) { c } else { out }
 }
 
 /// The frame at twice its size, if the pack has it.
@@ -65,5 +85,16 @@ mod tests {
             }
         }
         assert!(seen > 5000, "{seen}");
+    }
+
+    #[test]
+    fn dimmed_shadows_stay_dark_and_clear_stays_clear() {
+        for mode in [occlusion::MODE_FOG, occlusion::MODE_NIGHT] {
+            assert!(rgb565_to_rgb888(dimmed(0, mode)).iter().all(|v| *v < 0x25));
+            let [r, _, _] = rgb565_to_rgb888(dimmed(0xffff, mode));
+            assert!((130..220).contains(&r));
+            assert_eq!(dimmed(KEY_TRANSPARENT, mode), KEY_TRANSPARENT);
+        }
+        assert_eq!(dimmed(0x1234, 0), 0x1234);
     }
 }

@@ -936,8 +936,10 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             return None;
         }
         let lighting = key.lighting;
-        if let Some(t) = occlusion::tint_for_mode(self.mode).filter(|_| key.tinted || self.is_mended(key) && remade::moving::by_day(key.frame)) {
+        if key.tinted && let Some(t) = occlusion::tint_for_mode(self.mode) {
             px.iter_mut().for_each(|c| *c = occlusion::tint_pixel(*c, t));
+        } else if self.is_mended(key) && remade::moving::by_day(key.frame) {
+            px.iter_mut().for_each(|c| *c = remade::moving::dimmed(*c, self.mode));
         }
         if let Some((fx, fy, _, outline, outlines_enabled)) = key.masked {
             let col = outlines_enabled.then_some(outline);
