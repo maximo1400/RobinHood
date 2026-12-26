@@ -501,6 +501,11 @@ impl BonusSystem {
         self.bonuses.extend(extra);
     }
 
+    /// Whether the mouse finds it. Not a coat of arms: the level's script awards it (`0x4a7897`) [bin].
+    pub fn is_pickable(&self, b: &BonusItem) -> bool {
+        !b.collected && b.kind != SHIELD_BONUS_KIND && !self.is_trophy(b.index)
+    }
+
     /// Visible uncollected bonus item whose rendered frame covers `p`.
     pub fn bonus_at(
         &self,
@@ -512,7 +517,7 @@ impl BonusSystem {
     ) -> Option<usize> {
         self.bonuses
             .iter()
-            .filter(|b| !b.collected && !self.is_trophy(b.index))
+            .filter(|b| self.is_pickable(b))
             .filter_map(|b| {
                 let i = b.sprite?;
                 let sp = sprites.get(i)?;

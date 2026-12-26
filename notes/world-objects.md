@@ -178,6 +178,7 @@ Tags: **[obs]** / **[bin]** observed in Game.exe or game files, **[data]** count
   - `0x4a7851` returns false when no hero is selected (cursor falls through to ground); `0x4a785a` / `0x4b23de` also reject `[game+0x4a00] > 1` (multi-selection) and `0x4a7897` rejects subtype `0x12` (shield).
   - `0x4b2a4a` calls `vfunc+0x6c` (`FUN_004a78c0`, `can_collect_bonus`): when false, sets **`CUR 0x5c`** (greyed-out hand with red arrow, `hot = (17, 34)` — NOT `CUR 0x1d` blue X); when true, sets `CUR 0x5b` (`CUR_HAND`) for relics (`0x4b2d70` true) or `CUR 0xca..=0xce` (hand with digits 1..5, `0x4b2aa6..0x4b2b34`) for normal bonuses `0x0e..=0x19` with value `1..=5` (else `0x5b`).
   - Engine (`game.rs::context_cursor`): falls through when `selected` is empty (`0x4a7851`), shows `CursorKind::Interact` (`CUR 0x5b`) when `can_collect_bonus` is true and `CursorKind::InteractDisabled` (`CUR 0x5c`, `0x4b2a55`) when false **[bin]**; retains `selected.first()` for multi-selection to stay consistent with `main.rs` bonus click dispatch **[eng]**.
+  - Engine: `BonusSystem::is_pickable` leaves the shields (coats of arms) out of `bonus_at` and `near_pick`, so the mouse never finds them (`0x4a7897`) **[bin]**; they are won by the goal they stand for, not picked up.
 
 ### 6b. Four-leaved clover (`BONUS_FourLeavedClover`, kind 10, subtype `0xe`) [bin]
 - Pickup `0x497989`: `FUN_00450b60(0, value)` adds to campaign counter 0 (`campaign+0x94`; `FUN_00452030(0)` reads it), element removed. Refused at 10.

@@ -1899,7 +1899,7 @@ pub fn near_pick(scene: &Scene, p: (f32, f32), tick: u64) -> Option<NearPick> {
             }
         }
         let bonuses = &scene.world.bonuses;
-        for b in bonuses.bonuses.iter().filter(|b| !b.collected && !bonuses.is_trophy(b.index)) {
+        for b in bonuses.bonuses.iter().filter(|b| bonuses.is_pickable(b)) {
             if let Some(d) = near(b.sprite) {
                 offer(d, 1, NearPick::Bonus(b.index));
             }
@@ -2350,6 +2350,11 @@ fn button_rects(p: &Panel, n: usize) -> Vec<FRect> {
         .collect()
 }
 
+/// Room above the title: the rolled end of the parchment lies over the page.
+const PANEL_HEAD: i32 = 38;
+/// The title beside its own size.
+const PANEL_TITLE: f32 = 1.2;
+
 /// Draw a panel over the dimmed view: parchment, title, body text, buttons.
 fn draw_panel<T: RenderTarget>(
     ui: &mut Ui<T>,
@@ -2364,14 +2369,17 @@ fn draw_panel<T: RenderTarget>(
     let (x, w) = (r.x as i32, r.w as i32);
     ui.parchment(x, r.y as i32, r.h as i32)?;
     let sys = ui.sys;
-    let title_font = sys.font("MissionTitle");
-    let mut y = r.y as i32 + 26;
+    let title_font = &*ui.tex.scaled_font(sys.font("MissionTitle"), PANEL_TITLE);
+    let mut y = r.y as i32 + PANEL_HEAD;
     let whole = RectI::new(x, y, w, 0);
     ui.centered_at(title_font, title, whole, y)?;
     y += title_font.height as i32 + 8;
     if !subtitle.is_empty() {
-        ui.centered_at(font, subtitle, whole, y)?;
-        y += font.height as i32 + 12;
+        for line in ui.wrap(font, subtitle, (w - 80).max(40), None).iter() {
+            ui.centered_at(font, line, whole, y)?;
+            y += font.height as i32 + 2;
+        }
+        y += 10;
     }
     let bottom = r.y as i32 + r.h as i32 - 70;
     for para in body.split('\n') {
@@ -2392,13 +2400,14 @@ fn draw_panel<T: RenderTarget>(
 fn fit_briefing<T: RenderTarget>(ui: &mut Ui<T>, sub: &str, body: &str, view: (u32, u32)) -> Result<(std::rc::Rc<BitmapFont>, i32)> {
     let width = (panel_rect(ui.sys, view, 560.0).rect.w as i32 - 80).max(40);
     let sys = ui.sys;
-    let (title_font, base) = (sys.font("MissionTitle"), sys.font("PopupScroll"));
+    let title_font = ui.tex.scaled_font(sys.font("MissionTitle"), PANEL_TITLE);
+    let base = sys.font("PopupScroll");
     let mut fit = None;
-    for scale in [1.0, 0.9, 0.8, 0.7, 0.6] {
+    for scale in [1.3, 1.2, 1.1, 1.0, 0.9, 0.8, 0.7, 0.6] {
         let font = ui.tex.scaled_font(base, scale);
-        let mut h = 26 + title_font.height as i32 + 8 + 70;
+        let mut h = PANEL_HEAD + title_font.height as i32 + 8 + 70;
         if !sub.is_empty() {
-            h += font.height as i32 + 12;
+            h += ui.wrap(&font, sub, width, None).len() as i32 * (font.height as i32 + 2) + 10;
         }
         for para in body.split('\n') {
             let lines = ui.wrap(&font, para, width, None).len();
@@ -4615,6 +4624,9 @@ mod tests {
         let scene = Scene::load(&gd, "Str02_Der_MP").unwrap();
         let mut rt = script(&gd, &scene);
         let shields = level_shields(&scene, &rt);
+        for b in scene.world.bonuses.bonuses.iter().filter(|b| b.kind == crate::world::bonuses::SHIELD_BONUS_KIND) {
+            assert!(!scene.world.bonuses.is_pickable(b), "a coat of arms is won, not picked up");
+        }
         let m = f.campaign.as_ref().unwrap().by_id("AB").unwrap().clone();
         assert_eq!(f.blazon_goal(0), Some((i32::from(m.strategy.goal), m.strategy.fillable())));
         let mut won = 0;

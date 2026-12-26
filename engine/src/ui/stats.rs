@@ -12,7 +12,8 @@ use super::assets::{BTTN_MENU, PIC_DIVIDER, PIC_PAUSE_SCROLL, RectI, WidgetState
 use super::paint::Ui;
 use crate::game::{OutcomeChoice, PanelButton};
 use crate::script::host::Outcome;
-use crate::text::TextSystem;
+use crate::formats::bfn::BitmapFont;
+use crate::text::{TextSystem, block_height};
 use anyhow::Result;
 use sdl3::render::RenderTarget;
 
@@ -169,8 +170,30 @@ pub fn scroll_page<T: RenderTarget, A: Copy>(
 ) -> Result<Vec<PanelButton<A>>> {
     let (view_w, view_h) = ui.view();
     let page = RectI::new(0, 0, view_w, view_h).centre(496, 463);
-    let (font, button_font) = (ui.sys.font("Debrief"), ui.sys.font("MenuButtonEnabled"));
+    let (base, button_font) = (ui.sys.font("Debrief"), ui.sys.font("MenuButtonEnabled"));
     let title_font = ui.sys.font("MissionTitle");
+    let divider = ui.sys.pic(PIC_DIVIDER).map_or(0, |p| p.height as i32 + layout.gaps.1);
+    // The largest text that fits [eng].
+    let mut font = ui.tex.scaled_font(base, 1.);
+    for scale in [1.25, 1.12] {
+        let larger = ui.tex.scaled_font(base, scale);
+        let line = larger.height as i32;
+        let head = 30 + title_font.height as i32 + layout.gaps.0 + if subtitle.trim().is_empty() { 0 } else { line + 3 } + divider;
+        let mut h = 0;
+        for text in body {
+            h += if text.trim().is_empty() {
+                layout.blank
+            } else {
+                let lines = ui.wrap(&larger, text, page.w - 2 * layout.margin.0, None).len();
+                block_height(&larger, lines, layout.line_gap).max(line) + layout.paragraph_gap
+            };
+        }
+        if head + h <= page.h - layout.margin.1 {
+            font = larger;
+            break;
+        }
+    }
+    let font: &BitmapFont = &font;
     ui.dim(145)?;
     ui.pic(PIC_PAUSE_SCROLL, page.x, page.y)?;
 

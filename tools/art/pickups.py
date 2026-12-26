@@ -131,20 +131,37 @@ def arrows(place, k):
             c = np.where((np.abs(p[..., 2] - z) < .85)[..., None], (150, 104, 58) if z > 0 else (96, 62, 46), c)
         return c
     parts = [Part(body, hide, (.16, 14.), place)]
-    for j, (x, y) in enumerate([(0, 0), (1.9, .3), (-1.9, -.2), (.9, 1.6), (-1., 1.6), (1., -1.5), (-.9, -1.6)]):
-        h = 16.6 + .8 * np.sin(j * 2.4)
-        def shaft(p, x=x, y=y, h=h):
-            return stick(p, (x, y, 5), (x * 1.25, y * 1.25, h), .42)
+    # Slim feathers, three on a shaft, narrow in front and cut slanting at the back; the odd one is dyed, as on real arrows.
+    rng = np.random.default_rng(7)
+    white, grey, red = (236, 230, 214), (196, 190, 178), (176, 58, 40)
+    spots = [(0., 0.)] + [(2.05 * np.cos(a), 2.05 * np.sin(a)) for a in np.linspace(0, 2 * np.pi, 7, endpoint=False) + .3]
+    for (x, y), colour in zip(spots, (white, white, red, white, grey, white, red, white)):
+        low = np.array([x, y, 5.])
+        top = np.array([x * 1.3 + rng.uniform(-.25, .25), y * 1.3 + rng.uniform(-.25, .25), 16.9 + rng.uniform(-1.1, .9)])
+        way, turned = (top - low) / np.linalg.norm(top - low), rng.uniform(0, 2.1)
 
-        def feather(p, x=x, y=y, h=h, j=j):
-            q = turn(p - np.array([x * 1.25, y * 1.25, h - 2.6]), j * .7)
-            cut = np.abs(q[..., 2]) - 2.9 + .7 * np.minimum(np.hypot(q[..., 0], q[..., 1]), 1.5)
-            fins = np.minimum(np.maximum(np.abs(q[..., 0]), np.abs(q[..., 1]) - 1.4), np.maximum(np.abs(q[..., 1]), np.abs(q[..., 0]) - 1.4)) - .3
-            return np.maximum(fins, cut) * .8
+        def shaft(p, low=low, top=top):
+            return stick(p, tuple(low), tuple(top), .36)
 
-        def white(p, n):
-            return np.array([252, 246, 236.]) * (1 - .1 * step(np.sin(p[..., 2] * 9), .3, 1))[..., None]
-        parts += [Part(shaft, (206, 158, 96), (.1, 10.), place), Part(feather, white, (0, 9.), place, .5, .5)]
+        def nock(p, top=top, way=way):
+            return stick(p, tuple(top - way * .5), tuple(top + way * .35), .5)
+
+        def feathers(p, top=top, way=way, turned=turned):
+            q = p - top
+            z = q @ way
+            q = q - z[..., None] * way
+            wide = 1.05 * np.clip((1 - np.clip((-z - .9) / 3.4, 0, 1)) * 2.2, 0, 1) ** .7
+            fins = []
+            for i in range(3):
+                c, s = np.cos(turned + i * 2 * np.pi / 3), np.sin(turned + i * 2 * np.pi / 3)
+                out, side = q[..., 0] * c + q[..., 1] * s, q[..., 1] * c - q[..., 0] * s
+                fins.append(np.maximum.reduce([np.abs(side) - .14, -out, out - wide, z + .9 - .35 * out, -z - 4.3]))
+            return np.minimum.reduce(fins) * .75
+
+        def paint(p, n, colour=colour):
+            return np.asarray(colour, float) * (1 + .1 * noise(p, .7))[..., None]
+        parts += [Part(shaft, (188, 140, 84), (.1, 10.), place), Part(feathers, paint, (.02, 9.), place, .45, .4),
+                  Part(nock, (120, 70, 40), (.1, 9.), place)]
     return parts
 
 
@@ -772,23 +789,38 @@ def target(i):
     def place(p):
         return turn(turn(p - middle, -side), -np.pi / 2 + tip, 0)
 
+    # Where arrows have been.
+    holes = [(3.1, -6.2), (-7.4, 3.), (5.6, 8.), (-2.2, 1.6), (9.8, -1.5), (-4.8, -9.6), (1.4, 4.6)]
+
+    def polar(p):
+        return np.hypot(p[..., 0] / 1.05, p[..., 1] / 1.02), np.arctan2(p[..., 1], p[..., 0])
+
+    def pierced(p, wide):
+        return sum(np.exp(-((p[..., 0] - x) ** 2 + (p[..., 1] - y) ** 2) / wide) for x, y in holes)
+
+    def coil(r, way):
+        return np.cos((r / 2.05 + way / (2 * np.pi)) * 2 * np.pi)
+
     def body(p):
-        q = p / np.array([1.05, 1.02, 1])
-        r = np.hypot(q[..., 0], q[..., 1])
-        coil = .02 * np.cos(r * 2 * np.pi / 2.05)
-        return (disc(q, 16.3, 1.6, .9) - coil * (r < 15.6)) * .85
+        r, way = polar(p)
+        rough = .025 * coil(r, way) + .06 * noise(p, .8) - .35 * pierced(p, .35)
+        edge = 16.3 + .18 * noise(np.stack([way * 8, way * 0, way * 0], -1), .7)
+        return (disc(p / np.array([1.05, 1.02, 1]), edge, 1.6, .9) - rough * (r < 15.6)) * .8
 
     def paint(p, n):
-        r = np.hypot(p[..., 0] / 1.05, p[..., 1] / 1.02) + .18 * noise(p, 2.2)
-        way = np.arctan2(p[..., 1], p[..., 0])
-        red = step(r, 3.9, 4.15) * step(-r, -8.05, -7.8) + step(r, 11.6, 11.85) * step(-r, -15.25, -15.0)
-        c = mix((250, 212, 132), (240, 74, 34), red)
-        straw = noise(np.stack([way * r * .5, r * 2.2, r * 0], -1), .9)
-        c = c * (1 + .07 * straw + .05 * noise(p, 2.8) - .025 * step(np.cos(r * 2 * np.pi / 2.05 + np.pi), .55, 1))[..., None]
-        worn = step(noise(p + 4, 1.7) + .5 * straw, .85, 1.15) * red
-        c = mix(c, (246, 190, 120), worn * .5) * (.93 + .011 * p[..., 1])[..., None]
-        return mix(c, (96, 52, 28), step(r, 15.95, 16.25) * .8)
-    return [Part(body, paint, (.16, 7.), place, .15, 0.)]
+        r, way = polar(p)
+        wavy = r + .28 * noise(p, 2.) + .13 * noise(p, .7)
+        red = step(wavy, 3.8, 4.25) * step(-wavy, -8.1, -7.7) + step(wavy, 11.5, 11.95) * step(-wavy, -15.3, -14.9)
+        straw = noise(np.stack([way * r * .35, r * 3., r * 0], -1), .8)
+        groove = step(-coil(r, way), .35, 1.)
+        c = mix((244, 208, 130), (232, 72, 36), red)
+        # The paint has rubbed off in places and shows the straw; the lower half is dirty.
+        c = mix(c, (206, 164, 96), step(.9 * noise(p + 4, 2.6) + .5 * straw + .25 * (1 - groove), .75, 1.25) * red * .75)
+        c = c * (.96 + .08 * straw + .09 * noise(p, 3.4) - .06 * groove + .12 * step(noise(p * (1, .5, 1) + 20, 2.2), -.6, 1.2))[..., None]
+        c = mix(c, (112, 82, 46), step(noise(p + 9, 3.6) - .045 * p[..., 1], .55, 1.6) * .28)
+        c = mix(c, (48, 28, 16), np.clip(pierced(p, .16), 0, 1) * .85) * (.93 + .014 * p[..., 1])[..., None]
+        return mix(c, (92, 56, 30), step(r, 15.7, 16.2) * .8)
+    return [Part(body, paint, (.10, 8.), place, .2, 0.)]
 
 
 def mark():

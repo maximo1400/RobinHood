@@ -13,10 +13,10 @@ notes; keep this list in sync when an item is closed or found.
 Engine-only improvements over Game.exe, in the order they are being done. Move an item to "done" with its commit.
 - In progress: characters made from scratch. The first prototype ("Sorrel", 30 of 142 actions, `RH_ARCHER`) is on branch
   `t3/prototype-original-archer-pipeline`, not merged; next would be a ladder climb, a sword exchange and a paired lift.
-- Robin remade as a 3D figure (`tools/art/robin`): standing, fidgets, walk, run and turns are done, 1104 frames, and the
-  player likes his look. Trial pack in `~/.cache/robinhood-rs/remake/robin/hd` (use it through `RH_HD_DIR`); the real HD pack
-  is unchanged. To do: his other moves (fight, bow, climb, crouch, carry ...), still upscaled; then a place for him in the
-  remade textures.
+- Robin remade as a 3D figure (`tools/art/robin`): standing, fidgets, walk, run and turns are done and the player likes his
+  look; the poses of the sword fight and climbing are solved and rendering (2026-12-26). To do: bow, crouch, hits, falls,
+  carrying (still upscaled); then a place for him in the remade textures, then the other characters the same way.
+- Towns painted at twice the size: Derby and York done; Lincoln in work, then Leicester and Nottingham.
 - Waiting (the computer was overloaded): trees of the towns, third try (branch `remake-town-trees-3`).
 - Checked (2026-12-25) with the finished HD pack: upscaled characters sit well on the remade ground of Sherwood and the
   crossroads. It showed the leaf piles and pits cut straight at their frame; fixed.

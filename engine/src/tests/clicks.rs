@@ -642,7 +642,7 @@ impl<'a> Mouse<'a> {
             "bonus" => {
                 for x in &sc.world.bonuses.bonuses {
                     if sc.can_collect_bonus(hero, x.index)
-                        && !sc.world.bonuses.is_trophy(x.index)
+                        && sc.world.bonuses.is_pickable(x)
                         && let Some(p) = sample(x.sprite)
                     {
                         samples.push((p, Cursor::Interact, QuickCommand::Bonus { hero, bonus: x.index }))
