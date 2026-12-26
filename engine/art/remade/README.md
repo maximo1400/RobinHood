@@ -64,7 +64,15 @@ new day, crowns and river included, and pastes in what only the night has (the m
 ground, crowns or river. The engine gives the crowns that stand before the people this picture's colours; the original
 draws the day's bright crowns and river over its night.
 `tools/art/repaint_ground.py` cuts the tiles and puts the painted ones together (the prompt is in it).
-A town needs painting only by day: `repaint_ground.py light` puts the original's fog or night on it.
+
+### Towns
+
+`Derby.jpg` (3840×5504, JPEG quality 92 without colour subsampling) is the first. A town is painted only by day and ships only that:
+the engine puts the light of the original's fog and night on it when the map loads (`src/render/remade/relight.rs`; `repaint_ground.py
+light` is a rough preview). Walls in front of rooms, drawbridges, candles and fires stay sprites: `src/render/remade/facing.rs` shows
+the painting where they repeat the old ground, else the HD pack's or the original's frame in the original's light.
+To add a town: `ground/NAME.jpg` at exactly twice the map's size, a line in `TOWNS` (`ground.rs`) and a mission per light in `IN_TOWN`
+of its tests. Then look at every patch open and closed (`rhshots OUT MISSION@X,Y --remade --patch N`) and at the whole map in each light.
 
 ## Running water
 

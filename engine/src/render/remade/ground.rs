@@ -6,18 +6,22 @@
 
 use super::super::{BackdropTile, Camera, SceneRenderer};
 use super::water::{Water, is_water};
-use super::{Remade, Wind, is_checkered, swing};
+use super::facing::Facings;
+use super::relight::relight;
+use super::{Remade, Wind, is_checkered, pickups, swing};
+use crate::formats::backdrop::{Image565, load_images};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT, rgb565_to_rgb888};
 use crate::scene::{Placement, Scene};
 use crate::text::lettering::blurred;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use sdl3::pixels::PixelFormat;
 use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget, Texture};
 use std::path::Path;
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
-/// By the name of the backdrop, `-night` for the night's; its size.
+/// By the name of the backdrop, `-night` for the night's; its size. The forest's pictures serve the one light they were
+/// painted in.
 const GROUNDS: [(&str, (u32, u32), &[u8]); 5] = [
     ("Croisement01", (1408, 960), include_bytes!("../../../art/remade/ground/Croisement01.jpg")),
     ("Croisement02", (1792, 1152), include_bytes!("../../../art/remade/ground/Croisement02.jpg")),
@@ -25,6 +29,12 @@ const GROUNDS: [(&str, (u32, u32), &[u8]); 5] = [
     ("Sherwood", (1920, 1088), include_bytes!("../../../art/remade/ground/Sherwood.jpg")),
     // The epilogue. Its crowns are painted in, and the engine cuts them out again.
     ("Sherwood-night", (1920, 1088), include_bytes!("../../../art/remade/ground/Sherwood-night.jpg")),
+];
+
+/// The towns, painted by day for every light (`relight.rs`), with sprites that lie on them (`facing.rs`). To add one:
+/// its picture, a line here, and a mission for each of its lights in the tests.
+const TOWNS: [(&str, (u32, u32), &[u8]); 1] = [
+    ("Derby", (1920, 2752), include_bytes!("../../../art/remade/ground/Derby.jpg")),
 ];
 
 /// A picture without holes, RGBA.
@@ -90,11 +100,13 @@ pub(super) struct Ground<'tc> {
     pub(super) stream: Option<Water<'tc>>,
     /// The whole picture, if it was made for the night: for the crowns that stand in it.
     pub(super) night: Option<Rgb>,
+    /// What lies on a town.
+    pub(super) facings: Option<Facings<'tc>>,
 }
 
 impl Ground<'_> {
     pub(super) fn has(&self, frame: u32) -> bool {
-        self.water.contains(&frame) || self.pieces.iter().any(|p| p.frames.contains(&frame))
+        self.water.contains(&frame) || self.facings.as_ref().is_some_and(|f| f.has(frame)) || self.pieces.iter().any(|p| p.frames.contains(&frame))
     }
 
     pub(super) fn draw_piece<T: RenderTarget>(&self, canvas: &mut Canvas<T>, p: &Placement, cam: &Camera, tick: u64) -> Result<bool> {
@@ -203,13 +215,17 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let size = (scene.backdrop.width, scene.backdrop.height);
         // The epilogue's camp at night is another picture of the same name.
         let time = scene.backdrop_path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().to_lowercase();
-        let name = if time == "day" { name.into_owned() } else { format!("{name}-{time}") };
-        let Some((name, _, jpeg)) = GROUNDS.iter().find(|g| g.0.eq_ignore_ascii_case(&name) && g.1 == size) else { return Ok(None) };
-        let full = match dir {
+        let own = if time == "day" { name.to_string() } else { format!("{name}-{time}") };
+        let town = TOWNS.iter().find(|g| g.0.eq_ignore_ascii_case(&name) && g.1 == size);
+        let Some((name, _, jpeg)) = town.or_else(|| GROUNDS.iter().find(|g| g.0.eq_ignore_ascii_case(&own) && g.1 == size)) else { return Ok(None) };
+        let mut full = match dir {
             Some(dir) => Rgb::decode(&std::fs::read(dir.join(format!("{name}.jpg")))?)?,
             None => Rgb::decode(jpeg)?,
         };
         ensure!((full.w, full.h) == (2 * size.0 as usize, 2 * size.1 as usize), "{name}: {}x{}", full.w, full.h);
+        if town.is_some() && time != "day" {
+            relight(&mut full, &by_day(&scene.backdrop_path)?, &scene.backdrop)?;
+        }
         let levels = [&full, &full.half()];
         let tiles = |level: usize| -> Result<Vec<_>> {
             let (picture, k) = (levels[level], 2 - level as u32);
@@ -228,8 +244,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let water = water.flat_map(|i| scene.sprites[i].group().frames.iter().map(|f| f.bank_frame)).collect();
         // Without it, the original's.
         let stream = self.load_water(scene, name, levels, dir).map_err(|e| eprintln!("warning: remade water: {e:#}")).ok().flatten();
-        let night = (time == "night").then_some(full);
-        Ok(Some(Ground { tiles, pieces, water, stream, night }))
+        let facings = town.map(|_| self.find_facings(scene, &full, |f| pickups::has(f) || pieces.iter().any(|p| p.frames.contains(&f)))).transpose()?;
+        let night = (time == "night" && town.is_none()).then_some(full);
+        Ok(Some(Ground { tiles, pieces, water, stream, night, facings }))
     }
 
     /// What the sprite shows of the ground, from the new picture. `None`: it is something else.
@@ -282,6 +299,17 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     }
 }
 
+/// The original's day picture of the map whose fog or night is at `path`.
+fn by_day(path: &Path) -> Result<Image565> {
+    let (time, file) = (path.parent().context("no folder")?, path.file_name().context("no name")?.to_string_lossy());
+    let find = |dir: &Path, name: &str| {
+        let mut all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        all.find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e| e.path())
+    };
+    let day = time.parent().and_then(|p| find(p, "Day")).and_then(|d| find(&d, &file)).with_context(|| format!("no {file} by day"))?;
+    load_images(&day)?.into_iter().next().context("empty image file")
+}
+
 /// Is a sprite just a piece of the backdrop it lies on?
 fn same_as_ground(scene: &Scene, p: Placement, w: u32, px: &[u16], clear: impl Fn(u16) -> bool) -> bool {
     let ground = &scene.backdrop;
@@ -308,14 +336,38 @@ mod tests {
     use crate::render::DrawOptions;
     use sdl3::surface::Surface;
 
+    #[test]
+    fn towns_are_painted_for_all_their_lights() {
+        let Some(gd) = test_game_data() else { return };
+        for (name, size, _) in &TOWNS {
+            for time in ["Day", "Fog", "Night"] {
+                let there = gd.find(&["DATA", "Levels", time, &format!("{name}.map")]).is_some();
+                assert_eq!(there, IN_TOWN.iter().any(|m| (m.1, m.2) == (*name, time)), "{name} {time}");
+            }
+            assert!(size.0 % 2 == 0 && size.1 % 2 == 0);
+        }
+        for (mission, name, time) in IN_TOWN {
+            let scene = Scene::load(&gd, mission).unwrap();
+            assert!(scene.backdrop_path.parent().unwrap().ends_with(time), "{mission}");
+            assert!(scene.backdrop_path.file_stem().unwrap().eq_ignore_ascii_case(name));
+            let day = by_day(&scene.backdrop_path).unwrap();
+            assert_eq!(day.pixels == scene.backdrop.pixels, time == "Day");
+        }
+    }
+
     /// A mission on each map, and the pieces of its ground that stand still.
     const MISSIONS: [(&str, usize); GROUNDS.len()] = [("Tac01_FoA_MP", 1), ("Tac02_FoB_EC", 0), ("Tac03_FoC_MP", 1), ("Sherwood", 0), ("SherwoodOutro", 0)];
+
+    /// A mission for every light of every town, and the time it plays.
+    const IN_TOWN: [(&str, &str, &str); 3] = [("Str02_Der_MP", "Derby", "Day"), ("H03_Der_MK", "Derby", "Fog"), ("S04_Der_EC", "Derby", "Night")];
 
     #[test]
     fn new_grounds_lie_where_the_old_ones_did() {
         let Some(gd) = test_game_data() else { return };
         let bank = SpriteBank::open_game_shared(&gd).unwrap();
-        for ((mission, still), (name, size, _)) in MISSIONS.iter().zip(&GROUNDS) {
+        let forest = MISSIONS.iter().zip(&GROUNDS).map(|(&(mission, still), g)| (mission, still, g));
+        let town = |name: &str| TOWNS.iter().find(|t| t.0 == name).unwrap();
+        for (mission, still, (name, size, _)) in forest.chain(IN_TOWN.iter().map(|m| (m.0, 0, town(m.1)))) {
             let scene = Scene::load(&gd, mission).unwrap();
             assert_eq!(size, &(scene.backdrop.width, scene.backdrop.height), "{name}");
             let mut canvas = Canvas::from_surface(Surface::new(size.0, size.1, PixelFormat::RGBA32).unwrap()).unwrap();
@@ -352,10 +404,10 @@ mod tests {
                 s.object().name.contains("Arbre") && is_checkered(&px, w as usize, 1)
             };
             let trees = scene.sprites.iter().filter(see_through).count();
-            assert_eq!(trees, if name.starts_with("Sherwood") { 0 } else { 8 });
+            assert_eq!(trees, if name.starts_with("Sherwood") || TOWNS.iter().any(|t| t.0 == *name) { 0 } else { 8 });
             assert_eq!(pieces.iter().filter(|p| p.wind.is_some()).count(), trees, "{name}");
             let others: Vec<_> = pieces.iter().filter(|p| p.wind.is_none()).map(|p| (&scene.sprites[p.sprite].object().name, p.world)).collect();
-            assert_eq!(others.len(), *still, "{name}: {others:?}");
+            assert_eq!(others.len(), still, "{name}: {others:?}");
         }
     }
 }

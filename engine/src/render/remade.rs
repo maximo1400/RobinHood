@@ -2,14 +2,17 @@
 //! picture per object, twice the original's size with real opacity; the original's sway is made from it.
 //! The crossroads have a whole new ground picture (`ground.rs`), on which the water runs (`water.rs`).
 //! What lies on them, bushes, pits and logs, is in `props.rs`, what can be taken or shot at in `pickups.rs`,
-//! animals, flags, carts and signs in `moving.rs`; `calm.rs` smooths the water and backdrops of the towns.
+//! animals, flags, carts and signs in `moving.rs`; a painted town gets its other lights in `relight.rs` and
+//! its walls in front of rooms in `facing.rs`; `calm.rs` smooths the water and backdrops of the towns.
 //! `art/remade/README.md` tells how the pictures were made. `$RH_REMADE_DIR` reads them from a folder instead.
 
 mod calm;
+mod facing;
 mod ground;
 pub(super) mod moving;
 mod pickups;
 mod props;
+mod relight;
 mod water;
 
 use super::{Camera, SceneRenderer};
@@ -295,13 +298,14 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             };
             let objects = OBJECTS.iter().enumerate().filter(|(_, o)| used(o) && same(o));
             let old = ground.is_none();
+            let town = ground.as_ref().is_some_and(|g| g.facings.is_some());
             let backdrop = if old { self.calm_tiles(scene).map_err(|e| eprintln!("warning: smoothed backdrop: {e:#}")).unwrap_or_default() } else { Vec::new() };
             Remade {
                 objects: objects.filter_map(|(i, o)| Some((i, load(o).map_err(|e| eprintln!("warning: repainted {}: {e:#}", o.name)).ok()?))).collect(),
                 props: self.load_props(scene, ground.is_some(), dir.as_ref()),
                 pickups: pickups::Pickups::new(dir),
                 ground,
-                water: if old { calm::water(self.bank, scene) } else { HashMap::new() },
+                water: if old || town { calm::water(self.bank, scene) } else { HashMap::new() },
                 backdrop,
             }
         });
@@ -332,6 +336,11 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             return Ok(true);
         }
         if self.draw_pickup(&remade.pickups, canvas, p, cam)? {
+            return Ok(true);
+        }
+        if let Some(facings) = remade.ground.as_ref().and_then(|g| g.facings.as_ref())
+            && self.draw_facing(facings, remade.water.get(&p.bank_frame).map(Vec::as_slice), canvas, p, cam)?
+        {
             return Ok(true);
         }
         let Some((i, phase)) = find(p.bank_frame) else { return Ok(false) };
