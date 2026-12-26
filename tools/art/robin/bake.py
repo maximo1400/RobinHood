@@ -2,7 +2,7 @@
 import os,sys,time
 from pathlib import Path
 from math import *
-D=Path(__file__).parent;sys.path.insert(0,str(D))
+D=Path(__file__).parent;sys.path[:0]=[str(D),str(D.parent)]
 import bpy,numpy as np
 from mathutils import Vector
 from model import figure,joints
@@ -13,8 +13,9 @@ C={'hose':((44,96,20),(138,188,44),(222,238,130)),'skirt':((16,60,18),(58,144,62
  'belt':((22,12,5),(52,30,12),(84,52,24)),'leather':((26,14,5),(88,56,26),(138,96,52)),'strap':((36,20,8),(78,48,22),(116,78,44)),'bracer':((18,9,4),(46,26,11),(80,48,22)),
  'staff':((104,68,32),(168,126,80),(216,186,136)),'bow':((40,22,8),(96,58,24),(142,96,52)),'fletch':((84,52,24),(160,116,66),(206,166,112)),
  'hair':((10,6,4),(26,17,11),(48,33,22)),'skin':((176,122,80),(214,162,114),(230,184,136)),'hand':((190,140,92),(228,188,136),(240,208,158)),
- 'brass':((120,80,24),(204,154,62),(230,190,100)),'feather':((170,6,4),(222,10,6),(236,20,12)),'white':((214,208,194),)*3,'eye':((20,15,14),)*3,'lip':((160,86,68),)*3,'string':((150,138,108),)*3}
-ROUGH={'boot':.5,'belt':.5,'brass':.28,'bracer':.55,'skin':.55,'hand':.6,'eye':.15,'staff':.6,'bow':.45}
+ 'brass':((120,80,24),(204,154,62),(230,190,100)),'feather':((170,6,4),(222,10,6),(236,20,12)),'white':((214,208,194),)*3,'eye':((20,15,14),)*3,'lip':((160,86,68),)*3,'string':((150,138,108),)*3,
+ 'bowhand':((78,50,18),(134,98,52),(184,146,88)),'bowstring':((104,70,36),)*3}   # the bow while he holds it
+ROUGH={'boot':.5,'belt':.5,'brass':.28,'bracer':.55,'skin':.55,'hand':.6,'eye':.15,'staff':.6,'bow':.45,'bowhand':.6}
 AO={'mantle':1.1,'tunic':1.15,'skin':.45,'hand':.6,'white':0,'eye':0,'lip':0,'feather':.3,'staff':.6}   # how black the creases get; 1 elsewhere
 lin=lambda c,k=1:(*[(v/255)**2.2*k for v in c],1)
 def material(n):
@@ -30,12 +31,12 @@ def material(n):
         return x.outputs[0]
     b.inputs['Roughness'].default_value=ROUGH.get(n,.85);b.inputs['Specular IOR Level'].default_value=.25 if n in ROUGH else .08
     if n=='brass': b.inputs['Metallic'].default_value=.5
-    if n in('eye','white','string','lip'): b.inputs['Base Color'].default_value=lin(C[n][1]);return M
+    if n in('eye','white','string','bowstring','lip'): b.inputs['Base Color'].default_value=lin(C[n][1]);return M
     a=N.new('ShaderNodeAttribute');a.attribute_name='rest';dk=N.new('ShaderNodeAttribute');dk.attribute_name='shade'
     def noise(scale,detail,stretch=(1,1,1)):
         m=nd('Mapping',Scale=stretch);L.new(a.outputs['Vector'],m.inputs['Vector']);x=nd('TexNoise',Scale=scale,Detail=detail);L.new(m.outputs[0],x.inputs['Vector']);return x.outputs['Fac']
     # Noise hangs on the body, so it never crawls. The staff varies only along its length.
-    st={'staff':(.02,.02,1),'bow':(.1,.1,.6),'hair':(1,1,.18),'feather':(1,1,.18),'fletch':(1,1,.3),'mantle':(.6,.6,1.2),'hat':(1,1,1.4)}.get(n,(1,1,1))
+    st={'staff':(.02,.02,1),'bow':(.1,.1,.6),'bowhand':(.1,.1,.6),'hair':(1,1,.18),'feather':(1,1,.18),'fletch':(1,1,.3),'mantle':(.6,.6,1.2),'hat':(1,1,1.4)}.get(n,(1,1,1))
     big=noise(.17 if n=='staff' else .42,2,st);small=noise(.8 if n=='staff' else 1.5,2,st);mix=maths('ADD',maths('MULTIPLY',big,.62),maths('MULTIPLY',small,.38))
     gain={'skin':1.2,'hand':1.2,'staff':2.4,'mantle':3.2,'tunic':3.,'hat':2.,'brim':2.8,'fletch':3}.get(n,2.2)
     f=maths('ADD',maths('MULTIPLY',maths('SUBTRACT',mix,.5),gain),.5);f=maths('SUBTRACT',f,dk.outputs['Fac'])

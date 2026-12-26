@@ -14,9 +14,9 @@ Engine-only improvements over Game.exe, in the order they are being done. Move a
 - In progress: characters made from scratch. The first prototype ("Sorrel", 30 of 142 actions, `RH_ARCHER`) is on branch
   `t3/prototype-original-archer-pipeline`, not merged; next would be a ladder climb, a sword exchange and a paired lift.
 - Robin remade as a 3D figure (`tools/art/robin`): standing, fidgets, walk, run and turns are done and the player likes his
-  look; the poses of the sword fight and climbing are solved and rendering (2026-12-26). To do: bow, crouch, hits, falls,
-  carrying (still upscaled); then a place for him in the remade textures, then the other characters the same way.
-- Towns painted at twice the size: Derby and York done; Lincoln in work, then Leicester and Nottingham.
+  look; sword fight, climbing, bow and crouching too (2026-12-26). Hits, falls and carrying in work. The game reads such people from
+  `<data_dir>/remade` (`notes/rendering.md`). Then Little John and the soldiers with shields, both begun.
+- Towns painted at twice the size: Derby, York and Lincoln done; Leicester being painted, then Nottingham.
 - Waiting (the computer was overloaded): trees of the towns, third try (branch `remake-town-trees-3`).
 - Checked (2026-12-25) with the finished HD pack: upscaled characters sit well on the remade ground of Sherwood and the
   crossroads. It showed the leaf piles and pits cut straight at their frame; fixed.

@@ -58,10 +58,13 @@ def smooth(a,b,x): x=min(max((x-a)/(b-a),0),1);return x*x*(3-2*x)
 def build(J):
     m=Mesh();up=A(0,0,1)
     # Up is the world's while he is more or less upright (all the walking and standing), and the body's own when he lies, rolls or crouches low.
-    hc=(J['hiL']+J['hiR'])/2;bz=unit((J['shL']+J['shR'])/2-hc);lie=1-smooth(cos(radians(65)),cos(radians(28)),bz[2]);UP=up
+    hc=(J['hiL']+J['hiR'])/2;bz=unit((J['shL']+J['shR'])/2-hc);lie=0. if 'bowF' in J else 1-smooth(cos(radians(65)),cos(radians(28)),bz[2]);UP=up   # the crouches of poses_bow go by st, below
     thm=(unit(J['knL']-J['hiL'])+unit(J['knR']-J['hiR']))/2;curl=lie*(1-smooth(.1,.75,-thm.dot(bz)));down=unit(lerp(-up,unit(-bz+.55*(1-curl)*thm),lie));up=unit(lerp(up,bz,lie))   # down: the way the skirt falls
     px=unit(J['hiR']-J['hiL']);cx=unit(J['shR']-J['shL']);hips=(J['hiL']+J['hiR'])/2
-    pel=lerp(J['pelvis'],hips+up*1.5,.6);neck=(J['shL']+J['shR'])/2+up*4.6+unit(np.cross(up,cx))*.6;sp=unit(neck-pel);H=np.linalg.norm(neck-pel)
+    # Crouched on his feet (st: 0 upright, 1 crouched; only poses with the joint bowF): the trunk's own axis takes the place of the vertical
+    st=smooth(.9,.62,bz[2]) if 'bowF' in J else 0;tup=unit(lerp(up,bz,st)) if st else up
+    pel=lerp(J['pelvis'],hips+tup*1.5,.6);neck=(J['shL']+J['shR'])/2+tup*4.6+unit(np.cross(up,cx))*.6;sp=unit(neck-pel);H=np.linalg.norm(neck-pel)
+    if st: down=-unit(lerp(up,sp,.55*st))   # how the skirt hangs
     def ring(t,w,d,off=0,tw=None):
         x=unit(lerp(px,cx,np.clip(t if tw is None else tw,0,1)));y=unit(np.cross(sp if t>0 else -down,x));x=np.cross(y,sp if t>0 else -down)
         return (pel+(sp if t>0 else -down)*H*t+y*off,x*w,y*d)
@@ -92,8 +95,16 @@ def build(J):
     R=[]
     for i,(w,d,t) in enumerate(S):
         u=i/3*(1-curl)**.5;dd=lerp(d,(fr+bk)/2,u*u);R.append(ring(t,w,dd,(fr-bk)/2*u*u,0 if t<.2 else None))
+    if st:   # crouched, it no longer flares: it is drawn round the seat and lies along each thigh
+        q=[ring(t,w,d,o,0 if t<.2 else None) for t,w,d,o in ((.30,4.9,3.6,0),(.13,5.3,4.3,-.3),(-.06,5.3,4.6,-.4),(-.22,4.6,4.,0))];R=[tuple(lerp(u,v,st) for u,v in zip(r,k)) for r,k in zip(R,q)]
+        for s in 'LR':
+            h,k=J['hi'+s],J['kn'+s];d=unit(k-h);c=smooth(.35,-.75,d[2])   # c: how upright the thigh is; there it reaches lower
+            h=h-px*(1 if s=='R' else -1)*.7;e=.42+.24*c;w=lerp(3.3,4.1,st)
+            T=straight([(h-d*1.6+-down*.6,1.0),(h+d*.6+-down*.4,1.),(lerp(h,k,e*.7),.97),(lerp(h,k,e),.98)],4);sf=lambda i,a:1.02-.03*crease(3.5*a+.8)-.03*crease(i*.4+a)
+            m.tube('skirt',[t[0] for t in T],[w*t[1] for t in T],32,shape=sf,dark=lambda t,a:.3*crease(3.5*a+.8)+.1)
+            m.tube('trim',[lerp(h,k,e)-d*.1,lerp(h,k,e)+d*.35,lerp(h,k,e)+d*.5],[w*.985,w*.995,w*.95],32,shape=lambda i,a:sf(12,a))
     p,x,y=R[-1];R=straight(R,3);m.loft('skirt',R,56,shape=lambda i,a:fold(i/3,a),dark=lambda t,a:.35*(1-smooth(0,.3,t))+.35*t*(crease(4.5*a+.3)+.7*crease(3.5*a+1.9)))
-    if curl<.5: m.loft('trim',[(p-down*.1,x*1.0,y*1.0),(p+down*.3,x*1.015,y*1.015),(p+down*.45,x*.97,y*.97)],56,shape=lambda i,a:fold(3,a),closed=lie<=0)
+    if curl<.5 and st<.5: m.loft('trim',[(p-down*.1,x*1.0,y*1.0),(p+down*.3,x*1.015,y*1.015),(p+down*.45,x*.97,y*.97)],56,shape=lambda i,a:fold(3,a),closed=lie<=0)
     # Over a lifted thigh the skirt lies on it instead of hanging down.
     if 'hdf' in J:
         for s in 'LR':
@@ -105,7 +116,10 @@ def build(J):
     # Tunic
     body=straight([ring(.25,4.25,3.3,.2),ring(.42,4.85,3.45,.4),ring(.6,6.4,3.8,.4),ring(.78,7.4,3.8,.2),ring(.92,5.,3.4),ring(1.,3.1,2.9)],4)
     tf=lambda i,a:crease(2*a+i*.33)+.8*crease(3*a-i*.42+1)+.5*crease(i*.55+.8*sin(a))
-    m.loft('tunic',body,44,shape=lambda i,a:1.03-.05*tf(i,a),dark=lambda t,a:.35*tf(t*20,a)+.32)
+    # Crouched, the light green of the skirt shows up the back as far as the mantle
+    nb=round(11*st)
+    if nb: m.loft('skirt',body[:nb+1],44,shape=lambda i,a:1.03-.05*tf(i,a),dark=lambda t,a:.35*tf(t*nb,a)+.05)
+    m.loft('tunic',body[nb:],44,shape=lambda i,a:1.03-.05*tf(i+nb,a),dark=lambda t,a:.35*tf(nb+t*(20-nb),a)+.32)
     m.loft('belt',[ring(.25,4.6,3.7,.2),ring(.28,4.75,3.85,.2),ring(.315,4.6,3.7,.2)],28)
     b=ring(.29,1,1);front=b[0]+b[2]*4.05;ax=(b[1],b[2],sp)
     m.oval('brass',front,ax,(1.15,.35,1.05),8,4);m.oval('belt',front+b[2]*.2,ax,(.6,.35,.5),8,4)
@@ -139,9 +153,11 @@ def build(J):
     hd=J['head'];f=J['hatf']-hd;f=unit(f*A(1,1,.0)+up*.02);f=unit(lerp(f,unit(np.cross(up,cx)),.25));hx=unit(np.cross(f,up));hz=np.cross(hx,f)
     if 'hdf' in J:   # the head's true frame: points 10 before it and 10 above it
         f=unit(J['hdf']-hd);hz=unit(J['hdu']-hd);hx=unit(np.cross(f,hz));hz=np.cross(hx,f)
-    tilt=.16 if 'hdf' in J else .16+min(np.arcsin(np.clip(unit(J['hatf']-J['head'])[2],-1,1))-.40,0);   # a bowed head
+    tilt=.16 if 'hdf' in J or 'bowF' in J else .16+min(np.arcsin(np.clip(unit(J['hatf']-J['head'])[2],-1,1))-.40,0);   # a bowed head
     f,hz=f*cos(tilt)+hz*sin(tilt),hz*cos(tilt)-f*sin(tilt)
-    c=lerp(hd,(J['shL']+J['shR'])/2+up*8.+f*2.2,.5);HS=1.12;at=lambda i,j,k:c+(hx*i+f*j+hz*k)*HS;ax=(hx,f,hz)
+    # A bowed head (searching a body, creeping out of a bush); 0 in every upright pose
+    nod=0. if 'bowF' not in J or 'hdf' in J else max(0,.27-np.arcsin(np.clip(unit(J['hatf']-J['hatb'])[2],-1,1)));f,hz=f*cos(nod)-hz*sin(nod),hz*cos(nod)+f*sin(nod)
+    c=lerp(hd,(J['shL']+J['shR'])/2+up*8.+f*2.2,.5*max(0,1-nod/.85));HS=1.12;at=lambda i,j,k:c+(hx*i+f*j+hz*k)*HS;ax=(hx,f,hz)
     m.line=.2
     m.tube('skin',[neck-sp*1.2,lerp(neck,c,.5)-f*.4,at(0,-.5,-2)],[2.3,1.95,2.],14)
     m.loft('skin',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((1.35,-4.15,.75,.7),(1.05,-3.7,1.45,1.5),(.6,-2.6,2.1,2.35),(.3,-1.2,2.5,2.85),(.1,.3,2.68,3.05),(-.1,1.8,2.65,3.),(-.2,3.,2.1,2.4))],22)
@@ -177,9 +193,12 @@ def build(J):
     ch=lerp(J['shL'],J['shR'],.5);loc=lambda x,y,z:ch+cx*x+cy*y+sp*z
     t0,g,t1=loc(-8.6,1.8,12),loc(1.6,-5.2,-6.5),loc(11.,-2.,-26)
     bw=curve([t0,loc(-6.6,-2.2,9.),loc(-2.2,-5.1,1.),g,loc(5.2,-5.2,-13.5),loc(9.2,-3.7,-21.5),t1],5)
-    m.tube('bow',bw,[.3+.36*sin(pi*i/(len(bw)-1)) for i in range(len(bw))],10)
-    m.tube('strap',[bw[len(bw)//2-2],bw[len(bw)//2+2]],[.95,.95],10)
-    m.line=.1;m.tube('string',[t0,loc(-3.8,-5.,4.5),loc(5.8,-5.6,-13),t1],[.14]*4,6);m.line=.4
+    slung=J['bowF'][0]<.5 if 'bowF' in J else True   # the bow is on his back, not in his hand
+    if slung: m.tube('bow',bw,[.3+.36*sin(pi*i/(len(bw)-1)) for i in range(len(bw))],10)
+    if slung: m.tube('strap',[bw[len(bw)//2-2],bw[len(bw)//2+2]],[.95,.95],10)
+    m.line=.1
+    if slung: m.tube('string',[t0,loc(-3.8,-5.,4.5),loc(5.8,-5.6,-13),t1],[.14]*4,6)
+    m.line=.4
     q0,q1=J['qu0'],lerp(J['qu1'],J['qu2'],.15);q0=lerp(q0,loc(-2.4,-6.2,-10.5),.6);q1=lerp(q1,loc(5.4,-6.2,4.5),.6);qd=unit(q1-q0)
     m.tube('leather',[q0-qd*.3,q0,lerp(q0,q1,.5),lerp(q0,q1,.95),q1],[1.5,1.8,2.05,2.3,2.25],16)
     for t in (.12,.86): m.tube('strap',[lerp(q0,q1,t),lerp(q0,q1,t+.08)],[2.05+.4*t]*2,16)
@@ -197,4 +216,5 @@ def joints(z,job):
     return {str(n):p.astype(float) for n,p in zip(z['names'],z[job]) if np.isfinite(p).all()}
 def figure(J):
     from sword import add_arrow
-    return add_arrow(build(J),J)
+    from add_bow import add_bow,add_purse
+    m=add_arrow(build(J),J);add_bow(m,J);add_purse(m,J);return m

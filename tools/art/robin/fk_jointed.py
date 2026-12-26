@@ -8,7 +8,7 @@ import look
 from fit import B,W,N,I,near_pixels
 torch.set_num_threads(2)
 T_=lambda a:torch.tensor(np.asarray(a)).float()
-q=torch.load(R_/'poses_6.pt');rad1,col1,cam=q['rad'],q['col'],q['cam'];Z=np.load(R_/'poses_all.npz')
+q=torch.load(R_/'poses_6.pt');rad1,col1,cam=q['rad'],q['col'],q['cam'];Z=np.load(R_/'poses.npz')
 un=lambda v:v/v.norm(dim=-1,keepdim=True).clamp(min=1e-6)
 cr=lambda a,b:torch.linalg.cross(a,b,dim=-1);dt=lambda a,b:(a*b).sum(-1)
 GW,OX,OY=170,85,118;grid=torch.stack(torch.meshgrid(torch.arange(GW)+.5-OX,torch.arange(GW)+.5-OY,indexing='xy'),-1).float().reshape(-1,2);BG=torch.tensor([.62,.1,.62])
