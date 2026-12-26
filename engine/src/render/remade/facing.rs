@@ -35,6 +35,7 @@ struct Site {
     new: Vec<[u8; 4]>,
     /// The mean of its frames, if it is water.
     water: Option<Vec<[u8; 3]>>,
+    smoke: bool,
 }
 
 pub(super) struct Facings<'tc> {
@@ -99,6 +100,7 @@ impl Site {
         }
         let full = match &self.water {
             Some(mean) => self.ripples(at, w, &px, mean),
+            None if self.smoke => self.veil(at, w, &px),
             None => self.picture(at, w, &px, &doubled(bank, p.bank_frame, w, &px)),
         };
         let half = full.half();
@@ -129,6 +131,47 @@ impl Site {
                     return [0.; 4];
                 }
                 let at = |c: usize| (f32::from(ground[u][c]) + rows[c][u]).clamp(0., 255.);
+                [at(0), at(1), at(2), 255.]
+            }));
+        }
+        Picture { w: w2, h: h2, px: out }
+    }
+
+    /// Smoke `px`, a square of the old ground seen through it: the painting, as much of its contrast as the smoke lets
+    /// through, and the smoke's own light, both worked out over a few pixels.
+    fn veil(&self, (x, y): (usize, usize), w: usize, px: &[u16]) -> Picture {
+        const NEAR: f32 = 1.5;
+        /// Less contrast than this is grain and tells nothing.
+        const GRAIN: f32 = 30.;
+        let (w2, h2) = (2 * w, px.len() / w * 2);
+        let old: Vec<[u8; 3]> = (0..px.len()).map(|i| self.old[(y + i / w) * self.size.0 + x + i % w]).collect();
+        // Where the frame is clear, there is no smoke.
+        let seen: Vec<[u8; 3]> = px.iter().zip(&old).map(|(&c, o)| if clear(c) { *o } else { rgb565_to_rgb888(c) }).collect();
+        let plane = |of: &[[u8; 3]], c: usize| of.iter().map(|p| f32::from(p[c])).collect::<Vec<f32>>();
+        let near = |a: &[f32], b: &[f32]| blur(&a.iter().zip(b).map(|(a, b)| a * b).collect::<Vec<_>>(), w, NEAR);
+        let mut through = vec![(GRAIN, GRAIN); px.len()];
+        let means: [_; 3] = std::array::from_fn(|c| {
+            let (o, s) = (plane(&old, c), plane(&seen, c));
+            let (mean_o, mean_s) = (blur(&o, w, NEAR), blur(&s, w, NEAR));
+            for (i, (both, own)) in near(&o, &s).into_iter().zip(near(&o, &o)).enumerate() {
+                through[i].0 += both - mean_o[i] * mean_s[i];
+                through[i].1 += own - mean_o[i] * mean_o[i];
+            }
+            (mean_o, mean_s)
+        });
+        let through: Vec<f32> = through.iter().map(|(both, own)| (both / own).clamp(0., 1.)).collect();
+        let light = means.map(|(o, s)| s.iter().zip(&o).zip(&through).map(|((s, o), k)| s - k * o).collect::<Vec<f32>>());
+        let (mut share, mut rows) = (Vec::new(), <[Vec<f32>; 3]>::default());
+        let mut out = Vec::with_capacity(w2 * h2);
+        for v in 0..h2 {
+            stretched::<2>(&through, w, v, &mut share);
+            rows.iter_mut().zip(&light).for_each(|(row, p)| stretched::<2>(p, w, v, row));
+            let ground = &self.new[(2 * y + v) * 2 * self.size.0 + 2 * x..][..w2];
+            out.extend((0..w2).map(|u| {
+                if clear(px[v / 2 * w + u / 2]) {
+                    return [0.; 4];
+                }
+                let at = |c: usize| (share[u] * f32::from(ground[u][c]) + rows[c][u]).clamp(0., 255.);
                 [at(0), at(1), at(2), 255.]
             }));
         }
@@ -229,6 +272,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 old,
                 new: new.cut(2 * l, 2 * t, 2 * size.0, 2 * size.1),
                 water,
+                smoke: s.object().name.contains("fumee"),
             });
             frames.iter().for_each(|f| sites_of.entry(f.bank_frame).or_default().push(sites.len() - 1));
         }
@@ -291,7 +335,7 @@ mod tests {
     #[test]
     fn only_what_is_not_ground_covers_the_painting() {
         let n = 40;
-        let site = Site { at: (0, 0), size: (n, n), old: vec![[80; 3]; n * n], new: vec![[90, 90, 90, 255]; 4 * n * n], water: None };
+        let site = Site { at: (0, 0), size: (n, n), old: vec![[80; 3]; n * n], new: vec![[90, 90, 90, 255]; 4 * n * n], water: None, smoke: false };
         let px: Vec<u16> = (0..n * n).map(|i| match (i % n, i / n) {
             (10..30, 10..30) => rgb565(200, 40, 40),
             (0..5, _) => KEY_TRANSPARENT,
@@ -313,7 +357,7 @@ mod tests {
         let [low, mid, high] = [80, 100, 120].map(|v| rgb565_to_rgb888(rgb565(v, v, v)));
         let row = |i: usize| i / n;
         let mean: Vec<_> = (0..n * n).map(|i| match row(i) { 8..12 => mid, 14..18 => high, _ => low }).collect();
-        let site = Site { at: (0, 0), size: (n, n), old: vec![low; n * n], new: vec![[60, 90, 100, 255]; 4 * n * n], water: None };
+        let site = Site { at: (0, 0), size: (n, n), old: vec![low; n * n], new: vec![[60, 90, 100, 255]; 4 * n * n], water: None, smoke: false };
         let px: Vec<u16> = (0..n * n).map(|i| match (i % n, row(i)) {
             (0, _) => KEY_TRANSPARENT,
             (_, 8..12 | 14..18) => rgb565(120, 120, 120),
@@ -328,11 +372,31 @@ mod tests {
         }
     }
 
+    /// Without smoke the painting shows as it is, even with 16-bit grain; under half thick smoke half its contrast is left.
+    #[test]
+    fn smoke_veils_the_painting() {
+        let n = 40;
+        let marks = |i: usize, low: u8, high: u8| if (i / n + i % n) % 4 < 2 { low } else { high };
+        let old: Vec<_> = (0..n * n).map(|i| [marks(i, 41, 121); 3]).collect();
+        let new = (0..4 * n * n).map(|i| { let v = marks(i / (2 * n) / 2 * n + i % (2 * n) / 2, 60, 100); [v, v, v, 255] }).collect();
+        let site = Site { at: (0, 0), size: (n, n), old: old.clone(), new, water: None, smoke: true };
+        let px: Vec<u16> = (0..n * n).map(|i| {
+            let v = if i % n < 20 { old[i][0] } else { old[i][0] / 2 + 80 };
+            rgb565(v, v, v)
+        }).collect();
+        let made = site.veil((0, 0), n, &px);
+        let at = |x: usize, y: usize| made.px[2 * y * made.w + 2 * x][0];
+        let (low, high) = (at(8, 20), at(10, 20));
+        assert!((low - 60.).abs() < 6. && (high - 100.).abs() < 6., "{low} {high}");
+        let (low, high) = (at(32, 20), at(34, 20));
+        assert!((high - low - 20.).abs() < 5. && ((high + low) / 2. - 120.).abs() < 6., "{low} {high}");
+    }
+
     /// Every wall, door, drawbridge, candle, fire and water of the towns lies on the painting, in each state.
     #[test]
     fn facings_are_drawn_in_every_light() {
-        const NAMES: [&str; 9] = ["Patch0", "Pont_levis", "bougie", "feu", "torche", "herse", "mecanisme", "porte0", "flotte"];
-        const SEEN: [(&str, usize); 6] = [("Str02_Der_MP", 20), ("H03_Der_MK", 20), ("S04_Der_EC", 20), ("Str03_Yor_MK", 42), ("H10_Yor_VL", 40), ("S05_Yrk_EC", 40)];
+        const NAMES: [&str; 12] = ["Patch0", "Pont_levis", "bougie", "feu", "torche", "herse", "mecanisme", "porte0", "flotte", "Riviere", "fumee", "patch08"];
+        const SEEN: [(&str, usize); 9] = [("Str02_Der_MP", 20), ("H03_Der_MK", 20), ("S04_Der_EC", 20), ("Str03_Yor_MK", 62), ("H10_Yor_VL", 60), ("S05_Yrk_EC", 60), ("H01_Lin_VL", 41), ("Str01_Lin_EC", 41), ("H05_Lin_EC", 41)];
         let Some(gd) = test_game_data() else { return };
         let bank = SpriteBank::open_game_shared(&gd).unwrap();
         let mut all = Vec::new();

@@ -33,9 +33,10 @@ const GROUNDS: [(&str, (u32, u32), &[u8]); 5] = [
 
 /// The towns, painted by day for every light (`relight.rs`), with sprites that lie on them (`facing.rs`). To add one:
 /// its picture, a line here, and a mission for each of its lights in the tests.
-const TOWNS: [(&str, (u32, u32), &[u8]); 2] = [
+const TOWNS: [(&str, (u32, u32), &[u8]); 3] = [
     ("Derby", (1920, 2752), include_bytes!("../../../art/remade/ground/Derby.jpg")),
     ("York", (3136, 2318), include_bytes!("../../../art/remade/ground/York.jpg")),
+    ("Lincoln", (2944, 2176), include_bytes!("../../../art/remade/ground/Lincoln.jpg")),
 ];
 
 /// A picture without holes, RGBA.
@@ -362,13 +363,16 @@ mod tests {
     const MISSIONS: [(&str, usize); GROUNDS.len()] = [("Tac01_FoA_MP", 1), ("Tac02_FoB_EC", 0), ("Tac03_FoC_MP", 1), ("Sherwood", 0), ("SherwoodOutro", 0)];
 
     /// A mission for every light of every town, and the time it plays.
-    const IN_TOWN: [(&str, &str, &str); 6] = [
+    const IN_TOWN: [(&str, &str, &str); 9] = [
         ("Str02_Der_MP", "Derby", "Day"),
         ("H03_Der_MK", "Derby", "Fog"),
         ("S04_Der_EC", "Derby", "Night"),
         ("S05_Yrk_EC", "York", "Day"),
         ("Str03_Yor_MK", "York", "Fog"),
         ("H10_Yor_VL", "York", "Night"),
+        ("H01_Lin_VL", "Lincoln", "Day"),
+        ("Str01_Lin_EC", "Lincoln", "Fog"),
+        ("H05_Lin_EC", "Lincoln", "Night"),
     ];
 
     /// York's door on the castle wall looks much like the closed one that is painted, and must be drawn all the same.
@@ -421,7 +425,17 @@ mod tests {
                 let sum: u32 = (0..CELL * CELL).map(|i| px[4 * ((cy * CELL + i / CELL) * w + cx * CELL + i % CELL)..][..3].iter().map(|&c| u32::from(c)).sum::<u32>()).sum();
                 sum as f32 / (3 * CELL * CELL) as f32
             };
+            // The original's pig by night has the light of day; the new one does not.
+            let pig = |cx: usize, cy: usize| scene.sprites.iter().filter(|s| s.object().name.contains("cochon")).any(|s| {
+                let f = &s.group().frames[0];
+                let b = bank.frame(f.bank_frame).unwrap();
+                let hit = |at: i32, long: u16, c: usize| at < ((c + 1) * CELL) as i32 && at + i32::from(long) > (c * CELL) as i32;
+                hit(s.origin.0 + i32::from(f.x), b.width, cx) && hit(s.origin.1 + i32::from(f.y), b.height, cy)
+            });
             for (cx, cy) in (0..size.1 as usize / CELL).flat_map(|y| (0..w / CELL).map(move |x| (x, y))) {
+                if scene.backdrop_path.parent().unwrap().ends_with("Night") && pig(cx, cy) {
+                    continue;
+                }
                 let (a, b) = (mean(&old, cx, cy), mean(&new, cx, cy));
                 assert!((a - b).abs() < 14., "{name} at {cx},{cy}: {a} became {b}");
             }
