@@ -660,7 +660,17 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   lives 2.4 s, rapids (to 52 px/s, about the original's foam) 0.6 s in a second set. Then the still ground, clear where water shows.
   The time is the scene tick's. With all of Sherwood's stream in
   view a frame costs about 0.1–0.15 ms more (`--bench`, zoom 1), half of that at zoom 2; the map loads about 15 MB of textures more.
-- **Towns** keep the original's backdrop (or its HD pack). New leaves for their trees were tried twice (branches `remake-town-trees`,
+- **Painted towns** (`TOWNS` in `render/remade/ground.rs`; so far Derby, 1920×2752: Str02 by day, H03 in fog, S04 at night). One picture by day.
+  - *Fog and night* (`render/remade/relight.rs`): from the two original backdrops, over about 3 px around each spot, how the light, its contrast and the
+    strength of colour change; the painting gets the same (`gain`, `tint`, `lift`, on a grid of half the original's size). A plain ratio left
+    the walls in fog as harsh as by day. What the fit does not explain (lamps, lit doors) is added on top; where the original shows something else altogether
+    [data: Derby's main gate is broken, with a ram before it, by day alone] its own pixels are used.
+  - *Sprites* (`render/remade/facing.rs`): Derby's four patches, two drawbridges and their targets, candles and fires. All have a rim or square of the
+    old backdrop [data], within one step of 16-bit colour: there the painting shows. The rest is the HD pack's frame (else the original's) in the
+    original's light over a few pixels, with its harshest edges held back. The big ones (patches) are made at load, the rest when first drawn. With shadow or checker in it, a frame stays the original's.
+  - Cost: 9.7 MB in the program, about 105 MB of textures. Loading, release build on a busy computer: 0.5–0.7 s by day,
+    1.1–1.4 s in fog and at night (half of that when it is idle), against 0.25–0.4 s for smoothing the old backdrop.
+- **Other towns** keep the original's backdrop (or its HD pack). New leaves for their trees were tried twice (branches `remake-town-trees`,
   `remake-town-trees-2`): sharp close by, but harsher than the original beside its walls.
 - **Interface**: `TextSystem::set_remade` swaps the 11 bitmap fonts for `text/lettering.rs`: outlines (New Rocker, Pirata
   One) filled 4 × 4 finer, in the original's line height, capital height, average width and row colours. Tails and accents

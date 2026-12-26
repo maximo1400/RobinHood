@@ -26,7 +26,7 @@ const FAINT: Limits = Limits(1.8, 3.2);
 /// In the dark, where all marks are faint, the limits are no more than these shares of the light there.
 const DARK: Limits = Limits(0.08, 0.18);
 /// Only so many threads, to leave the computer some.
-const THREADS: usize = 4;
+pub(super) const THREADS: usize = 4;
 
 /// Red, green, blue and share of what is there, multiplied by that share.
 type Px = [f32; 4];
