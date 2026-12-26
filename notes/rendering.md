@@ -689,6 +689,9 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   worked out in planes with its sums in a fixed order: the pictures do not depend on the number of threads. `Ahead` makes big
   sprites and unpacks props in the background, largest first; whoever needs one earlier waits for that one alone. Backdrop tiles
   become textures when first seen, and one more each frame. Of a sprite only what shows beside the painting is worked out.
+  The whole program from start to first frames, before and after these changes, medians of 7 on a very busy computer: Leicester 2.3 and
+  1.1 s by day, 2.1 and 1.5 s at night; Derby at night 1.8 and 1.35 s; Nottingham, not painted, 1.4 and 0.9 s; Tac02 1.8 and 0.95 s.
+  What is left is mostly the light by night and in fog.
   People made from scratch need nothing of the kind: a frame of Robin is read and made in 1 ms (1.2 at most).
 - **Other towns** keep the original's backdrop (or its HD pack). New leaves for their trees were tried twice (branches `remake-town-trees`,
   `remake-town-trees-2`): sharp close by, but harsher than the original beside its walls.
