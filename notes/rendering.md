@@ -583,6 +583,10 @@ selections. Reruns skip matching entries. A different model name, scale, colour 
 setting, source CRC or format version triggers rebuilding. An interruption costs at most
 the group being built. No upscaled art is part of the repository.
 
+**People made from scratch** [eng]. The same files, holding only the remade frames, lie in `<data_dir>/remade/Characters`
+(`$RH_PEOPLE_DIR/Characters`): about 6 KB a frame, too much for the program itself. They belong to "Remade textures", come
+before the HD pack's frames and are drawn at every zoom, unlike those. Robin is made by `tools/art/robin`.
+
 **Rendering** (`render/characters.rs`). At zoom > 1, read just a visible character or target's
 pose on first use. Validate against the original frame and bound decompression by its
 dimensions. Missing, stale or unreadable poses use the normal renderer. Cache misses and

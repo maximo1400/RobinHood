@@ -267,6 +267,12 @@ pub(super) fn is_pile(frame: u32) -> bool {
     props::PILES.contains(&frame)
 }
 
+/// Where the people made from scratch lie (`Characters/*.rhc`; too large for the program): `$RH_PEOPLE_DIR`, else
+/// `<data_dir>/remade`. Tests see only the former, never the player's.
+fn people_root() -> Option<PathBuf> {
+    std::env::var_os("RH_PEOPLE_DIR").map(PathBuf::from).or_else(|| (!cfg!(test)).then(crate::save::paths::data_dir).flatten().map(|d| d.join("remade")))
+}
+
 impl<'tc, C> SceneRenderer<'tc, C> {
     /// Draw the new art instead of the original, and smooth checkered leaves. Off frees it.
     pub fn set_remade_art(&mut self, on: bool, scene: &Scene) {
@@ -274,9 +280,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             return;
         }
         self.frames.clear();
-        if let Some(hd) = &mut self.hd_characters {
-            hd.clear();
-        }
+        self.set_remade_people(on.then(people_root).flatten());
         self.remade = on.then(|| {
             let dir = std::env::var_os("RH_REMADE_DIR").map(PathBuf::from);
             let used = |o: &Object| scene.sprites.iter().any(|s| s.group().frames.first().is_some_and(|f| f.bank_frame == o.frame));

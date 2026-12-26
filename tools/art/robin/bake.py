@@ -5,7 +5,7 @@ from math import *
 D=Path(__file__).parent;sys.path.insert(0,str(D))
 import bpy,numpy as np
 from mathutils import Vector
-from model import build
+from model import figure,joints
 # Three tones a material, as the original paints them: shade, body, light.
 C={'hose':((44,96,20),(138,188,44),(222,238,130)),'skirt':((16,60,18),(58,144,62),(116,196,112)),'mantle':((3,6,1),(45,77,26),(126,138,74)),'tunic':((2,5,1),(22,44,13),(74,96,42)),
  'hat':((34,40,16),(92,100,50),(154,154,96)),'brim':((58,42,18),(134,112,66),(202,172,118)),'band':((26,28,12),(48,54,24),(74,78,40)),
@@ -57,7 +57,7 @@ def outline(n):
     d=C[n][0];c=[(.45*v+.55*w) for v,w in zip(d,(46,26,6))];e.inputs[0].default_value=lin(c,.3);L.new(g.outputs['Backfacing'],m.inputs[0]);L.new(T.outputs[0],m.inputs[1]);L.new(e.outputs[0],m.inputs[2]);L.new(m.outputs[0],o.inputs[0]);return M
 SHARP=float(os.environ.get('SHARP','24'));Q=int(os.environ.get('Q','2'))   # samples along a pixel of the pack
 E_=radians(35.);PAD=int(os.environ.get('PAD','0'));U=110+2*PAD;SC=2*Q     # pixels per unit
-bpy.ops.wm.read_factory_settings(use_empty=True);S=bpy.context.scene;S.render.engine='CYCLES';S.render.threads_mode='FIXED';S.render.threads=4
+bpy.ops.wm.read_factory_settings(use_empty=True);S=bpy.context.scene;S.render.engine='CYCLES';S.render.threads_mode='FIXED';S.render.threads=int(os.environ.get('THREADS','4'))
 S.render.film_transparent=True;S.render.dither_intensity=0;S.render.resolution_x=S.render.resolution_y=4*U*SC;S.view_settings.view_transform='Standard'
 S.cycles.samples=int(os.environ.get('SAMPLES','12'));S.cycles.use_denoising=False;S.cycles.max_bounces=2;S.cycles.transparent_max_bounces=24;S.cycles.use_adaptive_sampling=False;S.cycles.filter_width=1.0
 S.world=bpy.data.worlds.new('w');S.world.use_nodes=True;S.world.node_tree.nodes['Background'].inputs[0].default_value=(.62,.72,.9,1);S.world.node_tree.nodes['Background'].inputs[1].default_value=.14
@@ -70,7 +70,7 @@ def mesh(v,m,M):
     me.polygons.foreach_set('material_index',[ix[u] for u in m.m]);me.polygons.foreach_set('use_smooth',[True]*len(m.f));me.update();me.set_sharp_from_angle(angle=radians(SHARP)) if SHARP else 0;return me
 z=np.load(sys.argv[1]);names=list(z['names']);cam=z['cam'];out=Path(sys.argv[2]);out.mkdir(exist_ok=True,parents=True)
 for job in sys.argv[3:]:
-    t0=time.time();a,k=job.split(':');P=z[f'{a}_{k}'];m=build({n:P[i].astype(float) for i,n in enumerate(names)})
+    t0=time.time();a,k=job.split(':');m=figure(joints(z,f'{a}_{k}'))
     me=mesh(m.v,m,mats);at=me.attributes.new('rest','FLOAT_VECTOR','POINT');at.data.foreach_set('vector',np.array(m.t,'f').ravel());at=me.attributes.new('shade','FLOAT','POINT');at.data.foreach_set('value',np.array(m.d,'f'))
     nr=np.zeros(3*len(m.v),'f');me.vertices.foreach_get('normal',nr);sh=mesh(np.array(m.v)+nr.reshape(-1,3)*np.array(m.w)[:,None],m,lines)
     ob=[]

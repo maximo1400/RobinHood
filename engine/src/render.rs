@@ -886,7 +886,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 continue;
             }
             if let Some(key) = *ghost {
-                let hd = cam.zoom > 1.0 && self.prepare_hd_character(key, &[]);
+                let hd = self.prepare_hd_character(key, &[], cam.zoom);
                 if !hd && !self.frames.contains_key(&key) {
                     let Some(tex) = self.build(key, &[]) else { continue };
                     self.frames.insert(key, tex);
@@ -1200,7 +1200,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             // never cut off by what stands before it either.
             let tex = if (!character || sc.masks.is_empty() || remade::is_pile(p.bank_frame)) && self.draw_remade(canvas, &p, cam, tick)? {
                 None
-            } else if cam.zoom > 1.0 && self.prepare_hd_character(key, &sc.masks) {
+            } else if self.prepare_hd_character(key, &sc.masks, cam.zoom) {
                 Some(&self.hd_characters.as_ref().unwrap().frames[&key].0)
             } else if key.masked.is_some() {
                 if self.masked.get(&key).is_none_or(|e| e.2 != sc.masks) {

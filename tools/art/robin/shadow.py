@@ -1,13 +1,15 @@
 import sys;sys.path[:0]=['tools',str(__import__('pathlib').Path(__file__).parent)]
 from look import *
-from model import build
+from model import figure,joints
 from PIL import ImageDraw
 from math import *
-D=__import__('pathlib').Path(__file__).parent;z=np.load(D/'poses.npz');names=list(z['names']);cam=z['cam'];s35=sin(radians(35))
+D=__import__('pathlib').Path(__file__).parent;z=dict(np.load(D/'poses.npz'));names=list(z['names']);cam=z['cam'];s35=sin(radians(35))
 def verts(a,k):
-    P=z[f'{a}_{k}'];m=build({n:P[i].astype(float) for i,n in enumerate(names)});return np.array(m.v),m.f
+    m=figure(joints(z,f'{a}_{k}'));return np.array(m.v),m.f
 def shade(v,f,d,lx,ly,Z=1,U=110,pad=0):
     """The figure thrown on the ground, in cell pixels; lx, ly: screen shift of the shadow for each unit of height."""
+    # The light hangs some 300 above him: what is high and far out throws its shadow a little further out.
+    far=300/(300-np.clip(v[:,2],0,150));v=v*np.stack([far,far,np.ones_like(far)],1)
     t=-d*tau/16;x=v[:,0]*cos(t)-v[:,1]*sin(t);y=v[:,0]*sin(t)+v[:,1]*cos(t);h=np.maximum(v[:,2],0)
     X=(55+pad+cam[1]+x+lx*h)*Z;Y=(85+pad+cam[2]-y*s35+ly*h)*Z;im=Image.new('L',(U*Z,U*Z));g=ImageDraw.Draw(im);p=np.stack([X,Y],1)
     for q in f: g.polygon([tuple(p[i]) for i in q],fill=1)

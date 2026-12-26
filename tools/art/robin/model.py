@@ -1,5 +1,5 @@
 """Robin in the original's costume, built round the fitted joints. x right, y forward, z up; 1 = one original pixel."""
-from math import cos,sin,pi,tau
+from math import cos,sin,pi,tau,radians
 import numpy as np
 A=lambda *v:np.array(v,float)
 def unit(v): return v/max(np.linalg.norm(v),1e-9)
@@ -57,37 +57,51 @@ def crease(v): return (1-abs(sin(v)))**3   # a narrow valley at every multiple o
 def smooth(a,b,x): x=min(max((x-a)/(b-a),0),1);return x*x*(3-2*x)
 def build(J):
     m=Mesh();up=A(0,0,1)
+    # Up is the world's while he is more or less upright (all the walking and standing), and the body's own when he lies, rolls or crouches low.
+    hc=(J['hiL']+J['hiR'])/2;bz=unit((J['shL']+J['shR'])/2-hc);lie=1-smooth(cos(radians(65)),cos(radians(28)),bz[2]);UP=up
+    thm=(unit(J['knL']-J['hiL'])+unit(J['knR']-J['hiR']))/2;curl=lie*(1-smooth(.1,.75,-thm.dot(bz)));down=unit(lerp(-up,unit(-bz+.55*(1-curl)*thm),lie));up=unit(lerp(up,bz,lie))   # down: the way the skirt falls
     px=unit(J['hiR']-J['hiL']);cx=unit(J['shR']-J['shL']);hips=(J['hiL']+J['hiR'])/2
     pel=lerp(J['pelvis'],hips+up*1.5,.6);neck=(J['shL']+J['shR'])/2+up*4.6+unit(np.cross(up,cx))*.6;sp=unit(neck-pel);H=np.linalg.norm(neck-pel)
     def ring(t,w,d,off=0,tw=None):
-        x=unit(lerp(px,cx,np.clip(t if tw is None else tw,0,1)));y=unit(np.cross(sp if t>0 else up,x));x=np.cross(y,sp if t>0 else up)
-        return (pel+(sp if t>0 else up)*H*t+y*off,x*w,y*d)
+        x=unit(lerp(px,cx,np.clip(t if tw is None else tw,0,1)));y=unit(np.cross(sp if t>0 else -down,x));x=np.cross(y,sp if t>0 else -down)
+        return (pel+(sp if t>0 else -down)*H*t+y*off,x*w,y*d)
     m.ref=(-sp,unit(px-sp*px.dot(sp)))
     # Legs
     for s in 'LR':
         h,k,a,t=J['hi'+s],J['kn'+s],J['an'+s].copy(),J['to'+s].copy()
-        a=a+up*1.6;foot=unit((t-a)*A(1,1,.6))
+        # a foot's own up is the shin's when he does not stand on it
+        w=max(lie,smooth(.75,.95,abs(unit(t-a)[2])) if 'hdf' in J else 0);fu=unit(lerp(UP,unit(k-a),w));a=a+fu*1.6;v=t-a;foot=unit(v-UP*v[2]*.4*(1-w)-fu*v.dot(fu)*.4*w)
         Q_=[h+up*1.5,lerp(h,k,.45),k,lerp(k,a,.4),lerp(k,a,.88)];q=[lerp(u,v,i/5) for u,v in zip(Q_,Q_[1:]) for i in range(5)]+[Q_[-1]]
         r=np.interp(np.linspace(0,1,len(q)),[0,.25,.5,.62,.8,1],[2.95,2.5,1.95,2.05,1.55,1.4])
         m.tube('hose',q,[(x,x*1.03) for x in r],20,shape=lambda i,a:1.02-.08*crease(i*.62+.5*sin(a+1))*(.4+.6*smooth(.35,.5,i/20)),dark=lambda t,a:.75*smooth(.62,.95,t)+.15*crease(t*12.4+.5*sin(a+1)))
-        c=lerp(k,a,.74);low=a+up*.3
-        m.tube('boot',[c,lerp(c,low,.35),lerp(c,low,.75),low,a-up*.9],[1.95,1.9,1.75,1.85,1.95],16,dark=lambda t,a:.55-.45*t)
+        c=lerp(k,a,.74);low=a+fu*.3
+        m.tube('boot',[c,lerp(c,low,.35),lerp(c,low,.75),low,a-fu*.9],[1.95,1.9,1.75,1.85,1.95],16,dark=lambda t,a:.55-.45*t)
         m.tube('cuff',[lerp(c,low,-.09),lerp(c,low,.03),lerp(c,low,.2)],[2.1,2.35,2.05],16)
-        fz=unit(np.cross(np.cross(foot,up),foot));side=np.cross(foot,fz)
+        fz=unit(np.cross(np.cross(foot,fu),foot));side=np.cross(foot,fz)
         heel=a-foot*1.9-fz*1.5
         L=[(-.2,.9,.8,.3),(.5,1.75,1.7,.5),(2.3,1.85,1.75,.6),(4.6,1.95,1.35,.2),(6.8,1.75,.95,-.1),(8.2,1.25,.65,-.2),(8.45,1.,.45,-.25)]
         m.loft('boot',[(heel+foot*y+fz*(z+.55),side*w,fz*hh) for y,w,hh,z in L],14)
         m.loft('sole',[(heel+foot*y+fz*(-.75),side*(w+.12),fz*.42) for y,w,hh,z in L],14)
     # Skirt of the tunic: wide enough for the thighs.
-    th=[lerp(J['hi'+s],J['kn'+s],.42) for s in 'LR'];hy=np.cross(up,px)
+    th=[lerp(J['hi'+s],J['kn'+s],.42) for s in 'LR'];hy=np.cross(-down,px)
     fr=max([(p-pel).dot(hy) for p in th]+[1.5])+3.9;bk=max([-(p-pel).dot(hy) for p in th]+[1.5])+3.3
     fold=lambda i,a:1.02-(.012+.010*i)*(crease(4.5*a+.3)+.7*crease(3.5*a+1.9))
     S=[(4.9,3.5,.30),(5.6,4.1,.13),(6.25,4.8,-.04),(6.9,5.3,-.205)]
+    # Curled up, the thighs leave the skirt and it lies round over his seat.
+    S=[tuple(lerp(a,b,curl) for a,b in zip(p,q)) for p,q in zip(S,[(4.9,3.6,.30),(6.5,5.3,.12),(6.6,5.8,-.12),(4.2,3.9,-.31)])]
     R=[]
     for i,(w,d,t) in enumerate(S):
-        u=i/3;dd=lerp(d,(fr+bk)/2,u*u);R.append(ring(t,w,dd,(fr-bk)/2*u*u,0 if t<.2 else None))
+        u=i/3*(1-curl)**.5;dd=lerp(d,(fr+bk)/2,u*u);R.append(ring(t,w,dd,(fr-bk)/2*u*u,0 if t<.2 else None))
     p,x,y=R[-1];R=straight(R,3);m.loft('skirt',R,56,shape=lambda i,a:fold(i/3,a),dark=lambda t,a:.35*(1-smooth(0,.3,t))+.35*t*(crease(4.5*a+.3)+.7*crease(3.5*a+1.9)))
-    m.loft('trim',[(p+up*.1,x*1.0,y*1.0),(p-up*.3,x*1.015,y*1.015),(p-up*.45,x*.97,y*.97)],56,shape=lambda i,a:fold(3,a))
+    if curl<.5: m.loft('trim',[(p-down*.1,x*1.0,y*1.0),(p+down*.3,x*1.015,y*1.015),(p+down*.45,x*.97,y*.97)],56,shape=lambda i,a:fold(3,a),closed=lie<=0)
+    # Over a lifted thigh the skirt lies on it instead of hanging down.
+    if 'hdf' in J:
+        for s in 'LR':
+            h,k=J['hi'+s],J['kn'+s];t=unit(k-h);g=1-smooth(.35,.80,t.dot(down))
+            if g>.02:
+                e=.12+.42*g;fo=lambda i,a:1.02-.05*(crease(2.5*a+i*.2)+.7*crease(1.5*a+1.9))
+                m.tube('skirt',[h-t*1.5,h+t*1.,lerp(h,k,e*.6),lerp(h,k,e)],[(3.1,3.3),(3.55,3.8),(3.6,3.85),(3.65,3.9)],24,shape=fo,dark=lambda t_,a:.25*crease(2.5*a+.3))
+                m.tube('trim',[lerp(h,k,e-.01),lerp(h,k,e+.03)],[(3.7,3.95),(3.7,3.95)],24,shape=lambda i,a:fo(3,a))
     # Tunic
     body=straight([ring(.25,4.25,3.3,.2),ring(.42,4.85,3.45,.4),ring(.6,6.4,3.8,.4),ring(.78,7.4,3.8,.2),ring(.92,5.,3.4),ring(1.,3.1,2.9)],4)
     tf=lambda i,a:crease(2*a+i*.33)+.8*crease(3*a-i*.42+1)+.5*crease(i*.55+.8*sin(a))
@@ -123,7 +137,10 @@ def build(J):
     m.ref=(sp,m.ref[1])
     # Head
     hd=J['head'];f=J['hatf']-hd;f=unit(f*A(1,1,.0)+up*.02);f=unit(lerp(f,unit(np.cross(up,cx)),.25));hx=unit(np.cross(f,up));hz=np.cross(hx,f)
-    tilt=.16;f,hz=f*cos(tilt)+hz*sin(tilt),hz*cos(tilt)-f*sin(tilt)
+    if 'hdf' in J:   # the head's true frame: points 10 before it and 10 above it
+        f=unit(J['hdf']-hd);hz=unit(J['hdu']-hd);hx=unit(np.cross(f,hz));hz=np.cross(hx,f)
+    tilt=.16 if 'hdf' in J else .16+min(np.arcsin(np.clip(unit(J['hatf']-J['head'])[2],-1,1))-.40,0);   # a bowed head
+    f,hz=f*cos(tilt)+hz*sin(tilt),hz*cos(tilt)-f*sin(tilt)
     c=lerp(hd,(J['shL']+J['shR'])/2+up*8.+f*2.2,.5);HS=1.12;at=lambda i,j,k:c+(hx*i+f*j+hz*k)*HS;ax=(hx,f,hz)
     m.line=.2
     m.tube('skin',[neck-sp*1.2,lerp(neck,c,.5)-f*.4,at(0,-.5,-2)],[2.3,1.95,2.],14)
@@ -174,3 +191,10 @@ def build(J):
             v=qx*cos(k*tau/3+i)+qy*sin(k*tau/3+i)
             m.tube('fletch',[lerp(o,e,.42),lerp(o,e,.6)+v*.4,lerp(o,e,.92)+v*.42,e],[(.14,.45),(.14,.6),(.14,.55),(.12,.35)],6,up=np.cross(v,qd))
     return m
+
+def joints(z,job):
+    """Solved joints of ANIM_FRAME; those a pose does not have are left out."""
+    return {str(n):p.astype(float) for n,p in zip(z['names'],z[job]) if np.isfinite(p).all()}
+def figure(J):
+    from sword import add_arrow
+    return add_arrow(build(J),J)

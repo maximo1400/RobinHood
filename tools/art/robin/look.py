@@ -21,5 +21,5 @@ if __name__=='__main__':
   for d in range(16): put(byid[3][d]['frames'][0],d%8,d//8)
   for k in range(22): 
     if k<8: put(byid[6][6]['frames'][k*22//8],k,2); put(byid[6][2]['frames'][k*22//8],k,3);put(byid[6][8]['frames'][k*22//8],k,4);put(byid[6][12]['frames'][k*22//8],k,5)
-  bg.convert('RGB').crop((0,0,880,660)).resize((1760,1320),0).save('orig.png')
+  bg.convert('RGB').crop((0,0,880,660)).resize((1760,1320),0).save('/home/max/.cache/robinhood-rs/remake/robin/orig.png')
   print([ (g['frames'][0][1:4]) for g in byid[3][:3]], [f[1] for f in byid[6][0]['frames']], [f[1] for f in byid[3][0]['frames']],[f[1] for f in byid[0][0]['frames']])

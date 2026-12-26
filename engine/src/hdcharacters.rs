@@ -27,6 +27,22 @@ pub fn source_crc(w: u32, h: u32, px: &[u16]) -> u32 {
     crc.finalize()
 }
 
+/// The frames held by all the files under `root`.
+pub fn list(root: &Path) -> std::collections::HashSet<u32> {
+    let files = std::fs::read_dir(root.join("Characters")).into_iter().flatten().flatten().map(|f| f.path());
+    let mut out = std::collections::HashSet::new();
+    for file in files.filter(|f| f.extension().is_some_and(|e| e == "rhc")) {
+        let Some(group) = file.file_stem().and_then(|s| s.to_str()?.parse::<u32>().ok()) else { continue };
+        let mut head = [0; HEADER];
+        if std::fs::File::open(&file).and_then(|mut f| f.read_exact(&mut head)).is_err() {
+            continue;
+        }
+        let Some(first) = group.checked_mul(GROUP) else { continue };
+        out.extend((first..=first.saturating_add(GROUP - 1)).filter(|&id| read_entry(Cursor::new(&head), id).is_ok_and(|e| e[3] > 0)));
+    }
+    out
+}
+
 fn entry(id: u32) -> usize {
     MAGIC.len() + (id % GROUP) as usize * ENTRY
 }

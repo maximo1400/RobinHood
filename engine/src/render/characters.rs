@@ -2,6 +2,8 @@
 //! Characters follow the "HD characters" option, scenery the "HD backgrounds" one it has to blend into.
 //! The HD texture cache is separate so switching zoom never poisons the original
 //! caches. A cold miss reads only the displayed pose (typically a few KiB).
+//! People made from scratch lie in a folder of the same form and belong to "Remade textures": they come before the
+//! upscaled ones and are drawn at every zoom, so that nobody changes his looks at zoom 1.
 
 use super::{FastMap, FrameKey, FrameTex, SceneRenderer, Style};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
@@ -21,6 +23,8 @@ pub(super) struct Cache<'tc> {
     characters: bool,
     scenery: bool,
     missing: HashSet<u32>,
+    /// The people made from scratch: their folder and frames.
+    people: (PathBuf, HashSet<u32>),
     pub(super) frames: FastMap<FrameKey, (FrameTex<'tc>, u64, Vec<usize>)>,
     pub(super) bytes: usize,
 }
@@ -95,35 +99,49 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     }
 
     fn set_hd_sprites(&mut self, characters: bool, scenery: bool, root: Option<&Path>) {
+        let cache = self.hd_characters.get_or_insert_default();
+        (cache.characters, cache.scenery) = (characters, scenery);
         if !characters && !scenery {
-            self.hd_characters = None;
-            return;
-        }
-        if let Some(root) = root.map(Path::to_path_buf).or_else(crate::hdpack::default_root)
-            && self.hd_characters.as_ref().is_none_or(|c| c.root != root)
+            cache.clear();
+        } else if let Some(root) = root.map(Path::to_path_buf).or_else(crate::hdpack::default_root)
+            && cache.root != root
         {
-            self.hd_characters = root.join("Characters").is_dir().then(|| Cache {
-                root,
-                ..Cache::default()
-            });
+            cache.clear();
+            cache.missing.clear();
+            cache.root = root;
         }
-        if let Some(c) = &mut self.hd_characters {
-            (c.characters, c.scenery) = (characters, scenery);
-        }
+        self.drop_idle_sprites();
     }
 
-    pub(super) fn prepare_hd_character(&mut self, key: FrameKey, masks: &[usize]) -> bool {
+    /// The people made from scratch, of `root`.
+    pub(super) fn set_remade_people(&mut self, root: Option<PathBuf>) {
+        let cache = self.hd_characters.get_or_insert_default();
+        cache.clear();
+        cache.people = root.map(|r| (r.clone(), hdcharacters::list(&r))).unwrap_or_default();
+        self.drop_idle_sprites();
+    }
+
+    fn drop_idle_sprites(&mut self) {
+        self.hd_characters.take_if(|c| {
+            let packed = (c.characters || c.scenery) && c.root.join("Characters").is_dir();
+            !packed && c.people.1.is_empty()
+        });
+    }
+
+    /// Get a doubled frame ready to be drawn at `zoom`. `false`: there is none, or it is not wanted.
+    pub(super) fn prepare_hd_character(&mut self, key: FrameKey, masks: &[usize], zoom: f32) -> bool {
         let Some(cache) = &mut self.hd_characters else {
             return false;
         };
+        let remade = key.style == Style::Character && cache.people.1.contains(&key.frame);
         let on = match key.style {
             Style::Character | Style::Target => cache.characters,
             Style::ElementSoft | Style::ElementHard => cache.scenery,
         };
-        if !on {
+        if !remade && (!on || zoom <= 1.0) {
             return false;
         }
-        if cache.missing.contains(&key.frame) {
+        if !remade && cache.missing.contains(&key.frame) {
             return false;
         }
         if let Some((_, last, cut)) = cache.frames.get_mut(&key)
@@ -132,7 +150,12 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             *last = self.draws;
             return true;
         }
-        let Ok(frame) = hdcharacters::load(&cache.root, self.bank, key.frame) else {
+        let root = if remade { &cache.people.0 } else { &cache.root };
+        let Ok(frame) = hdcharacters::load(root, self.bank, key.frame) else {
+            if remade {
+                cache.people.1.remove(&key.frame);
+                return self.prepare_hd_character(key, masks, zoom);
+            }
             cache.missing.insert(key.frame);
             return false;
         };
@@ -272,6 +295,42 @@ mod tests {
         assert!(original == draw(false, 2.));
         std::fs::write(&path, b"RHCHAR01").unwrap();
         assert!(original == draw(true, 2.), "truncated pack");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remade_people_come_first_at_every_zoom() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let p = scene.sprite_placement_at(scene.start_hero().unwrap(), 0).unwrap();
+        let (w, h, src) = bank.decode_565(p.bank_frame).unwrap();
+        let root = std::env::temp_dir().join(format!("rh-remade-people-{}", std::process::id()));
+        let path = hdcharacters::path(&root, p.bank_frame);
+        let pack = |crc| {
+            let frames = [(p.bank_frame, (crc, vec![0xf81f; src.len() * 4]))].into();
+            Group::open(&path).unwrap().update(&path, p.bank_frame / GROUP * GROUP, 1, &frames).unwrap();
+        };
+        pack(source_crc(w, h, &src));
+        assert_eq!(hdcharacters::list(&root), [p.bank_frame].into());
+        let mut canvas = Canvas::from_surface(Surface::new(320, 240, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut r = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+        let mut drawn = |r: &mut SceneRenderer<_>, zoom| {
+            let cam = Camera::centered_on((p.x as f32 + 20., p.y as f32 + 30.), (320, 240), zoom);
+            r.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
+            r.hd_characters.as_ref().is_some_and(|c| c.frames.keys().any(|k| k.frame == p.bank_frame))
+        };
+        assert!(!drawn(&mut r, 1.));
+        r.set_remade_people(Some(root.clone()));
+        assert!(drawn(&mut r, 0.6) && drawn(&mut r, 2.));
+        r.set_hd_characters(false, None);
+        assert!(drawn(&mut r, 1.), "they do not follow the HD option");
+        r.set_remade_people(None);
+        assert!(!drawn(&mut r, 1.));
+        pack(1);
+        r.set_remade_people(Some(root.clone()));
+        assert!(!drawn(&mut r, 1.), "of another edition of the game");
         std::fs::remove_dir_all(root).unwrap();
     }
 
