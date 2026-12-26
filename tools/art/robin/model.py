@@ -1,0 +1,176 @@
+"""Robin in the original's costume, built round the fitted joints. x right, y forward, z up; 1 = one original pixel."""
+from math import cos,sin,pi,tau
+import numpy as np
+A=lambda *v:np.array(v,float)
+def unit(v): return v/max(np.linalg.norm(v),1e-9)
+def lerp(a,b,t): return a+(b-a)*t
+# Flat faces round a part. A face, not a corner, looks to the side and to the front.
+FACES={'hose':6,'boot':6,'cuff':6,'skirt':8,'trim':8,'tunic':8,'mantle':6,'belt':8,'bracer':6,'strap':6,'leather':6,'hat':6,'band':6,'hand':4,'sole':4}
+def flat(n,a): return 1.03*(pi/n/sin(pi/n)*cos(pi/n))**.0*(1+.35/n)*cos(pi/n)**.6/cos((a+pi/n)%(tau/n)-pi/n)
+class Mesh:
+    def __init__(s): s.v=[];s.f=[];s.m=[];s.t=[];s.d=[];s.w=[];s.k=0;s.line=.45   # d: painted shade, 0..1; w: width of the dark outline; line: the width in use
+    def loft(s,mat,rings,sides=20,closed=True,shape=None,dark=None,length=None):
+        n0=len(s.v);s.k+=1;far=0;o=s.k*17.3;F=FACES.get(mat)
+        if F: sides=2*F*max(1,round(sides/(2*F)))
+        for i,(p,x,y) in enumerate(rings):
+            rr=max(np.linalg.norm(x),np.linalg.norm(y));far+=np.linalg.norm(p-rings[i-1][0]) if i else 0
+            for j in range(sides):
+                a=tau*j/sides;k=(shape(i,a) if shape else 1)*(flat(F,a) if F else 1)
+                s.v.append(p+x*cos(a)*k+y*sin(a)*k);s.t.append((o+rr*cos(a),rr*sin(a),far if length is None else length*i/(len(rings)-1)));s.d.append(dark(i/(len(rings)-1),a) if dark else 0.);s.w.append(s.line)
+                if i: b=n0+i*sides;l,r=b+j,b+(j+1)%sides;s.f.append((l-sides,r-sides,r,l));s.m.append(mat)
+        if closed:
+            for r0,rev in ((n0,1),(n0+(len(rings)-1)*sides,0)):
+                c=len(s.v);s.v.append(np.mean(s.v[r0:r0+sides],0));s.t.append(tuple(np.mean(s.t[r0:r0+sides],0)));s.d.append(s.d[r0]);s.w.append(s.line)
+                for j in range(sides):
+                    q=(r0+j,r0+(j+1)%sides,c);s.f.append(q[::-1] if rev else q);s.m.append(mat)
+    def frame(s,z):
+        """The side axis of a part along z: that of the body (ref: axis, side) turned the shortest way, so folds and texture never jump between frames."""
+        a,v=s.ref;h=a+z;k=1+a.dot(z)
+        if k<1e-3: h=np.cross(a,v);x=v
+        else: x=v-h*h.dot(v)/k+2*a.dot(v)*z
+        x=x-z*x.dot(z);return unit(x)
+    def oval(s,mat,p,ax,r,sides=16,n=8):
+        x,y,z=ax
+        s.loft(mat,[(p-z*r[2]*cos(pi*i/n),x*r[0]*max(sin(pi*i/n),.02),y*r[1]*max(sin(pi*i/n),.02)) for i in range(n+1)],sides)
+    def tube(s,mat,pts,rad,sides=12,flat=None,up=None,shape=None,**kw):
+        pts=[np.asarray(p,float) for p in pts];R=[];x=None
+        for i,p in enumerate(pts):
+            z=unit(pts[min(i+1,len(pts)-1)]-pts[max(i-1,0)])
+            x=unit(np.cross(up,z)) if up is not None else s.frame(z) if x is None else unit(x-z*x.dot(z))
+            y=np.cross(z,x);r=rad[i] if hasattr(rad,'__len__') else rad
+            rx,ry=(r if hasattr(r,'__len__') else (r,r));R.append((p,x*rx,y*ry))
+        s.loft(mat,R,sides,shape=shape,**kw)
+def curve(pts,n):
+    """Catmull-Rom through pts."""
+    P=[2*pts[0]-pts[1],*pts,2*pts[-1]-pts[-2]];o=[]
+    for i in range(1,len(P)-2):
+        for k in range(n):
+            t=k/n;a,b,c,d=P[i-1:i+3];o.append(.5*(2*b+(c-a)*t+(2*a-5*b+4*c-d)*t*t+(3*b-a-3*c+d)*t**3))
+    return o+[P[-2]]
+def straight(R,n):
+    """As fine, but with straight edges from ring to ring."""
+    return [tuple(lerp(a,b,k/n) for a,b in zip(r,q)) for r,q in zip(R,R[1:]) for k in range(n)]+[R[-1]]
+def fine(R,n):
+    """More rings between the given ones, for folds."""
+    return list(zip(*(curve([r[i] for r in R],n) for i in range(3))))
+def crease(v): return (1-abs(sin(v)))**3   # a narrow valley at every multiple of pi
+def smooth(a,b,x): x=min(max((x-a)/(b-a),0),1);return x*x*(3-2*x)
+def build(J):
+    m=Mesh();up=A(0,0,1)
+    px=unit(J['hiR']-J['hiL']);cx=unit(J['shR']-J['shL']);hips=(J['hiL']+J['hiR'])/2
+    pel=lerp(J['pelvis'],hips+up*1.5,.6);neck=(J['shL']+J['shR'])/2+up*4.6+unit(np.cross(up,cx))*.6;sp=unit(neck-pel);H=np.linalg.norm(neck-pel)
+    def ring(t,w,d,off=0,tw=None):
+        x=unit(lerp(px,cx,np.clip(t if tw is None else tw,0,1)));y=unit(np.cross(sp if t>0 else up,x));x=np.cross(y,sp if t>0 else up)
+        return (pel+(sp if t>0 else up)*H*t+y*off,x*w,y*d)
+    m.ref=(-sp,unit(px-sp*px.dot(sp)))
+    # Legs
+    for s in 'LR':
+        h,k,a,t=J['hi'+s],J['kn'+s],J['an'+s].copy(),J['to'+s].copy()
+        a=a+up*1.6;foot=unit((t-a)*A(1,1,.6))
+        Q_=[h+up*1.5,lerp(h,k,.45),k,lerp(k,a,.4),lerp(k,a,.88)];q=[lerp(u,v,i/5) for u,v in zip(Q_,Q_[1:]) for i in range(5)]+[Q_[-1]]
+        r=np.interp(np.linspace(0,1,len(q)),[0,.25,.5,.62,.8,1],[2.95,2.5,1.95,2.05,1.55,1.4])
+        m.tube('hose',q,[(x,x*1.03) for x in r],20,shape=lambda i,a:1.02-.08*crease(i*.62+.5*sin(a+1))*(.4+.6*smooth(.35,.5,i/20)),dark=lambda t,a:.75*smooth(.62,.95,t)+.15*crease(t*12.4+.5*sin(a+1)))
+        c=lerp(k,a,.74);low=a+up*.3
+        m.tube('boot',[c,lerp(c,low,.35),lerp(c,low,.75),low,a-up*.9],[1.95,1.9,1.75,1.85,1.95],16,dark=lambda t,a:.55-.45*t)
+        m.tube('cuff',[lerp(c,low,-.09),lerp(c,low,.03),lerp(c,low,.2)],[2.1,2.35,2.05],16)
+        fz=unit(np.cross(np.cross(foot,up),foot));side=np.cross(foot,fz)
+        heel=a-foot*1.9-fz*1.5
+        L=[(-.2,.9,.8,.3),(.5,1.75,1.7,.5),(2.3,1.85,1.75,.6),(4.6,1.95,1.35,.2),(6.8,1.75,.95,-.1),(8.2,1.25,.65,-.2),(8.45,1.,.45,-.25)]
+        m.loft('boot',[(heel+foot*y+fz*(z+.55),side*w,fz*hh) for y,w,hh,z in L],14)
+        m.loft('sole',[(heel+foot*y+fz*(-.75),side*(w+.12),fz*.42) for y,w,hh,z in L],14)
+    # Skirt of the tunic: wide enough for the thighs.
+    th=[lerp(J['hi'+s],J['kn'+s],.42) for s in 'LR'];hy=np.cross(up,px)
+    fr=max([(p-pel).dot(hy) for p in th]+[1.5])+3.9;bk=max([-(p-pel).dot(hy) for p in th]+[1.5])+3.3
+    fold=lambda i,a:1.02-(.012+.010*i)*(crease(4.5*a+.3)+.7*crease(3.5*a+1.9))
+    S=[(4.9,3.5,.30),(5.6,4.1,.13),(6.25,4.8,-.04),(6.9,5.3,-.205)]
+    R=[]
+    for i,(w,d,t) in enumerate(S):
+        u=i/3;dd=lerp(d,(fr+bk)/2,u*u);R.append(ring(t,w,dd,(fr-bk)/2*u*u,0 if t<.2 else None))
+    p,x,y=R[-1];R=straight(R,3);m.loft('skirt',R,56,shape=lambda i,a:fold(i/3,a),dark=lambda t,a:.35*(1-smooth(0,.3,t))+.35*t*(crease(4.5*a+.3)+.7*crease(3.5*a+1.9)))
+    m.loft('trim',[(p+up*.1,x*1.0,y*1.0),(p-up*.3,x*1.015,y*1.015),(p-up*.45,x*.97,y*.97)],56,shape=lambda i,a:fold(3,a))
+    # Tunic
+    body=straight([ring(.25,4.25,3.3,.2),ring(.42,4.85,3.45,.4),ring(.6,6.4,3.8,.4),ring(.78,7.4,3.8,.2),ring(.92,5.,3.4),ring(1.,3.1,2.9)],4)
+    tf=lambda i,a:crease(2*a+i*.33)+.8*crease(3*a-i*.42+1)+.5*crease(i*.55+.8*sin(a))
+    m.loft('tunic',body,44,shape=lambda i,a:1.03-.05*tf(i,a),dark=lambda t,a:.35*tf(t*20,a)+.32)
+    m.loft('belt',[ring(.25,4.6,3.7,.2),ring(.28,4.75,3.85,.2),ring(.315,4.6,3.7,.2)],28)
+    b=ring(.29,1,1);front=b[0]+b[2]*4.05;ax=(b[1],b[2],sp)
+    m.oval('brass',front,ax,(1.15,.35,1.05),8,4);m.oval('belt',front+b[2]*.2,ax,(.6,.35,.5),8,4)
+    m.oval('leather',b[0]-b[1]*4.1-b[2]*2.2-sp*1.4,ax,(1.6,1.4,1.9));m.oval('strap',b[0]-b[1]*4.2-b[2]*2.3-sp*.4,ax,(1.7,1.5,.8))
+    # The mantle with its cut hem
+    mf=lambda i,a:crease(3.5*a+i*.12)+.8*crease(2.5*a-i*.2+1.1)+.6*crease(i*.42+.9*sin(2*a+.5))
+    hem=lambda i,a:1.03-.042*mf(i,a)*(1-i/26)+(.08*(abs(sin(6.5*a))-.5)*(1-i/4) if i<4 else 0)
+    m.loft('mantle',straight([ring(.60,8.5,3.6,.2),ring(.70,9.2,3.9,.2),ring(.835,9.3,3.7,.1),ring(1.0,4.3,3.2,.3),ring(1.03,3.1,3.,.5)],4),60,shape=hem,dark=lambda t,a:.38*mf(t*20,a)+.55*(1-smooth(0,.62,t))-.1*smooth(.6,.8,t))
+    m.ref=(-sp,unit(cx-sp*cx.dot(sp)))
+    # Arms
+    cy=unit(np.cross(sp,cx))
+    for s,q in (('L',-1),('R',1)):
+        sh,el,wr,ha=J['sh'+s],J['el'+s],J['wr'+s],J['ha'+s]
+        sh=sh-cx*q*.15-sp*.1
+        m.tube('mantle',[sh-cx*q*1.5,sh,lerp(sh,el,.3),lerp(sh,el,.5)],[2.2,2.45,2.5,2.4],16,dark=lambda t,a:.25*t)
+        m.tube('skirt',[lerp(sh,el,.4),lerp(sh,el,.55),lerp(sh,el,.68)],[2.3,2.35,2.4],16)
+        q2=curve([lerp(sh,el,.55),el,lerp(el,wr,.55)],4)
+        m.tube('hose',q2,list(np.linspace(1.9,1.6,len(q2))),16,shape=lambda i,a:1-.07*crease(i*.8+.4*sin(a)),dark=lambda t,a:.2*smooth(.6,1,t))
+        w0=lerp(el,wr,.42);w1=wr
+        m.tube('bracer',[w0,lerp(w0,w1,.12),lerp(w0,w1,.9),w1+unit(wr-el)*.3],[1.8,1.95,1.6,1.65],14)
+        for t in (.12,.5,.88): m.tube('strap',[lerp(w0,w1,t-.05),lerp(w0,w1,t+.05)],[2.0-.42*t]*2,14)
+        HN=1.0;d=unit(lerp(unit(wr-el),unit(ha-wr),.6))*HN;sd=unit(cx*q-unit(d)*unit(d).dot(cx*q))*HN;f=np.cross(sd,unit(d))*q
+        pc=wr+d*1.25
+        m.oval('hand',pc,(f,sd,d),(1.75,1.05,1.95),12,6)
+        for i in range(4):
+            o=pc+f*(.95-.62*i)+d*1.1;e=o+d*(2.4-.25*abs(i-1.3))-sd*(.35+.12*i)
+            m.tube('hand',[o,lerp(o,e,.55)+sd*.12,e],[.72,.68,.55],8)
+        o=pc+f*1.1-d*.3;m.tube('hand',[o,o+f*.8+d*.7,o+f*.95+d*1.7],[.9,.82,.6],8)
+    m.ref=(sp,m.ref[1])
+    # Head
+    hd=J['head'];f=J['hatf']-hd;f=unit(f*A(1,1,.0)+up*.02);f=unit(lerp(f,unit(np.cross(up,cx)),.25));hx=unit(np.cross(f,up));hz=np.cross(hx,f)
+    tilt=.16;f,hz=f*cos(tilt)+hz*sin(tilt),hz*cos(tilt)-f*sin(tilt)
+    c=lerp(hd,(J['shL']+J['shR'])/2+up*8.+f*2.2,.5);HS=1.12;at=lambda i,j,k:c+(hx*i+f*j+hz*k)*HS;ax=(hx,f,hz)
+    m.line=.2
+    m.tube('skin',[neck-sp*1.2,lerp(neck,c,.5)-f*.4,at(0,-.5,-2)],[2.3,1.95,2.],14)
+    m.loft('skin',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((1.35,-4.15,.75,.7),(1.05,-3.7,1.45,1.5),(.6,-2.6,2.1,2.35),(.3,-1.2,2.5,2.85),(.1,.3,2.68,3.05),(-.1,1.8,2.65,3.),(-.2,3.,2.1,2.4))],22)
+    m.loft('skin',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((2.7,.7,.32,.4),(3.15,-.2,.42,.55),(3.25,-.85,.62,.6),(2.7,-1.25,.5,.4))],10)
+    for q in (-1,1):
+        m.oval('white',at(q*1.05,2.75,.35),ax,(.52,.3,.3),10,5);m.oval('eye',at(q*1.05,3.,.33),ax,(.27,.16,.3),8,4)
+        m.tube('hair',[at(q*.45,3.15,.95),at(q*1.2,3.05,1.2),at(q*1.95,2.45,1.)],[.2,.27,.14],8)
+        m.tube('hair',[at(q*.05,3.45,-1.65),at(q*.8,3.15,-1.8),at(q*1.45,2.7,-2.35)],[.3,.32,.12],8)
+        m.oval('skin',at(q*2.7,.1,-.2),ax,(.35,.6,.95),8,5)
+        # hair at the sides
+        m.tube('hair',[at(q*2.35,.6,1.9),at(q*2.75,-.5,.6),at(q*2.6,-1.3,-1.4),at(q*1.9,-2.,-2.9)],[1.,1.05,1.05,.6],12)
+    m.oval('lip',at(0,2.75,-2.25),ax,(.62,.35,.2),8,4)
+    m.loft('hair',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((2.,-4.75,.3,.3),(2.05,-4.,.85,.8),(2.35,-3.1,.95,.75),(2.6,-2.75,.7,.5))],10)
+    m.loft('hair',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((-1.9,-3.6,1.6,1.1),(-1.5,-2.4,2.5,1.9),(-1.1,-.5,2.85,2.5),(-.7,1.4,2.9,2.9),(-.5,2.6,2.6,2.8))],18)
+    m.line=.42
+    # The bycocket: brim to a beak in front, turned up behind
+    def brim(a,r,lift):
+        fr=max(cos(a),0);bk=max(-cos(a),0);sd=abs(sin(a))
+        return at(sin(a)*r*(3.35-1.6*fr**3*(r-.72)/.28*(r>.72)),cos(a)*r*(3.35+2.2*fr**4*(r-.55)/.45*(r>.55)+.5*bk),1.75+lift+(r-.75)*(2.6*sd+4.6*bk**1.5-1.1*fr**2))
+    n0=len(m.v);N=16;rows=[(.72,0),(.88,0),(1.,.05),(1.1,.28),(1.02,.42),(.88,.42),(.72,.5)]
+    for i,(r,l) in enumerate(rows):
+        for j in range(N):
+            m.v.append(brim(tau*j/N,r,l));m.t.append((99+3*sin(tau*j/N)*r,3*cos(tau*j/N)*r,l));m.d.append(0.);m.w.append(.35)
+            if i: b0=n0+i*N;l_,r_=b0+j,b0+(j+1)%N;m.f.append((l_-N,l_,r_,r_-N));m.m.append('brim')
+    m.loft('hat',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((-.1,1.5,3.,3.35),(-.15,2.9,2.7,3.25),(-.4,4.6,1.6,2.8),(-.7,5.9,.5,2.),(-.7,5.95,.1,1.5))],22,shape=lambda i,a:1-.05*crease(1.5*a+i*.5+.4))
+    m.loft('band',[(at(0,j,k),hx*w,f*d) for j,k,w,d in ((-.1,2.1,3.05,3.4),(-.15,2.5,3.08,3.42),(-.2,2.95,3.,3.35))],22)
+    g0=at(2.8,.9,2.6);g2=lerp(J['fe1'],at(3.6,-5.6,7.6),.5);g1=lerp(g0,g2,.5)+hz*1.1;fc=curve([g0,g1,g2],6)
+    m.line=.12;m.tube('feather',fc,[(.3+.75*sin(pi*min(1,(i/(len(fc)-1))**.8*.93+.05)),.32) for i in range(len(fc))],10,up=np.cross(f,hz));m.line=.4
+    # Staff, bow, quiver
+    a,b=J['bow0'],J['bow2'];a,b=lerp(a,b,-.01),lerp(a,b,1.042)   # the fit stops short of the tips
+    T=np.linspace(0,1,41);m.tube('staff',[lerp(a,b,t) for t in T],[.64+.07*sin(t*23)+.06*sin(t*61+1) for t in T],12,length=75)
+    for t in (.42,): m.tube('leather',[lerp(a,b,t),lerp(a,b,t+.03)],[.8,.8],12)
+    ch=lerp(J['shL'],J['shR'],.5);loc=lambda x,y,z:ch+cx*x+cy*y+sp*z
+    t0,g,t1=loc(-8.6,1.8,12),loc(1.6,-5.2,-6.5),loc(11.,-2.,-26)
+    bw=curve([t0,loc(-6.6,-2.2,9.),loc(-2.2,-5.1,1.),g,loc(5.2,-5.2,-13.5),loc(9.2,-3.7,-21.5),t1],5)
+    m.tube('bow',bw,[.3+.36*sin(pi*i/(len(bw)-1)) for i in range(len(bw))],10)
+    m.tube('strap',[bw[len(bw)//2-2],bw[len(bw)//2+2]],[.95,.95],10)
+    m.line=.1;m.tube('string',[t0,loc(-3.8,-5.,4.5),loc(5.8,-5.6,-13),t1],[.14]*4,6);m.line=.4
+    q0,q1=J['qu0'],lerp(J['qu1'],J['qu2'],.15);q0=lerp(q0,loc(-2.4,-6.2,-10.5),.6);q1=lerp(q1,loc(5.4,-6.2,4.5),.6);qd=unit(q1-q0)
+    m.tube('leather',[q0-qd*.3,q0,lerp(q0,q1,.5),lerp(q0,q1,.95),q1],[1.5,1.8,2.05,2.3,2.25],16)
+    for t in (.12,.86): m.tube('strap',[lerp(q0,q1,t),lerp(q0,q1,t+.08)],[2.05+.4*t]*2,16)
+    qx=unit(np.cross(qd,cy));qy=np.cross(qd,qx)
+    for i in range(6):
+        o=q1+qx*1.25*cos(i*1.05)+qy*1.25*sin(i*1.05)-qd;e=o+qd*(4.2+.6*((i*7)%3))+qx*.25*cos(i*1.05)+qy*.25*sin(i*1.05)
+        m.line=.0;m.tube('fletch',[o,e],[.2,.2],6);m.line=.22
+        for k in range(3):
+            v=qx*cos(k*tau/3+i)+qy*sin(k*tau/3+i)
+            m.tube('fletch',[lerp(o,e,.42),lerp(o,e,.6)+v*.4,lerp(o,e,.92)+v*.42,e],[(.14,.45),(.14,.6),(.14,.55),(.12,.35)],6,up=np.cross(v,qd))
+    return m

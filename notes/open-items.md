@@ -13,11 +13,10 @@ notes; keep this list in sync when an item is closed or found.
 Engine-only improvements over Game.exe, in the order they are being done. Move an item to "done" with its commit.
 - In progress: characters made from scratch. The first prototype ("Sorrel", 30 of 142 actions, `RH_ARCHER`) is on branch
   `t3/prototype-original-archer-pipeline`, not merged; next would be a ladder climb, a sword exchange and a paired lift.
-- Trial done (2026-12-25), waiting for a verdict: Robin remade as a 3D figure, standing (3), walking (6), walk start and
-  stop (5, 8), 448 frames. The poses are fitted to the original's 16 views (camera at 35°), the shadow falls straight
-  down. Scripts and the trial pack (`hd/`, used through `RH_HD_DIR`) are in `~/.cache/robinhood-rs/remake/robin`; the
-  real HD pack is unchanged. His other animations are still the upscaled ones, so he changes look between them.
-  Film a walk with `rhshots --script --order ... --hd PACK`.
+- Robin remade as a 3D figure (`tools/art/robin`): standing, fidgets, walk, run and turns are done, 1104 frames, and the
+  player likes his look. Trial pack in `~/.cache/robinhood-rs/remake/robin/hd` (use it through `RH_HD_DIR`); the real HD pack
+  is unchanged. To do: his other moves (fight, bow, climb, crouch, carry ...), still upscaled; then a place for him in the
+  remade textures.
 - Waiting (the computer was overloaded): trees of the towns, third try (branch `remake-town-trees-3`).
 - Checked (2026-12-25) with the finished HD pack: upscaled characters sit well on the remade ground of Sherwood and the
   crossroads. It showed the leaf piles and pits cut straight at their frame; fixed.
