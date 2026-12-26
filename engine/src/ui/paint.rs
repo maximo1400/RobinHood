@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 /// CPU submission time per scaled pass, including target switches but excluding presentation.
 struct Profile {
@@ -291,8 +292,8 @@ impl<'tc, C> UiTextures<'tc, C> {
 
     /// The new picture that stands for `id`.
     fn remade(&mut self, id: u32) -> Result<&mut Tex<'tc>> {
-        let &(_, (w, h), file) = REMADE.iter().find(|r| r.0 == id).context("no new picture")?;
-        let t = self.get(Key::Remade(id), PixelFormat::RGBA32, 2 * w, 2 * h, || remade_pixels(file, w, h))?;
+        let (w, h) = REMADE.iter().find(|r| r.0 == id).context("no new picture")?.1;
+        let t = self.get(Key::Remade(id), PixelFormat::RGBA32, 2 * w, 2 * h, || Ok(remade_pixels(id)?.to_vec()))?;
         (t.w, t.h, t.k) = (w as i32, h as i32, 2);
         t.tex.set_scale_mode(ScaleMode::Linear);
         Ok(t)
@@ -302,8 +303,8 @@ impl<'tc, C> UiTextures<'tc, C> {
     fn town(&mut self, id: u32, img: &ResImage, at: (i32, i32)) -> Result<&mut Tex<'tc>> {
         let (w, h) = (i32::from(img.width) + 2 * TOWN_RIM, i32::from(img.height) + 2 * TOWN_RIM);
         let t = self.get(Key::Remade(id), PixelFormat::RGBA32, 2 * w as u32, 2 * h as u32, || {
-            let &(_, (mw, mh), file) = REMADE.iter().find(|r| r.0 == PIC_CAMPAIGN_SCROLL).context("no new map")?;
-            let map = remade_pixels(file, mw, mh)?;
+            let (mw, mh) = REMADE.iter().find(|r| r.0 == PIC_CAMPAIGN_SCROLL).context("no new map")?.1;
+            let map = remade_pixels(PIC_CAMPAIGN_SCROLL)?;
             let button = img.decode_rgba()?;
             let (bw, bh) = (i32::from(img.width), i32::from(img.height));
             let solid: Vec<f32> = (0..4 * w * h).map(|i| {
@@ -397,8 +398,19 @@ impl<'tc, C> UiTextures<'tc, C> {
     }
 }
 
-/// The pixels of new art made for a picture of `w` x `h`.
-fn remade_pixels(file: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+/// The pixels of the new art that stands for `id`, unpacked once.
+fn remade_pixels(id: u32) -> Result<&'static [u8]> {
+    static PIXELS: [OnceLock<Option<Vec<u8>>>; REMADE.len()] = [const { OnceLock::new() }; REMADE.len()];
+    let (i, &(_, (w, h), file)) = REMADE.iter().enumerate().find(|(_, r)| r.0 == id).context("no new picture")?;
+    PIXELS[i].get_or_init(|| unpacked(file, w, h).ok()).as_deref().with_context(|| format!("new picture {id:#x}"))
+}
+
+/// Unpack them on another thread, see [`super::icons::load_ahead`].
+pub(super) fn load_remade_ahead() {
+    std::thread::spawn(|| REMADE.iter().rev().for_each(|r| _ = remade_pixels(r.0)));
+}
+
+fn unpacked(file: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info()?;
     let mut px = vec![0; reader.output_buffer_size().context("png too large")?];
     reader.next_frame(&mut px)?;

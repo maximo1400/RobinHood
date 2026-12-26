@@ -643,7 +643,7 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   `flotte`) and the backdrop lose the steps of 16-bit colour where they have next to no marks of their own (contrast within 4 px, for
   backdrops and for water in fog much less than for other water, as walls, grass and weeds in fog have little more than the steps;
   in the dark the limits shrink with the light, or the weeds of Nottingham's night pond would go). All done when a town
-  loads: 0.2 s for the water, 0.4 to 0.8 s for the backdrop, on four threads.
+  loads, on several threads.
 - **What moves** (`render/remade/moving.rs`) [data]: signs, targets, torches, braziers, cages, windmills, woodpeckers, flags, carts, rolling logs, falling rocks, and 3,900 frames of butterflies, hens, cows and their flies, ducks, pigs, pigeons, frogs and crows,
   from the HD pack if it has them (even with *HD scenery* off), outline softened (`soften_edges`); else the original's. Where a
   town has only daylight animals (Nottingham's cow, York's crows) the original draws them so in fog and at night too; here they get
@@ -672,7 +672,7 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   - *Sprites* (`render/remade/facing.rs`): Derby's four patches, two drawbridges and their targets, candles and fires. All have a rim or square of the
     old backdrop [data], within one step of 16-bit colour: there the painting shows. The rest is the HD pack's frame (else the original's) in the
     original's light over a few pixels, with its harshest edges held back. The big ones (walls, the rooms behind
-    them) are made at load, the rest when first drawn. With shadow or checker in it, a frame stays the original's.
+    them, water) are made in the background from the load on, the rest when first drawn. With shadow or checker in it, a frame stays the original's.
     By night, dark walls and planks come that close to the old ground by chance, and the lit room behind showed through. So
     walls (`Patch…`) count as old ground only where they are exactly that, and drawbridges and winches too, but where every
     frame has a pixel [data: Leicester's west bridge has a piece of moat with it] (`exact`).
@@ -683,10 +683,13 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
     *Smoke* (`fumee`, 9 frames, whole squares of old ground with the smoke over it [data]) veils the painting: over a few pixels, how much of the old
     backdrop's contrast the frame lets through, and the light it adds. The HD pack's frames of it are dotted.
   - Cost: Derby 9.7 MB in the program and about 105 MB of textures, York 16.7 and about 145, Lincoln 16.0 and about 125, Leicester 15.0 and about 120, and up to 60 more once all its water was seen.
-    Loading, release build on a busy computer: Derby 0.6 s by day, 1 s in fog and at night, York 1 and 1.5 s, against 0.4–0.8 and 0.6–1.1 s for
-    smoothing the old backdrop. The light is worked out while the JPEG is unpacked. Frame times as with the old backdrop.
-    The whole program from start to first frames on the same computer, remade textures on and off: Leicester 2.1 and 0.5 s by
-    day, 2.5 and 0.5 s at night; Nottingham, not painted, 1.5 and 0.5 s, 2.1 and 0.7 s.
+    Frame times as with the old backdrop.
+- **Loading** (`render/remade/ahead.rs`: half the cores, 2 to 8 threads). The ground JPEGs have a restart marker after every 32 rows
+  of blocks (256 px), so bands of them are decoded side by side; without markers they load too, just slower. The light by night is
+  worked out in planes with its sums in a fixed order: the pictures do not depend on the number of threads. `Ahead` makes big
+  sprites and unpacks props in the background, largest first; whoever needs one earlier waits for that one alone. Backdrop tiles
+  become textures when first seen, and one more each frame. Of a sprite only what shows beside the painting is worked out.
+  People made from scratch need nothing of the kind: a frame of Robin is read and made in 1 ms (1.2 at most).
 - **Other towns** keep the original's backdrop (or its HD pack). New leaves for their trees were tried twice (branches `remake-town-trees`,
   `remake-town-trees-2`): sharp close by, but harsher than the original beside its walls.
 - **Interface**: `TextSystem::set_remade` swaps the 11 bitmap fonts for `text/lettering.rs`: outlines (New Rocker, Pirata
@@ -697,7 +700,8 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
 - **Small pictures** (`ui/icons.rs`, `art/remade/ui/`, made by `tools/art/make_ui.py`): `UiTextures::picture` takes the new picture
   of an id and slot when there is one of the original's size; so everything drawn through `Ui::image` gets it, marks over heads
   too, and the pictures in message scrolls (`Level.res`, ids from `0xf4240`; slots marked `RAW`). Colour-blind cursors are the new ones remapped (`CB_CURSOR`, a bit of the id: slots are frame numbers, up to 127 in
-  `PICC 0x36`). A sheet is unpacked when its first picture is drawn. On the campaign map the shields
+  `PICC 0x36`). The sheets, up to 100 ms each, are unpacked in the
+  background when the program starts (`load_ahead`, about 100 MB): on first sight each made one long frame. On the campaign map the shields
   and the crossroads' arrows are drawn anew and the armies march on new arrows, free of the old map they were painted on
   (`tools/art/campaign.py`); glow and shine follow the new outline. Splashes and the QuickAction ghost (`marks`, in
   `set_mark_art`) are twice as fine; a new splash brings its opacity instead of taking it from its blue. Not replaced:

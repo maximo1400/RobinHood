@@ -146,8 +146,13 @@ impl TextSystem {
         if !on {
             self.remade.clear();
         } else if self.remade.is_empty() {
+            crate::ui::icons::load_ahead();
             let new = |(file, font): (&String, &BitmapFont)| Some((file.clone(), lettering::Letters::like(file, font)?));
-            self.remade = self.fonts.iter().filter_map(new).collect();
+            // A thread for each of the few fonts: all together they take a fifth of a second.
+            self.remade = std::thread::scope(|s| {
+                let all: Vec<_> = self.fonts.iter().map(|font| s.spawn(move || new(font))).collect();
+                all.into_iter().filter_map(|t| t.join().expect("lettering")).collect()
+            });
         }
     }
 

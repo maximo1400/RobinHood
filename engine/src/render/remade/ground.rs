@@ -4,7 +4,8 @@
 //! outlines and bent by the wind twice, in the ground and half clear at the sprite's depth: both are always the
 //! same picture, and a tree never shows double. Sprites that are a still piece of the backdrop are cut anew too.
 
-use super::super::{BackdropTile, Camera, SceneRenderer};
+use super::super::{Camera, SceneRenderer};
+use super::ahead::for_all;
 use super::water::{Water, is_water};
 use super::facing::Facings;
 use super::relight::relit;
@@ -15,8 +16,10 @@ use crate::scene::{Placement, Scene, SpriteKind};
 use crate::text::lettering::blurred;
 use anyhow::{Context, Result, ensure};
 use sdl3::pixels::PixelFormat;
+use sdl3::rect::Rect;
 use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget, Texture};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
@@ -49,24 +52,38 @@ pub(super) struct Rgb {
 
 impl Rgb {
     pub(super) fn decode(jpeg: &[u8]) -> Result<Self> {
-        let options = DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::RGBA);
-        let mut d = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
-        let px = d.decode()?;
-        let (w, h) = d.dimensions().unwrap_or_default();
-        ensure!(px.len() == w * h * 4, "{w}x{h} in {} bytes", px.len());
-        Ok(Self { w, h, px: px.as_chunks::<4>().0.to_vec() })
+        let mut d = decoder(jpeg);
+        d.decode_headers()?;
+        let (w, h) = d.dimensions().context("no size")?;
+        let mut px = vec![[0; 4]; w * h];
+        let bands = bands(jpeg).filter(|b| b.rows * b.starts.len() >= h && b.rows * (b.starts.len() - 1) < h);
+        if let Some(bands) = bands {
+            let broken = AtomicBool::new(false);
+            for_all(px.chunks_mut(bands.rows * w).enumerate().collect(), |(i, px)| {
+                let rows = px.len() / w;
+                if decoder(&bands.alone(i, rows)).decode_into(px.as_flattened_mut()).is_err() {
+                    broken.store(true, Ordering::Relaxed);
+                }
+            });
+            ensure!(!broken.into_inner(), "broken picture");
+        } else {
+            d.decode_into(px.as_flattened_mut())?;
+        }
+        Ok(Self { w, h, px })
     }
 
     pub(super) fn half(&self) -> Self {
         let (w, h) = (self.w / 2, self.h / 2);
-        let mut px = Vec::with_capacity(w * h);
-        for rows in self.px.chunks_exact(2 * self.w) {
-            let (a, b) = rows.split_at(self.w);
-            px.extend((0..w).map(|x| {
-                let p = [a[2 * x], a[2 * x + 1], b[2 * x], b[2 * x + 1]];
-                std::array::from_fn(|c| (p.iter().map(|p| u32::from(p[c])).sum::<u32>().div_ceil(4)) as u8)
-            }));
-        }
+        let mut px = vec![[0; 4]; w * h];
+        const ROWS: usize = 64;
+        for_all(px.chunks_mut(ROWS * w).zip(self.px.chunks(2 * ROWS * self.w)).collect(), |(px, from)| {
+            for (px, rows) in px.chunks_exact_mut(w).zip(from.chunks_exact(2 * self.w)) {
+                let (a, b) = rows.split_at(self.w);
+                for ((out, a), b) in px.iter_mut().zip(a.as_chunks::<2>().0).zip(b.as_chunks::<2>().0) {
+                    *out = std::array::from_fn(|c| [a[0][c], a[1][c], b[0][c], b[1][c]].map(u16::from).iter().sum::<u16>().div_ceil(4) as u8);
+                }
+            }
+        });
         Self { w, h, px }
     }
 
@@ -82,6 +99,64 @@ impl Rgb {
     }
 }
 
+fn decoder(jpeg: &[u8]) -> JpegDecoder<ZCursor<&[u8]>> {
+    JpegDecoder::new_with_options(ZCursor::new(jpeg), DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::RGBA))
+}
+
+/// A picture that begins anew at some rows, by its restart markers: each band of rows is a picture for itself.
+struct Bands<'a> {
+    /// What comes before the pixels, and where in it the height and the distance of the markers are.
+    head: &'a [u8],
+    height: usize,
+    distance: usize,
+    /// Rows in a band, and where in `data` each begins.
+    rows: usize,
+    starts: Vec<usize>,
+    data: &'a [u8],
+}
+
+/// `None`: there are no such markers, or the picture is not one of ours, with three colours of the same size.
+fn bands(jpeg: &[u8]) -> Option<Bands<'_>> {
+    let (mut at, mut height, mut distance, mut columns) = (2, None, None, 0);
+    let two = |i: usize| Some(usize::from(u16::from_be_bytes([*jpeg.get(i)?, *jpeg.get(i + 1)?])));
+    loop {
+        let (kind, length) = (*jpeg.get(at + 1)?, two(at + 2)?);
+        match kind {
+            0xc0 => {
+                let sizes = [11, 14, 17].map(|i| jpeg.get(at + i));
+                (jpeg.get(at + 9) == Some(&3) && sizes == [Some(&0x11); 3]).then_some(())?;
+                height = Some(at + 5);
+                columns = two(at + 7)?.div_ceil(8);
+            }
+            0xdd => distance = Some(at + 4),
+            0xda => {
+                let (height, distance) = (height?, distance?);
+                let blocks = two(distance)?;
+                (blocks > 0 && blocks % columns == 0).then_some(())?;
+                let (head, data) = jpeg.split_at_checked(at + 2 + length)?;
+                let marks = data.windows(2).enumerate().filter(|(_, m)| m[0] == 0xff && (0xd0..0xd8).contains(&m[1]));
+                let starts = std::iter::once(0).chain(marks.map(|(i, _)| i + 2)).collect();
+                return Some(Bands { head, height, distance, rows: 8 * blocks / columns, starts, data });
+            }
+            _ => {}
+        }
+        at += 2 + length;
+    }
+}
+
+impl Bands<'_> {
+    /// Band `i` as a picture of `rows` rows.
+    fn alone(&self, i: usize, rows: usize) -> Vec<u8> {
+        let end = self.starts.get(i + 1).map_or(self.data.len(), |e| e - 2);
+        let mut out = self.head.to_vec();
+        out[self.height..][..2].copy_from_slice(&(rows as u16).to_be_bytes());
+        out[self.distance..][..2].fill(0);
+        out.extend_from_slice(&self.data[self.starts[i]..end]);
+        out.extend([0xff, 0xd9]);
+        out
+    }
+}
+
 /// Part of the ground that is drawn again at a sprite's depth.
 struct Piece<'tc> {
     sprite: usize,
@@ -93,16 +168,68 @@ struct Piece<'tc> {
     wind: Option<Wind>,
 }
 
+/// The ground in the tiles of the backdrop, its textures made one by one ([`SceneRenderer::prepare_tiles`]).
+pub(in crate::render) struct Tiles<'tc> {
+    /// At twice the original's size and at that size, or at that size alone. None are left when all is made.
+    pictures: Vec<Rgb>,
+    /// For each of them, in the order of the backdrop's own tiles.
+    made: Vec<Vec<Option<Texture<'tc>>>>,
+}
+
+impl<'tc> Tiles<'tc> {
+    pub(super) fn new(pictures: Vec<Rgb>, count: usize) -> Self {
+        let made = pictures.iter().map(|_| (0..count).map(|_| None).collect()).collect();
+        Self { pictures, made }
+    }
+
+    /// The picture for a zoom, and how much larger than the original it is.
+    fn level(&self, zoom: f32) -> usize {
+        usize::from(self.made.len() > 1 && zoom <= 1.)
+    }
+
+    /// Tile `i` and the part of its texture that is no border.
+    pub(in crate::render) fn get(&self, i: usize, zoom: f32) -> Option<(&Texture<'tc>, FRect)> {
+        let tex = self.made[self.level(zoom)].get(i)?.as_ref()?;
+        Some((tex, FRect::new(1., 1., tex.width() as f32 - 2., tex.height() as f32 - 2.)))
+    }
+
+    /// Make those `wanted` at this zoom, or else one more. `world`: where the tiles lie.
+    pub(in crate::render) fn prepare<C>(&mut self, r: &SceneRenderer<'tc, C>, zoom: f32, world: &[FRect], wanted: impl Fn(&FRect) -> bool) -> Result<()> {
+        if self.pictures.is_empty() {
+            return Ok(());
+        }
+        let now = self.level(zoom);
+        let missing = |made: &[Vec<Option<Texture>>], level: usize| (0..world.len()).filter(|&i| made[level][i].is_none()).map(|i| (level, i)).collect::<Vec<_>>();
+        let mut next: Vec<_> = missing(&self.made, now).into_iter().filter(|t| wanted(&world[t.1])).collect();
+        if next.is_empty() {
+            next.extend((0..self.made.len()).map(|l| (now + l) % self.made.len()).find_map(|l| missing(&self.made, l).first().copied()));
+        }
+        if next.is_empty() {
+            self.pictures = Vec::new();
+        }
+        for (level, i) in next {
+            let k = (self.made.len() - level) as i32;
+            let (x, y, w, h) = (world[i].x as i32 * k, world[i].y as i32 * k, world[i].w as i32 * k, world[i].h as i32 * k);
+            // With a border of a pixel, so that filtering shows no seams.
+            self.made[level][i] = Some(r.ground_texture(&self.pictures[level], (x - 1, y - 1), (w + 2, h + 2))?);
+        }
+        Ok(())
+    }
+
+    /// The whole picture at twice the size.
+    pub(super) fn full(&self) -> &Rgb {
+        &self.pictures[0]
+    }
+}
+
 pub(super) struct Ground<'tc> {
-    /// In the order of the backdrop's own tiles.
-    tiles: [Vec<(Texture<'tc>, FRect)>; 2],
     pieces: Vec<Piece<'tc>>,
     /// Bank frames of moving water: it lies on the ground, and over its leaves.
     water: Vec<u32>,
     /// The new water, if this map has a river.
     pub(super) stream: Option<Water<'tc>>,
-    /// The whole picture, if it was made for the night: for the crowns that stand in it.
-    pub(super) night: Option<Rgb>,
+    /// Was it made for the night? Then the crowns are cut from it.
+    pub(super) night: bool,
     /// What lies on a town.
     pub(super) facings: Option<Facings<'tc>>,
 }
@@ -142,17 +269,7 @@ impl Piece<'_> {
     }
 }
 
-impl<'tc> Remade<'tc> {
-    /// The new picture of a backdrop tile.
-    pub(in crate::render) fn ground_tile(&self, i: usize, zoom: f32) -> Option<(&Texture<'tc>, FRect)> {
-        self.ground.as_ref()?.tiles[usize::from(zoom <= 1.)].get(i).map(|(t, src)| (t, *src))
-    }
-
-    /// The original's backdrop tile, smoothed.
-    pub(in crate::render) fn calm_tile(&self, i: usize) -> Option<(&Texture<'tc>, FRect)> {
-        self.backdrop.get(i).map(|(t, src)| (t, *src))
-    }
-
+impl Remade<'_> {
     /// The original's water, smoothed.
     pub(in crate::render) fn calm_water(&self, frame: u32) -> Option<&[u8]> {
         self.water.get(&frame).map(Vec::as_slice)
@@ -213,7 +330,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     }
 
     /// The new ground of this map, if there is one.
-    pub(super) fn load_ground(&self, scene: &Scene, dir: Option<&Path>) -> Result<Option<Ground<'tc>>> {
+    pub(super) fn load_ground(&self, scene: &Scene, dir: Option<&Path>) -> Result<Option<(Ground<'tc>, Tiles<'tc>)>> {
         let name = scene.backdrop_path.file_stem().unwrap_or_default().to_string_lossy();
         let size = (scene.backdrop.width, scene.backdrop.height);
         // The epilogue's camp at night is another picture of the same name.
@@ -225,29 +342,28 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             Some(dir) => Rgb::decode(&std::fs::read(dir.join(format!("{name}.jpg")))?),
             None => Rgb::decode(jpeg),
         };
-        let full = if town.is_some() && time != "day" { relit(paint, &by_day(&scene.backdrop_path)?, &scene.backdrop)? } else { paint()? };
-        ensure!((full.w, full.h) == (2 * size.0 as usize, 2 * size.1 as usize), "{name}: {}x{}", full.w, full.h);
-        let levels = [&full, &full.half()];
-        let tiles = |level: usize| -> Result<Vec<_>> {
-            let (picture, k) = (levels[level], 2 - level as u32);
-            let tile = |t: &BackdropTile<'tc>| {
-                // With a border of a pixel, so that filtering shows no seams.
-                let r = t.world;
-                let (w, h) = (r.w as u32 * k, r.h as u32 * k);
-                let px = picture.cut(r.x as i32 * k as i32 - 1, r.y as i32 * k as i32 - 1, w as usize + 2, h as usize + 2);
-                Ok((self.upload_ground(&px, w + 2, h + 2, BlendMode::None)?, FRect::new(1., 1., w as f32, h as f32)))
-            };
-            self.tiles.iter().map(tile).collect()
+        let full = if town.is_some() && time != "day" {
+            let path = &scene.backdrop_path;
+            let (painted, day) = std::thread::scope(|s| {
+                let day = s.spawn(|| by_day(path));
+                (paint(), day.join().expect("backdrop"))
+            });
+            relit(painted?, &day?, &scene.backdrop)?
+        } else {
+            paint()?
         };
-        let tiles = [tiles(0)?, tiles(1)?];
+        ensure!((full.w, full.h) == (2 * size.0 as usize, 2 * size.1 as usize), "{name}: {}x{}", full.w, full.h);
+        let half = full.half();
+        let levels = [&full, &half];
         let pieces = (0..scene.sprites.len()).filter_map(|i| self.cut_piece(scene, i, levels).transpose()).collect::<Result<Vec<Piece<'tc>>>>()?;
         let water = (0..scene.sprites.len()).filter(|&i| is_water(scene, i));
         let water = water.flat_map(|i| scene.sprites[i].group().frames.iter().map(|f| f.bank_frame)).collect();
         // Without it, the original's.
         let stream = self.load_water(scene, name, levels, dir).map_err(|e| eprintln!("warning: remade water: {e:#}")).ok().flatten();
         let facings = town.map(|_| self.find_facings(scene, &full, |f| pickups::has(f) || pieces.iter().any(|p| p.frames.contains(&f)))).transpose()?;
-        let night = (time == "night" && town.is_none()).then_some(full);
-        Ok(Some(Ground { tiles, pieces, water, stream, night, facings }))
+        let night = time == "night" && town.is_none();
+        let ground = Ground { pieces, water, stream, night, facings };
+        Ok(Some((ground, Tiles::new(vec![full, half], self.tiles.len()))))
     }
 
     /// What the sprite shows of the ground, from the new picture. `None`: it is something else.
@@ -292,6 +408,22 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             // From the foot of the tree.
             wind: leaves.then(|| Wind { size: (w, h), root: (w as f32 / 2., h as f32) }),
         }))
+    }
+
+    /// The rectangle of a big picture; the nearest pixel stands for those outside, as in [`Rgb::cut`].
+    fn ground_texture(&self, from: &Rgb, (x, y): (i32, i32), (w, h): (i32, i32)) -> Result<Texture<'tc>> {
+        let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, w as u32, h as u32)?;
+        let (l, u) = (x.max(0), y.max(0));
+        let (r, d) = ((x + w).min(from.w as i32), (y + h).min(from.h as i32));
+        t.update(Rect::new(l - x, u - y, (r - l) as u32, (d - u) as u32), from.px[u as usize * from.w + l as usize..].as_flattened(), from.w * 4)?;
+        let strips = [(x, y, w, u - y), (x, d, w, y + h - d), (x, y, l - x, h), (r, y, x + w - r, h)];
+        for (sx, sy, sw, sh) in strips.into_iter().filter(|s| s.2 > 0 && s.3 > 0) {
+            t.update(Rect::new(sx - x, sy - y, sw as u32, sh as u32), from.cut(sx, sy, sw as usize, sh as usize).as_flattened(), sw as usize * 4)?;
+        }
+        super::super::profile::texture((w * h * 4) as usize);
+        t.set_blend_mode(BlendMode::None);
+        t.set_scale_mode(self.filter);
+        Ok(t)
     }
 
     pub(super) fn upload_ground(&self, px: &[[u8; 4]], w: u32, h: u32, blend: BlendMode) -> Result<Texture<'tc>> {
@@ -340,6 +472,20 @@ mod tests {
     use crate::gamedata::test_game_data;
     use crate::render::DrawOptions;
     use sdl3::surface::Surface;
+
+    /// Every ground has the restart markers that let threads share it; without them, it is the same picture, only later.
+    #[test]
+    fn grounds_unpack_in_bands() {
+        for (name, (w, h), jpeg) in GROUNDS.iter().chain(&TOWNS) {
+            let bands = bands(jpeg).unwrap_or_else(|| panic!("{name} has no restart markers"));
+            assert!(bands.starts.len() > 4 && (2 * *h as usize).div_ceil(bands.rows) == bands.starts.len(), "{name}");
+            assert!(bands.rows * 2 * (*w as usize) < 3_000_000, "{name}");
+        }
+        let jpeg = GROUNDS[0].2;
+        let all = Rgb::decode(jpeg).unwrap();
+        let whole = decoder(jpeg).decode().unwrap();
+        assert!(all.px.as_flattened() == whole);
+    }
 
     #[test]
     fn towns_are_painted_for_all_their_lights() {
