@@ -660,16 +660,21 @@ Options → Game → *Remade textures* (`remade_art`, settings v11, on), `render
   lives 2.4 s, rapids (to 52 px/s, about the original's foam) 0.6 s in a second set. Then the still ground, clear where water shows.
   The time is the scene tick's. With all of Sherwood's stream in
   view a frame costs about 0.1–0.15 ms more (`--bench`, zoom 1), half of that at zoom 2; the map loads about 15 MB of textures more.
-- **Painted towns** (`TOWNS` in `render/remade/ground.rs`; so far Derby, 1920×2752: Str02 by day, H03 in fog, S04 at night). One picture by day.
+- **Painted towns** (`TOWNS` in `render/remade/ground.rs`; Derby, 1920×2752: Str02 by day, H03 in fog, S04 at night; York, 3136×2318: S05, Str03, H10). One picture by day.
   - *Fog and night* (`render/remade/relight.rs`): from the two original backdrops, over about 3 px around each spot, how the light, its contrast and the
     strength of colour change; the painting gets the same (`gain`, `tint`, `lift`, on a grid of half the original's size). A plain ratio left
     the walls in fog as harsh as by day. What the fit does not explain (lamps, lit doors) is added on top; where the original shows something else altogether
     [data: Derby's main gate is broken, with a ram before it, by day alone] its own pixels are used.
   - *Sprites* (`render/remade/facing.rs`): Derby's four patches, two drawbridges and their targets, candles and fires. All have a rim or square of the
     old backdrop [data], within one step of 16-bit colour: there the painting shows. The rest is the HD pack's frame (else the original's) in the
-    original's light over a few pixels, with its harshest edges held back. The big ones (patches) are made at load, the rest when first drawn. With shadow or checker in it, a frame stays the original's.
-  - Cost: 9.7 MB in the program, about 105 MB of textures. Loading, release build on a busy computer: 0.5–0.7 s by day,
-    1.1–1.4 s in fog and at night (half of that when it is idle), against 0.25–0.4 s for smoothing the old backdrop.
+    original's light over a few pixels, with its harshest edges held back. The big ones (walls, the rooms behind
+    them) are made at load, the rest when first drawn. With shadow or checker in it, a frame stays the original's.
+  - *Water* (York's 17 `flotte`, 8 frames each): the painting, plus how the frame differs from the mean of its animation (rings, ripples, the ice's edge), plus
+    how that mean differs from the old backdrop where it does so clearly [data: the floes of the castle's moat are in the sprites alone]. Taken from
+    the backdrop directly, the sprites' 16-bit grain and the seams between them would show on the painting.
+  - Cost: Derby 9.7 MB in the program and about 105 MB of textures, York 16.7 and about 145, and up to 60 more once all its water was seen.
+    Loading, release build on a busy computer: Derby 0.6 s by day, 1 s in fog and at night, York 1 and 1.5 s, against 0.4–0.8 and 0.6–1.1 s for
+    smoothing the old backdrop. The light is worked out while the JPEG is unpacked. Frame times as with the old backdrop.
 - **Other towns** keep the original's backdrop (or its HD pack). New leaves for their trees were tried twice (branches `remake-town-trees`,
   `remake-town-trees-2`): sharp close by, but harsher than the original beside its walls.
 - **Interface**: `TextSystem::set_remade` swaps the 11 bitmap fonts for `text/lettering.rs`: outlines (New Rocker, Pirata

@@ -99,7 +99,7 @@ fn calm(px: &mut [[u8; 4]], w: usize, limits: &Limits) -> bool {
 }
 
 /// `work` on 0 to `n`, on a few threads.
-fn spread_out<T: Send>(n: usize, work: impl Fn(usize) -> Option<T> + Sync) -> Vec<T> {
+pub(super) fn spread_out<T: Send>(n: usize, work: impl Fn(usize) -> Option<T> + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     let some = || std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)).filter(|i| *i < n)).filter_map(&work).collect::<Vec<_>>();
     std::thread::scope(|s| {
@@ -109,7 +109,7 @@ fn spread_out<T: Send>(n: usize, work: impl Fn(usize) -> Option<T> + Sync) -> Ve
 }
 
 /// Water that moves in place on a picture of the original: of moats and rivers [data].
-fn is_water(name: &str) -> bool {
+pub(super) fn is_water(name: &str) -> bool {
     let what = name.rsplit(" - ").next().unwrap_or_default().to_lowercase();
     ["eau", "riviere", "flotte"].iter().any(|w| what.starts_with(w))
 }

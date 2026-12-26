@@ -9,9 +9,10 @@ use crate::formats::backdrop::Image565;
 use crate::formats::rgb565_to_rgb888;
 use anyhow::{Result, ensure};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Rows of the original done at once, and how many more on either side they depend on. Even.
-const BAND: usize = 64;
+const BAND: usize = 128;
 const ROOM: usize = 24;
 /// How far a spot reaches, in pixels of half the original's size.
 const REACH: f32 = 1.5;
@@ -52,20 +53,23 @@ pub(super) fn blur(src: &[f32], w: usize, sigma: f32) -> Vec<f32> {
     out
 }
 
-/// Row `y` of a picture `w` wide enlarged `k` times, an even number.
-pub(super) fn stretched(src: &[f32], w: usize, k: usize, y: usize, out: &mut Vec<f32>) {
+/// Row `y` of a picture `w` wide enlarged `K` times, an even number.
+pub(super) fn stretched<const K: usize>(src: &[f32], w: usize, y: usize, out: &mut Vec<f32>) {
     let last = src.len() / w - 1;
-    let at = ((y as f32 + 0.5) / k as f32 - 0.5).clamp(0., last as f32);
+    let at = ((y as f32 + 0.5) / K as f32 - 0.5).clamp(0., last as f32);
     let (up, t) = (at as usize, at.fract());
     let (a, b) = (&src[up * w..][..w], &src[(up + 1).min(last) * w..][..w]);
-    let row: Vec<f32> = a.iter().zip(b).map(|(a, b)| a + t * (b - a)).collect();
-    out.clear();
-    out.resize(k * w, 0.);
-    out[..k / 2].fill(row[0]);
-    out[k * w - k / 2..].fill(row[w - 1]);
-    for (cell, ends) in out[k / 2..].chunks_exact_mut(k).zip(row.windows(2)) {
-        cell.iter_mut().enumerate().for_each(|(i, v)| *v = ends[0] + (i as f32 + 0.5) / k as f32 * (ends[1] - ends[0]));
+    out.resize(K * w, 0.);
+    let first = a[0] + t * (b[0] - a[0]);
+    out[..K / 2].fill(first);
+    let share: [f32; K] = std::array::from_fn(|i| (i as f32 + 0.5) / K as f32);
+    let mut left = first;
+    for ((cell, a), b) in out[K / 2..].as_chunks_mut::<K>().0.iter_mut().zip(&a[1..]).zip(&b[1..]) {
+        let right = a + t * (b - a);
+        *cell = share.map(|k| left + k * (right - left));
+        left = right;
     }
+    out[K * w - K / 2..].fill(left);
 }
 
 /// Four pixels to one.
@@ -92,22 +96,24 @@ struct Change {
 impl Change {
     fn new(day: &[[f32; 3]], other: &[[f32; 3]], w: usize) -> Self {
         let h = day.len() / w;
-        let mean = |at: &dyn Fn(usize) -> f32| blur(&halved(w, h, at), w / 2, REACH);
-        let old: [Vec<f32>; 3] = std::array::from_fn(|c| mean(&|i| day[i][c]));
-        let new: [Vec<f32>; 3] = std::array::from_fn(|c| mean(&|i| other[i][c]));
+        fn mean(day: &[[f32; 3]], w: usize, at: impl Fn(usize) -> f32) -> Vec<f32> {
+            blur(&halved(w, day.len() / w, at), w / 2, REACH)
+        }
+        let old: [Vec<f32>; 3] = std::array::from_fn(|c| mean(day, w, |i| day[i][c]));
+        let new: [Vec<f32>; 3] = std::array::from_fn(|c| mean(day, w, |i| other[i][c]));
         let bright: Vec<f32> = day.iter().map(|&p| light(p)).collect();
-        let (squares, n) = (mean(&|i| bright[i] * bright[i]), new[0].len());
+        let (squares, n) = (mean(day, w, |i| bright[i] * bright[i]), new[0].len());
         let was: Vec<f32> = (0..n).map(|i| light([old[0][i], old[1][i], old[2][i]])).collect();
         let is: Vec<f32> = (0..n).map(|i| light([new[0][i], new[1][i], new[2][i]])).collect();
         let gain: [Vec<f32>; 3] = std::array::from_fn(|c| {
-            let both = mean(&|i| bright[i] * other[i][c]);
+            let both = mean(day, w, |i| bright[i] * other[i][c]);
             let at = |i: usize| (both[i] - was[i] * new[c][i] + FLAT * ((new[c][i] + 6.) / (was[i] + 6.)).min(1.)) / (squares[i] - was[i] * was[i] + FLAT);
             (0..n).map(|i| at(i).clamp(0., 3.)).collect()
         });
         // Of all three colours together.
         let grey = |p: [f32; 3]| p.map(|v| v - light(p));
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        let (own, both) = (mean(&|i| dot(grey(day[i]), grey(day[i]))), mean(&|i| dot(grey(day[i]), grey(other[i]))));
+        let (own, both) = (mean(day, w, |i| dot(grey(day[i]), grey(day[i]))), mean(day, w, |i| dot(grey(day[i]), grey(other[i]))));
         let tint: Vec<f32> = (0..n).map(|i| {
             let (a, b) = (grey([old[0][i], old[1][i], old[2][i]]), grey([new[0][i], new[1][i], new[2][i]]));
             ((both[i] - dot(a, b) + FLAT * ((is[i] + 6.) / (was[i] + 6.)).min(1.)) / (own[i] - dot(a, a) + FLAT)).clamp(0., 1.2)
@@ -119,7 +125,7 @@ impl Change {
         let left: [Vec<f32>; 3] = std::array::from_fn(|c| {
             let mut rest = Vec::with_capacity(day.len());
             for y in 0..h {
-                rows.iter_mut().zip([&gain[c], &tint, &lift[c]]).for_each(|(row, from)| stretched(from, w / 2, 2, y, row));
+                rows.iter_mut().zip([&gain[c], &tint, &lift[c]]).for_each(|(row, from)| stretched::<2>(from, w / 2, y, row));
                 rest.extend((0..w).map(|x| {
                     let i = y * w + x;
                     let made = rows[0][x] * bright[i] + rows[1][x] * (day[i][c] - bright[i]) + rows[2][x];
@@ -130,8 +136,8 @@ impl Change {
         });
         // Where most of the marks are others than by day (the gate that is broken in one light alone), all of them
         // are the original's.
-        let marks = mean(&|i| dot(other[i], other[i]));
-        let missed = mean(&|i| left.iter().map(|l| l[i] * l[i]).sum());
+        let marks = mean(day, w, |i| dot(other[i], other[i]));
+        let missed = mean(day, w, |i| left.iter().map(|l| l[i] * l[i]).sum());
         let strange: Vec<f32> = (0..n).map(|i| {
             let all = marks[i] - new.iter().map(|m| m[i] * m[i]).sum::<f32>();
             ((missed[i] / (all + FLAT) - STRANGE.0) / (STRANGE.1 - STRANGE.0)).clamp(0., 1.)
@@ -140,7 +146,7 @@ impl Change {
         let mut rest = left;
         let mut row = Vec::new();
         for y in 0..h {
-            stretched(&strange, w / 2, 2, y, &mut row);
+            stretched::<2>(&strange, w / 2, y, &mut row);
             for (i, k) in (y * w..).zip(&row) {
                 let most = soft.iter().map(|r| r[i].abs()).fold(0., f32::max);
                 let share = ((most - GRAIN) / most.max(0.001) * 1.5).clamp(0., 1.);
@@ -151,37 +157,53 @@ impl Change {
     }
 }
 
-/// Put the light of `other` on what was painted over `day`, at twice its size.
-pub(super) fn relight(painted: &mut Rgb, day: &Image565, other: &Image565) -> Result<()> {
+/// The picture that `paint` loads, painted over `day` at twice its size, in the light of `other`.
+pub(super) fn relit(paint: impl FnOnce() -> Result<Rgb> + Send, day: &Image565, other: &Image565) -> Result<Rgb> {
     let (w, h) = (day.width as usize, day.height as usize);
     ensure!((day.width, day.height) == (other.width, other.height), "two sizes of one map");
-    ensure!((painted.w, painted.h) == (2 * w, 2 * h) && w % 2 == 0 && h % 2 == 0, "painted at {}x{}", painted.w, painted.h);
-    let bands = Mutex::new(painted.px.chunks_mut(2 * BAND * 2 * w).enumerate());
+    ensure!(w % 2 == 0 && h % 2 == 0, "{w}x{h}");
+    let top = |n: usize| (n * BAND).saturating_sub(ROOM);
+    let next = AtomicUsize::new(0);
+    let study = || {
+        std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)).filter(|n| n * BAND < h)).map(|n| {
+            let rows = top(n) * w..((n + 1) * BAND + ROOM).min(h) * w;
+            let part = |im: &Image565| -> Vec<[f32; 3]> { im.pixels[rows.clone()].iter().map(|&p| rgb565_to_rgb888(p).map(f32::from)).collect() };
+            (n, Change::new(&part(day), &part(other), w))
+        }).collect::<Vec<_>>()
+    };
+    // What changes is found while the picture is still being unpacked, which cannot be shared out.
+    let (mut painted, mut changes) = std::thread::scope(|s| {
+        let all: Vec<_> = (1..THREADS).map(|_| s.spawn(study)).collect();
+        let painted = paint();
+        let mut changes = study();
+        all.into_iter().for_each(|t| changes.extend(t.join().expect("light")));
+        painted.map(|p| (p, changes))
+    })?;
+    ensure!((painted.w, painted.h) == (2 * w, 2 * h), "painted at {}x{}", painted.w, painted.h);
+    changes.sort_unstable_by_key(|c| c.0);
+    let bands = Mutex::new(painted.px.chunks_mut(2 * BAND * 2 * w).zip(changes));
     let work = || {
+        let (mut tint, mut gain, mut lift, mut rest) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         loop {
-            let Some((n, out)) = bands.lock().expect("bands").next() else { break };
-            let top = (n * BAND).saturating_sub(ROOM);
-            let bottom = ((n + 1) * BAND + ROOM).min(h);
-            let part = |im: &Image565| -> Vec<[f32; 3]> { im.pixels[top * w..bottom * w].iter().map(|&p| rgb565_to_rgb888(p).map(f32::from)).collect() };
-            let change = Change::new(&part(day), &part(other), w);
-            let (mut tint, mut gain, mut lift, mut rest) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let Some((out, (n, change))) = bands.lock().expect("bands").next() else { break };
             for (y, row) in out.chunks_exact_mut(2 * w).enumerate() {
-                let y = y + 2 * (n * BAND - top);
+                let y = y + 2 * (n * BAND - top(n));
                 let bright: Vec<f32> = row.iter().map(|p| light([p[0].into(), p[1].into(), p[2].into()])).collect();
-                stretched(&change.tint, w / 2, 4, y, &mut tint);
+                stretched::<4>(&change.tint, w / 2, y, &mut tint);
                 for c in 0..3 {
-                    stretched(&change.gain[c], w / 2, 4, y, &mut gain);
-                    stretched(&change.lift[c], w / 2, 4, y, &mut lift);
-                    stretched(&change.rest[c], w, 2, y, &mut rest);
-                    for (x, p) in row.iter_mut().enumerate() {
-                        p[c] = (gain[x] * bright[x] + tint[x] * (f32::from(p[c]) - bright[x]) + lift[x] + rest[x] + 0.5) as u8;
+                    stretched::<4>(&change.gain[c], w / 2, y, &mut gain);
+                    stretched::<4>(&change.lift[c], w / 2, y, &mut lift);
+                    stretched::<2>(&change.rest[c], w, y, &mut rest);
+                    let light = gain.iter().zip(&tint).zip(lift.iter().zip(&rest));
+                    for ((p, bright), ((gain, tint), (lift, rest))) in row.iter_mut().zip(&bright).zip(light) {
+                        p[c] = (gain * bright + tint * (f32::from(p[c]) - bright) + lift + rest + 0.5) as u8;
                     }
                 }
             }
         }
     };
     std::thread::scope(|s| (0..THREADS).for_each(|_| { s.spawn(work); }));
-    Ok(())
+    Ok(painted)
 }
 
 #[cfg(test)]
@@ -203,10 +225,8 @@ mod tests {
         };
         let day = image(&wall);
         let painted = || Rgb { w: 2 * w, h: 2 * h, px: (0..4 * w * h).map(|i| { let v = wall(i / (2 * w) / 2 * w + i % (2 * w) / 2); [v, v, v, 255] }).collect() };
-        let mut fog = painted();
-        relight(&mut fog, &day, &image(&|i| 100 + wall(i) / 4)).unwrap();
-        let mut night = painted();
-        relight(&mut night, &day, &image(&|i| if lamp(i) { 250 } else { wall(i) / 4 })).unwrap();
+        let fog = relit(|| Ok(painted()), &day, &image(&|i| 100 + wall(i) / 4)).unwrap();
+        let night = relit(|| Ok(painted()), &day, &image(&|i| if lamp(i) { 250 } else { wall(i) / 4 })).unwrap();
         for (i, p) in fog.px.iter().enumerate() {
             let v = wall(i / (2 * w) / 2 * w + i % (2 * w) / 2);
             assert!(p[0].abs_diff(100 + v / 4) < 9 && p[3] == 255, "{i}: {v} became {p:?}");

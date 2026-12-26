@@ -7,11 +7,11 @@
 use super::super::{BackdropTile, Camera, SceneRenderer};
 use super::water::{Water, is_water};
 use super::facing::Facings;
-use super::relight::relight;
+use super::relight::relit;
 use super::{Remade, Wind, is_checkered, pickups, swing};
 use crate::formats::backdrop::{Image565, load_images};
 use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT, rgb565_to_rgb888};
-use crate::scene::{Placement, Scene};
+use crate::scene::{Placement, Scene, SpriteKind};
 use crate::text::lettering::blurred;
 use anyhow::{Context, Result, ensure};
 use sdl3::pixels::PixelFormat;
@@ -33,8 +33,9 @@ const GROUNDS: [(&str, (u32, u32), &[u8]); 5] = [
 
 /// The towns, painted by day for every light (`relight.rs`), with sprites that lie on them (`facing.rs`). To add one:
 /// its picture, a line here, and a mission for each of its lights in the tests.
-const TOWNS: [(&str, (u32, u32), &[u8]); 1] = [
+const TOWNS: [(&str, (u32, u32), &[u8]); 2] = [
     ("Derby", (1920, 2752), include_bytes!("../../../art/remade/ground/Derby.jpg")),
+    ("York", (3136, 2318), include_bytes!("../../../art/remade/ground/York.jpg")),
 ];
 
 /// A picture without holes, RGBA.
@@ -218,14 +219,12 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let own = if time == "day" { name.to_string() } else { format!("{name}-{time}") };
         let town = TOWNS.iter().find(|g| g.0.eq_ignore_ascii_case(&name) && g.1 == size);
         let Some((name, _, jpeg)) = town.or_else(|| GROUNDS.iter().find(|g| g.0.eq_ignore_ascii_case(&own) && g.1 == size)) else { return Ok(None) };
-        let mut full = match dir {
-            Some(dir) => Rgb::decode(&std::fs::read(dir.join(format!("{name}.jpg")))?)?,
-            None => Rgb::decode(jpeg)?,
+        let paint = || match dir {
+            Some(dir) => Rgb::decode(&std::fs::read(dir.join(format!("{name}.jpg")))?),
+            None => Rgb::decode(jpeg),
         };
+        let full = if town.is_some() && time != "day" { relit(paint, &by_day(&scene.backdrop_path)?, &scene.backdrop)? } else { paint()? };
         ensure!((full.w, full.h) == (2 * size.0 as usize, 2 * size.1 as usize), "{name}: {}x{}", full.w, full.h);
-        if town.is_some() && time != "day" {
-            relight(&mut full, &by_day(&scene.backdrop_path)?, &scene.backdrop)?;
-        }
         let levels = [&full, &full.half()];
         let tiles = |level: usize| -> Result<Vec<_>> {
             let (picture, k) = (levels[level], 2 - level as u32);
@@ -252,6 +251,10 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     /// What the sprite shows of the ground, from the new picture. `None`: it is something else.
     fn cut_piece(&self, scene: &Scene, i: usize, levels: [&Rgb; 2]) -> Result<Option<Piece<'tc>>> {
         let sprite = &scene.sprites[i];
+        // A door that stands open now may differ little from the wall, but it is no part of it.
+        if sprite.kind == SpriteKind::Patch {
+            return Ok(None);
+        }
         let frames = sprite.group().frames.iter().map(|f| f.bank_frame);
         let (Some(first), Some(last)) = (frames.clone().min(), frames.max()) else { return Ok(None) };
         let Some(p) = scene.sprite_placement_at(i, 0).filter(|p| p.bank_frame == first) else { return Ok(None) };
@@ -359,7 +362,32 @@ mod tests {
     const MISSIONS: [(&str, usize); GROUNDS.len()] = [("Tac01_FoA_MP", 1), ("Tac02_FoB_EC", 0), ("Tac03_FoC_MP", 1), ("Sherwood", 0), ("SherwoodOutro", 0)];
 
     /// A mission for every light of every town, and the time it plays.
-    const IN_TOWN: [(&str, &str, &str); 3] = [("Str02_Der_MP", "Derby", "Day"), ("H03_Der_MK", "Derby", "Fog"), ("S04_Der_EC", "Derby", "Night")];
+    const IN_TOWN: [(&str, &str, &str); 6] = [
+        ("Str02_Der_MP", "Derby", "Day"),
+        ("H03_Der_MK", "Derby", "Fog"),
+        ("S04_Der_EC", "Derby", "Night"),
+        ("S05_Yrk_EC", "York", "Day"),
+        ("Str03_Yor_MK", "York", "Fog"),
+        ("H10_Yor_VL", "York", "Night"),
+    ];
+
+    /// York's door on the castle wall looks much like the closed one that is painted, and must be drawn all the same.
+    #[test]
+    fn an_open_door_is_no_part_of_the_ground() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game_shared(&gd).unwrap();
+        let mut scene = Scene::load(&gd, "S05_Yrk_EC").unwrap();
+        scene.activate_patch(3, 0).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(64, 64, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut r = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+        r.set_remade_art(true, &scene);
+        let door = scene.sprites.iter().find(|s| s.object().name.contains("Patch05")).unwrap().group().frames[0].bank_frame;
+        assert!(bank.frame(door).unwrap().width > 1);
+        let ground = r.remade.as_ref().unwrap().ground.as_ref().unwrap();
+        assert!(ground.pieces.iter().all(|p| !p.frames.contains(&door)));
+        assert!(ground.facings.as_ref().unwrap().has(door));
+    }
 
     #[test]
     fn new_grounds_lie_where_the_old_ones_did() {
